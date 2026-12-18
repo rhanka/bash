@@ -28,9 +28,10 @@ struct Frame {
     rem_input: u64, max_input: u64, max_str: u64, written: usize, wq_ix: usize, code: i32, err_sent: bool,
 }
 
-impl Frame {
+// A cancelled child can drop its parked caller without resuming it.
+impl Drop for Frame {
     #[inline(never)]
-    fn release_all(&mut self) {
+    fn drop(&mut self) {
         let o = &mut *self.owned;
         o.args.clear(); o.args.shrink_to_fit(); o.v_ixs.clear(); o.v_ixs.shrink_to_fit();
         for b in [&mut o.opt_buf, &mut o.line_buf] { rel_bytes(b); }
@@ -52,22 +53,15 @@ impl CmdFrame for Frame {
                 Err(e) => { self.owned.pend_err = None; res = Err(e); }
             }
         }
-        match res {
-            Ok(ref p) if !matches!(p, CmdPoll::Done(_)) => res,
-            _ => {
-                if matches!(&res, Err(Fail::RawLimit { .. } | Fail::Work)) && !self.err_sent {
-                    let o = &*self.owned;
-                    if !o.st.out.is_empty() {
-                        if !ctx.fiber.out_len_ok(o.st.out.len() as u64) { self.release_all(); return Err(Fail::Output); }
-                        if let Err(e) = ctx.stdout(o.st.out.as_slice()) { self.release_all(); return Err(e); }
-                    }
-                }
-                self.release_all();
-                res
+        if matches!(&res, Err(Fail::RawLimit { .. } | Fail::Work)) && !self.err_sent {
+            let out = &self.owned.st.out;
+            if !out.is_empty() {
+                if !ctx.fiber.out_len_ok(out.len() as u64) { return Err(Fail::Output); }
+                ctx.stdout(out.as_slice())?;
             }
         }
+        res
     }
-    fn release(&mut self) { self.release_all(); }
 }
 
 fn decode_opt(src: &[u8], out: &mut KBytes) -> Result<(), Fail> {
@@ -149,9 +143,9 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
         rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, wq_ix: 0, code: 0, err_sent: false,
     };
     match parse_and_init(ctx, &b, &mut frame, pix, fs_arg) {
-        Ok(Some(p)) => { frame.release_all(); Ok(p) }
+        Ok(Some(p)) => Ok(p),
         Ok(None) => finish_frame(ctx, frame),
-        Err(e) => { frame.release_all(); Err(e) }
+        Err(e) => Err(e),
     }
 }
 
@@ -221,7 +215,6 @@ impl Frame {
     fn records_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
         let (b, max_s, cov_on) = (ctx.live_budget().clone(), self.max_str, ctx.coverage_enabled());
         let o = &mut *self.owned;
-        o.st.rem_input = self.rem_input;
         let res = (|| -> Result<bool, Fail> {
             if o.st.mid_record {
                 if matches!(o.st.resume_record(&o.prog, ctx, cov_on)?, RunOut::Yield) { return Ok(false); }
@@ -252,7 +245,6 @@ impl Frame {
             }
             Err(e) => Err(e),
         };
-        self.rem_input = o.st.rem_input;
         done
     }
     /// Polls one suspended explicit-file open. Queued writes drain first so the read
@@ -294,10 +286,7 @@ impl Frame {
         self.rem_input = self.rem_input.checked_sub(chunks.len()).ok_or_else(|| self.input_limit(b))?;
         let st = &mut self.owned.st;
         st.pend_open = false;
-        let norm = replace(&mut st.gl_norm, KBytes::new_in(b));
-        let r = st.install_cursor(norm.as_slice(), chunks);
-        st.gl_norm = norm;
-        r?;
+        st.install_cursor(chunks)?;
         Ok(None)
     }
     /// Applies the queued redirect writes, one `VfsAccess` at a time. A write that the
@@ -337,12 +326,9 @@ impl Frame {
             match self.phase {
                 Phase::Begin => {
                     let o = &mut *self.owned;
-                    o.st.rem_input = self.rem_input;
                     if matches!(o.st.run_blocks(&o.prog, o.prog.begins.as_slice(), ctx, cov_on)?, RunOut::Yield) {
-                        self.rem_input = o.st.rem_input;
                         return Ok(CmdPoll::Yield);
                     }
-                    self.rem_input = o.st.rem_input;
                     if o.st.err_code != 0 { self.code = o.st.err_code; self.phase = Phase::Flush; }
                     else if o.st.exiting {
                         self.code = o.st.exit_code;
@@ -366,12 +352,9 @@ impl Frame {
                 Phase::Records => if !self.records_step(ctx)? { return Ok(CmdPoll::Yield); },
                 Phase::End => {
                     let o = &mut *self.owned;
-                    o.st.rem_input = self.rem_input;
                     if matches!(o.st.run_blocks(&o.prog, o.prog.ends.as_slice(), ctx, cov_on)?, RunOut::Yield) {
-                        self.rem_input = o.st.rem_input;
                         return Ok(CmdPoll::Yield);
                     }
-                    self.rem_input = o.st.rem_input;
                     self.code = if o.st.err_code != 0 { o.st.err_code } else { o.st.exit_code };
                     self.phase = Phase::Flush;
                 }

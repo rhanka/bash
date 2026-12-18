@@ -6,7 +6,7 @@ use super::{
     VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
-use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_INPUT_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
@@ -21,12 +21,9 @@ pub(crate) trait Runner {
     /// True when the host slice is spent and execution must suspend at the next
     /// statement-machine checkpoint. The default runner never suspends.
     fn poll_yield(&mut self) -> bool { false }
-    /// Synchronous metered read for a first file open while a user call is active
-    /// (evaluation cannot suspend there): `Ok(Some)` loaded, `Ok(None)` open failed.
-    fn read_file_sync(&mut self, _path: &[u8], _max: u64, _cap: u64) -> Result<Option<KChunks>, Fail> { Ok(None) }
-    /// Whether a first open may suspend the evaluator for the frame to poll. The native
-    /// entry has no frame, so its runner answers false and opens synchronously instead.
-    fn suspends(&self) -> bool { true }
+    /// The native evaluator tests supply fixtures without a command frame.
+    #[cfg(test)]
+    fn fixture(&mut self, _path: &[u8]) -> Option<Res<Option<KChunks>>> { None }
 }
 
 #[derive(Clone, Copy)]
@@ -224,7 +221,7 @@ enum Task {
 
 #[derive(Clone, Copy)]
 struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
-/// One cached explicit-file cursor: normalized path, captured bytes, byte position.
+/// Cursor key is a normalized file path or the exact command text.
 struct Cursor { pipe: bool, norm: KBytes, chunks: KChunks, pos: u64 }
 // A suspended function keeps its bindings and control frames in place. Its
 // caller resumes at the Call task, with the actual arguments already evaluated.
@@ -256,14 +253,13 @@ const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for
 enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call, Getline }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_depth: u64, pub max_fd: u64, pub max_input: u64 }
-impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX, max_input: u64::MAX } } }
+pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_depth: u64, pub max_fd: u64 }
+impl Default for RunLimits { fn default() -> Self { Self { max_iters: u64::MAX, max_elems: u64::MAX, max_str: u64::MAX, max_out: u64::MAX, max_depth: u64::MAX, max_fd: u64::MAX } } }
 impl RunLimits {
     pub(crate) fn from_limits(lim: &Resolved) -> Self {
         Self {
             max_iters: lim.vals[7], max_elems: lim.vals[I_ARRAY_ELEMENTS], max_str: lim.vals[I_STRING_LENGTH],
             max_out: lim.vals[I_OUTPUT_SIZE], max_depth: lim.vals[I_CALL_DEPTH], max_fd: lim.vals[I_FILE_DESC],
-            max_input: lim.vals[I_INPUT_BYTES],
         }
     }
 }
@@ -331,7 +327,6 @@ pub(crate) struct State {
     pub(crate) gl_norm: KBytes,
     pub(crate) gl_pipe: bool,
     pub(crate) open_failed: bool,
-    pub(crate) rem_input: u64,
     pub(crate) pend_open: bool,
     eval_suspended: bool,
     cov_skip_stmt: bool,
@@ -444,7 +439,7 @@ impl State {
             ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
             wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
             main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
-            cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), gl_pipe: false, open_failed: false, rem_input: u64::MAX,
+            cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), gl_pipe: false, open_failed: false,
             pend_open: false, eval_suspended: false, cov_skip_stmt: false, pump_child: None,
             redirect_data: None, parked: KVec::new_in(budget),
         }
@@ -471,7 +466,7 @@ impl State {
         self.targets.shrink_to_fit();
         self.parked.clear(); self.parked.shrink_to_fit();
         self.main_src.clear(); self.main_on = false; self.main_pos = 0;
-        self.clear_cursors();
+        self.cursors.release();
         for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.wbuf, &mut self.gl_raw, &mut self.gl_norm] {
             rel_bytes(b);
         }
@@ -505,7 +500,7 @@ impl State {
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.wq.clear(); self.wbuf.clear();
         self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
-        self.parked.clear(); self.clear_cursors(); self.gl_norm.clear(); self.open_failed = false; self.rem_input = limits.max_input;
+        self.parked.clear(); self.cursors.clear(); self.gl_norm.clear(); self.open_failed = false;
         self.pend_open = false; self.eval_suspended = false; self.cov_skip_stmt = false; self.pump_child = None;
         self.redirect_data = None;
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
@@ -801,19 +796,14 @@ impl State {
         if !next_line(&self.main_src, &mut self.main_pos, &mut self.gl_raw, runner)? { return Ok(0.0); }
         self.apply_getline_record(dest, prog, runner, vals, true)
     }
-    #[inline(never)]
-    fn clear_cursors(&mut self) {
-        while let Some(mut c) = self.cursors.pop() { rel_bytes(&mut c.norm); c.chunks.release(); core::mem::forget(c); }
-    }
     fn cursor_ix(&self, norm: &[u8]) -> Option<usize> {
         self.cursors.iter().position(|c| c.pipe == self.gl_pipe && c.norm.as_slice() == norm)
     }
-    /// Caches one opened file under its normalized path, stripping a leading BOM.
+    /// Transfer the pending path or command to the cursor without copying it.
     #[inline(never)]
-    pub(crate) fn install_cursor(&mut self, norm: &[u8], mut chunks: KChunks) -> Res<()> {
+    pub(crate) fn install_cursor(&mut self, mut chunks: KChunks) -> Res<()> {
         strip_bom_chunks(&mut chunks);
-        let mut key = KBytes::new_in(&self.budget);
-        key.try_extend_from_slice(norm).map_err(Fail::Mem)?;
+        let key = core::mem::replace(&mut self.gl_norm, KBytes::new_in(&self.budget));
         self.cursors.try_push(Cursor { pipe: self.gl_pipe, norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
     }
     #[inline(never)]
@@ -1745,41 +1735,28 @@ fn bind_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     Ok((synth0, boundary))
 }
 
-/// Serves one file `getline` for the normalized path in `gl_norm`: a cached cursor first,
-/// then the failed-open marker, then a first open charged to the shared input budget.
+/// Check the cache and descriptor cap before requesting a first read.
 #[inline(never)]
 fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, dest: u32) -> ERes<f64> {
     if let Some(ix) = st.st.cursor_ix(st.st.gl_norm.as_slice()) {
         return deliver_cursor(st, vals, dest, ix);
     }
-    if st.st.open_failed { st.st.open_failed = false; return Ok(-1.0); }
     if st.st.cursors.len() as u64 >= st.st.limits.max_fd {
         return Err(st.set_fail(raw_limit(st.budget, b"awk: file cursor", st.st.limits.max_fd, false, "maxFileDescriptors")));
     }
-    if st.runner.suspends() {
-        // First open: park the evaluator stacks and let the frame poll
-        // the metered read; `Fail::GlobHost` is the internal suspend sentinel here.
-        st.push_t(tasks, Task::GetlineResume(dest))?;
-        st.st.pend_open = true;
-        return Err(st.set_fail(Fail::GlobHost));
+    #[cfg(test)]
+    if let Some(r) = st.runner.fixture(st.st.gl_norm.as_slice()) {
+        let Some(chunks) = st.res(r)? else { return Ok(-1.0) };
+        let r = st.st.install_cursor(chunks);
+        st.res(r)?;
+        return deliver_cursor(st, vals, dest, st.st.cursors.len() - 1);
     }
-    let (max, cap) = (st.st.rem_input, st.st.limits.max_input);
-    let r = st.runner.read_file_sync(st.st.gl_norm.as_slice(), max, cap);
-    match st.res(r)? {
-        None => Ok(-1.0),
-        Some(chunks) => {
-            st.st.rem_input = st.st.rem_input.saturating_sub(chunks.len());
-            let norm = core::mem::replace(&mut st.st.gl_norm, KBytes::new_in(st.budget));
-            let r = st.st.install_cursor(norm.as_slice(), chunks);
-            st.st.gl_norm = norm;
-            st.res(r)?;
-            let ix = st.st.cursors.len() - 1;
-            deliver_cursor(st, vals, dest, ix)
-        }
-    }
+    st.push_t(tasks, Task::GetlineResume(dest))?;
+    st.st.pend_open = true;
+    Err(())
 }
 
-/// Serves one file `getline` whose normalized path is in `gl_norm`, pushing its result.
+/// Push the result of an explicit read.
 #[inline(never)]
 fn serve_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, dest: u32) -> ERes<()> {
     let rc = proceed_file(st, vals, tasks, dest)?;
@@ -1904,7 +1881,12 @@ fn eval_loop_cont(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>
                 st.st.open_failed = false;
                 serve_file(st, vals, tasks, dest)?;
             }
-            Task::GetlineResume(dest) => serve_file(st, vals, tasks, dest)?,
+            Task::GetlineResume(dest) => {
+                let rc = if st.st.open_failed { -1.0 } else {
+                    deliver_cursor(st, vals, dest, st.st.cursors.len() - 1)?
+                };
+                st.push_v(vals, Val::Num(rc))?;
+            }
             _ => if eval_task_slow(st, vals, task).is_err() {
                 // Popping this task left room to put it back.
                 if st.st.pend_open { st.push_t(tasks, task)?; }
@@ -2068,16 +2050,10 @@ impl Runner for SrcRunner<'_> {
     fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()> {
         out.clear(); out.try_extend_from_slice(path).map_err(Fail::Mem)
     }
-    fn suspends(&self) -> bool { false }
-    fn read_file_sync(&mut self, path: &[u8], _max: u64, _cap: u64) -> Result<Option<KChunks>, Fail> {
-        match self.sources.iter().find(|(n, _)| *n == path) {
-            Some((_, data)) => {
-                let mut chunks = KChunks::new_in(&self.budget);
-                chunks.try_append(data).map_err(Fail::Mem)?;
-                Ok(Some(chunks))
-            }
-            None => Ok(None),
-        }
+    fn fixture(&mut self, path: &[u8]) -> Option<Res<Option<KChunks>>> {
+        let mut chunks = KChunks::new_in(&self.budget);
+        let Some((_, data)) = self.sources.iter().find(|(n, _)| *n == path) else { return Some(Ok(None)) };
+        Some(chunks.try_append(data).map(|_| Some(chunks)).map_err(Fail::Mem))
     }
 }
 
