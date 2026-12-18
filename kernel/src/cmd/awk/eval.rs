@@ -877,7 +877,7 @@ impl<'a> Ctx<'a> {
             let r = self.st.pin_one(v); let v = self.res(r)?;
             let r = self.st.print_vals.try_push(v); self.mem(r)?;
         }
-        if pos < count && self.err_code == 0 {
+        if pos < count {
             self.set_top(Ctrl::Print { idx, pos: pos + 1 });
             self.operand(self.prog.print_args[start as usize + pos as usize])?;
             return Ok(None);
@@ -885,42 +885,39 @@ impl<'a> Ctx<'a> {
         let mut evaluated = core::mem::replace(&mut self.st.print_vals, KVec::new_in(self.budget));
         let base = evaluated.len() - pos as usize;
         let saved = if target != u32::MAX { Some(core::mem::replace(&mut self.st.out, KBytes::new_in(self.budget))) } else { None };
-        let fr = if self.err_code == 0 { self.format_output(matches!(stmt, Stmt::Printf(..)), &evaluated.as_slice()[base..]) } else { Ok(()) };
+        let fr = self.format_output(matches!(stmt, Stmt::Printf(..)), &evaluated.as_slice()[base..]);
         for &v in &evaluated.as_slice()[base..] { self.st.drop_val(v); }
         evaluated.truncate(base);
         self.st.print_vals = evaluated;
         if let Some(stdout) = saved {
             let data = core::mem::replace(&mut self.st.out, stdout);
             fr?;
-            if self.err_code == 0 {
-                let r = self.st.alloc_slot(b""); let slot = self.res(r)?;
-                self.st.str_pool[slot as usize] = data;
-                self.set_top(Ctrl::Redirect { slot, append });
-                self.operand(target)?;
-                return Ok(None);
-            }
-        } else { fr?; }
-        Ok(Some(Sig::None))
+            let r = self.st.alloc_slot(b""); let slot = self.res(r)?;
+            self.st.str_pool[slot as usize] = data;
+            self.set_top(Ctrl::Redirect { slot, append });
+            self.operand(target)?;
+            Ok(None)
+        } else { fr?; Ok(Some(Sig::None)) }
     }
     fn redirect(&mut self, slot: u32, append: bool) -> ERes<Option<Sig>> {
         let v = self.result()?;
-        let r = path_bytes(self.st, self.prog, v);
+        let r = start_write(self.st, self.prog, self.runner, v, slot, append);
         self.st.drop_val(v);
-        let path = self.res(r)?;
-        let r = start_write(self.st, self.runner, path.as_slice(), slot, append);
         self.st.free_slot(slot);
         self.res(r)?;
         Ok(Some(Sig::None))
     }
     #[inline(never)]
     fn format_output(&mut self, printf: bool, evaluated: &[Val]) -> ERes<()> {
-            if printf {
-                let (prog, runner) = (self.prog, &mut *self.runner);
-                let r = fmt_printf(&mut self.st, prog, runner, evaluated);
-                let out = self.res(r)?;
-                let r = push_out(&mut self.st.out, out.as_slice(), self.st.limits.max_out);
-                self.res(r)
-            } else if evaluated.is_empty() { let r = self.st.print_rec0(self.prog); self.res(r) } else {
+        if printf {
+            let r = fmt_printf(self.st, self.prog, self.runner, evaluated);
+            let out = self.res(r)?;
+            let r = push_out(&mut self.st.out, out.as_slice(), self.st.limits.max_out);
+            self.res(r)
+        } else if evaluated.is_empty() {
+            let r = self.st.print_rec0(self.prog);
+            self.res(r)
+        } else {
             let (strs, b, s) = (self.prog.strs.as_slice(), self.budget, &mut *self.st);
             let ofmt = val_slice(s.str_pool.as_slice(), s.rec0.as_slice(), strs, b, s.vars[VAR_OFMT], &mut s.tmp_b);
             let ofmt = match ofmt { Ok(x) => x, Err(f) => { *self.fail = f; return Err(()); } };
@@ -937,7 +934,7 @@ impl<'a> Ctx<'a> {
                 .and_then(|ors| push_out(&mut s.out, ors, s.limits.max_out));
             if let Err(f) = r { *self.fail = f; return Err(()); }
             Ok(())
-            }
+        }
     }
     fn push_ctrl(&mut self, c: Ctrl) -> ERes<()> { let r = self.st.ctrl.try_push(c); self.mem(r) }
     fn set_top(&mut self, c: Ctrl) { if let Some(top) = self.st.ctrl.last_mut() { *top = c; } }
@@ -1720,21 +1717,13 @@ fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
     Ok(())
 }
 
-/// Materialises one value as a redirect path in an owned buffer.
-#[inline(never)]
-fn path_bytes(st: &mut State, prog: &Program, v: Val) -> Res<KBytes> {
-    let mut out = KBytes::new_in(&st.budget);
-    let s = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, v, &mut st.tmp_a)?;
-    out.try_extend_from_slice(s).map_err(Fail::Mem)?;
-    Ok(out)
-}
-
 /// Starts one write to a redirect target: the first write to a path truncates and every
 /// later one appends (a `close` does not reset that). The path is resolved once, through
 /// the VFS, so aliases of one file share a single target.
 #[inline(never)]
-fn start_write(st: &mut State, runner: &mut dyn Runner, path: &[u8], slot: u32, append: bool) -> Res<()> {
+fn start_write(st: &mut State, prog: &Program, runner: &mut dyn Runner, v: Val, slot: u32, append: bool) -> Res<()> {
     let mut norm = KBytes::new_in(&st.budget);
+    let path = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, v, &mut st.tmp_a)?;
     runner.norm(path, &mut norm)?;
     let mut tid = u32::MAX;
     for i in 0..st.targets.len() {
