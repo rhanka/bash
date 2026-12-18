@@ -39,10 +39,11 @@ including unoptimized native stack checks, and both required check names.
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Trace commands, scope and recent Actions logs.
 - [x] Lot 1 — Batch history checks, partition tests, cache tools and build outputs.
-- [x] Lot 2 — Share artifacts, preserve base judges and require all jobs.
+- [x] Lot 2 — Evaluate sharing artifacts across jobs while preserving base judges.
 - [x] Lot 3 — Validate YAML, graph, gates, release output and test coverage.
-- [x] Handoff — Document measurements and remaining runner uncertainty in the lane report.
 - [x] Lot 4 — Restore native stack coverage, verify G3 inputs and remove retired staging.
-- [ ] Lot 5 — Run checks concurrently with a shell driver and schedule bench independently.
+- [x] Lot 5 — Run checks concurrently with a shell driver and schedule bench independently.
   - Exercise the driver with failing child processes and verify each exit status.
-- [ ] Lot 6 — Verify coverage, failure handling, workflow syntax and release sizes.
+- [x] Lot 6 — Verify coverage, failure handling, workflow syntax and release sizes.
+  - All six commands passed locally. The two workflows queue check and bench independently.
+  - The hosted timing and live benchmark verdict remain unverified.
