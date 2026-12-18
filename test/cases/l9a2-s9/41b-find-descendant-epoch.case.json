@@ -1,0 +1,45 @@
+{
+  "id": "l9a2-s9/41b-find-descendant-epoch",
+  "title": "find -printf samples descendant mtimes for %T@ alone, even on a dormant branch",
+  "tags": [
+    "s9",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/sub/b": "xx",
+    "/work/sub/deep/c": "a"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "touch -d 2020-01-02T08:04:05.250Z sub/b; touch -d 2009-02-13T23:31:30Z sub/deep/c"
+    },
+    {
+      "script": "find sub -type f -printf '%p %T@\\n'"
+    },
+    {
+      "script": "find sub -depth -type f -printf '[%15T@][%-15T@][%.3T@][%.0T@]\\n'"
+    },
+    {
+      "script": "find sub -name absent -printf '%T@\\n'"
+    },
+    {
+      "script": "find sub -type f -printf '%Tz'"
+    },
+    {
+      "script": "find sub -type f -printf '%10T'"
+    },
+    {
+      "script": "find sub -type f -printf '%%T@'"
+    },
+    {
+      "script": "find sub -type f -delete -printf '%p %T@\\n'"
+    }
+  ]
+}
