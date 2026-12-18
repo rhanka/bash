@@ -57,7 +57,20 @@ defects (L5 70 and 73, L6a 45). The 17 mock fixtures are separate.
 All ids match. Twelve `caseHash` values differ from the current case hash.
 These are L6a 39, 45, 46, 49, 50, 71, L6b1 `div-alias-print`, `div-getopts-opterr`,
 `div-let-divzero`, `div-let-readonly`, `div-sandbox-caps-alias` and
-`l9a2-s1/nested-review-r3-lexer`. All carry divergence tags. Keep these open.
+`l9a2-s1/nested-review-r3-lexer`. Each stored hash matches an earlier case
+with identical execution inputs. Only the divergence id and, for three cases,
+the title changed. The table uses the case order above.
+
+| Lot | Revision matching the stored hash | Old → current divergence ids |
+|---|---|---|
+| L6a | 875b0e2292 (first five), dc24153c54 | V46→V77, V48→V79, V51→V82, V53→V84, V52→V83, V64→V77 |
+| L6b1 | 15b9156aa4, 86c2d8cfc4, b3b14e3e19 (both let cases), 15b9156aa4 | V64→V74, V33→V50, V32→V49, V31→V48, V66→V76 |
+| L9a2 | 639bd6f2ff | V66→V73 |
+
+Recompute with `hashValue(JSON.parse(...))` from `harness/parity/canonical.mjs`
+on the corresponding `git show REV:test/cases/ID.case.json`. B0 preserves the
+mismatches and the original snapshots.
+
 The 100 documented ids are V1–6, V8–38, V41–51, V53–70 and V73–106.
 The shared file has 34 case keys and 65 divergence keys including V39 and V40
 without current table rows. Preserve the pinned reasons and local overrides.
