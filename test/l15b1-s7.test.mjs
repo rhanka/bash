@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { Bash, INTERNAL } from "./kt.mjs";
 
@@ -17,8 +17,7 @@ function shell(options, onYield) {
   return state;
 }
 
-const registered = existsSync(new URL("../kernel/src/cmd/yq.rs", import.meta.url));
-describe("yq command limits", { skip: registered ? false : "pending Y7 registration" }, () => {
+describe("yq command limits", () => {
   const aliases = "a: &a [1, 2]\nb: &b [*a, *a]\nc: [*b, *b]";
   for (const [name, cap, source, filter] of [
     ["maxQueryElements", 25, aliases, ".a"],
@@ -72,6 +71,63 @@ describe("yq command limits", { skip: registered ? false : "pending Y7 registrat
     const r = await state.sh.exec("yq -o json -rj '.[]' f.json");
     assert.deepEqual([r.exitCode, r.stdout, reads], [0, text + "end", 1]);
     assert.ok(state.yields > 10);
+  });
+
+  test("help wins over invalid flags and resumes without repeating text", async () => {
+    const snap = new URL("./cases/l15b1-s1/01-formats.snap.json", import.meta.url);
+    const expected = JSON.parse(readFileSync(snap)).steps[0].stdout;
+    const state = shell();
+    const r = await state.sh.exec("yq -x " + "x ".repeat(80) + "--help");
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, expected, ""]);
+    assert.ok(state.yields > 0);
+  });
+
+  test("slurp distinguishes an empty YAML stream, a single JSON root and null input", async () => {
+    const { sh } = shell();
+    for (const [args, stdin, expected] of [
+      ["", "", "[]"], ["-p json", "", "[null]"], ["-p json", "[1,2]", "[[1,2]]"],
+      ["-n", "ignored", "null"], ["", "---\n---\n", "[null,null]"],
+    ]) {
+      const r = await sh.exec("yq -s -o json -c " + args + " .", { stdin });
+      assert.deepEqual([r.exitCode, r.stdout], [0, expected + "\n"], r.stderr);
+    }
+    const fail = await sh.exec("yq -s -p json .", { stdin: "1\n2" });
+    assert.equal(fail.exitCode, 5);
+    assert.match(fail.stderr, /after JSON at position 2 \(line 2 column 1\)/);
+  });
+
+  test("slurped JSON and filter parsing propagate typed limits before editing", async () => {
+    for (const [limit, cap, script] of [
+      ["maxQueryElements", 1, "yq -i -s . f.json"],
+      ["maxQueryTokens", 2, "yq -i '.x' f.json"],
+      ["maxQueryDepth", 5, "yq -i '((((((.))))))' f.json"],
+    ]) {
+      const src = '{"x":1}';
+      const state = shell({ files: { "/f.json": src }, executionLimits: { [limit]: cap } });
+      const r = await state.sh.exec(script);
+      assert.deepEqual([r.exitCode, state.limit, r.stdout], [126, limit, ""], r.stderr);
+      assert.equal(await state.sh.fs.readFile("/f.json"), src);
+    }
+  });
+
+  test("binary JSON rejects a literal NUL and preserves an escaped NUL", async () => {
+    const { sh } = shell();
+    const exec = stdin => sh.exec("yq -p json -o json -c .", { stdin, stdinKind: "bytes" });
+    const bad = await exec('"a\0b"');
+    assert.deepEqual([bad.exitCode, bad.stdout], [5, ""]);
+    assert.match(bad.stderr, /Bad control character in string literal in JSON at position 2/);
+    const ok = await exec('"a\\u0000b"');
+    assert.deepEqual([ok.exitCode, ok.stdout], [0, '"a\\u0000b"\n']);
+  });
+
+  test("a late query failure drops already rendered values and leaves the file intact", async () => {
+    const { sh } = shell({ files: { "/f": "v: 2" } });
+    for (const args of ["", "-i"]) {
+      const r = await sh.exec("yq " + args + " '.v, error(\"late\")' f");
+      assert.deepEqual([r.exitCode, r.stdout], [5, ""], r.stderr);
+      assert.match(r.stderr, /late/);
+      assert.equal(await sh.fs.readFile("/f"), "v: 2");
+    }
   });
 
   test("cancelling a staged edit leaves the old contents intact", async () => {
