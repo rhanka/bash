@@ -1691,7 +1691,7 @@ impl Eval {
                         self.phase(DONE);
                     }
                 }
-                Node::Bind { source, pattern, body } => self.bind(source, pattern, body, meter)?,
+                Node::Bind { source, pattern, body, .. } => self.bind(source, pattern, body, meter)?,
                 Node::Identity => self.emit(input)?,
                 Node::Literal(value) => self.emit(value)?,
                 Node::Recurse => self.recurse(input, values, meter)?,
