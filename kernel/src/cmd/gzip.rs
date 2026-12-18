@@ -2,7 +2,7 @@ use super::parts::{deflate, gz_io::FileOutput, gz_options::{Dialect, Options, Pr
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail,
     KBox, KBytes, KChunks, KVec, MemError, Outcome};
 use super::{VfsAccess, VfsPoll, VfsReply};
-use crate::fiber::{io, BYTE_CHUNK};
+use crate::fiber::{io, Chan, BYTE_CHUNK};
 use crate::fs::{Code, Kind};
 use crate::{inflate, limits};
 use core::mem::ManuallyDrop;
@@ -542,11 +542,8 @@ impl Gzip {
                     if rest.is_empty() { self.finish(0, ctx); continue; }
                     let chunk = rest.get(..BYTE_CHUNK).unwrap_or(rest);
                     ctx.charge_work(1)?;
-                    if self.opts.decompress {
-                        ctx.stdout(chunk)?;
-                    } else {
-                        ctx.fiber.write_out(crate::fiber::Chan::StdoutBytes, chunk)?;
-                    }
+                    let channel = if self.opts.decompress { Chan::Stdout } else { Chan::StdoutBytes };
+                    ctx.fiber.write_binary(channel, chunk)?;
                     self.written += chunk.len();
                 }
             }

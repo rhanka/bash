@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 import { Bash, InMemoryFs, INTERNAL } from "./kt.mjs";
 import streams from "./cases/l16a1-s5/18-streams.case.json" with { type: "json" };
 
@@ -152,4 +153,74 @@ test("one tick resumes gzip reports without repeating a header or replacement", 
   assert.equal(list.stderr, "gzip: missing: No such file or directory\n");
   assert.equal(list.stdout, "  compressed uncompressed  ratio uncompressed_name\n" +
     "        23          3 -666.7% d/" + name + "\n");
+});
+
+// Use high bits of the same deterministic stream for incompressible bytes
+// and for skewed text. Both can yield surrogate markers inside DEFLATE data.
+function payload(size, skewed) {
+  const data = Buffer.alloc(size);
+  let state = 42;
+  for (let i = 0; i < size; i++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const byte = state >>> 24;
+    data[i] = skewed ? (byte < 48 ? 32 : 97 + (state >>> 16) % 26) : byte;
+  }
+  return data;
+}
+
+for (const size of [16 << 10, 20_000, 65_537, 4 << 20]) {
+  for (const skewed of [false, true]) {
+    test(`gzip preserves ${size} ${skewed ? "skewed" : "random"} bytes through files and pipes`, async () => {
+      const data = payload(size, skewed);
+      // Budget for both codecs in one pipeline on the largest input.
+      const sh = new Bash({ cwd: "/", files: { "/f": data },
+        executionLimits: size === (4 << 20) ? { maxWorkUnits: 500_000_000 } : {} });
+      const read = async name => Buffer.from(await sh.fs.readFileBuffer("/" + name));
+      async function run(script) {
+        const result = await sh.exec(script);
+        assert.deepEqual([result.exitCode, result.stderr], [0, ""], script);
+        return result;
+      }
+      for (const level of [1, 6, 9]) {
+        const zip = `gzip -${level}c f`;
+        const direct = await run(zip);
+        assert.equal(direct.stdoutKind, "bytes");
+        await run(zip + " > f.gz");
+        const file = await read("f.gz");
+        assert.ok(file.equals(Buffer.from(direct.stdout, "latin1")), zip + " redirect");
+        assert.ok(gunzipSync(file).equals(data), zip + " Node zlib");
+        for (const cmd of ["gunzip -c f.gz", "zcat f.gz", zip + " | gunzip", zip + " | zcat"]) {
+          await run(cmd + " > out");
+          assert.ok((await read("out")).equals(data), cmd);
+        }
+      }
+    });
+  }
+}
+
+test("decoded bytes that resemble a lone surrogate survive both byte sinks", async () => {
+  const data = Buffer.from([0xf5, 0x98, 0x81]);
+  const sh = new Bash({ cwd: "/", files: { "/f": data } });
+  const r = await sh.exec("gzip -c f > f.gz && zcat f.gz > out && gunzip -c f.gz | base64");
+  assert.deepEqual([r.exitCode, r.stderr, r.stdout], [0, "", data.toString("base64") + "\n"]);
+  assert.deepEqual(Buffer.from(await sh.fs.readFileBuffer("/out")), data);
+
+  // The same marker from compgen is text and must become U+FFFD even
+  // when it shares a pipe with an identical sequence of archive bytes.
+  const mixed = await sh.exec("{ zcat f.gz; IFS=😀 compgen -W '😁😀x'; } | base64");
+  const expected = Buffer.concat([data, Buffer.from("\uFFFD\nx\n")]);
+  assert.deepEqual([mixed.exitCode, mixed.stderr, mixed.stdout], [0, "", expected.toString("base64") + "\n"]);
+});
+
+test("single tick gzip writes fit the exact compressed byte limit on a mounted redirect", async () => {
+  const data = payload(20_000, true);
+  const direct = await new Bash({ cwd: "/", files: { "/f": data } }).exec("gzip -c f");
+  assert.equal(direct.exitCode, 0, direct.stderr);
+  const expected = Buffer.from(direct.stdout, "latin1");
+  const fs = new InMemoryFs({ "/f": data });
+  const sh = new Bash({ cwd: "/", fs, executionLimits: { maxOutputSize: expected.length },
+    [INTERNAL]: slices() });
+  const result = await sh.exec("gzip -c f > f.gz");
+  assert.deepEqual([result.exitCode, result.stderr], [0, ""]);
+  assert.deepEqual(Buffer.from(await fs.readFileBuffer("/f.gz")), expected);
 });
