@@ -7,10 +7,9 @@ B0 changes only documentation and gzip ceilings. No experimental features are en
 
 ## Command registry
 
-The 82 generated `COMMAND_NAMES` match `test/registry/index.mjs` and the sorted
-default `new Bash().getCommandNames()`. Only `curl` joins with an explicit fetch
-handler. The denied and granted paths are covered by `test/l16b-s9.test.mjs`
-and the 16 loopback cases in `test/parity/l16b-s9.test.mjs`.
+The 82 generated names match the registry and default shell. Only `curl`
+joins with an explicit fetch handler. Check both paths and 16 loopback
+cases with `node --test test/{,parity/}l16b-s9.test.mjs` in Bash after building B.
 
 ```
 alias awk base64 basename bash cat chmod clear column comm cp cut date diff
@@ -23,20 +22,15 @@ unalias unexpand uniq wc which whoami xargs yes yq zcat
 
 The 85 names in step 0 of `l6b3-s2/91-help-path` (just-bash 3.6.0) differ only
 by `html-to-markdown`, `sqlite3` and `xan`, excluded by V2. No extra defaults.
-The 69 family allocations cover 68 defaults and curl. The 14 unallocated
-defaults map to `kernel/src/cmd/` as follows. Their shares remain unmeasured.
-
-| Source stem | Names |
-|---|---|
-| stateful | alias, history, unalias |
-| bash | bash, sh |
-| status | false, true |
-| Same as name | clear, echo, help, pwd, time, timeout, touch |
+The 69 family slots cover 68 defaults and curl. Of 14 unallocated defaults,
+`kernel/src/cmd/stateful.rs` handles alias, history and unalias, `bash.rs` handles
+bash and sh, and `status.rs` handles false and true. The other files use the
+command names clear, echo, help, pwd, time, timeout and touch. Shares remain unmeasured.
 
 ## Snapshot and divergence pins
 
 Git object ids at B pin paths, contents, case ids and suite-local exceptions.
-Use `git rev-parse B:path` with the full SHA above to compare any input.
+Run `git log -1 --format="%H %s" d81c9bf5d` and `git rev-parse d81c9bf5d:path` for each path.
 
 | Path | Git object |
 |---|---|
@@ -67,9 +61,8 @@ the title changed. The table uses the case order above.
 | L6b1 | 15b9156aa4, 86c2d8cfc4, b3b14e3e19 (both let cases), 15b9156aa4 | V64→V74, V33→V50, V32→V49, V31→V48, V66→V76 |
 | L9a2 | 639bd6f2ff | V66→V73 |
 
-Recompute with `hashValue(JSON.parse(...))` from `harness/parity/canonical.mjs`
-on the corresponding `git show REV:test/cases/ID.case.json`. B0 preserves the
-mismatches and the original snapshots.
+For each revision and id, check `git diff REV d81c9bf5d -- test/cases/ID.case.json` and compare the stored hash with
+`git show REV:test/cases/ID.case.json | node --input-type=module -e 'import {hashValue} from "./harness/parity/canonical.mjs"; import {readFileSync} from "node:fs"; console.log(hashValue(JSON.parse(readFileSync(0))))'`.
 
 The 100 documented ids are V1–6, V8–38, V41–51, V53–70 and V73–106.
 The shared file has 34 case keys and 65 divergence keys including V39 and V40
@@ -77,7 +70,7 @@ without current table rows. Preserve the pinned reasons and local overrides.
 
 ### Frozen replay on B
 
-`node proto/bc/tools/run.mjs replay cur` passed 242/242 hand cases twice.
+`node proto/bc/tools/run.mjs replay cur` passed 242/242 hand cases.
 `frozen()` from `proto/bc/tools/frozen.mjs` found all 120 independent ids.
 93 match, 25 differ and two lack reference results. Of 179 comparable steps,
 157 match. Below are all exceptions by unique L5 prefix. Step indexes start at
@@ -112,20 +105,49 @@ in the 118 comparable cases. A star marks a suite-local case override.
 
 Direct checks in `test/parity/l5.test.mjs` cover 33, 47, 62, 69a/b, 71,
 72, 72b, 73, 74, 78, 79 and 85. See `test/l5-security.test.mjs` for V27.
-The full current results, including defects, have canonical SHA-256
+After building B as below, reproduce the registry, fixture counts, replay and canonical SHA-256
 `7eb0cd3679461013e373c2cb794110e6254e2879379cea0c45bbc0c79a792b21`.
 
 ```sh
+git grep -nE 'V[0-9]+|l5/[0-9]+' -- test/parity/l5.test.mjs test/l5-security.test.mjs
 node --input-type=module - <<'NODE'
+import {readFileSync as read} from 'node:fs'
+import {Bash} from './host/index.js'
+import {standardNames} from './test/registry/index.mjs'
+import {COMMAND_NAMES as c} from './dist/js/kernel/commands.js'
 import {adapter, frozen, replayIds, tally} from './proto/bc/tools/frozen.mjs'
 import {loadCases} from './harness/parity/validate.mjs'
 import {runCase} from './harness/parity/run.mjs'
 import {hashValue} from './harness/parity/canonical.mjs'
-const r = await frozen(), ad = adapter(), results = {}
-console.log(tally(r.results), r.missing)
-const entries = new Map(loadCases('test/cases').cases.map(e => [e.id,e.obj]))
-for (const id of replayIds()) results[id] = await runCase(ad, entries.get(id))
-console.log(hashValue(results))
+const json = p => JSON.parse(read(p)), log = console.log
+const families = json('size-budget.json').families, names = families.flatMap(f=>f.names)
+for (const a of [c,standardNames,...[{}, {fetch:async()=>{}}].map(o=>new Bash(o).getCommandNames())])
+  log(a.length,[...a].sort().join(' '))
+log(families.length,names.length,names.filter(n=>!c.includes(n)),c.filter(n=>!names.includes(n)))
+const help = json('test/cases/l6b3-s2/91-help-path.snap.json').steps[0].stdout
+const ref = [...help.matchAll(/^    (.+)$/gm)].flatMap(m=>m[1].split(', '))
+log(ref.length,ref.filter(n=>!c.includes(n)),c.filter(n=>!ref.includes(n)))
+const ids = read('DIVERGENCES.md','utf8').match(/^\| V\d+ \|/gm)
+log(ids.length,ids)
+for (const x of Object.values(json('test/parity/exclusions.json'))) log(Object.keys(x).length,Object.keys(x))
+const {cases,invalid} = loadCases('test/cases'), snapshots = new Map()
+for (const e of cases) {
+  const dir = ['la1','l10a'].includes(e.lot) ? 'snapshots' : 'cases'
+  const s = json('test/'+dir+'/'+e.snapRel+'.snap.json')
+  if (s.case!==e.id || s.caseHash!==e.hash || s.status!=='recorded') log(e.id,s.case,s.caseHash,s.status)
+  snapshots.set(e.id,s)
+}
+log(cases.length,invalid)
+for (const [key,a] of Object.entries(Object.groupBy([...snapshots.values()],s=>[s.engine.name,s.engine.version,s.status])))
+  log(key,a.length,a.reduce((n,s)=>n+(s.steps?.length??0),0))
+const r = await frozen(), ad = adapter(), results = {}, matches = []
+log(r.ids.length,tally(r.results),r.missing,r.results.filter(x=>x.status!=='pass'))
+for (const id of replayIds()) {
+  const a = results[id] = await runCase(ad,cases.find(e=>e.id===id).obj)
+  if (!snapshots.get(id).steps) log(id,JSON.stringify(a))
+  snapshots.get(id).steps?.forEach((s,i)=>matches.push(hashValue(s)===hashValue(a.result.steps[i])))
+}
+log(hashValue(results),matches.length,matches.filter(Boolean).length)
 NODE
 ```
 
