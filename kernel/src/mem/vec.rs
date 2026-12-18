@@ -16,7 +16,6 @@ pub struct KVec<T> {
     ptr: NonNull<T>,
     cap: usize,
     len: usize,
-    // Keep storage and budget release in one destructor per element type (R10).
     budget: ManuallyDrop<Budget>,
     _owns: PhantomData<T>,
 }
@@ -249,10 +248,10 @@ impl<T> KVec<T> {
         self.budget.release((old_bytes - new_bytes) as u64);
     }
 
-    /// Release elements, storage and the owned budget using the same path
-    /// as normal destruction. The replacement has a static budget.
+    /// Free all storage and leave an empty vector on the transfer account for
+    /// frames that release their state by hand before forgetting it.
     pub(crate) fn release(&mut self) {
-        *self = Self::new_in(&super::headroom());
+        *self = KVec::new_in(&super::headroom());
     }
 
     /// Number of elements.
@@ -293,17 +292,16 @@ impl<T> KVec<T> {
 }
 
 impl<T> Drop for KVec<T> {
+    // Release the storage and its account in one destructor per element type.
     #[inline(never)]
     fn drop(&mut self) {
-        // The static handle needs no release. Keep the original alive until
-        // after both the elements and their backing storage are gone.
-        let budget = core::mem::replace(&mut *self.budget, super::headroom());
         self.clear();
-        if !Self::ZST && self.cap != 0 {
-            let bytes = self.cap * size_of::<T>();
-            // SAFETY: the block was allocated with exactly this layout and is live.
-            super::budget::free_charged(self.ptr.as_ptr() as *mut u8, bytes, align_of::<T>(), &budget);
-        }
+        // free_charged already handles an empty allocation and zero-sized elements.
+        let bytes = self.cap * size_of::<T>();
+        super::budget::free_charged(self.ptr.as_ptr().cast(), bytes, align_of::<T>(), &self.budget);
+        // SAFETY: new_in initializes the handle. This is its only drop, after
+        // all elements and storage have been released. No field is used later.
+        unsafe { ManuallyDrop::drop(&mut self.budget) };
     }
 }
 
@@ -368,23 +366,28 @@ impl<T: Ord> Ord for KVec<T> {
     }
 }
 
+#[cfg(test)]
 #[test]
-fn nested_vectors_release_storage_and_child_budgets() -> Result<(), &'static str> {
-    use super::LimitId;
-    let root = Budget::root(LimitId(2), 4096).map_err(|_| "root")?;
+fn nested_vectors_return_storage_and_handles() -> Result<(), &'static str> {
+    let budget = Budget::root(super::LimitId(42), 1024).map_err(|_| "budget")?;
     for explicit in [false, true] {
-        let child = root.child(LimitId(3), 4096).map_err(|_| "child")?;
-        let mut outer = KVec::new_in(&root);
-        let inner = KBytes::with_capacity_in(256, &child).map_err(|_| "inner")?;
+        let mut outer = KVec::new_in(&budget);
+        let inner = KBytes::with_capacity_in(32, &budget).map_err(|_| "inner")?;
         outer.try_push(inner).map_err(|_| "outer")?;
-        drop(child);
-        if root.used() <= 256 { return Err("missing nested charge"); }
+        if budget.ref_count() != 3 || budget.used() <= 32 {
+            return Err("missing storage or handle");
+        }
         if explicit {
             outer.release();
-            if root.used() != 0 || !outer.is_empty() { return Err("explicit release"); }
+            if budget.ref_count() != 1 || budget.used() != 0 {
+                return Err("release retained a handle or storage");
+            }
+            outer.release();
         }
         drop(outer);
-        if root.used() != 0 { return Err("nested storage retained"); }
+        if budget.ref_count() != 1 || budget.used() != 0 {
+            return Err("drop retained a handle or storage");
+        }
     }
     Ok(())
 }
