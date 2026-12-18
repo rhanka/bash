@@ -1,0 +1,36 @@
+{
+  "case": "l9c-s4/90-tree-flags",
+  "caseHash": "af763b511c7ebaf397c426145a93fffe2dde366904375e9a2d86ca52fe876e91",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:tree:-a",
+    "cmd:flag:tree:-d",
+    "cmd:flag:tree:-f",
+    "cmd:flag:tree:-L",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:head:-c"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

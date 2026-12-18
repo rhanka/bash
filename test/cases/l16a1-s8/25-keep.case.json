@@ -1,0 +1,1 @@
+{"id":"l16a1-s8/25-keep","title":"25 keep","env":{"TZ":"UTC"},"files":{"/d/a":"A","/d/b.txt":"beta","/d/n/i":"I","/x":"X"},"capture":{"fs":true},"steps":[{"replaceEnv":true,"script":"tar -cf t d/a; echo changed > d/a; tar -xkf t; cat d/a; tar -xOvf t d/a; rm t"}]}

@@ -1,0 +1,52 @@
+{
+  "case": "l15b1-s1/05-labels",
+  "caseHash": "fe226e6815781765fc69f6b0748d3ed5b6aa153a9e0b69533d5374a9fa2233f2",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[\"n\",\"x\"],[1,2]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"n\":1,\"x\":2}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[\"n\",\"x\"],[1,2]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":{\"\":\"abc\",\"x\":\"a\"}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":{\"a=b\":\"abc\",\"@=Zx\":\"a\"}}\n"
+    }
+  ]
+}

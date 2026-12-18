@@ -1,0 +1,65 @@
+{
+  "case": "l16a1-s8/26-links",
+  "caseHash": "0e4ba78ddbca704a3f6d5120a4d72b102a327e3251f1fae61640da9e97b6e338",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/d/link": {
+      "kind": "symlink",
+      "target": "a"
+    },
+    "/out": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/out/d": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/out/d/a": {
+      "content": {
+        "base64": "QQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/out/d/b.txt": {
+      "content": {
+        "base64": "YmV0YQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/out/d/link": {
+      "content": {
+        "base64": "QQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/out/d/n": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/out/d/n/i": {
+      "content": {
+        "base64": "SQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d/\nd/a\nd/b.txt\nd/link\nd/n/\nd/n/i\n"
+    }
+  ]
+}

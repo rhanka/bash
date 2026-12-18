@@ -1124,9 +1124,7 @@ impl<'a> Parser<'a> {
             // that term, and reads that token again (§5.5).
             if let Some(frame) = self.try_top() {
                 let catches = frame.phase == 0 && token.kind == Tok::Catch;
-                // A call keeps the argument list that follows its name, so `(` extends its term too.
-                let extends = extends_term(token.kind) || (token.kind == Tok::Open && self.call_waiting(cur));
-                if ready && !catches && !extends {
+                if ready && !catches && !extends_term(token.kind) {
                     let (body, handler) = if frame.phase == 1 { (frame.base, cur) } else { (cur, NONE) };
                     self.frames.pop();
                     self.floor = frame.floor as usize;
@@ -1281,7 +1279,17 @@ impl<'a> Parser<'a> {
                         self.advance(values, meter)?;
                         continue;
                     }
-                    Tok::Ident => cur = self.name_term(token, values)?,
+                    Tok::Ident => {
+                        cur = self.name_term(token, values)?;
+                        self.advance(values, meter)?;
+                        // Only a bare call name can open an argument list. Save its signs on the
+                        // frame before a sign or a surrounding `try` can wrap the call (§5.5).
+                        if self.cur.kind != Tok::Open || !self.call_waiting(cur) {
+                            continue;
+                        }
+                        self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
+                        (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
+                    }
                     // `not` is a bare term of the language, not a call: it takes no argument (§5.3).
                     Tok::Not => cur = self.node(Node::Not)?,
                     // `try` opens a group that only `catch` or the level around it ends (§5.5).
@@ -1400,12 +1408,6 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Bracket => {
                     self.push(Self::frame(Tok::Bracket, cur, NONE, (left, pipe, acc)), meter)?;
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                // A `(` after a call opens its one argument instead of a plain group (§5.5).
-                Tok::Open if self.call_waiting(cur) => {
-                    self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }

@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/41-offsets",
+  "caseHash": "2d46d986cc859a29f50b9d8ac006f43652f3aa1d1e956cae1acf3fd7e515fde4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "badWidth: UTF-8 Unicode text\nbig: TIFF image data\nenough: TIFF image data\nlittle: ASCII text\nmalformed: UTF-8 Unicode text\nnotSpeex: OGX data\nshort: ASCII text\nspeex: OGG audio\ntagFrame: Audio file with ID3\ntagNext: Audio file with ID3\ntagPng: PNG image data\ntagSql: SQLite 3.x database\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "badWidth: text/plain; charset=utf-8\nbig: image/tiff\nenough: image/tiff\nlittle: text/plain\nmalformed: text/plain; charset=utf-8\nnotSpeex: application/ogg\nshort: text/plain\nspeex: audio/ogg\ntagFrame: audio/mpeg\ntagNext: audio/mpeg\ntagPng: image/png\ntagSql: application/x-sqlite3\n"
+    }
+  ]
+}

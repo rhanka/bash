@@ -1,0 +1,57 @@
+{
+  "case": "l9c-s4/08-tree-link",
+  "caseHash": "f0f3b614c3e4bdcb8633e0c2928f65f015e94277c6320bda4cb0f09d7d6a1ff4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/d/link": {
+      "kind": "symlink",
+      "target": "b"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".\n|-- a\n|-- b\n|   |-- aa\n|   `-- n\n|       `-- leaf\n|-- link\n|-- z\n`-- ZZ\n\n2 directories, 6 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".\n|-- /d/a\n|-- /d/b\n|   |-- /d/b/aa\n|   `-- /d/b/n\n|       `-- /d/b/n/leaf\n|-- /d/link\n|-- /d/z\n`-- /d/ZZ\n\n2 directories, 6 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".\n\n0 directories, 0 files\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "link\n|-- aa\n`-- n\n\n1 directory, 1 file\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "b/n\n\n0 directories\n"
+    }
+  ]
+}

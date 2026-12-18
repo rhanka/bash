@@ -1,0 +1,68 @@
+{
+  "case": "l6b3-s3/07-filter",
+  "caseHash": "8cd8c7cc7d16cb91b1ff98762af7f900f2cf3a826e4111e6635b3caea3a834c2",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ls\n"
+    },
+    {
+      "env": {
+        "?": "127"
+      },
+      "exitCode": 127,
+      "stderr": "bash: alias: command not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "127"
+      },
+      "exitCode": 127,
+      "stderr": "bash: unalias: command not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "127"
+      },
+      "exitCode": 127,
+      "stderr": "bash: history: command not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "cd: cd [-L|-P] [dir]\n"
+    }
+  ]
+}

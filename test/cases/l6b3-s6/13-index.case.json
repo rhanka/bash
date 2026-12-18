@@ -1,0 +1,1 @@
+{"id":"l6b3-s6/13-index","title":"13 index","env":{"TZ":"UTC"},"steps":[{"replaceEnv":true,"script":"help -s 'e*'"},{"replaceEnv":true,"script":"help -s false true"},{"replaceEnv":true,"script":"help -s missing true"},{"replaceEnv":true,"script":"help -s alias"},{"replaceEnv":true,"script":"help -s 'c?'"},{"replaceEnv":true,"script":"help -s history"}]}

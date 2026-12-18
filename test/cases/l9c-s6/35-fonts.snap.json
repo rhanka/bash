@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/35-fonts",
+  "caseHash": "a411a3c2eda006d70c9833b699344301fb7ab99b1ff6aa724104e741a0b15d39",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "badTt: ASCII text\nbadWoff: ASCII text\nbomTt: ASCII text\ncollection: collection font\nnoFlavor: ASCII text\not: ASCII text\notBad: ASCII text\notBom: OpenType Font\notf: OpenType Font\ntt: TrueType Font\nttLong: TrueType Font\nwoff: Web Open Font Format\nwoff2: Web Open Font Format 2\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "badTt: text/plain\nbadWoff: text/plain\nbomTt: text/plain\ncollection: font/collection\nnoFlavor: text/plain\not: text/plain\notBad: text/plain\notBom: font/otf\notf: font/otf\ntt: font/ttf\nttLong: font/ttf\nwoff: font/woff\nwoff2: font/woff2\n"
+    }
+  ]
+}

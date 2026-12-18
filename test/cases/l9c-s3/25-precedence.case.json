@@ -1,0 +1,62 @@
+{
+  "id": "l9c-s3/25-precedence",
+  "title": "Parse options before reporting the first extra operand",
+  "cwd": "/p",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/p/f": "abcd",
+    "/p/empty": ""
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "split f p extra -Q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra -l nope"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra --bytes=2"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra another -l1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra -- -Q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p '' another -n1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra -l"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra -Q -- --help"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra -l0 -Q"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split f p extra -n100001"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split --additional-suffix -d f p"
+    },
+    {
+      "replaceEnv": true,
+      "script": "split -l2 -- f -d"
+    }
+  ]
+}

@@ -25,7 +25,9 @@ Keep jq test-only until S10. The core stop line is 0 bytes raw and gzip-9.
   - Record BR15a-EXn below with rationale, impact and rollback before any exception.
 
 ## Feedback Loop
-No scope exceptions. Neither reference branch carries S6 fixtures. Record missing pairs via the oracle.
+No scope exceptions. Review B1 covers adjacent optional filters and spaced pattern
+alternatives. Keep the S5b signed-call fix and verify both uses of `?` followed by `//`
+against just-bash 3.6.0, including malformed separators.
 
 ## Plan / Todo (lot-based)
 - [ ] Compare main and S5b, record cases, verify hashes.
