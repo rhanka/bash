@@ -43,5 +43,12 @@ Resolve the five blocking findings on PR #288 after merging the S9 fixes.
 
 ## Plan / Todo (lot-based)
 - [x] Measure the updated S9 base and review the integration boundaries.
-- [ ] Merge S9 and add regressions for the five A13 findings.
-- [ ] Run both release suites, build, replay tar cases and verify size gates.
+- [x] Merge S9 and add regressions for the five A13 findings.
+- [x] Run both release suites, build, replay tar cases and verify size gates.
+
+## Validation
+Both release suites, codec and memory tests, the package build and Node tests
+passed. V106 is the sole parity exclusion. R4 is unchanged at 3,593. R6 is 21
+and R10 is 248. The gzip core is 754,494 bytes, up 48,847 from S9 and 2,698
+from the incoming S13 tip. The increase exceeds the A13 estimate and needs
+conductor review. No budget changes are included.
