@@ -264,15 +264,14 @@ const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
 
 /// Width and precision count UTF-16 units across the parts, as in printf. Stream complete
 /// UTF-8 scalars and replace a lone high surrogate at the precision boundary.
-fn put_field(ctx: &mut CmdCtx<'_>, f: &Field<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
+fn put_field(ctx: &mut CmdCtx<'_>, f: &mut Field<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
     let mut left = if f.prec < 0 { usize::MAX } else { f.prec as usize };
-    let mut pad = 0;
     if f.width != 0 {
         let len: usize = parts.iter().map(|p| support::utf8::utf16_len(p) as usize).sum();
-        pad = (f.width as usize).saturating_sub(len.min(left));
+        f.pad = (f.width as usize).saturating_sub(len.min(left));
     }
-    if !f.left {
-        spaces(ctx, pad)?;
+    if !f.left && f.pad != 0 {
+        return Ok(());
     }
     for &part in parts {
         if f.prec < 0 {
@@ -297,22 +296,17 @@ fn put_field(ctx: &mut CmdCtx<'_>, f: &Field<'_>, parts: &[&[u8]]) -> Result<(),
             break;
         }
     }
-    if f.left {
-        spaces(ctx, pad)?;
-    }
     Ok(())
 }
 
-/// Writes `n` spaces in bounded chunks: the width is capped, and a chunk keeps the frame out of a
-/// byte-at-a-time loop.
-fn spaces(ctx: &mut CmdCtx<'_>, mut n: usize) -> Result<(), Fail> {
+/// Drain padding independently so yielding never repeats output or restarts the padding.
+fn spaces(ctx: &mut CmdCtx<'_>, remaining: &mut usize) -> Result<(), Fail> {
     const RUN: &[u8] = b"                                                                ";
-    while n > 0 {
-        let take = n.min(RUN.len());
-        if let Some(run) = RUN.get(..take) {
-            ctx.stdout(run)?;
-        }
-        n = n.saturating_sub(take);
+    while *remaining != 0 && !ctx.should_yield() {
+        let take = (*remaining).min(RUN.len());
+        ctx.charge_work(1)?;
+        ctx.stdout(RUN.get(..take).unwrap_or_default())?;
+        *remaining -= take;
     }
     Ok(())
 }
@@ -373,6 +367,7 @@ fn digits(buf: &mut [u8], mut v: u64, base: u64) -> &[u8] {
 /// The `%` directive of one `-printf` format (§5.2): `at` is the index of the marker, `end` the
 /// index just past the conversion byte, and `suffix` the full `%T` suffix scalar, if present.
 struct Field<'a> {
+    pad: usize,
     left: bool,
     digits: bool,
     width: u64,
@@ -422,7 +417,7 @@ fn field_at(fmt: &[u8], at: usize) -> Option<Field<'_>> {
         b""
     };
     let end = i + suffix.len();
-    Some(Field { left, digits, width, prec, conv, suffix, end })
+    Some(Field { pad: 0, left, digits, width, prec, conv, suffix, end })
 }
 
 /// The resumable heapsort state of one directory listing (§5.1): the heap bound `hi`, the next
@@ -890,6 +885,7 @@ struct Find {
     has_action: bool,
     act_at: u32,
     fmt_at: usize,
+    fmt_pad: usize,
     stats: FindTraceStats,
     final_stats: FindTraceStats,
 }
@@ -969,6 +965,7 @@ impl Find {
             has_action: false,
             act_at: 0,
             fmt_at: 0,
+            fmt_pad: 0,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         })
@@ -1937,6 +1934,13 @@ impl Find {
     /// index and result count stay put until the whole format has been written.
     #[inline(never)]
     fn render(&mut self, ctx: &mut CmdCtx<'_>, index: u32, display: &[u8]) -> Result<bool, Fail> {
+        let resume = self.fmt_pad != 0;
+        if resume {
+            spaces(ctx, &mut self.fmt_pad)?;
+            if self.fmt_pad != 0 {
+                return Ok(false);
+            }
+        }
         let Some((fmt, limit)) = self.fmts.get(index as usize) else {
             return Ok(true);
         };
@@ -1947,11 +1951,26 @@ impl Find {
         let at = self.fmt_at;
         let tail = fmt.get(at..).unwrap_or_default();
         let end = if tail.first() == Some(&b'%') {
-            let Some(f) = field_at(fmt, at) else { return Ok(true) };
-            // Charge long digit runs and path scans even when precision suppresses output.
-            let path = if matches!(f.conv, b'p' | b'P' | b'f' | b'h') { display.len() } else { 0 };
-            action_work(ctx, (f.end - at).saturating_add(path))?;
-            self.field(ctx, &f, display)?;
+            let Some(mut f) = field_at(fmt, at) else { return Ok(true) };
+            if resume && f.left {
+                // Only a split %T surrogate can follow the trailing padding.
+                if f.suffix.len() == 4 {
+                    ctx.stdout(REPLACEMENT)?;
+                }
+            } else {
+                if resume {
+                    f.width = 0;
+                } else {
+                    // Charge long digit runs and path scans even when precision suppresses output.
+                    let path = if matches!(f.conv, b'p' | b'P' | b'f' | b'h') { display.len() } else { 0 };
+                    action_work(ctx, (f.end - at).saturating_add(path))?;
+                }
+                self.field(ctx, &mut f, display)?;
+                if f.pad != 0 {
+                    self.fmt_pad = f.pad;
+                    return Ok(false);
+                }
+            }
             f.end
         } else {
             let run = tail.get(..BYTE_CHUNK).unwrap_or(tail);
@@ -1967,7 +1986,7 @@ impl Find {
 
     /// Writes one parsed directive (§5.2): a conversion takes its padded value from the entry, a
     /// lone `%%` is the marker itself and anything else keeps its own text.
-    fn field(&self, ctx: &mut CmdCtx<'_>, f: &Field<'_>, display: &[u8]) -> Result<(), Fail> {
+    fn field(&self, ctx: &mut CmdCtx<'_>, f: &mut Field<'_>, display: &[u8]) -> Result<(), Fail> {
         let mut nb = [0u8; 24];
         let mut mode = [0u8; 10];
         let value: &[u8] = match f.conv {
@@ -1994,13 +2013,17 @@ impl Find {
                     if f.suffix.len() == 4 {
                         if (0..3).contains(&f.prec) || (f.left && f.width > 3) {
                             put_field(ctx, f, &[b"%T", REPLACEMENT])?;
-                            return ctx.stdout(REPLACEMENT);
+                            return if f.pad == 0 { ctx.stdout(REPLACEMENT) } else { Ok(()) };
                         }
-                        spaces(ctx, (f.width as usize).saturating_sub(3))?;
+                        f.pad = (f.width as usize).saturating_sub(3);
+                        if f.pad != 0 {
+                            return Ok(());
+                        }
                         ctx.stdout(b"%T")?;
                         return ctx.stdout(f.suffix);
                     }
-                    return put_field(ctx, f, &[b"%T", f.suffix]);
+                    let suffix = f.suffix;
+                    return put_field(ctx, f, &[b"%T", suffix]);
                 }
             },
             b'%' if !f.left && !f.digits && f.prec < 0 => return ctx.stdout(b"%"),
@@ -2011,7 +2034,7 @@ impl Find {
 
     /// Writes one strftime-backed field (§5.2): `%t` and the `%T` letters share the renderer of
     /// `date`, and the padding of a field applies to the bytes it returns.
-    fn strf(&self, ctx: &mut CmdCtx<'_>, fmt: &[u8], f: &Field<'_>) -> Result<(), Fail> {
+    fn strf(&self, ctx: &mut CmdCtx<'_>, fmt: &[u8], f: &mut Field<'_>) -> Result<(), Fail> {
         let mut noop = |_: u64| Ok(());
         let text = format_strftime(fmt, self.meta_mtime.div_euclid(1000), None, 1024, 4096, ctx.live_budget(), &mut noop)
             .map_err(|e| match e {
@@ -2023,7 +2046,7 @@ impl Find {
 
     /// Writes `%T@` (§5.2): the epoch seconds, then the milliseconds behind a dot with their
     /// trailing zeros dropped, and no dot at all for a whole second.
-    fn epoch_at(&self, ctx: &mut CmdCtx<'_>, f: &Field<'_>) -> Result<(), Fail> {
+    fn epoch_at(&self, ctx: &mut CmdCtx<'_>, f: &mut Field<'_>) -> Result<(), Fail> {
         let magnitude = self.meta_mtime.unsigned_abs();
         let sign: &[u8] = if self.meta_mtime < 0 { b"-" } else { b"" };
         let mut buf = [0u8; 20];
@@ -2884,6 +2907,7 @@ mod tests {
             has_action: false,
             act_at: 0,
             fmt_at: 0,
+            fmt_pad: 0,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         };
