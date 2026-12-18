@@ -47,6 +47,9 @@ const OP_NEWER: u32 = 16;
 const OP_PRUNE: u32 = 17;
 const OP_PRINTF: u32 = 18;
 const OP_DELETE: u32 = 19;
+// Internal markers for replay after all roots have been sampled (§5.4).
+const ROOT: u32 = 30;
+const VISIT: u32 = 31;
 
 /// Pre-check outcomes of §5.4 for one entry.
 const PRE_DESCEND: u8 = 0;
@@ -814,6 +817,8 @@ struct Owned {
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
+    samples: KVec<Meta>,
+    paths: KVec<KBytes>,
     fmts: KVec<KBytes>,
     glob_pats: KVec<KBytes>,
     regexes: KVec<crate::regex::CompiledRegex>,
@@ -862,6 +867,9 @@ struct Find {
     meta_mtime: i64,
     has_action: bool,
     act_at: u32,
+    sample_at: usize,
+    path_at: usize,
+    defer: bool,
     stats: FindTraceStats,
     final_stats: FindTraceStats,
 }
@@ -896,6 +904,8 @@ impl Find {
                 eval_work: KVec::new_in(b),
                 eval_vals: KVec::new_in(b),
                 eval_actions: KVec::new_in(b),
+                samples: KVec::new_in(b),
+                paths: KVec::new_in(b),
                 fmts: KVec::new_in(b),
                 glob_pats: KVec::new_in(b),
                 regexes: KVec::new_in(b),
@@ -940,6 +950,9 @@ impl Find {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            sample_at: 0,
+            path_at: 0,
+            defer: false,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         })
@@ -963,6 +976,8 @@ impl Find {
         owned.eval_work.release();
         owned.eval_vals.release();
         owned.eval_actions.release();
+        owned.samples.release();
+        owned.paths.release();
         owned.fmts.release();
         owned.glob_pats.release();
         owned.regexes.release();
@@ -1500,7 +1515,10 @@ impl Find {
             } else {
                 self.eval_work.clear();
                 self.eval_vals.clear();
-                self.eval_actions.clear();
+                if !self.defer {
+                    self.eval_actions.clear();
+                }
+                self.act_at = self.eval_actions.len() as u32;
                 self.eval_collect = true;
                 self.eval_pruned = false;
                 let root = (self.prog.len() as u32).saturating_sub(1);
@@ -1631,7 +1649,6 @@ impl Find {
     fn eval_sync(&mut self, ctx: &mut CmdCtx<'_>, root: u32) -> Result<(bool, bool), Fail> {
         self.eval_work.clear();
         self.eval_vals.clear();
-        self.eval_actions.clear();
         self.eval_collect = false;
         self.eval_pruned = false;
         self.eval_work.try_push(word(W_EVAL, root))?;
@@ -1660,7 +1677,7 @@ impl Find {
             // The finished evaluation opens the action phase of the pending entry: every reached
             // explicit action runs or queues once, and the implicit print belongs to a match with
             // no action anywhere in the expression (§5.1).
-            if self.has_action {
+            if self.has_action && !self.defer {
                 self.act_at = 0;
                 self.phase = PH_ACTION;
                 return Ok(None);
@@ -1669,11 +1686,32 @@ impl Find {
                 self.phase = PH_WALK;
                 return Ok(None);
             };
-            if matched {
+            if matched && !self.has_action {
                 self.print(ctx, display.as_slice(), false)?;
             }
             return self.queue_kids(display);
         }
+    }
+
+    // Keep a single sample for the reached actions of one visit. An unselected
+    // entry needs no storage. Never run a child during traversal or pre-check.
+    fn save_visit(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let tag = self.pending_tag;
+        let meta = Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime };
+        let display = self.pending.as_ref().ok_or(Fail::Arguments)?;
+        ctx.charge_work(1)?;
+        let path = bytes_in(display.as_slice(), ctx.live_budget())?;
+        self.paths.try_push(path)?;
+        self.samples.try_push(meta)?;
+        self.eval_actions.try_push(word(VISIT, tag))?;
+        Ok(())
+    }
+
+    fn saved_path(&mut self, ctx: &CmdCtx<'_>) -> Result<KBytes, Fail> {
+        let i = self.path_at;
+        self.path_at += 1;
+        let path = self.paths.get_mut(i).ok_or(Fail::Arguments)?;
+        Ok(core::mem::replace(path, KBytes::new_in(ctx.live_budget())))
     }
 
     /// Runs the recorded actions of the pending entry one per yield check (§5.4): the frame keeps
@@ -1685,12 +1723,33 @@ impl Find {
                 return Ok(Some(CmdPoll::Yield));
             }
             let Some(&node) = self.eval_actions.get(self.act_at as usize) else {
+                if self.defer {
+                    return Ok(Some(CmdPoll::Done(self.status)));
+                }
                 let Some(display) = self.pending.take() else {
                     self.phase = PH_WALK;
                     return Ok(None);
                 };
                 return self.queue_kids(display);
             };
+            ctx.charge_work(1)?;
+            if op_of(node) == ROOT {
+                self.root_disp = self.saved_path(ctx)?;
+                self.root_res = self.saved_path(ctx)?;
+                self.act_at += 1;
+                continue;
+            }
+            if op_of(node) == VISIT {
+                self.pending = Some(self.saved_path(ctx)?);
+                self.pending_tag = aux_of(node);
+                let meta = *self.samples.get(self.sample_at).ok_or(Fail::Arguments)?;
+                self.meta_size = meta.size;
+                self.meta_mode = meta.mode;
+                self.meta_mtime = meta.mtime;
+                self.sample_at += 1;
+                self.act_at += 1;
+                continue;
+            }
             let Some(display) = self.pending.take() else {
                 self.phase = PH_WALK;
                 return Ok(None);
@@ -1699,14 +1758,12 @@ impl Find {
             if op == OP_PRINTF {
                 self.render(ctx, aux_of(node), display.as_slice())?;
                 self.pending = Some(display);
-                self.stats.results_found = self.stats.results_found.saturating_add(1);
                 self.act_at = self.act_at.saturating_add(1);
                 continue;
             }
             if op == OP_DELETE {
                 // A removal counts as a result even when it fails (§5.3), and it leaves its reply
                 // to `del_reply`, which resumes this same phase.
-                self.stats.results_found = self.stats.results_found.saturating_add(1);
                 let path = self.vpath(display.as_slice(), ctx.live_budget())?;
                 self.pending = Some(display);
                 self.probe = Some(VfsAccess::remove(ctx, path.as_slice(), false, false)?);
@@ -1833,6 +1890,10 @@ impl Find {
                             },
                             _ => {
                                 if self.eval_collect {
+                                    if self.defer && self.act_at as usize == self.eval_actions.len() {
+                                        self.save_visit(ctx)?;
+                                    }
+                                    self.stats.results_found = self.stats.results_found.saturating_add(1);
                                     self.eval_actions.try_push(node)?;
                                 }
                                 true
@@ -1862,7 +1923,9 @@ impl Find {
     fn print(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], zero: bool) -> Result<(), Fail> {
         ctx.stdout(display)?;
         ctx.stdout(if zero { b"\0".as_slice() } else { b"\n".as_slice() })?;
-        self.stats.results_found = self.stats.results_found.saturating_add(1);
+        if !self.has_action {
+            self.stats.results_found = self.stats.results_found.saturating_add(1);
+        }
         Ok(())
     }
 
@@ -2048,6 +2111,12 @@ impl Find {
     /// Counts the root node and applies the stat-gated `-empty` shortcut once its kind is settled.
     fn root_ready(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.count_node(ctx, 0)?;
+        if self.defer {
+            let owned = &mut *self.owned;
+            owned.paths.try_push(bytes_in(owned.root_disp.as_slice(), ctx.live_budget())?)?;
+            owned.paths.try_push(bytes_in(owned.root_res.as_slice(), ctx.live_budget())?)?;
+            owned.eval_actions.try_push(ROOT)?;
+        }
         if self.needs_stat {
             self.stat_done = true;
             let kind = tag_kind(self.pending_tag);
@@ -2075,9 +2144,7 @@ impl Find {
                 self.stats.readdir_calls = 0;
                 self.stats.eval_calls = 0;
                 self.stats.results_found = 0;
-                self.count_node(ctx, 0)?;
-                self.phase = PH_NODE;
-                Ok(())
+                self.root_ready(ctx)
             }
             Ok(_) => {
                 self.root_diag(ctx, Code::Io)?;
@@ -2522,6 +2589,11 @@ impl Find {
                         continue;
                     }
                     let Some(raw) = self.roots.pop() else {
+                        if self.defer {
+                            self.act_at = 0;
+                            self.phase = PH_ACTION;
+                            continue;
+                        }
                         return Ok(CmdPoll::Done(self.status));
                     };
                     self.begin_root(raw.as_slice())?;
@@ -2789,6 +2861,8 @@ mod tests {
             eval_work: KVec::new_in(b),
             eval_vals: KVec::new_in(b),
             eval_actions: KVec::new_in(b),
+            samples: KVec::new_in(b),
+            paths: KVec::new_in(b),
             fmts: KVec::new_in(b),
             glob_pats: KVec::new_in(b),
             regexes: KVec::new_in(b),
@@ -2834,6 +2908,9 @@ mod tests {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            sample_at: 0,
+            path_at: 0,
+            defer: false,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         };
