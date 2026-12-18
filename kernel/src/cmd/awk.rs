@@ -24,7 +24,7 @@ struct Owned {
 }
 
 struct Frame {
-    owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize,
+    owned: ManuallyDrop<Owned>, phase: Phase, op_ix: usize, borrowed: bool,
     rem_input: u64, max_input: u64, max_str: u64, written: usize, code: i32, err_sent: bool,
 }
 
@@ -41,7 +41,11 @@ impl Drop for Frame {
 
 impl CmdFrame for Frame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        // A suspended frame can be discarded without another resume. Only lend
+        // shared stdin to the cursor during this call, including on the first poll.
+        self.swap_borrowed(ctx);
         let res = self.step(ctx, outcome);
+        self.swap_borrowed(ctx);
         if matches!(&res, Err(Fail::RawLimit { .. } | Fail::Work)) && !self.err_sent {
             let out = &self.owned.st.out;
             if !out.is_empty() {
@@ -133,7 +137,7 @@ pub(crate) fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll,
             args, v_ixs, opt_buf: KBytes::new_in(&b), line_buf: KBytes::new_in(&b),
             read: None, prog: Program::empty(&b), st: State::idle(&b),
         }),
-        phase: Phase::Begin, op_ix: pix + 1,
+        phase: Phase::Begin, op_ix: pix + 1, borrowed: false,
         rem_input: max_input, max_input, max_str: ctx.limits().vals[I_STRING_LENGTH], written: 0, code: 0, err_sent: false,
     };
     match parse_and_init(ctx, &b, &mut frame, pix, fs_arg) {
@@ -164,6 +168,10 @@ fn init_vars(ctx: &mut CmdCtx<'_>, b: &Budget, o: &mut Owned, pix: usize, fs_arg
 }
 
 impl Frame {
+    fn swap_borrowed(&mut self, ctx: &mut CmdCtx<'_>) {
+        if self.borrowed { ::core::mem::swap(ctx.stdin(), &mut self.owned.st.main_src); }
+    }
+
     #[inline(never)]
     fn input_limit(&self, b: &Budget) -> Fail {
         raw_limit(b, b"awk: aggregate input size", self.max_input, true, "maxInputBytes")
@@ -310,9 +318,9 @@ impl Frame {
                     } else if o.prog.rules.is_empty() && o.prog.ends.is_empty() { self.code = 0; self.phase = Phase::Flush; }
                     else if self.op_ix < o.args.len() { self.phase = Phase::Open; }
                     else {
+                        if ctx.stdin().len() > self.rem_input { return Err(self.input_limit(&b)); }
+                        self.borrowed = !ctx.fiber.fds.stdin_descriptor;
                         let cur = replace(ctx.stdin(), KChunks::new_in(&b));
-                        if cur.len() > self.rem_input { drop(cur); return Err(self.input_limit(&b)); }
-                        // Past the operand list marks the shell buffer borrowed until completion.
                         self.op_ix += 1;
                         self.rem_input -= cur.len(); o.st.set_main_source(cur); self.phase = Phase::Records;
                     }
@@ -342,9 +350,6 @@ impl Frame {
                         let end = self.written.saturating_add(BYTE_CHUNK).min(o.st.out.len());
                         ctx.stdout(&o.st.out.as_slice()[self.written..end])?;
                         self.written = end;
-                    }
-                    if self.op_ix > o.args.len() {
-                        ::core::mem::swap(ctx.stdin(), &mut self.owned.st.main_src);
                     }
                     return Ok(CmdPoll::Done(self.code));
                 }

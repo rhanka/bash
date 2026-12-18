@@ -878,10 +878,12 @@ fn awk_capture_unwind_restores_each_stdin_in_stack_order() -> Result<(), std::st
     use std::{format, string::String};
     use crate::shell::G_REAL_SLEEP;
 
-    // Each C parks a distinct redirected AWK input. S enters a forwarding script.
+    // C has its own redirect, B borrows stdin, D reads an explicit descriptor.
+    // S enters a forwarding script. Nested captures start with empty stdin.
     // Stop at the same host request in every layout, before any caller resumes.
-    for layout in ["C", "SC", "CS", "CC", "SSC", "SCS", "CSS", "CSC", "SCC", "CCS", "CCC", "SCSC"] {
-        for reason in ["timeout", "abort", "work", "error", "unwind"] {
+    for layout in ["C", "SC", "CS", "CC", "SSC", "SCS", "CSS", "CSC", "SCC", "CCS", "CCC", "SCSC",
+                   "B", "SB", "BS", "BC", "CB", "SBC", "BSB", "BB", "D", "DC"] {
+        for reason in ["timeout", "abort", "work", "error", "unwind", "normal"] {
             let mut cmd = String::from("sleep 5 <<< child");
             for (i, layer) in layout.bytes().rev().enumerate() {
                 let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -889,12 +891,18 @@ fn awk_capture_unwind_restores_each_stdin_in_stack_order() -> Result<(), std::st
                     format!("sh -c {}", quote(&cmd))
                 } else {
                     let child = cmd.replace('\\', "\\\\").replace('"', "\\\"");
-                    let prog = format!("BEGIN {{ \"{child}\" | getline x }}");
-                    format!("awk {} <<< parked{i}", quote(&prog))
+                    let phase = if layer == b'C' { "BEGIN" } else { "END" };
+                    let prog = format!("{phase} {{ \"{child}\" | getline x }}");
+                    let redirect = if layer == b'C' { format!(" <<< parked{i}") } else { String::new() };
+                    format!("awk {}{redirect}", quote(&prog))
                 };
             }
             let seconds = if reason == "timeout" { 1 } else { 10 };
-            let script = format!("timeout {seconds} {cmd}; echo rc=$?; cat");
+            let script = if layout.starts_with('D') {
+                format!("exec 3<<< header; timeout {seconds} {cmd} <&3; echo rc=$?; cat <&3; cat")
+            } else {
+                format!("timeout {seconds} {cmd}; echo rc=$?; cat")
+            };
             let sh = shell(1, &[], G_REAL_SLEEP, &[]);
             let mut f = fib(&sh, &script);
             f.write_stdin(b"prior\n", true).map_err(|e| format!("{e:?}"))?;
@@ -937,6 +945,7 @@ fn awk_capture_unwind_restores_each_stdin_in_stack_order() -> Result<(), std::st
             let stdout = drain(&mut f, false);
             let stderr = drain(&mut f, true);
             let ok = match reason {
+                "normal" => result.status == Status::Completed && result.exit == 0 && stdout == "rc=0\nprior\n" && stderr.is_empty(),
                 "timeout" => result.status == Status::Completed && result.exit == 0 && stdout == "rc=124\nprior\n" && stderr.is_empty(),
                 "abort" => result.status == Status::Aborted && result.exit == 124 && stdout.is_empty(),
                 "work" => result.status == Status::LimitExceeded && result.exit == 126
@@ -947,6 +956,33 @@ fn awk_capture_unwind_restores_each_stdin_in_stack_order() -> Result<(), std::st
                 return Err(format!("{layout}/{reason}: {:?} {} {stdout:?} {stderr:?}", result.status, result.exit));
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn awk_cancel_accounts_only_the_descriptor_it_opened() -> Result<(), &'static str> {
+    use crate::shell::G_REAL_SLEEP;
+    for (body, consumed) in [
+        ("awk 'END { \"sleep 5\" | getline x }' <&3", 7),
+        ("{ awk 'END { \"sleep 5\" | getline x }'; } <&3", 0),
+        ("awk 'BEGIN { \"sleep 5\" | getline x }' <&3", 0),
+    ] {
+        let sh = shell(1, &[], G_REAL_SLEEP, &[]);
+        let mut f = fib(&sh, &std::format!("exec 3<<< header; {body}"));
+        let mut fd = None;
+        loop {
+            match f.run(1) {
+                Step::OutOfFuel => {
+                    if let Some(FdEntry::Input(file)) = f.fds.get(3) { fd = Some(file.clone()); }
+                }
+                Step::Host { req: HostReq::Sleep(5000), .. } => break,
+                _ => return Err("missing sleep"),
+            }
+        }
+        let fd = fd.ok_or("missing descriptor")?;
+        f.cancel(CancelReason::Aborted);
+        if fd.pos.get() != consumed { return Err(body); }
     }
     Ok(())
 }

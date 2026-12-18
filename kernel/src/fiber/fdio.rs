@@ -7,6 +7,16 @@ use crate::util::bytes_in;
 
 pub(super) struct HostWrite { pub out: KRc<OpenFile>, pub offset: Option<u64>, pub data: KBytes, pub is_err: bool }
 pub(super) struct StdinLease { prior: KChunks, pos: Option<(KRc<OpenFile>, u64)> }
+
+impl StdinLease {
+    pub(super) fn release(self, remaining: u64) -> KChunks {
+        if let Some((f, loaded)) = self.pos {
+            f.pos.set(f.pos.get().saturating_add(loaded.saturating_sub(remaining)));
+        }
+        self.prior
+    }
+}
+
 pub(super) enum ActiveCmd { None, Static(&'static [u8]), Owned(KBytes) }
 
 impl ActiveCmd {
@@ -183,8 +193,7 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn unmount_stdin(&mut self) {
         if let Some(lease) = self.vm.io.stdin_lease.take() {
-            if let Some((f, loaded)) = lease.pos { f.pos.set(f.pos.get().saturating_add(loaded.saturating_sub(self.stdin.len()))); }
-            self.stdin = lease.prior;
+            self.stdin = lease.release(self.stdin.len());
         }
     }
 

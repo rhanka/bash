@@ -2208,7 +2208,9 @@ impl Fiber {
             self.fd_sweep();
         }
         self.host_unwait();
-        if !early {
+        if early {
+            self.release_parked_stdin();
+        } else {
             self.unwind_scopes(exit);
         }
         let initial_env = !early && status == Status::Completed && self.vm.report_initial_env;

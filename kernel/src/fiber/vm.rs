@@ -4094,7 +4094,8 @@ impl Fiber {
     ) -> Result<(), Fail> {
         // A forwarding child continues at the wrapper's offset. A capture gets
         // empty stdin, so park the intact lease with the caller's script state.
-        if !matches!(timeout, NestedTimeout::Capture) && self.vm.io.stdin_lease.is_some() {
+        let timed_input = matches!(timeout, NestedTimeout::Active(_)) && self.fds.stdin_descriptor;
+        if !timed_input && !matches!(timeout, NestedTimeout::Capture) && self.vm.io.stdin_lease.is_some() {
             self.unmount_stdin();
         }
         let io = self.vm.io.park();
@@ -4123,6 +4124,18 @@ impl Fiber {
             }
         }
         Err(Fail::Unsupported("nested: boundary lost"))
+    }
+
+    /// Cancellation and early limits discard the VM without unwinding scopes.
+    /// Return the active input, then each parked caller's input, innermost first.
+    pub(super) fn release_parked_stdin(&mut self) {
+        self.unmount_stdin();
+        for saved in self.vm.nested_state.iter_mut().rev() {
+            if let Some(held) = saved.nested_stdin.take() { self.stdin = held; }
+            if let Some(lease) = saved.nested_lease.take() {
+                self.stdin = lease.release(self.stdin.len());
+            }
+        }
     }
 
     /// Restores the wrapper on normal return or fatal unwind.
@@ -4415,6 +4428,13 @@ impl Fiber {
                     }
                     if timed {
                         self.capture_nested_output()?;
+                        // Timeout reads an explicit descriptor even if its child never
+                        // reads. Lend the mounted bytes and save only the prior stdin.
+                        if let Some(lease) = self.vm.io.stdin_lease.take() {
+                            stdin = Some(lease.release(0));
+                            self.fds.std[0] = FdEntry::Stdin;
+                            self.fds.stdin_descriptor = false;
+                        }
                     }
                     if argv.is_empty() {
                         self.last_exit = 0;

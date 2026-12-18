@@ -147,6 +147,10 @@ impl Fiber {
             return Err(Fail::CallDepth(bytes_in(f[..f.floor_char_boundary(f.len().min(128))].as_bytes(), &self.live)?));
         }
         let args = self.finish_dispatch(args, last_arg)?;
+        // A redirected function call lends its input to the whole body.
+        if matches!(self.vm.frames.last(), Some(Frame::FdRestore(u)) if u.prior_stdin_descriptor.is_some()) {
+            self.fds.stdin_descriptor = false;
+        }
         self.call_function(name, args, func)?;
         Ok(Some(Flow::Next))
     }
