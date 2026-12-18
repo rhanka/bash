@@ -1,0 +1,164 @@
+{
+  "case": "l15b1-s3/layout",
+  "caseHash": "f79b50e097a2e092aba00aa8d3c1b64ab2533fc70d52d664beead09c2b7848bf",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Tabs are not allowed as indentation at line 2, column 1:\n\na:\n\tb: 1\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected scalar at node end at line 1, column 4:\n\n\"a\":1\n   ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected scalar at node end at line 1, column 4:\n\n'a':1\n   ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Tabs are not allowed as indentation at line 2, column 3:\n\na:\n  \tb: 1\n  ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit map keys need to be followed by map values at line 2, column 1:\n\na: 1\n\"b\":2\n^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected scalar at node end at line 1, column 4:\n\n\"a\":1234 # comment\n   ^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected scalar at node end at line 1, column 6:\n\n- \"a\":1\n     ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"x\":{\"y\":1}}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Tabs are not allowed as indentation at line 2, column 1:\n\nx: 1\n\tbad: 4\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Tabs are not allowed as indentation at line 2, column 1:\n\n- x\n\t- y\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected scalar at node end at line 1, column 7:\n\na: \"k\":1\n      ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected scalar at node end at line 2, column 6:\n\n  \"x\":1\n     ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Source contains multiple documents; please use YAML.parseAllDocuments() at line 3, column 1:\n\n...\nb: 2\n^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit map keys need to be followed by map values at line 2, column 1:\n\na: 1\n---foo\n^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Sequence item without - indicator at line 2, column 1:\n\n- a: 1\n b: 2\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Comments must be separated from other tokens by white space characters at line 1, column 5:\n\nk: |#c\n    ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Comments must be separated from other tokens by white space characters at line 1, column 10:\n\nk: 'word'#bad\n         ^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"a:1\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":1}\n"
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "case": "l15b1-s1/01-formats",
+  "caseHash": "deaad9af1a5173f1dbb6f6bf192ef79b31dabdead49e12a9e6831493aaba5b0a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "yq - command-line YAML/XML/INI/CSV/TOML processor\n\nUsage: yq [OPTIONS] [FILTER] [FILE]\n\nDescription:\n  yq uses jq-style expressions to query and transform data in various formats.\n  Supports YAML, JSON, XML, INI, CSV, and TOML with automatic format conversion.\n\n  EXAMPLES:\n    # Extract a value from YAML\n    yq '.name' config.yaml\n    yq '.users[0].email' data.yaml\n\n    # Filter arrays\n    yq '.items[] | select(.active == true)' data.yaml\n    yq '[.users[] | select(.age > 30)]' users.yaml\n\n    # Transform data\n    yq '.users | map({name, email})' data.yaml\n    yq '.items | sort_by(.price) | reverse' products.yaml\n\n    # Modify file in-place\n    yq -i '.version = \"2.0\"' config.yaml\n\n    # Read JSON, output YAML\n    yq -p json '.' config.json\n\n    # Read YAML, output JSON\n    yq -o json '.' config.yaml\n    yq -o json -c '.' config.yaml  # compact JSON\n\n    # Parse TOML config files\n    yq '.package.name' Cargo.toml\n    yq -o json '.' pyproject.toml\n\n    # Parse XML (attributes use +@ prefix, text uses +content)\n    yq -p xml '.root.items.item[].name' data.xml\n    yq -p xml '.root.user[\"+@id\"]' data.xml  # XML attributes\n\n    # Parse INI config files\n    yq -p ini '.database.host' config.ini\n    yq -p ini '.server' config.ini -o json\n\n    # Parse CSV/TSV (auto-detects delimiter)\n    yq -p csv '.[0].name' data.csv\n    yq '.[0].name' data.tsv              # auto-detected as CSV\n    yq -p csv '[.[] | select(.category == \"A\")]' data.csv\n\n    # Extract front-matter from markdown/content files\n    yq --front-matter '.title' post.md\n\n    # Convert between formats\n    yq -p json -o csv '.users' data.json   # JSON to CSV\n    yq -p csv -o yaml '.' data.csv         # CSV to YAML\n    yq -p ini -o json '.' config.ini       # INI to JSON\n    yq -p xml -o json '.' data.xml         # XML to JSON\n    yq -o toml '.' config.yaml             # YAML to TOML\n\n    # Common jq functions work in yq:\n    yq 'keys' data.yaml                    # get object keys\n    yq 'length' data.yaml                  # array/string length\n    yq '.items | first' data.yaml          # first element\n    yq '.items | last' data.yaml           # last element\n    yq '.nums | add' data.yaml             # sum numbers\n    yq '.nums | min' data.yaml             # minimum\n    yq '.nums | max' data.yaml             # maximum\n    yq '.items | unique' data.yaml         # unique values\n    yq '.items | group_by(.type)' data.yaml\n\nOptions:\n  -p, --input-format=FMT   input format: yaml (default), xml, json, ini, csv, toml\n  -o, --output-format=FMT  output format: yaml (default), json, xml, ini, csv, toml\n  -i, --inplace            modify file in-place\n  -r, --raw-output         output strings without quotes (json only)\n  -c, --compact            compact output (json only)\n  -e, --exit-status        set exit status based on output\n  -s, --slurp              read entire input into array\n  -n, --null-input         don't read any input\n  -j, --join-output        don't print newlines after each output\n  -f, --front-matter       extract and process front-matter only\n  -P, --prettyPrint        pretty print output\n  -I, --indent=N           set indent level (default: 2)\n      --xml-attribute-prefix=STR  XML attribute prefix (default: +@)\n      --xml-content-name=STR  XML text content name (default: +content)\n      --csv-delimiter=CHAR CSV delimiter (default: auto-detect)\n      --csv-header         CSV has header row (default: true)\n      --help               display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "yq: invalid option -- 'p bad'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "yq: invalid option -- 'o bad'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "yq: invalid indent 'abc' (expected integer 0..32)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "yq: invalid option -- 'x'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "yq: invalid option -- 'p undefined'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "yq: nope: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "null\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[1,2]\n"
+    }
+  ]
+}

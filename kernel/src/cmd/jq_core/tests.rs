@@ -1366,6 +1366,13 @@ fn path_shapes() -> T {
 }
 
 #[test]
+fn path_groups_and_descent() -> T {
+    replay_query(S9, "31d-groups")?;
+    replay_query(S9, "31e-descent")?;
+    replay_query(S9, "31f-prefix")
+}
+
+#[test]
 fn path_splice_order() -> T {
     let input = b"[[0,1],[2,3],[4,5]]";
     for filter in ["delpaths([[0],[1,0]])", "delpaths([[1,0],[0]])"] {
@@ -1376,7 +1383,7 @@ fn path_splice_order() -> T {
 
 #[test]
 fn path_deletions() -> T {
-    for case in ["33-delete", "33b-splice", "33c-nested", "33d-modes"] {
+    for case in ["33-delete", "33b-splice", "33c-nested", "33d-modes", "33e-groups"] {
         replay_query(S9, case)?;
     }
     Ok(())
@@ -1442,4 +1449,17 @@ fn path_budgets() -> T {
     let run = |n| query_limited(b"{}", filter.as_bytes(), caps(&[("maxQueryDepth", n), ("maxQueryTokens", 8000)]));
     ok(matches!(run(2001), Ok(v) if v == b"\"x\"\n"), "deep iterative path")?;
     ok(matches!(run(2000), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "path depth")
+}
+
+#[test]
+fn path_descent_limits() -> T {
+    let f = br#"{"a":[[1],[],[2,3]]} | path(.a | ..,.[0]) | .[1]"#;
+    check_continuations(f, &[Value::Null, Value::Num(0.0), Value::Num(0.0), Value::Num(1.0),
+        Value::Num(2.0), Value::Num(2.0), Value::Num(2.0), Value::Num(0.0)])?;
+    let run = |name, n| query_limited(b"[[[1]]]", b"try path(..) catch 0", caps(&[(name, n)]));
+    for (name, cap) in [("maxArrayElements", 3), ("maxQueryElements", 6), ("maxQueryDepth", 4)] {
+        ok(matches!(run(name, cap), Ok(v) if v == b"[]\n[0]\n[0,0]\n[0,0,0]\n"), name)?;
+        ok(matches!(run(name, cap - 1), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    Ok(())
 }

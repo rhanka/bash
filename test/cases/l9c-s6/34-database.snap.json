@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/34-database",
+  "caseHash": "b4900d16b92bc1066850fd7316e0bb09fbe8002ca9454b95328963f0d6bcde27",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "key: SQLite 3.x database\nkey.js: SQLite 3.x database\nlong: SQLite 3.x database\nrar0: RAR archive data\nrar1: RAR archive data\nrar2: ASCII text\nrarX: ASCII text\nsql: ASCII text\nwrong: ASCII text\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "key: application/x-sqlite3\nkey.js: application/x-sqlite3\nlong: application/x-sqlite3\nrar0: application/x-rar-compressed\nrar1: application/x-rar-compressed\nrar2: text/plain\nrarX: text/plain\nsql: text/plain\nwrong: text/plain\n"
+    }
+  ]
+}

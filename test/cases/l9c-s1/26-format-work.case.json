@@ -1,0 +1,15 @@
+{
+  "id": "l9c-s1/26-format-work",
+  "title": "Count one unit of od format work per byte per selected row",
+  "env": { "TZ": "UTC" },
+  "engine": { "executionLimits": { "maxLoopIterations": 4 } },
+  "steps": [
+    { "replaceEnv": true, "script": "od -c -t", "stdin": "abcd" },
+    { "replaceEnv": true, "script": "od -c -t a", "stdin": "abcd" },
+    { "replaceEnv": true, "script": "od -c -t x1", "stdin": "ab" },
+    { "replaceEnv": true, "script": "od -c -t x1", "stdin": "abc" },
+    { "replaceEnv": true, "script": "od -An -c -t o1 - -", "stdin": "ab" },
+    { "replaceEnv": true, "script": "od -c -t c - missing", "stdin": "abc" },
+    { "replaceEnv": true, "script": "od", "stdin": "abcde" }
+  ]
+}

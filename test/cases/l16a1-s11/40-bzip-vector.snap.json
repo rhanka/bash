@@ -1,0 +1,20 @@
+{
+  "case": "l16a1-s11/40-bzip-vector",
+  "caseHash": "2df8f58e21dec0e02a769d9b751466d039291267cb6379b155af1242d443e4e4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "QlpoOTFBWSZTWQbrXjcAADL7hMoQAEBAAH2AAADjIB5AAACAKCAASEkiYgBpoGBqTIYAaANKdYus\niUEI2JEYsYIGVHGj9WDhgJwRNnm7yCvkqJjWLX4kZjkGdyGuAfm1++HJCOi7kinChIA3WvG4\n"
+    }
+  ]
+}

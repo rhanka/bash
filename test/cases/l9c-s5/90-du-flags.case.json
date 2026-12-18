@@ -1,0 +1,1 @@
+{"id":"l9c-s5/90-du-flags","title":"90 du flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"du -s -a -h -c --max-depth --help | head -c 0"}]}

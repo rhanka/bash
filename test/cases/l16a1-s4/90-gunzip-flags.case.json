@@ -1,0 +1,1 @@
+{"id":"l16a1-s4/90-gunzip-flags","title":"90 gunzip flags","env":{"TZ":"UTC"},"capture":{"coverage":true},"files":{"/f":"123"},"steps":[{"replaceEnv":true,"script":"gunzip -c -f -k -l -n -N -q -r -S -t -v --help | head -c 0"}]}

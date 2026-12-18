@@ -1,0 +1,132 @@
+{
+  "case": "l16a1-s5/91-verbose",
+  "caseHash": "3eba35d53434afe295a6cfa74c6d8b92defb32c9b1a7a08a0a5b25d16f11b76f",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "a:\t-400.0% -- replaced with a.gz\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "a.gz:\t-400.0% -- replaced with a\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "a:\t-400.0% -- replaced with a.gz\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: /a.gz already exists; not overwritten\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "a.gz:\t-400.0% -- replaced with a\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "a:\t-400.0% -- replaced with a.gz\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "a.gz:\t-400.0% -- replaced with a\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "./d/b:\t-666.7% -- replaced with b.Z\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "d/b.Z:\t-666.7% -- replaced with b\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "empty:\t0.0% -- replaced with empty.gz\nlong:\t84.0% -- replaced with long.gz\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "empty.gz:\t-Infinity% -- replaced with empty\nlong.gz:\t84.0% -- replaced with long\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "hello"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gunzip: bad.gz: not in gzip format\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "/d/b:\t-666.7% -- replaced with b.gz\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "/d/b.gz:\t-666.7% -- replaced with b\n",
+      "stdout": ""
+    }
+  ]
+}

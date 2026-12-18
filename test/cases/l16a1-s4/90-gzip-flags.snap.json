@@ -1,0 +1,54 @@
+{
+  "case": "l16a1-s4/90-gzip-flags",
+  "caseHash": "3298e0c3a382ee483fb45a8ae198891e36c9d2f6f615005887fff4cbff8bfd62",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:gzip:-c",
+    "cmd:flag:gzip:-d",
+    "cmd:flag:gzip:-f",
+    "cmd:flag:gzip:-k",
+    "cmd:flag:gzip:-l",
+    "cmd:flag:gzip:-n",
+    "cmd:flag:gzip:-q",
+    "cmd:flag:gzip:-r",
+    "cmd:flag:gzip:-t",
+    "cmd:flag:gzip:-v",
+    "cmd:flag:gzip:-1",
+    "cmd:flag:gzip:-9",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:head:-c"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}
