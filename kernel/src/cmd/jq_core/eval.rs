@@ -1217,6 +1217,51 @@ impl Eval {
         Ok(())
     }
 
+    // A matching node returns a single success marker. A mismatch returns an empty stream.
+    fn pattern(&mut self, object: bool, first: u32, len: u32, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let (input, phase, at) = (self.current.input, self.current.phase, self.current.i);
+        if !matches!((object, input), (true, Value::Object(_)) | (false, Value::Array(_))) {
+            self.phase(DONE);
+            return Ok(());
+        }
+        if phase == 2 {
+            if self.last_len() == 0 {
+                self.phase(DONE);
+            } else {
+                self.current.i = at.saturating_add(1);
+                self.cut(0);
+                self.phase(0);
+            }
+            return Ok(());
+        }
+        if at >= len as usize {
+            return self.emit(Value::Bool(true));
+        }
+        let index = (first as usize).saturating_add(at);
+        let Some(entry) = prog.entries.as_slice().get(index) else { self.phase(DONE); return Ok(()) };
+        let key = if object {
+            if phase == 0 {
+                return self.spawn(entry.key, input);
+            }
+            let Some(key) = self.last(0) else { self.phase(DONE); return Ok(()) };
+            self.cut(0);
+            Value::Text(self.pattern_key(key, values, meter)?)
+        } else {
+            Value::Num(at as f64)
+        };
+        self.phase(1);
+        self.spawn(entry.value, get(values, input, key))
+    }
+
+    fn pattern_key(&mut self, key: Value, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
+        if let Value::Text(id) = key { return Ok(id) }
+        let bytes = self.compact(values, key, meter)?;
+        let units = u32::try_from(count_units(bytes.as_slice())).unwrap_or(u32::MAX);
+        meter.string(u64::from(units))?;
+        Ok(values.try_text(bytes.as_slice(), units)?)
+    }
+
     fn check_slot(&self, len: usize, meter: &Meter) -> Result<(), QueryFail> {
         meter.over(len as u64 + 1, meter.caps.elements, b"query result element", false, "maxQueryElements")
     }
@@ -1377,6 +1422,22 @@ impl Eval {
                         None => self.emit(Value::Null)?,
                     }
                 }
+                Node::Pattern { object, first, len } => self.pattern(object, first, len, prog, values, meter)?,
+                Node::Choice { left, right } => match phase {
+                    0 => {
+                        self.current.mark = self.staged.len();
+                        self.spawn(left, input)?;
+                    }
+                    1 if self.last_len() == 0 => {
+                        self.staged.truncate(self.current.mark);
+                        self.cut(0);
+                        self.spawn(right, input)?;
+                    }
+                    _ => {
+                        self.absorb()?;
+                        self.phase(DONE);
+                    }
+                },
                 Node::Capture { name, nested } => {
                     if phase == 0 {
                         self.check_slot(self.staged.len(), meter)?;

@@ -37,6 +37,8 @@ pub(crate) enum Node {
     Label { name: TextId, body: u32 },
     Break(TextId),
     Variable(TextId),
+    Pattern { object: bool, first: u32, len: u32 },
+    Choice { left: u32, right: u32 },
     Capture { name: TextId, nested: u32 },
     Bind { source: u32, pattern: u32, body: u32 },
     /// One branch per condition result; `NONE` as `alt` answers the input itself (§5.4).
@@ -159,16 +161,17 @@ enum Tok {
     Label,
     Break,
     As,
+    PatternAlt,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 43] = [
+        const NAMES: [&[u8]; 44] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -378,6 +381,11 @@ impl<'a> Lexer<'a> {
                     // A lone `=` is an update and a lone `!` an operator of a later slice (§5.7).
                     _ => Tok::Op,
                 }
+            }
+            b'?' if self.peek_at(1) == Some(b'/') && self.peek_at(2) == Some(b'/') => {
+                self.step();
+                self.step();
+                Tok::PatternAlt
             }
             b'?' => Tok::Question,
             b'&' => Tok::Op,
