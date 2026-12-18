@@ -2,6 +2,7 @@
 
 ## Objective
 Implement J9 on feat/l15a1-s9 over S8 under L15a-1 §§4.2, 5.6 and 7.
+Round 1 covers recursive path extraction and grouped selectors in path and del.
 Keep jq test-only until S10. The core stop line is 0 bytes raw and gzip-9.
 
 ## Scope / Guardrails
@@ -12,7 +13,7 @@ Keep jq test-only until S10. The core stop line is 0 bytes raw and gzip-9.
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `kernel/src/cmd/jq_core/**` for path call dispatch, selector reuse and native tests
+  - `kernel/src/cmd/jq_core/**` for path calls, parser grouping, selector reuse and native tests
   - `test/cases/l15a1-s9/**` for oracle groups 31–33
   - `test/parity/l15a1-s9.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
@@ -28,6 +29,7 @@ Keep jq test-only until S10. The core stop line is 0 bytes raw and gzip-9.
 No scope exceptions. Neither reference branch carries S9 fixtures. Record missing pairs via the oracle.
 
 ## Plan / Todo (lot-based)
+- [ ] Replay round 1 cases and check fuel, limits and the S8 core comparison.
 - [ ] Compare main and S8, record cases, verify hashes.
 - [ ] Implement path extraction, getpath and setpath through the metered evaluator.
 - [ ] Cover del and delpaths, limits and yielding.
