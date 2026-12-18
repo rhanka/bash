@@ -1,0 +1,16 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/32b-write","title":"Query paths and write",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\",\"b\",2];3)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([0,\"b\"];3)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([];3)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"x\"];empty)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath(empty;1)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath(\"ab\";1)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath(null;1)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath(1;1)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath({};1)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([true];1)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\"],[\"b\"];1,2)'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"a\"];1,error(\"x\"))'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'setpath([\"__proto__\"];1)'","stdin":"null"}
+ ]}

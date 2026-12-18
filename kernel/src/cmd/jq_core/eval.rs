@@ -30,12 +30,14 @@ struct Frame {
     lists: KVec<KVec<Value>>,
     acc: KVec<Value>,
     path: KVec<update::Step>,
+    pending: KVec<u32>,
 }
 
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
         Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, cur: Value::Null, start: 0.0,
+            pending: KVec::new_in(budget),
             i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget), path: KVec::new_in(budget) }
     }
 }
@@ -841,6 +843,11 @@ impl Eval {
         }
         let first = prog.entries.as_slice().get(args.first as usize).map(|e| e.value);
         match values.text(name) {
+            b"setpath" => return self.set_path(args, prog, values, meter),
+            b"path" => return self.extract(first, prog, values, meter),
+            b"del" => return self.delete(first, prog, values, meter),
+            b"delpaths" => return self.delete_paths(first, values, meter),
+            b"getpath" => return self.get_path(first, values, meter),
             b"empty" => self.phase(DONE),
             b"env" => {
                 let id = match self.env {

@@ -1,0 +1,132 @@
+{
+  "case": "l15a1-s9/33c-nested",
+  "caseHash": "8fed6f94807bfc1e6f7ac2f69cee4959bb2813b6829e7b6bd5ae3cd37d9a0da9",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,3,4],\"i\":1,\"b\":{}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot index number with string \"x\"\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}\n"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/31c-iteration","title":"Query paths and iteration",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'path(.a[])'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[])'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[1])'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[0],.[1])'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .[1] | .x)'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .x?)'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | (.[]))'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.z | .[])'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.z | .x)'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a | .x,.b)'","stdin":"{\"a\":[10,20]}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.[])'","stdin":"[1,2,3,4]"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[])'","stdin":"null"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[].x)'","stdin":"{\"a\":[{\"x\":1},{\"x\":2}]}"}
+ ]}

@@ -1355,3 +1355,123 @@ fn update_append_bounds() -> T {
     }
     Ok(())
 }
+
+const S9: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s9");
+
+#[test]
+fn path_reads() -> T {
+    replay_query(S9, "32-read")
+}
+
+#[test]
+fn path_writes() -> T {
+    replay_query(S9, "32b-write")?;
+    replay_query(S9, "32c-containers")
+}
+
+#[test]
+fn path_shapes() -> T {
+    for case in ["31-selectors", "31b-fallback", "31c-iteration", "32d-arguments"] {
+        replay_query(S9, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn path_groups_and_descent() -> T {
+    replay_query(S9, "31d-groups")?;
+    replay_query(S9, "31e-descent")?;
+    replay_query(S9, "31f-prefix")
+}
+
+#[test]
+fn path_splice_order() -> T {
+    let input = b"[[0,1],[2,3],[4,5]]";
+    for filter in ["delpaths([[0],[1,0]])", "delpaths([[1,0],[0]])"] {
+        ok(query_of(input, filter.as_bytes()) == Ok(b"[[3],[4,5]]\n".to_vec()), filter)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn path_deletions() -> T {
+    for case in ["33-delete", "33b-splice", "33c-nested", "33d-modes", "33e-groups"] {
+        replay_query(S9, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn path_validation_order() -> T {
+    let bad_key = br#"setpath(["constructor",true];error("later"))"#;
+    let detail = b"path components must be strings or integers";
+    ok(query_of(b"{}", bad_key) == Err(detail.to_vec()), "validate all keys before value")?;
+    let wrong_base = br#"setpath([0];error("first"))"#;
+    ok(query_of(b"{}", wrong_base) == Err(b"first".to_vec()), "value before container")
+}
+
+#[test]
+fn path_pipe_inputs() -> T {
+    let src = br#"{"a":[{"i":1},2],"i":0}"#;
+    for filter in ["del(.a[.i].i)", "del(.a | .[.i] | .i)"] {
+        let detail = br#"Cannot index array with string "i""#;
+        ok(query_of(src, filter.as_bytes()) == Err(detail.to_vec()), filter)?;
+    }
+    for (filter, want) in [
+        ("del(.a[0] | .[])", r#"{"a":[{"i":1},2],"i":0}"#),
+        ("del(.a | .[0] | .[])", r#"{"a":[{},2],"i":0}"#),
+        ("del(.a[0].i | .)", r#"{"a":[{"i":1},2],"i":null}"#),
+        ("del(. | .a)", r#"{"i":0}"#),
+    ] {
+        ok(query_of(src, filter.as_bytes()) == Ok((String::from(want) + "\n").into_bytes()), filter)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn path_continuations() -> T {
+    let f = br#"{"a":[1,2],"b":4} | path(.a | .[],.[1]) | .[1]"#;
+    check_continuations(f, &[Value::Num(0.0), Value::Num(1.0), Value::Num(1.0)])?;
+    let f = br#"setpath(["a","b",40];7) | getpath(["a","b",40],["a","b",39])"#;
+    check_continuations(f, &[Value::Num(7.0), Value::Null])?;
+    let f = br#"{"a":[1,2,3,4],"i":1} | del(.a[.i]) | delpaths([["a",-1]]) | .a[]"#;
+    check_continuations(f, &[Value::Num(1.0), Value::Num(3.0)])?;
+    let f = br#"{"x":1} | try path(.x,.x[.bad]) catch (2,3)"#;
+    check_continuations(f, &[Value::Num(2.0), Value::Num(3.0)])
+}
+
+#[test]
+fn path_budgets() -> T {
+    for (name, cap) in [("maxArrayElements", 4), ("maxQueryElements", 5)] {
+        let filter = b"try setpath([3];9) catch 0";
+        let run = |n| query_limited(b"null", filter, caps(&[(name, n)]));
+        ok(matches!(run(cap), Ok(v) if v == b"[null,null,null,9]\n"), "sparse boundary")?;
+        ok(matches!(run(cap - 1), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    for index in ["-1", "1.5", "1e400", "100000000000"] {
+        let filter = String::from("try setpath([") + index + "];error(1)) catch 2";
+        let over = query_limited(b"null", filter.as_bytes(), caps(&[("maxArrayElements", 4)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))), index)?;
+    }
+    for (name, cap) in [("maxJqIterations", 50), ("maxWorkUnits", 150)] {
+        let over = query_limited(b"null", b"try setpath([400];1) catch 2", caps(&[(name, cap)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    let filter = String::from("path(") + &".x".repeat(2000) + ") | .[1999]";
+    let run = |n| query_limited(b"{}", filter.as_bytes(), caps(&[("maxQueryDepth", n), ("maxQueryTokens", 8000)]));
+    ok(matches!(run(2001), Ok(v) if v == b"\"x\"\n"), "deep iterative path")?;
+    ok(matches!(run(2000), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "path depth")
+}
+
+#[test]
+fn path_descent_limits() -> T {
+    let f = br#"{"a":[[1],[],[2,3]]} | path(.a | ..,.[0]) | .[1]"#;
+    check_continuations(f, &[Value::Null, Value::Num(0.0), Value::Num(0.0), Value::Num(1.0),
+        Value::Num(2.0), Value::Num(2.0), Value::Num(2.0), Value::Num(0.0)])?;
+    let run = |name, n| query_limited(b"[[[1]]]", b"try path(..) catch 0", caps(&[(name, n)]));
+    for (name, cap) in [("maxArrayElements", 3), ("maxQueryElements", 6), ("maxQueryDepth", 4)] {
+        ok(matches!(run(name, cap), Ok(v) if v == b"[]\n[0]\n[0,0]\n[0,0,0]\n"), name)?;
+        ok(matches!(run(name, cap - 1), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    Ok(())
+}

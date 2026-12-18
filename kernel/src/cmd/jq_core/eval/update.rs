@@ -2,6 +2,8 @@
 //! container. The selector survives across siblings, the cursors restart.
 use super::*;
 use super::super::query::Update;
+mod paths;
+mod extract;
 
 pub(super) struct Step {
     key: Option<Value>, // None selects every member.
