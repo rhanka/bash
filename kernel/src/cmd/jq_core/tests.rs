@@ -1364,3 +1364,12 @@ fn path_shapes() -> T {
     }
     Ok(())
 }
+
+#[test]
+fn path_splice_order() -> T {
+    let input = b"[[0,1],[2,3],[4,5]]";
+    for filter in ["delpaths([[0],[1,0]])", "delpaths([[1,0],[0]])"] {
+        ok(query_of(input, filter.as_bytes()) == Ok(b"[[3],[4,5]]\n".to_vec()), filter)?;
+    }
+    Ok(())
+}

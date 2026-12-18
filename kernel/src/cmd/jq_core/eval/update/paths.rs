@@ -140,3 +140,93 @@ impl Eval {
         Ok(())
     }
 }
+
+impl Eval {
+    // Omit absent keys instead of creating them. A final delpaths index
+    // uses splice's clamped start, whereas del checks the offset first.
+    fn delete_key(&mut self, key: Value, leaf: bool, splice: bool, values: &mut Values,
+        meter: &Meter) -> Result<bool, QueryFail> {
+        let source = self.current.cur;
+        let key = match (source, key) {
+            (Value::Object(id), Value::Text(k)) if values.object_get(id, k).is_some() => key,
+            (Value::Array(id), Value::Num(n)) => {
+                let len = values.array(id).len() as f64;
+                let index = if !leaf && splice {
+                    if n.trunc() != n { return Ok(false) }
+                    n
+                } else if splice {
+                    let n = n.trunc();
+                    if n < 0.0 { (len + n).max(0.0) } else { n }
+                } else if n < 0.0 { len + n } else { n };
+                if !(0.0..len).contains(&index) { return Ok(false) }
+                Value::Num(index.trunc())
+            }
+            _ => return Ok(false),
+        };
+        if !self.descend(key, source, values, meter)? { return Ok(false) }
+        if leaf { self.current.cur = Value::Missing }
+        Ok(true)
+    }
+
+    pub(in super::super) fn delete_paths(&mut self, first: Option<u32>, values: &mut Values,
+        meter: &mut Meter) -> Result<(), QueryFail> {
+        let root = self.current.input;
+        let Some(node) = first else { return self.emit(root) };
+        if self.current.phase == 0 {
+            self.current.mark = usize::MAX;
+            return self.spawn(node, root);
+        }
+        let paths = match self.last(0) {
+            Some(Value::Array(id)) => values.array(id),
+            Some(Value::Null) => return Err(diagnostic(values, b"Cannot read properties of null (reading 'sort')")),
+            None => return Err(diagnostic(values, b"Cannot read properties of undefined (reading 'sort')")),
+            _ => return Err(diagnostic(values, b"h.sort is not a function or its return value is not iterable")),
+        };
+        // Visit depths in descending order without sorting or mutating the
+        // caller's array. Each pass finds the next lower occupied depth.
+        let Some(&path) = paths.get(self.current.j) else {
+            if self.current.out == 0 { return self.emit(root) }
+            self.current.mark = self.current.out;
+            self.current.out = 0;
+            self.current.j = 0;
+            return Ok(());
+        };
+        let (depth, end) = match path {
+            Value::Array(id) => (values.array(id).len(), values.array(id).len()),
+            Value::Text(id) => (values.units(id), values.text(id).len()),
+            Value::Null => return Err(diagnostic(values, b"Cannot read properties of null (reading 'length')")),
+            _ => return Err(diagnostic(values, b"n is not iterable")),
+        };
+        match self.current.phase {
+            1 => {
+                let rank = depth.checked_add(1).ok_or(Overflow)?;
+                if rank == self.current.mark {
+                    self.current.cur = root;
+                    self.current.i = 0;
+                    self.phase(2);
+                    return Ok(());
+                }
+                if rank < self.current.mark { self.current.out = self.current.out.max(rank) }
+            }
+            2 => {
+                if let Some(key) = component(path, &mut self.current.i, values, b"n is not iterable")? {
+                    let leaf = self.current.i == end;
+                    if self.delete_key(key, leaf, true, values, meter)? {
+                        if leaf { self.phase(3) }
+                        return Ok(());
+                    }
+                    self.current.path.clear();
+                } else {
+                    self.current.input = Value::Null;
+                }
+            }
+            _ => {
+                if !self.rebuild(values, meter)? { return Ok(()) }
+                self.current.input = self.current.cur;
+            }
+        }
+        self.phase(1);
+        self.current.j = self.current.j.saturating_add(1);
+        Ok(())
+    }
+}
