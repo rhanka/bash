@@ -163,6 +163,61 @@ impl Search {
         self.stage = Stage::Inflate;
         Ok(())
     }
+    #[inline(never)]
+    fn read(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        let io = self.io.as_mut().ok_or(Fail::Input)?;
+        match io.poll(ctx, outcome)? {
+            VfsPoll::Pending(p) => return Ok(Some(p)),
+            VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => self.chunks = data,
+            VfsPoll::Ready(Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
+            VfsPoll::Ready(Err(Code::TooLarge)) => return Err(Fail::Input),
+            _ if self.request == self.opts.patterns.len() => {
+                self.io = None;
+                self.stage = Stage::Walk;
+                return Ok(None);
+            }
+            _ => {
+                let Some(&Pattern::File(loc)) = self.opts.patterns.get(self.request)
+                    else { return Err(Fail::Arguments); };
+                support::write_stderr_parts(ctx,
+                    &[b"rg: ", self.opts.value(loc), b": No such file or directory\n"])?;
+                return Ok(Some(CmdPoll::Done(2)));
+            }
+        }
+        self.io = None;
+        self.stage = Stage::Copy;
+        Ok(None)
+    }
+    #[inline(never)]
+    fn walk(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        // Look ahead once. A missing second root leaves one explicit file unprefixed.
+        let next = if self.many && self.saved.is_some() {
+            Next::File(self.saved.take().ok_or(Fail::Input)?)
+        } else { self.walk.poll(ctx, &self.opts, outcome)? };
+        let file = match next {
+            Next::Pending(p) => return Ok(Some(p)),
+            Next::End => match self.saved.take() {
+                Some(file) => file,
+                None => { self.stage = Stage::Summary; return Ok(None); }
+            },
+            Next::File(file) if self.opts.flags.files => {
+                self.path = file.display;
+                self.stage = Stage::Finish;
+                return Ok(None);
+            }
+            Next::File(file) if self.many => file,
+            Next::File(file) => {
+                self.many = !file.explicit || self.saved.is_some();
+                let Some(first) = self.saved.replace(file) else { return Ok(None); };
+                first
+            }
+        };
+        self.input.clear();
+        self.path = file.display;
+        self.io = Some(VfsAccess::read_all_metered(ctx, &file.read, self.remaining)?);
+        self.stage = Stage::Read;
+        Ok(None)
+    }
 }
 
 impl CmdFrame for Search {
@@ -239,27 +294,7 @@ impl CmdFrame for Search {
                     }
                 }
                 Stage::Read => {
-                    let io = self.io.as_mut().ok_or(Fail::Input)?;
-                    match io.poll(ctx, outcome.take())? {
-                        VfsPoll::Pending(p) => return Ok(p),
-                        VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => self.chunks = data,
-                        VfsPoll::Ready(Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
-                        VfsPoll::Ready(Err(Code::TooLarge)) => return Err(Fail::Input),
-                        _ if self.request == self.opts.patterns.len() => {
-                            self.io = None;
-                            self.stage = Stage::Walk;
-                            continue;
-                        }
-                        _ => {
-                            let Some(&Pattern::File(loc)) = self.opts.patterns.get(self.request)
-                                else { return Err(Fail::Arguments); };
-                            support::write_stderr_parts(ctx,
-                                &[b"rg: ", self.opts.value(loc), b": No such file or directory\n"])?;
-                            return Ok(CmdPoll::Done(2));
-                        }
-                    }
-                    self.io = None;
-                    self.stage = Stage::Copy;
+                    if let Some(p) = self.read(ctx, outcome.take())? { return Ok(p); }
                 }
                 Stage::Copy => {
                     let mut buf = [0; BYTE_CHUNK];
@@ -361,32 +396,7 @@ impl CmdFrame for Search {
                     }
                 }
                 Stage::Walk => {
-                    // Look ahead once. A missing second root leaves one explicit file unprefixed.
-                    let next = if self.many && self.saved.is_some() {
-                        Next::File(self.saved.take().ok_or(Fail::Input)?)
-                    } else { self.walk.poll(ctx, &self.opts, outcome.take())? };
-                    let file = match next {
-                        Next::Pending(p) => return Ok(p),
-                        Next::End => match self.saved.take() {
-                            Some(file) => file,
-                            None => { self.stage = Stage::Summary; continue; }
-                        },
-                        Next::File(file) if self.opts.flags.files => {
-                            self.path = file.display;
-                            self.stage = Stage::Finish;
-                            continue;
-                        }
-                        Next::File(file) if self.many => file,
-                        Next::File(file) => {
-                            self.many = !file.explicit || self.saved.is_some();
-                            let Some(first) = self.saved.replace(file) else { continue; };
-                            first
-                        }
-                    };
-                    self.input.clear();
-                    self.path = file.display;
-                    self.io = Some(VfsAccess::read_all_metered(ctx, &file.read, self.remaining)?);
-                    self.stage = Stage::Read;
+                    if let Some(p) = self.walk(ctx, outcome.take())? { return Ok(p); }
                 }
                 Stage::Project => match self.project.poll(ctx, &self.input, &self.whole)? {
                     rg_events::Next::Yield => return Ok(CmdPoll::Yield),
