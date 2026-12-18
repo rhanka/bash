@@ -345,4 +345,81 @@ mod tests {
         { return Err("missing archive"); }
         Ok(())
     }
+
+    #[test]
+    fn oracle_28_gzip_creation_magic_stdio_and_refusal() -> Check {
+        use super::super::deflate::Encoder;
+        use crate::inflate::Decoder;
+
+        crate::mem::testing::reset(1 << 30);
+        let b = budget()?;
+        let d = b"d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n".as_slice();
+        let dir = archive(&b, &[
+            (b"d/", b""), (b"d/a", b"A"), (b"d/b.txt", b"beta"),
+            (b"d/n/", b""), (b"d/n/i", b"I"),
+        ])?;
+        let x = archive(&b, &[(b"x", b"X")])?;
+        for (flags, path, read, plain, want) in [
+            ("-czvf", "t.gz", "-tf", &dir, d),
+            ("-czf", "-", "-xOzf", &x, b"X"),
+            ("-caf", "x.tgz", "-tf", &x, b"x\n"),
+        ] {
+            let create = options(&b, flags.as_bytes(), path.as_bytes())?;
+            if select(&create, None, 4096) != Ok(Compression::Gzip) { return Err("encode codec"); }
+            if create.verbose && observe(plain, false)?.as_slice() != d { return Err("verbose"); }
+            let mut enc = Encoder::new(&b, 6, 4096).map_err(|_| "encoder")?;
+            for _ in 0..200_000 {
+                if enc.poll(plain, &mut 1).map_err(|_| "encode")? { break; }
+            }
+            let gz = enc.into_output().ok_or("unfinished gzip")?;
+            let cap = gz.len() as u64;
+            let opts = options(&b, read.as_bytes(), path.as_bytes())?;
+            if select(&opts, Some(&gz), cap) != Ok(Compression::Gzip)
+                || select(&opts, Some(&gz), cap - 1) != Err(Error::CompressedLimit)
+            { return Err("decode preflight"); }
+            if path == "t.gz" {
+                for change in [b"-rzf".as_slice(), b"-uf"] {
+                    let reject = options(&b, change, b"t.gz")?;
+                    if select(&reject, Some(&gz), cap) != Err(Error::Usage(
+                        "tar: Cannot append/update compressed archives - decompress first\n",
+                    )) { return Err("compressed change"); }
+                }
+            }
+            let mut dec = Decoder::new(&b, plain.len() as u64);
+            for _ in 0..200_000 {
+                if dec.poll(&gz, &mut 1).map_err(|_| "decode")? { break; }
+            }
+            let out = dec.into_output().ok_or("unfinished decode")?;
+            if out != *plain || observe(&out, opts.stdout)?.as_slice() != want {
+                return Err("read after creation or refusal");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_suffix_and_magic() -> Check {
+        use Compression::*;
+        let b = budget()?;
+        for (path, prefix, codec) in [
+            ("a.gz", b"\x1f\x8b".as_slice(), Gzip),
+            ("a.tar.bz2", b"BZh9", Bzip2),
+            ("a.tar.xz", b"\xfd7zXZ\0", Xz),
+            ("a.tar.zst", b"\x28\xb5\x2f\xfd", Zstd),
+            ("a.tar", b"BZ", Plain),
+        ] {
+            let auto = options(&b, b"-caf", path.as_bytes())?;
+            let read = options(&b, b"-tf", b"-")?;
+            let want = codec.create_error().map_or(Ok(codec), |e| Err(Error::Usage(e)));
+            if select(&auto, None, 16) != want || select(&read, Some(prefix), 16) != want {
+                return Err("codec");
+            }
+        }
+        for (flag, codec) in [(b"-cJf".as_slice(), Xz), (b"-cjf", Bzip2), (b"-cf", Plain)] {
+            let explicit = options(&b, flag, b"t.gz")?;
+            let want = codec.create_error().map_or(Ok(codec), |e| Err(Error::Usage(e)));
+            if select(&explicit, None, 4096) != want { return Err("explicit"); }
+        }
+        Ok(())
+    }
 }
