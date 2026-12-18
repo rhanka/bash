@@ -17,7 +17,7 @@ Register help and reproduce the ordered topic, pattern, option and path behavior
   - `test/l6b3-s2.test.mjs`
   - `test/parity/l6b3-s2.test.mjs`
   - `test/registry/l6b3-s2.json`
-  - `test/cases/l6b3-s2/**` (unchanged from origin/spec/remaining)
+  - `test/cases/l6b3-s2/**` (preserve the five imported pairs and add explicit-path regression cases)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -33,10 +33,11 @@ Register help and reproduce the ordered topic, pattern, option and path behavior
   - Declare BRxx-EXn with reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- Round 1 B1 covers the grouped listing for bare /bin/help and /usr/bin/help, usage flags and output limits.
 - Report size, replay failures and outstanding decisions to the conductor.
 
 ## Plan / Todo (lot-based)
-- [ ] Establish baseline measurements and import recorded cases.
-- [ ] Implement help, register the command and connect restricted shell dispatch.
+- [x] Establish baseline measurements and import recorded cases.
+- [x] Implement help, register the command and connect restricted shell dispatch.
 - [ ] Verify native suites, parity, limits, registry and paired core sizes.
 - [ ] Remove branch scope before integration by the conductor.
