@@ -120,6 +120,10 @@ test("SZ-BC2 S1b uses command services without replaying a start", () => {
   compare("foo arg; echo again", 0, "keptagain\n");
   compare("echo before; foo", 4, "before\nkept");
   compare("echo hello; (", 2, "");
+  for (const d of [-1n, 0n, 1n]) {
+    compare("echo hello", d < 0 ? 126 : 0, d < 0 ? "" : "hello\n", undefined, [{ name: "maxStringLength", value: 5n + d }]);
+    compare("echo foo bar", d < 0 ? 126 : 0, d < 0 ? "" : "foo bar\n", undefined, [{ name: "maxArrayElements", value: 2n + d }]);
+  }
   for (const value of [2n, 3n, 4n]) {
     const r = compare("echo hi", value < 3n ? 126 : 0, value < 3n ? "hi" : "hi\n",
       undefined, [{ name: "maxOutputSize", value }]);

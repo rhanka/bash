@@ -4776,9 +4776,7 @@ impl Fiber {
         self.invoke_resolved(false, target, name, argv, None).map(Some)
     }
 
-    pub(super) fn bc_command_hit(&mut self, name: &[u8], words: u32) -> Result<(), Fail> {
-        self.hit("bash:cmd:SimpleCommand")?;
-        for _ in 1..words { self.hit("bash:expansion:word_glob")?; }
+    pub(super) fn bc_builtin_hit(&mut self, name: &[u8]) -> Result<(), Fail> {
         if self.shell.coverage {
             if let Some(id) = builtins::lookup(name) {
                 self.hit_coverage_id(builtins::cov_id(id))?;

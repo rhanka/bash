@@ -34,8 +34,6 @@ impl Fiber {
         if i.a != 0 || i.b == 0 || i.b as usize != r.values.len() {
             return Err(Invalid.into());
         }
-        let count = self.work.cmds.get().checked_add(1).ok_or(Fail::CommandCount)?;
-        if count > self.shell.lim.vals[I_COMMAND_COUNT] { return Err(Fail::CommandCount); }
         let len = u64::from(i.b - 1).checked_add(self.args.len() as u64).ok_or(Fail::Arguments)?;
         if len > self.shell.lim.vals[I_ARRAY_ELEMENTS] { return Err(Fail::Arguments); }
         let mut args = core::mem::replace(&mut r.values, KVec::new_in(&self.live));
@@ -49,10 +47,9 @@ impl Fiber {
             let copy = bytes_in(last, &self.live)?;
             Some(KRc::try_new_in(copy, &self.live).map_err(|(_, e)| e)?)
         };
-        self.bc_command_hit(&name, i.b)?;
+        self.bc_builtin_hit(&name)?;
         let call = Call { name, args, search: vm::PathSearch::default() };
         let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
-        self.work.cmds.set(count);
         self.vm.bc.run.phase = Phase::Lookup(call);
         self.vm.bc.run.last = last;
         Ok(())
@@ -104,6 +101,13 @@ impl Fiber {
             let mut next = i.next;
             match i.op {
                 LIT | QUOTED => {
+                    if r.values.is_empty() {
+                        let count = self.work.cmds.get().checked_add(1).ok_or(Fail::CommandCount)?;
+                        if count > self.shell.lim.vals[I_COMMAND_COUNT] { return Err(Fail::CommandCount); }
+                        self.work.cmds.set(count);
+                        self.hit_coverage("bash:cmd:SimpleCommand")?;
+                    } else { self.hit_coverage("bash:expansion:word_glob")?; }
+                    let r = &mut self.vm.bc.run;
                     let span = ast.bytes.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
                     let len = r.field.len().checked_add(span.len()).ok_or(Fail::StringLength)?;
                     if len as u64 > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
