@@ -282,7 +282,7 @@ impl Tar {
                         if self.opts.compression != Compression::Plain { self.convert(ctx)?; }
                     } else {
                         let old = core::mem::replace(&mut self.data, KBytes::new_in(ctx.live_budget()));
-                        self.stage = Stage::Splice(change::Splice::new(&self.opts, Some(old), added, self.caps)?);
+                        self.stage = Stage::Splice(change::Splice::new(&mut self.opts, Some(old), added, self.caps)?);
                     }
                 }
                 Stage::Codec(codec) => {
