@@ -1,0 +1,36 @@
+name: Restore WASM outputs
+description: Restore this run's release and test artifacts and optionally the matching base worktree.
+inputs:
+  base:
+    description: Directory for the base judges and their build
+    default: ''
+  base-sha:
+    description: Commit selected by the producer
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 22
+    # The download counterpart of upload-artifact is scoped to this workflow run.
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: wasm-${{ github.sha }}
+        path: tmp/ci-dist
+    - shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        BASE_SHA: ${{ inputs.base-sha }}
+      run: |
+        (cd tmp/ci-dist && sha256sum --check SHA256SUMS)
+        if [[ -n "$BASE" ]]; then
+          test -n "$BASE_SHA" && test "$BASE_SHA" = "$(cat tmp/ci-dist/base.sha)" || exit 1
+          git worktree add --detach "$BASE" "$BASE_SHA"
+          tar -xf tmp/ci-dist/base.tar -C "$BASE"
+          test -s "$BASE/dist/js/kernel/kernel.core.wasm"
+          echo "GITHUB_BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
+        fi
+        tar -xf tmp/ci-dist/head.tar
+        test -s dist/js/kernel/kernel.core.wasm
+        test -s dist/test/kernel-test.component.wasm
