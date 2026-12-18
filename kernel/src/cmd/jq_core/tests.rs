@@ -1350,3 +1350,9 @@ const S9: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s9");
 fn path_reads() -> T {
     replay_query(S9, "32-read")
 }
+
+#[test]
+fn path_writes() -> T {
+    replay_query(S9, "32b-write")?;
+    replay_query(S9, "32c-containers")
+}

@@ -61,3 +61,82 @@ impl Eval {
         Ok(())
     }
 }
+
+impl Eval {
+    // Save the old container and its copy cursor. Descending never changes
+    // the source, even when the replacement value is the input itself.
+    fn descend(&mut self, key: Value, source: Value, values: &mut Values, meter: &Meter)
+        -> Result<bool, QueryFail> {
+        let len = self.current.path.len();
+        meter.depth(self.stack.len().saturating_add(len) as u64 + 1)?;
+        self.check_slot(len, meter)?;
+        let mut step = Step::new(Some(key));
+        if !step.open(source, true, Value::Null, values, meter)? { return Ok(false) }
+        self.current.path.try_push(step)?;
+        self.current.cur = get(values, source, key);
+        Ok(true)
+    }
+
+    // Rebuild from leaf to root. Missing is the splice marker for deletion.
+    fn rebuild(&mut self, values: &mut Values, meter: &mut Meter) -> Result<bool, QueryFail> {
+        let Some(step) = self.current.path.as_mut_slice().last_mut() else { return Ok(true) };
+        if let Some((old, selected)) = step.next(values) {
+            let value = if selected { self.current.cur } else { old };
+            if value != Value::Missing { step.put(value, values, meter)? }
+        } else {
+            self.current.cur = step.output;
+            self.current.path.pop();
+        }
+        Ok(false)
+    }
+
+    pub(in super::super) fn set_path(&mut self, args: super::super::super::query::Args,
+        prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        if args.len < 2 { return self.emit(Value::Null) }
+        let entries = prog.entries.as_slice();
+        let first = entries.get(args.first as usize).ok_or(Overflow)?;
+        let input = self.current.input;
+        match self.current.phase {
+            0 => return self.spawn(first.value, input),
+            1 => {
+                let Some(Value::Array(path)) = self.last(0) else {
+                    return Err(diagnostic(values, b"path must be an array"));
+                };
+                self.current.mark = path.0 as usize;
+                self.cut(0);
+                self.current.cur = input;
+                return self.spawn(entries.get(first.link as usize).ok_or(Overflow)?.value, input);
+            }
+            2 => {
+                let path = ArrayId(self.current.mark as u32);
+                let Some(&key) = values.array(path).get(self.current.path.len()) else {
+                    self.current.cur = self.first_update_result(meter)?;
+                    self.phase(3);
+                    return Ok(());
+                };
+                let source = match (self.current.cur, key) {
+                    (Value::Object(_), Value::Num(_)) =>
+                        return Err(diagnostic(values, b"Cannot index object with number")),
+                    (Value::Array(_), Value::Text(_)) =>
+                        return Err(diagnostic(values, b"Cannot index array with string")),
+                    (base, Value::Num(n)) => {
+                        let size = if n >= 0.0 && n.is_finite() && n == n.trunc() {
+                            (n as u64).saturating_add(1)
+                        } else { u64::MAX };
+                        meter.over(size, meter.caps.array, b"query array index", false, "maxArrayElements")?;
+                        if matches!(base, Value::Array(_)) { base } else { Value::Null }
+                    }
+                    (base @ Value::Object(_), Value::Text(_)) => base,
+                    (_, Value::Text(_)) => Value::Object(values.try_object()?),
+                    _ => return Err(diagnostic(values, b"path components must be strings or integers")),
+                };
+                if !self.descend(key, source, values, meter)? {
+                    self.current.cur = source;
+                    self.phase(3);
+                }
+            }
+            _ => if self.rebuild(values, meter)? { return self.emit(self.current.cur) },
+        }
+        Ok(())
+    }
+}
