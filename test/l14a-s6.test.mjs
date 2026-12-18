@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { Bash } from "../host/index.js";
+import { Bash, ReadWriteFs } from "../host/index.js";
 
 const INTERNAL = Symbol.for("@sentropic/bash.internal");
 function probed(executionLimits, extra = {}, sliced = false) {
@@ -190,4 +192,51 @@ test("S6 long argument lists bind, return and restore once across slices", async
     BEGIN { p64=777; print f(${names.map(() => "++i").join(",")}), i, p64 }'`);
   assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "1:65:129:193 193 777\n", ""]);
   assert.ok(p.yields > 0);
+});
+
+test("S6 one-unit slices replay the call-site oracle without repeating any side effect", async () => {
+  const load = suffix => JSON.parse(readFileSync(new URL(
+    `cases/l14a-s6/47f-call-continuations.${suffix}.json`, import.meta.url), "utf8"));
+  const { steps, cwd } = load("case");
+  const snap = load("snap");
+  const p = probed({}, { cwd }, true);
+  for (const [i, { script, stdin }] of steps.entries()) {
+    const { stdout, stderr, exitCode } = snap.steps[i];
+    const r = await p.bash.exec(script, { stdin });
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [stdout, stderr, exitCode], script);
+  }
+  assert.ok(p.yields > 500, `only ${p.yields} suspensions`);
+});
+
+test("S6 for-in calls resume through host writes and a later file open", async () => {
+  const root = mkdtempSync(join(process.cwd(), "tmp", "awk-writes-"));
+  try {
+    const tags = [];
+    const p = probed({}, {
+      cwd: "/", fs: new ReadWriteFs({ root }),
+      [INTERNAL]: { onHostCall: q => tags.push(q.tag) },
+    }, true);
+    const r = await p.bash.exec(`awk '
+      function emit(  k) { for(k in a) { print a[k] >> "src"; delete a[k] } }
+      BEGIN { for(i=0;i<8;i++) a[i]=i; emit() }
+      { printf "[%s]", $1 > "log" }
+      END { print NR >> "log" }' src`);
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "", ""]);
+    assert.equal(readFileSync(join(root, "log"), "utf8"), "[0][1][2][3][4][5][6][7]8\n");
+    assert.ok(p.yields > 0 && tags.includes("fs-batch"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("S6 redirects survive source failures and record control transfers", async () => {
+  const files = { "/w/in": "one\ntwo\n", "/w/big": "z".repeat(19), "/w/f": "old", "/w/g": "seed" };
+  for (const [stop, operand, status] of [["next", "in", 0], ["nextfile", "in", 0], ["", "missing", 1], ["", "big", 126]]) {
+    const p = probed({ maxInputBytes: 18 }, { cwd: "/w", files: { ...files } }, true);
+    const script = stop
+      ? `awk '{if(NR==1){ ${writes} }; ${stop}; print > "later"}' in`
+      : `awk 'BEGIN { ${writes} } { print > "later" }' ${operand}`;
+    const r = await p.bash.exec(script);
+    assert.equal(r.exitCode, status, script);
+    if (status === 126) assert.equal(p.last.limit, "maxInputBytes");
+    await checkWrites(p.bash);
+  }
 });
