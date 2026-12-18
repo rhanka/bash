@@ -5,7 +5,8 @@ Slice S7 of lot L14a (AWK core): the main-input and file `getline` forms (bare, 
 field destinations, restricted `< expr` source), one cached cursor per normalized VFS path with
 the shared metered reader, the seam against the current main source, `maxInputBytes` accounting
 across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getline` coverage
-(spec `spec/lots/L14a.md` §5.7, §5.8, §5.9; rows 53b, 55-63, 69b, 71). Review also probes close, pipe input and redirection ordering against the oracle.
+(spec `spec/lots/L14a.md` §5.7, §5.8, §5.9; rows 53b, 55-63, 69b, 71). Review extends the slice to
+pipe input, including nested script capture and separate per-command cursors.
 
 ## Scope / Guardrails
 - Scope limited to slice S7 of `spec/lots/L14a.md` (row S7: main and file `getline`, the file
@@ -32,7 +33,7 @@ across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getlin
   - `LICENSE`
   - `size-budget.json`
   - `tools/size-gate.mjs`
-- **Conditional Paths (declared `BR14a7-EXn` exceptions below)**:
+- **Conditional Paths (declared `BR14a-EXn` exceptions below)**:
   - `kernel/src/cmd/mod.rs`, `kernel/src/fiber/vm.rs` and `kernel/src/fiber.rs` under BR14a-EX1.
   - `DIVERGENCES.md`, `test/parity/exclusions.json` only for documented oracle differences.
 
@@ -42,24 +43,14 @@ across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getlin
   stays unchanged. Revert the pipe parser and capture commits together to roll back.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**: confirm `feat/l14a-s7` from `feat/l14a-s6` (PR #200),
-      scope boundaries, base core gzip 678,773 B (`dist/js/kernel/kernel.core.wasm`), R4 3,593.
-- [x] **Lot 1 — Oracle cases**: record `53b`, `55-63`, `69b`, `71` by running the adapter;
-      `test/parity/l14a-s7.test.mjs` modelled on `l14a-s6`. Strict cases pass; `63`/`63b`
-      excluded as S-L14a-1/3/4 with direct pins.
-- [x] **Lot 2 — Parser**: `getline` keyword and forms (bare/var, `< expr` source), array
-      destination rejection, `getline` coverage kind. Oracle pins: `$field` after `getline`
-      is a concatenation operand, not a destination (case 58).
-- [x] **Lot 3 — Cursors and budgets**: main cursor in `State`, per-path file cursor cache,
-      `maxInputBytes` debit for explicit reads, `maxFileDescriptors` cursor cap, suspend/resume
-      of a first file open through the frame with writes drained first.
-- [x] **Lot 4 — Final validation**: `node tools/build.mjs`, kernel tests with and without
-      `test-commands`, parity and direct suites, size report, `tmp/lane.bundle`, `tmp/REPORT.md`.
-      Core gzip 682,416 B (+3,643 B over the merged S6 tip; stop line +1,450 B exceeded and
-      reported), R4 delta 0, R10 269 against a base of 267 (ceiling 266 already exceeded by
-      the base) — see `tmp/REPORT.md`.
-
-## Review of PR #216
-- [x] Merge the reviewed S6 changes and main, keeping the main budget.
-- [ ] Recheck cursor semantics against recorded programs and fix discrepancies.
-- [ ] Validate the kernel, parity, execution and size rules.
+- [x] Merge the reviewed S6 changes and main, keeping the main budget. S6 already includes
+      main. The baseline core gzip is 776,234 bytes on S6 and 770,115 on main.
+- [x] Recheck the original cursor cases and record 73–79 against just-bash 3.6.0.
+      Nineteen cases match, including all seven new cases. Existing limits in 63 and 63b
+      retain their S-L14a-1/3/4 exceptions and direct tests.
+- [x] Preserve argument evaluation, formatted redirects, function bindings and range state
+      across pending reads. Share the input and descriptor caps with pipe captures.
+- [x] Validate release builds, kernel suites with and without test commands, direct tests,
+      parity and size rules. Core gzip is 780,058 bytes, up 3,824 from S6 and 9,943 from
+      main. The original S7 estimate of +1,450 bytes is exceeded. R1 is 48, R6 is 21,
+      R10 is 233 and R4 is unchanged at 3,593. See `tmp/REPORT-fix.md`.
