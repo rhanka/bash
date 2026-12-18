@@ -116,3 +116,87 @@ impl Emitter {
         Ok(())
     }
 }
+
+// A patch can name only the last operand of an emitted branch. It is consumed
+// once. Forward targets at the current end still need a real instruction.
+impl Emitter {
+    fn index(&self, pc: u32) -> Result<usize, Fault> {
+        self.marks.binary_search_by_key(&pc, |m| m.pc).map_err(|_| Invalid)
+    }
+
+    pub(super) fn branch(&mut self, op: u8, slot: u32) -> Result<Patch, Fault> {
+        let site = self.pc()?;
+        match op {
+            JUMP | JZ | JNZ if slot == 0 => self.emit(op, &[NONE])?,
+            ITER => self.emit(op, &[slot, NONE])?,
+            _ => return Err(Invalid),
+        }
+        Ok(Patch(site))
+    }
+
+    pub(super) fn patch(&mut self, site: Patch, target: u32) -> Result<(), Fault> {
+        self.index(site.0)?;
+        if target != self.pc()? { self.index(target)?; }
+        let i = decode(&self.bytes, site.0)?;
+        match i.op {
+            JUMP | JZ | JNZ if i.a == NONE => {}
+            ITER if i.b == NONE => {}
+            _ => return Err(Invalid),
+        }
+        let end = i.next as usize;
+        let start = end.checked_sub(4).ok_or(Invalid)?;
+        let bytes = self.bytes.get_mut(start..end).ok_or(Invalid)?;
+        bytes.copy_from_slice(&target.to_le_bytes());
+        Ok(())
+    }
+}
+
+pub(super) struct Chunk(Emitter);
+
+impl Chunk {
+    pub(super) fn at(&self, pc: u32) -> Result<Insn, Fault> {
+        self.0.index(pc)?;
+        decode(&self.0.bytes, pc)
+    }
+}
+
+// Depth is twice the number of completed values plus one for an open word.
+// A join must agree on both. The linked work list reuses the boundary marks.
+pub(super) struct Check {
+    code: Emitter,
+    entry: Entry,
+    pool: u32,
+    head: u32,
+    left: usize,
+    returned: bool,
+}
+
+impl Check {
+    pub(super) fn begin(code: Emitter, entry: Entry, pool: usize) -> Result<Self, Fault> {
+        if entry.domain != SHELL || entry.result > CAPTURE { return Err(Invalid); }
+        let pool = u32::try_from(pool).map_err(|_| Invalid)?;
+        let left = code.marks.len();
+        let mut check = Self { code, entry, pool, head: NONE, left, returned: false };
+        check.join(0, 0)?;
+        Ok(check)
+    }
+
+    fn join(&mut self, pc: u32, depth: u32) -> Result<(), Fault> {
+        if depth == NONE { return Err(Invalid); }
+        let index = self.code.index(pc)?;
+        let mark = self.code.marks.get_mut(index).ok_or(Invalid)?;
+        if mark.depth == NONE {
+            mark.depth = depth;
+            mark.link = self.head;
+            self.head = pc;
+        } else if mark.depth != depth {
+            return Err(Invalid);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Result<Chunk, Fault> {
+        if self.head != NONE || self.left != 0 || !self.returned { return Err(Invalid); }
+        Ok(Chunk(self.code))
+    }
+}
