@@ -86,3 +86,11 @@ immediate writes through the sandbox VFS, and the `maxFileDescriptors` output-ta
   default records, field lists, separators and the existing formatter limits.
 - Verify release tests in both feature configurations, the full build, S6 regressions,
   parity and size rules against origin/main. Report outstanding differences.
+
+## PR #200 — parity integration after #309
+- Merge origin/main into L14a S6. Keep the allowed and forbidden paths above.
+- BR14a6-EX3 also covers reconciling the two V106 entries. Preserve the bzip2 ID
+  from main and use V107 for the existing AWK 47d exclusion and its test label.
+  Revert this renumbering only if V106 becomes available again.
+- Verify both release feature sets, the parity suite, AWK tests and core size.
+  Leave command behavior, snapshots, Track and size budgets unchanged by the fix.
