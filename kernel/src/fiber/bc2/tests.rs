@@ -276,3 +276,29 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Test {
+    let cases: &[&[u8]] = &[
+        b"f() { echo a; }; f", b"foo() { echo a; }; foo", b"cat <<EOF\n it's\nEOF",
+        b"echo a\ncat <<EOF\n'\nEOF", b"echo `x", b"echo $(echo", b"echo $((1",
+        b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
+        b"]] && $x\n time time \tdo", b"echo a\xe3\x80\x80# it's\n echo b", b"foo=(a b)", b"echo $'a\\''",
+    ];
+    for &script in cases {
+        for fuel in [1, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty()
+                || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("unsup"); }
+        }
+    }
+    let mut over_stmts = std::vec::Vec::new();
+    for _ in 0..10_001 { over_stmts.extend_from_slice(b"echo a;"); }
+    let mut f = spawn(&over_stmts, &[])?;
+    let r = finish(&mut f, u64::MAX)?;
+    if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" {
+        return Err("stmt cap");
+    }
+    Ok(())
+}
