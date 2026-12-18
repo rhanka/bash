@@ -397,3 +397,40 @@ fn nested_vectors_return_storage_and_handles() -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+fn reservation_preserves_element_alignment_and_limits() -> Result<(), &'static str> {
+    #[repr(align(64))]
+    struct Aligned(u8);
+    #[repr(align(64))]
+    struct Empty;
+
+    let id = super::LimitId(43);
+    let budget = Budget::root(id, 128).map_err(|_| "budget")?;
+    let mut v = KVec::<Aligned>::new_in(&budget);
+    if !v.data().is_aligned() {
+        return Err("empty pointer");
+    }
+    v.try_reserve_exact(1).map_err(|_| "exact")?;
+    v.try_push(Aligned(7)).map_err(|_| "first")?;
+    v.try_push(Aligned(9)).map_err(|_| "fallback")?;
+    if !v.data().is_aligned() || v.capacity() != 2 || budget.used() != 128 {
+        return Err("reallocation");
+    }
+    if v.try_reserve(1) != Err(MemError::Limit(id)) || !matches!(v.as_slice(), [Aligned(7), Aligned(9)]) {
+        return Err("refusal");
+    }
+    v.clear();
+    v.shrink_to_fit();
+    if !v.data().is_aligned() || budget.used() != 0 {
+        return Err("released storage");
+    }
+
+    let mut z = KVec::new_in(&budget);
+    z.try_push(Empty).map_err(|_| "zero-sized push")?;
+    if !z.data().is_aligned() || z.try_reserve(usize::MAX) != Err(MemError::Overflow) || budget.used() != 0 {
+        return Err("zero-sized reservation");
+    }
+    Ok(())
+}
