@@ -206,7 +206,7 @@ impl IniReader {
             self.depth = 1;
             Part::Section
         } else {
-            let array = bytes.ends_with(b"[]");
+            let array = bytes.len() > 2 && bytes.ends_with(b"[]");
             if array { key.end -= 2; }
             Part::Key(array)
         });
