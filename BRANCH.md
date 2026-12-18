@@ -7,7 +7,7 @@ and replay the recorded L15b-1 cases with terminal limit checks.
 ## Scope / Guardrails
 - Work in tmp/plan-y7 on feat/l15b1-s7. Commit in the lane clone with the message hook.
 - English text, zero Python, no new dependencies or attribution.
-- Measure core growth against main, J10 and the merged prerequisites. Stop at +13,600 B gzip.
+- Measure core growth against main, J10 and the merged prerequisites. The owner approved growth beyond the 13,600 B stop.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -19,7 +19,7 @@ and replay the recorded L15b-1 cases with terminal limit checks.
   - `Dockerfile*`, `docker-compose*.yml`, `spec/**`, `size-budget.json`, `.track/**`
   - Other command rows, generated files, exclusions and divergence records
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - Shared kernel module visibility and parser continuation
+  - `kernel/src/cmd/parts/y_yaml.rs` for the owner-requested poll split only
 - **Exception process**:
   - Record BR15b-EXn with rationale, impact and rollback before applying any exception.
 
@@ -27,11 +27,10 @@ and replay the recorded L15b-1 cases with terminal limit checks.
 - Keep the parser refactoring from J10 and the Y5 path grouping fix and regression test
   when resolving the prerequisite merges. Keep the main budget unchanged.
 
-- Blocked at the size review. The isolated registration probe adds 33,340 B gzip before
-  full help against 13,600 B planned. R1 starts at 50 and R6 rises from 20 to 22.
-- J10 hides cmd::jq_core outside tests and removed json::Parts and json::build, which
-  the merged adapters call. Shared fixes require a scope decision. No exception applied.
-- This branch carries the recording and tests only. The command suite activates at registration.
+- BR15b-EX1 — The owner requested outlining YamlReader::poll for R6. Limit changes in
+  Y3 to outlining cursor work, preserving its charges and phase transitions. Revert
+  that commit to restore the original poll loop. Keep R1 ≤ 49, R6 ≤ 21 and R10 ≤ 266.
+- J10 now exposes the shared jq core in production and adapters use json::message.
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Merge Y5 and main and identify paired size baselines.
