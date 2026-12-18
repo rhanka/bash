@@ -27,7 +27,6 @@ async function exercise(fail) {
     shift 2
     echo "$*"
     if [[ $2 == tools/run-tests.mjs ]]; then
-      [[ -e size.done && -e rust.done && -e gates.done ]] || exit 42
       batch=suites
     else
       batch=builds
@@ -41,18 +40,15 @@ async function exercise(fail) {
     (( \${#children[@]} == 3 ))
     case "$*" in
       "make size-prebuilt")
-        touch size.done
         if [[ $FAIL == timeout ]]; then exec sleep 5; fi
         if [[ $FAIL == yes ]]; then exit 23; fi ;;
-      "node tools/check.mjs --gates") touch gates.done ;;
       "node tools/check.mjs --rust")
         echo "rust ready" >&2
         for ((i=0; i<200; i++)); do
           [[ -e streamed ]] && break
           sleep 0.01
         done
-        [[ -e streamed ]]
-        touch rust.done ;;
+        [[ -e streamed ]] ;;
       "node tools/run-tests.mjs node 2/2")
         if [[ $FAIL == yes ]]; then kill -TERM "$$"; fi ;;
     esac
@@ -74,6 +70,11 @@ async function exercise(fail) {
   const [status] = await once(child, "close");
   assert.equal(status, fail === "no" ? 0 : 1, log + errors);
   assert.equal(log.match(/^\[[\w-]+\] exit \d+$/gm)?.length, 6, log);
+  const firstSuite = log.search(/^Starting (?:parity|node-)/m);
+  assert.ok(firstSuite > 0, log);
+  for (const name of ["size-gate", "gates", "rust-tests"]) {
+    assert.ok(log.slice(0, firstSuite).includes(`[${name}] exit `), log);
+  }
   const commands = [...log.matchAll(/^\[([\w-]+)\] ((?:make|node) .+)$/gm)];
   assert.equal(commands.length, 6, log);
   assert.deepEqual(Object.fromEntries(commands.map(([, name, command]) => [name, command])), {

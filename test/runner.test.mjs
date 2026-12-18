@@ -28,6 +28,18 @@ test("both native runs use the unoptimized test profile for the 64 KiB stack che
   ]);
 });
 
+test("the two shards and parity use one test worker each", () => {
+  const bin = scratch("node-workers");
+  writeFileSync(join(bin, "node"), `#!/bin/sh
+    test "$1" = --test && test "$2" = --test-concurrency=1
+  `, { mode: 0o755 });
+  for (const args of [["node", "1/2"], ["node", "2/2"], ["parity"]]) {
+    execFileSync(process.execPath, ["tools/run-tests.mjs", ...args], {
+      cwd: repoRoot, env: { PATH: bin },
+    });
+  }
+});
+
 test("the runner finds tests in nested subdirectories", () => {
   const root = scratch("runner");
   mkdirSync(join(root, "test", "parity", "deep"), { recursive: true });
