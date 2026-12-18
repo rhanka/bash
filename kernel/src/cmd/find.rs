@@ -2892,6 +2892,10 @@ mod tests {
 
     /// Runs `script` in a fresh shell over a fixture tree: `/w/a`, `/w/dir/c.txt`, `/w/dir/sub/z`.
     fn run(script: &str) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+        run_fuel(script, 200_000)
+    }
+
+    fn run_fuel(script: &str, fuel: u64) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
         crate::mem::testing::reset(CEIL);
         let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| msg("meta", e))?;
         let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| msg("vfs", e))?;
@@ -2912,7 +2916,7 @@ mod tests {
         let opts = Opts { script: script.as_bytes(), ..Opts::default() };
         let mut fiber = Fiber::spawn(sh, None, &opts).map_err(|e| msg("spawn", e))?;
         let result = loop {
-            match fiber.run(200_000) {
+            match fiber.run(fuel) {
                 Step::Done(r) => break r,
                 Step::OutOfFuel => {}
                 Step::Host { .. } => return Err(String::from("unexpected host call")),
@@ -2922,6 +2926,23 @@ mod tests {
         fiber.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
         fiber.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
         Ok((result.exit, out, err))
+    }
+
+    #[test]
+    fn find_exec_fuel_one() -> Res {
+        let script = r#"find dir -name sub -prune -o \( -name c.txt \
+            -exec sh -c 'printf z > "$1"; echo sync >> log; echo sync' _ '{}' \; \
+            -size 3c -exec sh -c 'echo queued >> log; echo queued; find "$1" -maxdepth 0' _ '{}' + \
+            -printf '%s\n' \); cat log dir/c.txt"#;
+        let (code, out, err) = run_fuel(script, 1)?;
+        eq(code, 0, "exit")?;
+        eq(err.as_slice(), b"".as_slice(), "stderr")?;
+        eq(out.as_slice(), b"sync\n3\nqueued\ndir/c.txt\nsync\nqueued\nz".as_slice(), "actions")?;
+        let (code, out, _) = run_fuel(
+            r#"find a dir -exec echo -depth '{}' \; -exec sh -c 'exit 8' \; -exec true '{}' +"#, 1,
+        )?;
+        eq(code, 8, "status")?;
+        eq(out.as_slice(), b"-depth a\n-depth dir\n-depth dir/c.txt\n-depth dir/sub\n-depth dir/sub/z\n".as_slice(), "roots")
     }
 
     #[test]
