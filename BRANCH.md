@@ -19,6 +19,8 @@ Execute validated calls via the shared command services. Check work overflow, sl
   - `kernel/src/fiber/bc2/dispatch.rs`
   - `kernel/src/fiber/bc2/tests.rs`
   - `test/szbc2.test.mjs`
+  - `test/cases/szbc2/**`
+  - `test/parity/szbc2.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -38,7 +40,7 @@ Execute validated calls via the shared command services. Check work overflow, sl
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
-No exceptions. Stop at the preceding tested branch if a gate fails.
+S1b-EX1 adds the required black-box snapshot and replay for the two native commands. It affects tests only. Removing those two paths rolls it back. Stop at the preceding tested branch if a gate fails.
 
 ## Plan / Todo (lot-based)
 - [ ] Verify the release baseline and the slice boundary in SZ-BC2 §6.2.
