@@ -553,11 +553,12 @@ pub(super) enum NestedTimeout {
     // Byte alignment keeps the wrapping deadline from widening the frame stack.
     Active([u8; 8]),
     Flush(i32),
+    Capture,
 }
 
 impl NestedTimeout {
     fn captures(self, phase: u8) -> bool {
-        matches!(self, Self::Flush(_)) || (matches!(self, Self::Active(_)) && nested_has_scope(phase))
+        matches!(self, Self::Flush(_)) || (matches!(self, Self::Active(_) | Self::Capture) && nested_has_scope(phase))
     }
 }
 
@@ -4055,7 +4056,12 @@ impl Fiber {
         // child scope below: no saved scope exists yet to carry it on `nested_state`.
         if script != 0 {
             let name = if argv.is_empty() { KBytes::new_in(&self.live) } else { argv.remove(0) };
-            self.park_nested_inner(None, argv, name, NestedStdin::Forward, script, false, NestedTimeout::None)?;
+            let (frame, mode) = if stdin == NestedStdin::Empty {
+                (frame.or_else(|| self.active.take()), NestedTimeout::Capture)
+            } else {
+                (None, NestedTimeout::None)
+            };
+            self.park_nested_inner(frame, argv, name, stdin, script, false, mode)?;
             if self.script.is_some() { self.script_mode = script; }
             Ok(())
         } else {
@@ -4288,6 +4294,16 @@ impl Fiber {
         Ok(prior)
     }
 
+    #[inline(never)]
+    fn capture_nested_output(&mut self) -> Result<(), Fail> {
+        let out_idx = self.vm.pipes.len();
+        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+        self.fds.std[1] = FdEntry::Pipe(out_idx);
+        self.fds.std[2] = FdEntry::Pipe(out_idx + 1);
+        Ok(())
+    }
+
     /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
     /// hand the wrapper exactly one status. The continuation rides on the frame itself, so a nested
     /// command needs no state table: parking it is a frame push and resuming it a frame pop.
@@ -4344,6 +4360,7 @@ impl Fiber {
                             self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
                         }
                     }
+                    if timed || matches!(timeout, NestedTimeout::Capture) { self.vm.pipes.try_reserve(2)?; }
                     if script != 0 {
                         self.script_mode = 0;
                         let Some(src) = self.script.take() else {
@@ -4359,6 +4376,11 @@ impl Fiber {
                         }
                         let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
                         env = Some(self.enter_nested_script(&name, args)?);
+                        if empty {
+                            stdin = Some(core::mem::replace(&mut self.stdin, KChunks::new_in(&self.live)));
+                            self.fds.std[0] = FdEntry::Stdin;
+                            self.capture_nested_output()?;
+                        }
                         self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, N_DISPATCH, timeout)?;
                         self.parse_and_enter_kind(src, b"syntax error", None, None, u8::MAX, 0)?;
                         return Ok(None);
@@ -4373,7 +4395,6 @@ impl Fiber {
                             self.hit_coverage_id(builtins::cov_id(builtins::ID_COMMAND))?;
                         }
                     }
-                    if timed { self.vm.pipes.try_reserve(2)?; }
                     self.vm.nested_state.try_reserve(1)?;
                     let saved = self.save_state()?;
                     self.vm.nested_state.try_push(saved)?;
@@ -4384,11 +4405,7 @@ impl Fiber {
                         self.fds.std[0] = FdEntry::Stdin;
                     }
                     if timed {
-                        let out_idx = self.vm.pipes.len();
-                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-                        self.fds.std[1] = FdEntry::Pipe(out_idx);
-                        self.fds.std[2] = FdEntry::Pipe(out_idx + 1);
+                        self.capture_nested_output()?;
                     }
                     if argv.is_empty() {
                         self.last_exit = 0;
@@ -4499,6 +4516,12 @@ impl Fiber {
                         _ => self.last_exit,
                     };
                     self.restore_nested(depth, env, stdin, io);
+                    if matches!(timeout, NestedTimeout::Capture) {
+                        self.vm.pipes.pop();
+                        let mut stdout = self.vm.pipes.pop().ok_or(Fail::Unsupported("nested: missing output"))?;
+                        let caller = frame.ok_or(Fail::Unsupported("nested: missing caller"))?;
+                        return self.step_command(caller, Some(Outcome::Captured(&mut stdout)));
+                    }
                     if timeout.captures(phase) {
                         if let Some(step) = self.flush_timeout_pipes()? {
                             let io = self.vm.io.park();

@@ -100,8 +100,8 @@ pub(crate) enum Expr {
     Inc(LValue, bool, bool),
     Tuple(u32, u16),
     Call(u32, u32, u16),
-    /// `getline [var] [< source]`: destination variable id (or MAX for `$0`), source expr (or MAX for main input).
-    Getline(u32, u32),
+    /// `getline [var] [< source]`: destination variable id (or MAX for `$0`), source expr (or MAX for main input), pipe flag.
+    Getline(u32, u32, bool),
 }
 
 #[repr(u8)]
@@ -561,6 +561,14 @@ impl<'a> Parser<'a> {
                 lhs = self.push_expr(Expr::Inc(lv, is_inc, true))?;
                 continue;
             }
+            if self.cur.is(Pipe) && !in_print {
+                if min_bp > 1 { break; }
+                self.advance()?;
+                if !self.cur.is(Getline) {
+                    return self.static_diag(b"awk: Expected 'getline' after '|' in expression context");
+                }
+                return self.parse_getline(Some(lhs));
+            }
             if self.cur.is(In) {
                 if 9 < min_bp { break; }
                 self.advance()?;
@@ -651,7 +659,7 @@ impl<'a> Parser<'a> {
     /// `getline [var] [< restricted-source]`: only a plain name is a destination, so a
     /// following `$field` stays an ordinary concatenation operand (oracle, case 58).
     #[inline(never)]
-    fn parse_getline(&mut self) -> PRes<u32> {
+    fn parse_getline(&mut self, pipe: Option<u32>) -> PRes<u32> {
         self.op_adv()?;
         let mut dest = u32::MAX;
         if self.cur.is(lex::Kind::Name) {
@@ -659,12 +667,12 @@ impl<'a> Parser<'a> {
             dest = self.intern_var(tok.span)?;
             self.op(1)?;
         }
-        let src = if self.cur.is(lex::Kind::Lt) {
+        let src = if let Some(cmd) = pipe { cmd } else if self.cur.is(lex::Kind::Lt) {
             self.advance()?;
             self.op(1)?;
             self.parse_expr(16, false)?
         } else { u32::MAX };
-        self.push_expr(Expr::Getline(dest, src))
+        self.push_expr(Expr::Getline(dest, src, pipe.is_some()))
     }
     #[inline(never)]
     fn parse_primary(&mut self) -> PRes<u32> {
@@ -697,7 +705,7 @@ impl<'a> Parser<'a> {
                 let inner = self.field_operand()?;
                 self.push_expr(Expr::Field(inner))
             }
-            Getline => self.parse_getline(),
+            Getline => self.parse_getline(None),
             Other => { self.op_adv()?; self.push_expr(Expr::Uninit) }
             LParen => self.parse_paren(),
             _ => self.unexpected(&tok),

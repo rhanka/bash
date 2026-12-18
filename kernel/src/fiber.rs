@@ -213,6 +213,7 @@ pub enum Outcome<'a> {
     Fs(&'a dyn BatchList<'a, BatchResult<'a>>),
     Data(&'a [u8]),
     CommandExit(i32),
+    Captured(&'a mut KChunks),
     FetchReply(&'a FetchResponse<'a>),
     FetchError(&'a NetError<'a>),
     // The original __fetch probe consumes only the status or code.

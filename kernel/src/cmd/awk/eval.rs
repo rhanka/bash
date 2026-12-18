@@ -218,14 +218,14 @@ enum Task {
     AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
     IncField(bool, bool), IncArr(u32, bool, bool),
     Call(u32, u32, u16),
-    GetlineSrc(u32),
+    GetlineSrc(u32, bool),
     GetlineResume(u32),
 }
 
 #[derive(Clone, Copy)]
 struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
 /// One cached explicit-file cursor: normalized path, captured bytes, byte position.
-struct Cursor { norm: KBytes, chunks: KChunks, pos: u64 }
+struct Cursor { pipe: bool, norm: KBytes, chunks: KChunks, pos: u64 }
 // A suspended function keeps its bindings and control frames in place. Its
 // caller resumes at the Call task, with the actual arguments already evaluated.
 struct ParkedCall {
@@ -329,6 +329,7 @@ pub(crate) struct State {
     gl_raw: KBytes,
     cursors: KVec<Cursor>,
     pub(crate) gl_norm: KBytes,
+    pub(crate) gl_pipe: bool,
     pub(crate) open_failed: bool,
     pub(crate) rem_input: u64,
     pub(crate) pend_open: bool,
@@ -443,7 +444,7 @@ impl State {
             ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, targets: KVec::new_in(budget),
             wq: KVec::new_in(budget), wbuf: KBytes::new_in(budget),
             main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
-            cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), open_failed: false, rem_input: u64::MAX,
+            cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), gl_pipe: false, open_failed: false, rem_input: u64::MAX,
             pend_open: false, eval_suspended: false, cov_skip_stmt: false, pump_child: None,
             redirect_data: None, parked: KVec::new_in(budget),
         }
@@ -805,7 +806,7 @@ impl State {
         while let Some(mut c) = self.cursors.pop() { rel_bytes(&mut c.norm); c.chunks.release(); core::mem::forget(c); }
     }
     fn cursor_ix(&self, norm: &[u8]) -> Option<usize> {
-        self.cursors.iter().position(|c| c.norm.as_slice() == norm)
+        self.cursors.iter().position(|c| c.pipe == self.gl_pipe && c.norm.as_slice() == norm)
     }
     /// Caches one opened file under its normalized path, stripping a leading BOM.
     #[inline(never)]
@@ -813,7 +814,7 @@ impl State {
         strip_bom_chunks(&mut chunks);
         let mut key = KBytes::new_in(&self.budget);
         key.try_extend_from_slice(norm).map_err(Fail::Mem)?;
-        self.cursors.try_push(Cursor { norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
+        self.cursors.try_push(Cursor { pipe: self.gl_pipe, norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
     }
     #[inline(never)]
     fn cursor_next(&mut self, ix: usize, runner: &mut dyn Runner) -> Res<bool> {
@@ -1474,14 +1475,14 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignArrRhs(op, vid, idx_e), rhs) }
         Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncField(is_inc, is_post), idx_e) }
         Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncArr(vid, is_inc, is_post), idx_e) }
-        Expr::Getline(dest, src) => {
+        Expr::Getline(dest, src, pipe) => {
             st.hit(Cov::Getline as u8)?;
             if src == u32::MAX {
                 let r = st.st.do_main_getline(dest, st.prog, &mut *st.runner, vals);
                 let rc = st.res(r)?;
                 return st.push_v(vals, Val::Num(rc));
             }
-            (Task::GetlineSrc(dest), src)
+            (Task::GetlineSrc(dest, pipe), src)
         }
         Expr::Call(vid, pstart, pcount) => {
                 st.hit(Cov::Call as u8)?;
@@ -1888,13 +1889,18 @@ fn eval_loop_cont(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>
             Task::AssignFieldRhs(op, idx_e) => st.push_eval(tasks, Task::AssignFieldVal(op), idx_e)?,
             Task::AssignArrRhs(op, vid, idx_e) => st.push_eval(tasks, Task::AssignArrApply(op, vid), idx_e)?,
             Task::TupleKeep(c) => { let l = st.pop_v(vals)?; for _ in 1..c { let v = st.pop_v(vals)?; st.st.drop_val(v); } st.push_v(vals, l)?; }
-            Task::GetlineSrc(dest) => {
+            Task::GetlineSrc(dest, pipe) => {
                 let v = st.pop_v(vals)?;
                 let r = path_bytes(&mut st.st, st.prog, v);
                 st.st.drop_val(v);
                 let p = st.res(r)?;
-                let r = st.runner.norm(p.as_slice(), &mut st.st.gl_norm);
-                st.res(r)?;
+                st.st.gl_pipe = pipe;
+                if pipe {
+                    st.st.gl_norm = p;
+                } else {
+                    let r = st.runner.norm(p.as_slice(), &mut st.st.gl_norm);
+                    st.res(r)?;
+                }
                 st.st.open_failed = false;
                 serve_file(st, vals, tasks, dest)?;
             }

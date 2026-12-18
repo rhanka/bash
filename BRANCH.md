@@ -33,11 +33,11 @@ across main and explicit reads, the `maxFileDescriptors` cursor cap, and `getlin
   - `size-budget.json`
   - `tools/size-gate.mjs`
 - **Conditional Paths (declared `BR14a7-EXn` exceptions below)**:
-  - `kernel/src/cmd/mod.rs`, `kernel/src/fiber/vm.rs` and `kernel/src/fiber.rs` under BR14a7-EX1.
+  - `kernel/src/cmd/mod.rs`, `kernel/src/fiber/vm.rs` and `kernel/src/fiber.rs` under BR14a-EX1.
   - `DIVERGENCES.md`, `test/parity/exclusions.json` only for documented oracle differences.
 
 ## Feedback Loop
-- BR14a7-EX1. The requested pipe probe requires nested script capture, originally planned for S8.
+- **BR14a-EX1**. The requested pipe probe requires nested script capture, originally planned for S8.
   Reuse the existing child scope, metering and pipe buffers for AWK. Existing argv dispatch
   stays unchanged. Revert the pipe parser and capture commits together to roll back.
 

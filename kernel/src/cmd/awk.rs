@@ -262,6 +262,15 @@ impl Frame {
         if self.owned.wfile.is_some() || self.wq_ix < self.owned.st.wq.len() {
             if let Some(p) = self.flush_writes(ctx, outcome.take())? { return Ok(Some(p)); }
         }
+        let b = ctx.live_budget();
+        if self.owned.st.gl_pipe {
+            if let Some(Outcome::Captured(stdout)) = outcome {
+                let chunks = replace(stdout, KChunks::new_in(b));
+                return self.accept_input(b, chunks);
+            }
+            let cmd = crate::util::bytes_in(self.owned.st.gl_norm.as_slice(), b)?;
+            return Ok(Some(ctx.capture_script(cmd)));
+        }
         if self.owned.read.is_none() {
             if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
             let path = self.owned.st.gl_norm.as_slice();
@@ -273,23 +282,23 @@ impl Frame {
             VfsPoll::Pending(p) => Ok(Some(p)),
             VfsPoll::Ready(res) => {
                 self.owned.read = None;
-                let o = &mut *self.owned;
-                o.st.pend_open = false;
                 match res {
-                    Ok(VfsReply::Bytes(chunks)) => {
-                        self.rem_input = self.rem_input.saturating_sub(chunks.len());
-                        let norm = replace(&mut o.st.gl_norm, KBytes::new_in(&b));
-                        let r = o.st.install_cursor(norm.as_slice(), chunks);
-                        o.st.gl_norm = norm;
-                        r?;
-                        o.st.open_failed = false;
-                        Ok(None)
-                    }
+                    Ok(VfsReply::Bytes(chunks)) => self.accept_input(&b, chunks),
                     Err(Code::TooLarge) => Err(self.input_limit(&b)),
-                    _ => { o.st.open_failed = true; Ok(None) }
+                    _ => { self.owned.st.pend_open = false; self.owned.st.open_failed = true; Ok(None) }
                 }
             }
         }
+    }
+    fn accept_input(&mut self, b: &Budget, chunks: KChunks) -> Result<Option<CmdPoll>, Fail> {
+        self.rem_input = self.rem_input.checked_sub(chunks.len()).ok_or_else(|| self.input_limit(b))?;
+        let st = &mut self.owned.st;
+        st.pend_open = false;
+        let norm = replace(&mut st.gl_norm, KBytes::new_in(b));
+        let r = st.install_cursor(norm.as_slice(), chunks);
+        st.gl_norm = norm;
+        r?;
+        Ok(None)
     }
     /// Applies the queued redirect writes, one `VfsAccess` at a time. A write that the
     /// VFS refuses is dropped: the statement itself has already succeeded.
