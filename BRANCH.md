@@ -40,6 +40,16 @@ Record the same-runner measurements for owner review and freezing in B3.
   nullable bootstrap path and original runner return.
 
 ## Plan / Todo (lot-based)
-- [ ] Check the L12 oracles before timing M4.
-- [ ] Require complete observations from the selected engines and record baselines.
-- [ ] Exercise failures, retries and the existing bench suites. Compare release bytes and R4.
+- [x] Check the L12 oracles before timing M4.
+- [x] Require complete observations from the selected engines and record baselines.
+- [x] Exercise failures, retries and the existing bench suites. Compare release bytes and R4.
+
+## CI evidence
+On this judge change the bench job uploads the B2 table in
+`bench-self/results.json` within the `sz-0b-baseline` artifact. On later
+product changes read `bench-results/results.json` from the base judges.
+Check the run and commit ids, engine hashes, per-row verdicts and RSS controls.
+A void attempt supplies no baseline. For B3 review the first valid
+`baseline.recorded` and `baseline.breachCeilings` for inclusion in
+`RECORDED` and `OPEN_BREACH_CEILING`. A green recording job with pending
+records or open breaches leaves `decision.releaseReady` false.
