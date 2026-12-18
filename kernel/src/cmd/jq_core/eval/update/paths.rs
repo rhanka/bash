@@ -32,6 +32,7 @@ fn component(path: Value, at: &mut usize, values: &mut Values, bad: &[u8])
 }
 
 impl Eval {
+    #[inline(never)]
     pub(in super::super) fn get_path(&mut self, first: Option<u32>, values: &mut Values,
         meter: &Meter) -> Result<(), QueryFail> {
         let Some(node) = first else { return self.emit(Value::Null) };
@@ -47,7 +48,7 @@ impl Eval {
             meter.depth(self.current.mark as u64 + 1)?;
             self.current.mark = self.current.mark.saturating_add(1);
             self.current.cur = match key {
-                Value::Num(n) if n < 0.0 || n.trunc() != n => Value::Null,
+                Value::Num(n) if n < 0.0 || crate::num::f64_trunc(n) != n => Value::Null,
                 _ => get(values, self.current.cur, key),
             };
         } else {
@@ -90,6 +91,7 @@ impl Eval {
         Ok(false)
     }
 
+    #[inline(never)]
     pub(in super::super) fn set_path(&mut self, args: super::super::super::query::Args,
         prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         if args.len < 2 { return self.emit(Value::Null) }
@@ -113,7 +115,7 @@ impl Eval {
                     meter.depth(self.stack.len().saturating_add(self.current.i) as u64 + 1)?;
                     match key {
                         Value::Num(n) => {
-                            let size = if n >= 0.0 && n.is_finite() && n == n.trunc() {
+                            let size = if n >= 0.0 && n.is_finite() && n == crate::num::f64_trunc(n) {
                                 (n as u64).saturating_add(1)
                             } else { u64::MAX };
                             meter.over(size, meter.caps.array, b"query array index", false, "maxArrayElements")?;
@@ -168,14 +170,14 @@ impl Eval {
             (Value::Array(id), Value::Num(n)) => {
                 let len = values.array(id).len() as f64;
                 let index = if !leaf && splice {
-                    if n.trunc() != n { return Ok(false) }
+                    if crate::num::f64_trunc(n) != n { return Ok(false) }
                     n
                 } else if splice {
-                    let n = n.trunc();
+                    let n = crate::num::f64_trunc(n);
                     if n < 0.0 { (len + n).max(0.0) } else { n }
                 } else if n < 0.0 { len + n } else { n };
                 if !(0.0..len).contains(&index) { return Ok(false) }
-                Value::Num(index.trunc())
+                Value::Num(crate::num::f64_trunc(index))
             }
             _ => return Ok(false),
         };
@@ -184,6 +186,7 @@ impl Eval {
         Ok(true)
     }
 
+    #[inline(never)]
     pub(in super::super) fn delete_paths(&mut self, first: Option<u32>, values: &mut Values,
         meter: &mut Meter) -> Result<(), QueryFail> {
         let root = self.current.input;
@@ -258,6 +261,7 @@ const PIPE_KEY: u8 = 7;
 impl Eval {
     // A pipe starts a new segment. Within one field/index chain collect
     // nodes outside in, then take each key on the way down to the leaf.
+    #[inline(never)]
     pub(in super::super) fn delete(&mut self, first: Option<u32>, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let input = self.current.input;

@@ -210,8 +210,29 @@ impl Values {
             out.try_push(*key)?;
         }
         meter.sort(out.len())?;
-        out.as_mut_slice().sort_unstable_by(|a, b| text_cmp(self.text(*a), self.text(*b)));
+        let keys = out.as_mut_slice();
+        for root in (0..keys.len() / 2).rev() {
+            self.sift_key(keys, root);
+        }
+        for end in (1..keys.len()).rev() {
+            keys.swap(0, end);
+            self.sift_key(&mut keys[..end], 0);
+        }
         Ok(())
+    }
+
+    // Keep the greatest UTF-16 key at the root. Only internal nodes have children.
+    fn sift_key(&self, keys: &mut [TextId], mut root: usize) {
+        let less = |a, b| text_cmp(self.text(a), self.text(b)).is_lt();
+        while root < keys.len() / 2 {
+            let mut child = root * 2 + 1;
+            if child + 1 < keys.len() && less(keys[child], keys[child + 1]) {
+                child += 1;
+            }
+            if !less(keys[root], keys[child]) { break }
+            keys.swap(root, child);
+            root = child;
+        }
     }
 }
 

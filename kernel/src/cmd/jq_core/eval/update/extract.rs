@@ -100,6 +100,7 @@ impl Eval {
 }
 
 impl Eval {
+    #[inline(never)]
     pub(in super::super) fn extract(&mut self, first: Option<u32>, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let phase = self.current.phase;

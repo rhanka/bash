@@ -81,7 +81,7 @@ fn get(values: &Values, base: Value, index: Value) -> Value {
 
 /// The element `num` names, negatives from the end, past either end nothing.
 fn element(items: &[Value], num: f64) -> Option<Value> {
-    let at = num.trunc();
+    let at = crate::num::f64_trunc(num);
     let len = items.len() as f64;
     let at = if at < 0.0 { at + len } else { at };
     if !at.is_finite() || at < 0.0 || at >= len {
@@ -105,9 +105,9 @@ fn bound(values: &Values, value: Value) -> f64 {
 /// floored, a negative stop never does, the stop is ceiled and both clamp into the collection (§5.4).
 fn span(start: f64, end: f64, len: usize) -> (usize, usize) {
     let full = len as f64;
-    let low = start.floor();
+    let low = crate::num::f64_floor(start);
     let low = if low < 0.0 { low + full } else { low };
-    let high = end.ceil();
+    let high = -crate::num::f64_floor(-end);
     let high = if high < 0.0 { high + full } else { high };
     let from = clamp(low, full);
     (from, clamp(high, full).max(from))
@@ -373,6 +373,7 @@ impl Eval {
     }
 
     /// `..`: the input, then every descendant in preorder, from an explicit stack (§5.4).
+    #[inline(never)]
     fn recurse(&mut self, input: Value, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         self.items.clear();
         self.items.try_push(input)?;
@@ -400,6 +401,7 @@ impl Eval {
     }
 
     /// `.[]`: the elements of an array in order, the values of an object by key order (§5.4).
+    #[inline(never)]
     fn members(&mut self, base: Value, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         match base {
             Value::Array(id) => {
@@ -448,6 +450,7 @@ impl Eval {
     }
 
     /// `BASE[START:END]` on arrays and text (§5.4): unit offsets, clamping and the scalar failure.
+    #[inline(never)]
     fn slice(&mut self, values: &mut Values, base: Value, start: f64, end: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
         match base {
             Value::Null => Ok(Value::Null),
@@ -575,6 +578,7 @@ impl Eval {
 
     /// The objects one builder produces: the left-to-right product of its entry streams, the last
     /// stream fastest, each entry inserted in source order so a repeated key replaces in place (§5.4).
+    #[inline(never)]
     fn product(&mut self, len: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let pairs = (len as usize).saturating_mul(2);
         self.dims.clear();
@@ -694,6 +698,7 @@ impl Eval {
 
     /// The values one binary node produces: every left result against every right result, left-major,
     /// so `(1,2) + (10,20)` answers 11, 21, 12, 22 (§5.4).
+    #[inline(never)]
     fn binary(&mut self, op: Op, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let (lefts, rights) = (self.len(0), self.len(1));
         for i in 0..lefts {
@@ -710,6 +715,7 @@ impl Eval {
 
     /// `and` and `or` (§5.4): the left results are answered one by one, and the right side runs on the
     /// input of the node for every left result that does not settle the answer.
+    #[inline(never)]
     fn logic(&mut self, op: Op, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
         let settled = matches!(op, Op::Or);
         if self.current.j != 0 {
@@ -745,6 +751,7 @@ impl Eval {
 
     // The stack itself owns each closure. A Def links to its enclosing scope,
     // a Call links to the Def it resolved (mark), skipping later definitions.
+    #[inline(never)]
     fn user_call(&mut self, name: TextId, args: super::query::Args, prog: &Program,
         values: &Values, meter: &Meter) -> Result<(), QueryFail> {
         let definition = |index| {
@@ -835,6 +842,7 @@ impl Eval {
 
     // A builtin may request a filter on any input via spawn, then inspect its
     // whole stream or first result on the next turn. Keep node IDs for replay.
+    #[inline(never)]
     fn resume_builtin(&mut self, name: TextId, args: super::query::Args, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let input = self.current.input;
@@ -905,6 +913,7 @@ impl Eval {
 
     /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
     /// none; the left results it discards are never answered.
+    #[inline(never)]
     fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
         let mut any = false;
         for at in 0..self.len(0) {
@@ -992,6 +1001,7 @@ impl Eval {
     }
 
     /// `-`: numbers subtract, arrays drop every item equal to one of the right side, texts refuse.
+    #[inline(never)]
     fn sub(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         match (left, right) {
             (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a - b)),
@@ -1158,6 +1168,7 @@ impl Eval {
     }
 
     /// `*`: numbers multiply, text repeats by a truncated count, objects merge all the way down.
+    #[inline(never)]
     fn mul(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         match (left, right) {
             (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a * b)),
@@ -1168,6 +1179,7 @@ impl Eval {
     }
 
     /// `/`: numbers divide, and a zero divisor is the one failure of the operator; texts split.
+    #[inline(never)]
     fn div(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         match (left, right) {
             (Value::Num(a), Value::Num(b)) => {
@@ -1204,7 +1216,7 @@ impl Eval {
     /// Text repeated `count` times, truncation first: a negative count is null and zero the empty text
     /// (§5.4); a count with no finite value has no length to charge.
     fn repeat(&mut self, values: &mut Values, id: TextId, count: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
-        let count = count.trunc();
+        let count = crate::num::f64_trunc(count);
         if !count.is_finite() {
             return Err(self.count_error(values, count, meter));
         }
@@ -1389,6 +1401,7 @@ impl Eval {
     }
 
     // A matching node returns a single success marker. A mismatch returns an empty stream.
+    #[inline(never)]
     fn pattern(&mut self, object: bool, first: u32, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let (input, phase, at) = (self.current.input, self.current.phase, self.current.i);
@@ -1490,6 +1503,7 @@ impl Eval {
 
     // Normal bindings and folds share the generator, pattern staging and
     // scope rollback. Only a fold runs the body on a changing accumulator.
+    #[inline(never)]
     fn bind(&mut self, source: u32, pattern: u32, body: u32, fold: Option<super::query::Fold>,
         meter: &Meter) -> Result<(), QueryFail> {
         let (input, at, mark) = (self.current.input, self.current.i, self.current.mark);
@@ -1615,6 +1629,7 @@ impl Eval {
 
     /// Hands a caught failure to the nearest `try`, whose handler then reads the value it carries, and
     /// lets every other failure through to the caller (§5.5).
+    #[inline(never)]
     fn recover(&mut self, prog: &Program, fail: QueryFail, values: &mut Values) -> Result<(), QueryFail> {
         // Only the failing break instruction can target a label. Raised text has no target.
         let target = match prog.nodes.as_slice().get(self.current.node as usize) {
@@ -1634,6 +1649,7 @@ impl Eval {
         Ok(())
     }
 
+    #[inline(never)]
     fn unwind_one(&mut self, prog: &Program) -> Result<(), QueryFail> {
         // A failed body can leave many memoized arguments in its call frame.
         if let Some(frame) = self.stack.as_mut_slice().last_mut() {
@@ -1680,8 +1696,226 @@ impl Eval {
         Err(fail)
     }
 
+    #[inline(never)]
+    fn resume_slice(&mut self, base: u32, start: u32, end: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        if phase == 1 {
+            let at = self.current.i;
+            if at >= self.len(0) {
+                self.phase(DONE);
+                return Ok(());
+            }
+            let Some(value) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
+            self.current.cur = value;
+            self.current.i = at.saturating_add(1);
+            self.cut(1);
+            return self.spawn(start, input);
+        }
+        if phase == 2 {
+            let at = self.current.j;
+            if at >= self.len(1) {
+                self.current.start = 0.0;
+                self.phase(1);
+                return Ok(());
+            }
+            let Some(value) = self.get(1, at) else { self.phase(1); return Ok(()) };
+            self.current.start = bound(values, value);
+            self.cut(2);
+            return self.spawn(end, input);
+        }
+        let (base, low, at) = (self.current.cur, self.current.start, self.current.j);
+        let mut k = 0;
+        while k < self.last_len() {
+            let high = self.last(k).map_or(0.0, |value| bound(values, value));
+            let value = self.slice(values, base, low, high, meter)?;
+            self.acc(value)?;
+            k += 1;
+        }
+        self.current.start = low;
+        self.current.j = at.saturating_add(1);
+        self.cut(2);
+        self.phase(2);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_join(&mut self, inner: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(inner, input);
+        }
+        self.text.clear();
+        self.current.i = 0;
+        let mut at = 0;
+        while at < self.last_len() {
+            let Some(value) = self.last(at) else { break };
+            self.piece(values, value, meter)?;
+            at += 1;
+        }
+        let units = u32::try_from(self.current.i).unwrap_or(u32::MAX);
+        self.current.i = 0;
+        meter.string(u64::from(units))?;
+        let text = values.try_text(self.text.as_slice(), units)?;
+        self.text.clear();
+        self.emit(Value::Text(text))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_cat(&mut self, left: u32, right: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(left, input);
+        }
+        if phase == 1 {
+            self.current.cur = self.get(0, 0).unwrap_or(Value::Null);
+            return self.spawn(right, input);
+        }
+        let first = self.current.cur;
+        let second = self.get(1, 0).unwrap_or(Value::Null);
+        let joined = self.concat(values, first, second, meter)?;
+        self.emit(joined)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_object(&mut self, first: u32, len: u32, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let input = self.current.input;
+        let pairs = (len as usize).saturating_mul(2);
+        if (self.current.j as usize) < pairs {
+            let at = (first as usize).saturating_add(self.current.j / 2);
+            let Some(entry) = prog.entries.as_slice().get(at).copied() else { self.phase(DONE); return Ok(()) };
+            let node = if self.current.j % 2 == 0 { entry.key } else { entry.value };
+            self.current.j = self.current.j.saturating_add(1);
+            self.phase(0);
+            return self.spawn(node, input);
+        }
+        self.product(len, values, meter)?;
+        self.phase(DONE);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_binary(&mut self, op: Op, left: u32, right: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(left, input);
+        }
+        match op {
+            // `//` keeps the truthy left results, so the right side runs only without one.
+            Op::Alt => {
+                if phase == 1 {
+                    self.alternative(input, right, meter)?;
+                    return Ok(());
+                }
+                self.absorb()?;
+                self.phase(DONE);
+            }
+            // `and` and `or` short-circuit each left result and answer booleans (§5.4).
+            Op::And | Op::Or => self.logic(op, input, right, meter)?,
+            _ => {
+                if phase == 1 {
+                    return self.spawn(right, input);
+                }
+                self.binary(op, values, meter)?;
+                self.phase(DONE);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_neg(&mut self, base: u32, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            match value {
+                Value::Num(num) => self.acc(Value::Num(-num))?,
+                Value::Text(_) => return Err(self.neg_error(values, value, meter)),
+                _ => self.acc(Value::Null)?,
+            }
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_index(&mut self, base: u32, index: u32, values: &Values) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        if phase == 1 {
+            let at = self.current.i;
+            if at >= self.len(0) {
+                self.phase(DONE);
+                return Ok(());
+            }
+            let Some(value) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
+            self.current.cur = value;
+            self.current.i = at.saturating_add(1);
+            self.cut(1);
+            return self.spawn(index, value);
+        }
+        let base = self.current.cur;
+        let mut at = 0;
+        while at < self.last_len() {
+            if let Some(index) = self.last(at) {
+                let value = get(values, base, index);
+                self.acc(value)?;
+            }
+            at += 1;
+        }
+        self.phase(1);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_iterate(&mut self, base: u32, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            self.members(value, values, meter)?;
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_field(&mut self, base: u32, name: TextId, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            let field = self.field_of(values, value, name, meter)?;
+            self.acc(field)?;
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
     /// The machine itself: the current frame, the child streams it waits for, and the results of a
     /// completed root, with no `try` in sight (§5.4).
+    #[inline(never)]
     fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
         should_yield: &mut dyn FnMut() -> bool) -> Result<Option<KVec<Value>>, QueryFail> {
         loop {
@@ -1800,60 +2034,9 @@ impl Eval {
                     self.absorb()?;
                     self.phase(1);
                 }
-                Node::Field { base, name } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    for at in 0..self.len(0) {
-                        let Some(value) = self.get(0, at) else { break };
-                        let field = self.field_of(values, value, name, meter)?;
-                        self.acc(field)?;
-                    }
-                    self.phase(DONE);
-                }
-                Node::Neg { base } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    for at in 0..self.len(0) {
-                        let Some(value) = self.get(0, at) else { break };
-                        match value {
-                            Value::Num(num) => self.acc(Value::Num(-num))?,
-                            Value::Text(_) => return Err(self.neg_error(values, value, meter)),
-                            _ => self.acc(Value::Null)?,
-                        }
-                    }
-                    self.phase(DONE);
-                }
-                Node::Binary { op, left, right } => {
-                    if phase == 0 {
-                        self.spawn(left, input)?;
-                        continue;
-                    }
-                    match op {
-                        // `//` keeps the truthy left results, so the right side runs only without one.
-                        Op::Alt => {
-                            if phase == 1 {
-                                self.alternative(input, right, meter)?;
-                                continue;
-                            }
-                            self.absorb()?;
-                            self.phase(DONE);
-                        }
-                        // `and` and `or` short-circuit each left result and answer booleans (§5.4).
-                        Op::And | Op::Or => self.logic(op, input, right, meter)?,
-                        _ => {
-                            if phase == 1 {
-                                self.spawn(right, input)?;
-                                continue;
-                            }
-                            self.binary(op, values, meter)?;
-                            self.phase(DONE);
-                        }
-                    }
-                }
+                Node::Field { base, name } => self.resume_field(base, name, values, meter)?,
+                Node::Neg { base } => self.resume_neg(base, values, meter)?,
+                Node::Binary { op, left, right } => self.resume_binary(op, left, right, values, meter)?,
                 Node::Def { rest, .. } if phase == 0 => {
                     let scope = self.stack.len();
                     self.spawn(rest, input)?;
@@ -1928,46 +2111,8 @@ impl Eval {
                 }
                 // A section the parser folded into an `if`; the root never names one (§5.4).
                 Node::Branch { .. } => self.phase(DONE),
-                Node::Iterate { base } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    for at in 0..self.len(0) {
-                        let Some(value) = self.get(0, at) else { break };
-                        self.members(value, values, meter)?;
-                    }
-                    self.phase(DONE);
-                }
-                Node::Index { base, index } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    if phase == 1 {
-                        let at = self.current.i;
-                        if at >= self.len(0) {
-                            self.phase(DONE);
-                            continue;
-                        }
-                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
-                        self.current.cur = value;
-                        self.current.i = at.saturating_add(1);
-                        self.cut(1);
-                        self.spawn(index, value)?;
-                        continue;
-                    }
-                    let base = self.current.cur;
-                    let mut at = 0;
-                    while at < self.last_len() {
-                        if let Some(index) = self.last(at) {
-                            let value = get(values, base, index);
-                            self.acc(value)?;
-                        }
-                        at += 1;
-                    }
-                    self.phase(1);
-                }
+                Node::Iterate { base } => self.resume_iterate(base, values, meter)?,
+                Node::Index { base, index } => self.resume_index(base, index, values)?,
                 Node::Array { inner } => {
                     if phase == 0 && inner != NONE {
                         self.spawn(inner, input)?;
@@ -1983,99 +2128,10 @@ impl Eval {
                     }
                     self.emit(Value::Array(out))?;
                 }
-                Node::Object { first, len } => {
-                    let pairs = (len as usize).saturating_mul(2);
-                    if (self.current.j as usize) < pairs {
-                        let at = (first as usize).saturating_add(self.current.j / 2);
-                        let Some(entry) = prog.entries.as_slice().get(at).copied() else { self.phase(DONE); continue };
-                        let node = if self.current.j % 2 == 0 { entry.key } else { entry.value };
-                        self.current.j = self.current.j.saturating_add(1);
-                        self.phase(0);
-                        self.spawn(node, input)?;
-                        continue;
-                    }
-                    self.product(len, values, meter)?;
-                    self.phase(DONE);
-                }
-                Node::Join { inner } => {
-                    if phase == 0 {
-                        self.spawn(inner, input)?;
-                        continue;
-                    }
-                    self.text.clear();
-                    self.current.i = 0;
-                    let mut at = 0;
-                    while at < self.last_len() {
-                        let Some(value) = self.last(at) else { break };
-                        self.piece(values, value, meter)?;
-                        at += 1;
-                    }
-                    let units = u32::try_from(self.current.i).unwrap_or(u32::MAX);
-                    self.current.i = 0;
-                    meter.string(u64::from(units))?;
-                    let text = values.try_text(self.text.as_slice(), units)?;
-                    self.text.clear();
-                    self.emit(Value::Text(text))?;
-                }
-                Node::Cat { left, right } => {
-                    if phase == 0 {
-                        self.spawn(left, input)?;
-                        continue;
-                    }
-                    if phase == 1 {
-                        self.current.cur = self.get(0, 0).unwrap_or(Value::Null);
-                        self.spawn(right, input)?;
-                        continue;
-                    }
-                    let first = self.current.cur;
-                    let second = self.get(1, 0).unwrap_or(Value::Null);
-                    let joined = self.concat(values, first, second, meter)?;
-                    self.emit(joined)?;
-                }
-                Node::Slice { base, start, end } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    if phase == 1 {
-                        let at = self.current.i;
-                        if at >= self.len(0) {
-                            self.phase(DONE);
-                            continue;
-                        }
-                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
-                        self.current.cur = value;
-                        self.current.i = at.saturating_add(1);
-                        self.cut(1);
-                        self.spawn(start, input)?;
-                        continue;
-                    }
-                    if phase == 2 {
-                        let at = self.current.j;
-                        if at >= self.len(1) {
-                            self.current.start = 0.0;
-                            self.phase(1);
-                            continue;
-                        }
-                        let Some(value) = self.get(1, at) else { self.phase(1); continue };
-                        self.current.start = bound(values, value);
-                        self.cut(2);
-                        self.spawn(end, input)?;
-                        continue;
-                    }
-                    let (base, low, at) = (self.current.cur, self.current.start, self.current.j);
-                    let mut k = 0;
-                    while k < self.last_len() {
-                        let high = self.last(k).map_or(0.0, |value| bound(values, value));
-                        let value = self.slice(values, base, low, high, meter)?;
-                        self.acc(value)?;
-                        k += 1;
-                    }
-                    self.current.start = low;
-                    self.current.j = at.saturating_add(1);
-                    self.cut(2);
-                    self.phase(2);
-                }
+                Node::Object { first, len } => self.resume_object(first, len, prog, values, meter)?,
+                Node::Join { inner } => self.resume_join(inner, values, meter)?,
+                Node::Cat { left, right } => self.resume_cat(left, right, values, meter)?,
+                Node::Slice { base, start, end } => self.resume_slice(base, start, end, values, meter)?,
             }
         }
     }

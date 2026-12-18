@@ -1,8 +1,8 @@
 # Feature — L15a-1 S10 jq command
 
 ## Objective
-Integrate the S9 path and Y adapter fixes and update the CLI branch to main.
-L15a-1 S10a on feat/l15a1-s10a.
+Carry S9 path grouping and its regression tests into the factored jq parser.
+L15a-1 S10b on feat/l15a1-s10b.
 
 ## Scope / Guardrails
 - Work in tmp/plan-j10 and commit in its local clone with make commit and the message hook.
@@ -18,9 +18,9 @@ L15a-1 S10a on feat/l15a1-s10a.
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`
   - `Dockerfile*`, `docker-compose*.yml`, `spec/**`, `size-budget.json`
-  - Other slices, generated files, shared registry machinery, exclusions and divergence records
+  - Other command families outside the paths above, .track/**, generated files, shared registry machinery, exclusions and divergence records
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - Shared kernel paths listed in §3, including limits, inputs and VFS
+  - Shared kernel paths listed in §3, including limits, inputs, VFS and memory containers
 - **Exception process**:
   - Record BR15a-EXn below with rationale, impact and rollback before any exception.
 

@@ -38,7 +38,7 @@ impl Step {
             let error = |s: &[u8]| build(values.budget(), |p| p.bytes(s));
             if n.is_nan() { return Err(error(b"Cannot set array element at NaN index")) }
             if !n.is_finite() { return Err(error(b"array index must be finite")) }
-            let n = n.trunc();
+            let n = crate::num::f64_trunc(n);
             let at = if n < 0.0 { len as f64 + n } else { n };
             if at < 0.0 {
                 if source == Value::Null { return Err(error(b"Out of bounds negative array index")) }
@@ -149,6 +149,7 @@ impl Eval {
 
     // Resolve dynamic keys from the outside in, once on the original input.
     // Walking the resulting vector backwards then visits parents before children.
+    #[inline(never)]
     pub(super) fn update(&mut self, op: Update, left: u32, right: u32, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let (input, at, cur) = (self.current.input, self.current.i, self.current.cur);
