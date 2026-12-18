@@ -40,19 +40,26 @@ test("the bench job runs the base runner on the PR tree and uploads the baseline
 });
 
 test("the bench builds the base before any PR code with separate tool dirs", () => {
-  const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
-  const baseIdx = yml.indexOf("git worktree add tmp/bench-base");
-  const baseToolsIdx = yml.indexOf("tmp/tools-base");
-  const baseBuildIdx = yml.indexOf("node tmp/bench-base/tools/fetch-tools.mjs");
-  const prFetchIdx = yml.indexOf("tmp/tools-pr\" node tools/fetch-tools.mjs");
-  assert.ok(baseIdx > 0 && baseBuildIdx > baseIdx && prFetchIdx > baseBuildIdx);
-  assert.ok(yml.includes("tmp/tools-base") && yml.includes("tmp/tools-pr")); // separate tool dirs
+  const yml = readFileSync(join(repoRoot, ".github", "actions", "wasm-build", "action.yml"), "utf8");
+  const base = yml.indexOf("git worktree add --detach tmp/size-base");
+  const fetch = yml.indexOf("node tmp/size-base/tools/fetch-tools.mjs");
+  const build = yml.indexOf("node tools/build.mjs");
+  const pr = yml.indexOf("uses: ./.github/actions/tools");
+  assert.ok(base > 0 && fetch > base && build > fetch && pr > build && yml.lastIndexOf("node tools/build.mjs") > pr);
+  assert.match(yml, /SENTROPIC_TOOLS_DIR: .*\/tmp\/tools-base/);
+  const tools = readFileSync(join(repoRoot, ".github", "actions", "tools", "action.yml"), "utf8");
+  assert.match(tools, /^ +tmp\/tools$/m);
+  assert.match(tools, /node tools\/fetch-tools\.mjs/);
 });
 
-test("the bench triggers on bench, workflow and Makefile changes, not only sources", () => {
-  const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
-  for (const p of ["bench/**", "Makefile", ".github/workflows/bench.yml", "kernel/**", "tools/**"]) assert.ok(yml.includes(p), p);
-  for (const p of [".cargo/**", "packages/**", "package-lock.json", "rust-toolchain.toml"]) assert.ok(yml.includes(p), p);
+test("bench runs on every PR and main merge and remains available manually", () => {
+  const check = readFileSync(join(repoRoot, ".github", "workflows", "check.yml"), "utf8");
+  const manual = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
+  assert.match(check, /pull_request:\n  push:\n    branches: \[main\]/);
+  assert.doesNotMatch(check, /paths(-ignore)?:/);
+  assert.match(check, /  bench:\n    needs: wasm-build[\s\S]*base: tmp\/bench-base/);
+  assert.match(manual, /workflow_dispatch:/);
+  for (const yml of [check, manual]) assert.match(yml, /uses: \.\/\.github\/actions\/bench/);
 });
 
 test("the bench refuses to judge the PR without the base worktree", () => {

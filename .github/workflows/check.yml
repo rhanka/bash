@@ -108,10 +108,21 @@ jobs:
           if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi
       - run: nice -n 19 make size-prebuilt
 
+  bench:
+    needs: wasm-build
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: ./.github/actions/restore-dist
+        with:
+          base: tmp/bench-base
+          base-sha: ${{ needs.wasm-build.outputs.base-sha }}
+      - uses: ./.github/actions/bench
+
   # Preserve the required status even if a prerequisite failed or was skipped.
   check:
     if: always()
-    needs: [lint, rust-tests, wasm-build, gates, node-tests, parity, size-gate]
+    needs: [lint, rust-tests, wasm-build, gates, node-tests, parity, size-gate, bench]
     runs-on: ubuntu-latest
     steps:
       - env:

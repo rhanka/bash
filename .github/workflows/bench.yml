@@ -11,24 +11,7 @@ name: bench
 # tmp/bench-base) is OUT of scope and is covered by the owner's CODEOWNERS
 # review; no job isolation is attempted here.
 on:
-  pull_request:
-    paths:
-      - kernel/**
-      - host/**
-      - tools/**
-      - bench/**
-      - package.json
-      - package-lock.json
-      - packages/**
-      - packages/**/package.json
-      - Cargo.toml
-      - Cargo.lock
-      - .cargo/**
-      - rust-toolchain.toml
-      - tools/components.json
-      - wit/**
-      - Makefile
-      - .github/workflows/bench.yml
+  # Automated runs share both builds in check.yml. Keep manual dispatch.
   workflow_dispatch:
 
 permissions:
@@ -46,36 +29,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install the Rust toolchain named by rust-toolchain.toml
-        run: rustup toolchain install && rustup target add wasm32-wasip2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-      - name: Create the base worktree (before any PR code runs)
+      - uses: ./.github/actions/wasm-build
+        id: build
+      - name: Use the built base for the manual run
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ steps.build.outputs.base-sha }}
         run: |
-          sha="${BASE_SHA:-$(git rev-parse origin/main)}"
-          echo "GITHUB_BASE_SHA=$sha" >> "$GITHUB_ENV"
-          git worktree add tmp/bench-base "$sha"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmp/tools-base
-          key: tools-base-${{ hashFiles('tmp/bench-base/tools/pins.json', 'tmp/bench-base/tools/package-lock.json') }}
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: tmp/tools-pr
-          key: tools-pr-${{ hashFiles('tools/pins.json', 'tools/package-lock.json') }}
-      - name: Fetch and build the BASE tree with base tools only
-        run: |
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-base" node tmp/bench-base/tools/fetch-tools.mjs
-          cd tmp/bench-base
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-base" node tools/build.mjs
-      - name: Fetch and build the PR tree with PR tools only
-        run: |
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/fetch-tools.mjs
-          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/build.mjs
-          # SZ-A9 (info only): the snapshot-free variant under tmp/no-snapshot, with the PR tools.
-          # Best effort: a failure leaves the A9 rows "unavailable" and never fails the job.
-          SZ_NO_SNAPSHOT=1 SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/build.mjs || echo "::warning::snapshot-free build failed (A9 info rows unavailable)"
+          git worktree move tmp/size-base tmp/bench-base
+          echo "GITHUB_BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
       - uses: ./.github/actions/bench
