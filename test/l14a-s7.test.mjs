@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Bash, ReadWriteFs } from "../host/index.js";
@@ -107,4 +107,33 @@ test("S7 pipe children have empty stdin and share input, depth and descriptor ca
     const r = await q.bash.exec(`awk 'BEGIN {${body}}'; echo after`);
     assert.deepEqual([r.exitCode, q.last.status, q.last.limit, r.stdout], [126, "limit-exceeded", name, stdout]);
   }
+});
+
+test("S7 one-unit slices preserve main and explicit cursors through nested commands and range endpoints", async () => {
+  let yields = 0;
+  for (const name of ["80-getline-inputs", "81-capture-lease", "83-range-getline", "84-shared-stdin"]) {
+    const load = suffix => JSON.parse(readFileSync(new URL(
+      `cases/l14a-s7/${name}.${suffix}.json`, import.meta.url), "utf8"));
+    const { cwd, env, files, steps } = load("case");
+    const expected = load("snap").steps;
+    const bash = new Bash({
+      cwd, env, files,
+      [INTERNAL]: {
+        onEngine(e) {
+          const run = e.Fiber.prototype.run;
+          e.Fiber.prototype.run = function () {
+            const result = run.call(this, 1n);
+            if (result.tag === "out-of-fuel") yields++;
+            return result;
+          };
+        },
+      },
+    });
+    for (const [i, { script, stdin }] of steps.entries()) {
+      const { stdout, stderr, exitCode } = expected[i];
+      const r = await bash.exec(script, { stdin });
+      assert.deepEqual([r.stdout, r.stderr, r.exitCode], [stdout, stderr, exitCode], script);
+    }
+  }
+  assert.ok(yields > 0);
 });
