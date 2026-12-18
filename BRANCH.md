@@ -12,7 +12,7 @@ Follow L15a-1 §§4.3, 5.1–2, 6–9 on feat/l15a1-s10.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`, `kernel/src/cmd/jq.rs`, all jq production code under `kernel/src/cmd/jq_core/**`
+  - `BRANCH.md`, `kernel/src/cmd/jq.rs`, jq production code and native tests under `kernel/src/cmd/jq_core/**`
   - `test/registry/jq.json`, `test/cases/l15a1-s10/**`
   - `test/parity/l15a1-s10.test.mjs`, `test/l15a1-s10.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
