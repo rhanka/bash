@@ -30,10 +30,13 @@ Keep the probes informational until B2 connects them to CI.
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
-No exceptions requested.
+- **BR314-EX1** permits only `test/szbc2-b1-bench.test.mjs` under `test/**`.
+  The standard runner discovers tests under `test/`, so it misses `bench/b1.test.mjs`.
+  Importing that suite adds its 11 checks to `make test` without running a benchmark series.
+  To roll back, remove the entry file and run the suite directly with `node --test bench/b1.test.mjs`.
 
 ## Plan / Todo (lot-based)
-- [ ] Pin the loop workloads and verify execution on every sample.
-- [ ] Measure first-exec RSS against fresh empty ESM controls.
-- [ ] Test invalid observations, zero work and ratio denominators.
-- [ ] Run bench tests and compare release artefacts and R4 counts.
+- [x] Pin the loop workloads and verify execution on every sample.
+- [x] Measure first-exec RSS against fresh empty ESM controls.
+- [x] Test invalid observations, zero work and ratio denominators.
+- [x] Run bench tests and compare release artefacts and R4 counts.
