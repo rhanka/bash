@@ -1,0 +1,21 @@
+name: Pinned tools
+description: Restore and verify pinned binaries and npm build tools before use.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: tools
+      with:
+        path: |
+          tmp/tools
+          !tmp/tools/dl
+        key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/pins.json', 'tools/package-lock.json', 'tools/package.json') }}
+    - shell: bash
+      run: node tools/fetch-tools.mjs
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name == 'push' && steps.tools.outputs.cache-hit != 'true'
+      with:
+        path: |
+          tmp/tools
+          !tmp/tools/dl
+        key: ${{ steps.tools.outputs.cache-primary-key }}

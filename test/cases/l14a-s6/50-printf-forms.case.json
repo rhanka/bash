@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/seed": "x\n"
+  },
+  "id": "l14a-s6/50-printf-forms",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { printf (\"%s-%d\\n\", \"a\", 2) }' "
+    },
+    {
+      "script": "awk 'BEGIN { n = 0; printf \"%s\\n\", \"x\", n++ } END { print \"n=\" n }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%d\\n\", (1 > 2) }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%d\\n\", 1 > \"o1\" }' "
+    }
+  ],
+  "title": "parenthesized printf, extra argument side effects, no format, relation versus redirect"
+}

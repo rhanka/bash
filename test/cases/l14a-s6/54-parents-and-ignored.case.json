@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/dir/keep": "member\n"
+  },
+  "id": "l14a-s6/54-parents-and-ignored",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"deep\" > \"d1/e1/f1\" }' "
+    },
+    {
+      "script": "cat d1/e1/f1"
+    },
+    {
+      "script": "awk 'BEGIN { print \"x\" > \"\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { print \"x\" > \"dir\" }' "
+    },
+    {
+      "script": "cat dir/keep"
+    }
+  ],
+  "title": "automatic parents, empty path and directory target left untouched"
+}

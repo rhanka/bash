@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": "old\n",
+    "/w/b": "oldB\n"
+  },
+  "id": "l14a-s6-fix/10-write-visibility",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"new\" > \"a\" } { print }' a"
+    },
+    {
+      "script": "awk 'BEGIN { print \"newB\" > \"b\" } { print }' a b"
+    },
+    {
+      "script": "awk 'BEGIN { print \"w\" > \"w1\"; print system(\"true\") }' "
+    },
+    {
+      "script": "cat w1"
+    }
+  ],
+  "title": "source reads see completed writes, writes survive a later ordinary failure"
+}

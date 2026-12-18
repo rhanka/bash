@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": " a  02\tZ\nb:3\n"
+  },
+  "id": "l14a-s6/70-statement-coverage",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { x = 0; while (x < 3) { x++ } if (x == 3) { print \"three\" } else { print \"other\" } for (i = 0; i < 2; i++) { x += i } do { x-- } while (x > 2) print \"loops\", x }' "
+    },
+    {
+      "script": "awk 'function f(n) { while (n > 0) { n-- } if (n == 0) { return \"zero\" } return \"other\" } { if ($1 == \"a\") { next } print f(2), $0 } END { print \"end\" }' a"
+    },
+    {
+      "script": "awk 'BEGIN { a[\"k\"] = 1; delete a[\"k\"]; for (k in a) { print k } switchable = 0; print (switchable ? \"y\" : \"n\") }' "
+    }
+  ],
+  "title": "all statement kinds with executed blocks and nonlocal flow"
+}

@@ -259,6 +259,7 @@ pub enum VfsReply {
 enum AccessMode {
     Plain,
     Metered,
+    Redirect,
     /// The path, format, command, report and initial clock occupy a, b, data, report and pos; `next`
     /// resumes a report that yielded and `code` keeps the timed status across that yield.
     Time { format_mode: u8, append: bool, code: i32 },
@@ -545,7 +546,8 @@ impl VfsAccess {
                 if !auto_parents && matches!(vfs.op(Op::Exists(parent)), Ok(Ok_::Flag(false))) {
                     return Ok(err(Code::NotFound));
                 }
-                let offset = if append { None } else { Some(0) };
+                // Only explicit whole writes can replace a directory. AWK redirects omit the offset.
+                let offset = (!append && !matches!(self.mode, AccessMode::Redirect)).then_some(0);
                 vfs.op_detailed(Op::WriteFile { path: a, data: &self.data, offset, truncate: !append, mode, mtime_ms })
             }
             _ => vfs.op_detailed(self.op(a, b)),

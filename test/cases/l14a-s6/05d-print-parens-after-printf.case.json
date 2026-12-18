@@ -1,0 +1,20 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/05d-print-parens-after-printf",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { printf \"%s\\n\", \"ok\"; print() }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"x\\n\"; print (  ) }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%d\\n\", 1; print() }' "
+    }
+  ],
+  "title": "exact print() rejection after a valid printf"
+}

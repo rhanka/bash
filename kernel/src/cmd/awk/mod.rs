@@ -56,7 +56,7 @@ fn cmd_limit(budget: &Budget, what: &[u8], cap: u64, limit: &'static str) -> Fai
     super::support::build_limit(budget, b"awk", what, cap, false, limit, false)
 }
 
-const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0IF\0ELSE\0WHILE\0DO\0FOR\0IN\0BREAK\0CONTINUE\0NEXT\0NEXTFILE\0EXIT\0RETURN\0DELETE\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR";
+const TOKEN_NAMES: &str = "EOF\0RPAREN\0RBRACKET\0BEGIN\0END\0NAME\0NUMBER\0STRING\0REGEX\0OTHER\0INCREMENT\0DECREMENT\0NEWLINE\0SEMICOLON\0LBRACE\0RBRACE\0LPAREN\0LBRACKET\0COMMA\0PRINT\0PRINTF\0IF\0ELSE\0WHILE\0DO\0FOR\0IN\0BREAK\0CONTINUE\0NEXT\0NEXTFILE\0EXIT\0RETURN\0DELETE\0DOLLAR\0QUESTION\0COLON\0NOT\0ASSIGN\0PLUS_ASSIGN\0MINUS_ASSIGN\0MUL_ASSIGN\0DIV_ASSIGN\0MOD_ASSIGN\0POW_ASSIGN\0POWER\0POWER\0MULTIPLY\0DIVIDE\0MODULO\0PLUS\0MINUS\0LT\0LE\0EQ\0NE\0GE\0GT\0MATCH\0NOT_MATCH\0AND\0OR\0PIPE\0FUNCTION\0APPEND";
 
 pub(crate) fn kind_name(k: lex::Kind) -> &'static str {
     TOKEN_NAMES.split('\0').nth(k as usize).unwrap_or("")
@@ -99,6 +99,7 @@ pub(crate) enum Expr {
     Assign(AssignOp, LValue, u32),
     Inc(LValue, bool, bool),
     Tuple(u32, u16),
+    Call(u32, u32, u16),
 }
 
 #[repr(u8)]
@@ -107,10 +108,15 @@ pub(crate) enum SigKind { Break = 0, Continue, Next, Nextfile, Exit, Return }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stmt {
-    Nop, Expr(u32), Print(u32, u16), Block(u32, u16),
+    Nop, Expr(u32), Print(u32, u16, u32, bool), Printf(u32, u16, u32, bool), Block(u32, u16),
     If(u32, u32, u32), While(u32, u32), DoWhile(u32, u32), For(u32, u32), ForIn(u32, u32, u32),
     Signal(SigKind, u32), Delete(u32, u32),
 }
+
+/// One `function` definition: the interned name, its formal parameters in the
+/// shared `Program::params` arena, and the body statement range.
+#[derive(Clone, Copy)]
+pub(crate) struct Func { pub name: u32, pub pstart: u32, pub pcount: u32, pub bstart: u32, pub bcount: u32 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Pat { All, Expr(u32), Range(u32, u32) }
@@ -129,6 +135,8 @@ pub(crate) struct Program {
     pub begins: KVec<u64>,
     pub rules: KVec<Rule>,
     pub ends: KVec<u64>,
+    pub funcs: KVec<Func>,
+    pub params: KVec<u32>,
 }
 
 pub(crate) fn pack_u64(a: u32, b: u32) -> u64 { (u64::from(a) << 32) | u64::from(b) }
@@ -142,6 +150,7 @@ impl Program {
             vars: KVec::new_in(budget), strs: KVec::new_in(budget), regexes: KVec::new_in(budget),
             exprs: KVec::new_in(budget), print_args: KVec::new_in(budget), stmts: KVec::new_in(budget),
             begins: KVec::new_in(budget), rules: KVec::new_in(budget), ends: KVec::new_in(budget),
+            funcs: KVec::new_in(budget), params: KVec::new_in(budget),
         }
     }
     #[inline(never)]
@@ -153,6 +162,8 @@ impl Program {
         self.stmts.clear(); self.stmts.shrink_to_fit();
         for v in [&mut self.begins, &mut self.ends] { v.clear(); v.shrink_to_fit(); }
         self.rules.clear(); self.rules.shrink_to_fit();
+        self.funcs.clear(); self.funcs.shrink_to_fit();
+        self.params.clear(); self.params.shrink_to_fit();
     }
 }
 
@@ -283,11 +294,12 @@ impl<'a> Parser<'a> {
                     self.advance()?; self.op(1)?; self.skip_newlines()?;
                     let block = if self.cur.is(LBrace) { self.block()? } else {
                         let start = self.mem(u32::try_from(self.prog.stmts.len()).map_err(|_| MemError::Overflow))?;
-                        let r = self.prog.stmts.try_push(Stmt::Print(0, 0)); self.mem(r)?;
+                        let r = self.prog.stmts.try_push(Stmt::Print(0, 0, u32::MAX, false)); self.mem(r)?;
                         (start, 1)
                     };
                     let r = self.prog.ends.try_push(pack_u64(block.0, u32::from(block.1))); self.mem(r)?;
                 }
+                Function => { self.function()?; }
                 LBrace => {
                     let block = self.block()?;
                     let r = self.prog.rules.try_push(Rule { pat: Pat::All, action: Some(block) }); self.mem(r)?;
@@ -301,6 +313,40 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+    }
+    /// `function NAME ( params ) block`: a repeated definition keeps the last body.
+    #[inline(never)]
+    fn function(&mut self) -> PRes<()> {
+        use lex::Kind::*;
+        self.advance()?; self.op(1)?;
+        let tok = self.cur;
+        if !tok.is(Name) { return self.unexpected(&tok); }
+        self.advance()?; self.op(1)?;
+        let name = self.intern_var(tok.span)?;
+        self.need(LParen)?;
+        let pstart = self.mem(u32::try_from(self.prog.params.len()).map_err(|_| MemError::Overflow))?;
+        let mut pcount = 0u32;
+        if !self.cur.is(RParen) {
+            loop {
+                let t = self.cur;
+                if !t.is(Name) { return self.unexpected(&t); }
+                self.advance()?; self.op(1)?;
+                let vid = self.intern_var(t.span)?;
+                let r = self.prog.params.try_push(vid); self.mem(r)?;
+                pcount += 1;
+                if !self.cur.is(Comma) { break; }
+                self.advance()?; self.op(1)?; self.skip_newlines()?;
+            }
+        }
+        self.need(RParen)?;
+        self.skip_newlines()?;
+        let (bstart, bcount) = self.block()?;
+        let f = Func { name, pstart, pcount, bstart, bcount: u32::from(bcount) };
+        match self.prog.funcs.iter().position(|x| x.name == name) {
+            Some(ix) => self.prog.funcs[ix] = f,
+            None => { let r = self.prog.funcs.try_push(f); self.mem(r)?; }
+        }
+        Ok(())
     }
     #[inline(never)]
     fn block(&mut self) -> PRes<(u32, u16)> {
@@ -336,7 +382,8 @@ impl<'a> Parser<'a> {
         match k {
             LBrace => { let (s, c) = self.block()?; Ok(Stmt::Block(s, c)) }
             Semicolon => { self.advance()?; Ok(Stmt::Nop) }
-            Print => self.print_stmt(),
+            Print => self.print_stmt(false),
+            Printf => self.print_stmt(true),
             If => self.if_stmt(), While => self.while_stmt(), Do => self.do_stmt(), For => self.for_stmt(),
             Break | Continue | Next | Nextfile => {
                 self.advance()?;
@@ -413,13 +460,15 @@ impl<'a> Parser<'a> {
         for &id in items { let r = self.prog.print_args.try_push(id); self.mem(r)?; }
         Ok((start, count))
     }
+    /// `print`/`printf` arguments, then an optional `> file` or `>> file` primary
+    /// target. `printf` always needs at least one expression.
     #[inline(never)]
-    fn print_stmt(&mut self) -> PRes<Stmt> {
+    fn print_stmt(&mut self, is_printf: bool) -> PRes<Stmt> {
         use lex::Kind::*;
         self.advance()?;
         self.op(1)?;
         let mut items: KVec<u32> = KVec::new_in(self.budget);
-        if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof) {
+        if !matches!(self.cur.kind, Newline | Semicolon | RBrace | Eof | Gt | Append) {
             loop {
                 let e = self.parse_expr(0, true)?;
                 let r = items.try_push(e); self.mem(r)?;
@@ -431,9 +480,23 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let (start, count) = self.push_args(items.as_slice())?;
+        // `printf (fmt, args)` arrives as one parenthesized tuple: it is the whole list.
+        let tuple = if is_printf && items.len() == 1 {
+            match self.prog.exprs.get(items.as_slice()[0] as usize) {
+                Some(Expr::Tuple(s, c)) => Some((*s, *c)),
+                _ => None,
+            }
+        } else { None };
+        let (start, count) = match tuple { Some(t) => t, None => self.push_args(items.as_slice())? };
+        // `printf` needs its format expression, unlike a bare `print`.
+        if is_printf && count == 0 { let tok = self.cur; return self.unexpected(&tok); }
+        let (target, append) = match self.cur.kind {
+            Gt => { self.advance()?; self.op(1)?; (self.parse_primary()?, false) }
+            Append => { self.advance()?; self.op(1)?; (self.parse_primary()?, true) }
+            _ => (u32::MAX, false),
+        };
         self.op(1)?;
-        Ok(Stmt::Print(start, count))
+        Ok(if is_printf { Stmt::Printf(start, count, target, append) } else { Stmt::Print(start, count, target, append) })
     }
     fn parse_expr(&mut self, min_bp: u8, in_print: bool) -> PRes<u32> {
         if self.rec >= 512 {
@@ -535,7 +598,7 @@ impl<'a> Parser<'a> {
                 lhs = self.push_expr(Expr::Binary(op, lhs, rhs))?;
                 continue;
             }
-            if (CONCAT_MASK & (1u64 << (self.cur.kind as u8))) != 0 {
+            if (CONCAT_MASK & (1u128 << (self.cur.kind as u8))) != 0 {
                 if 15 < min_bp { break; }
                 let rhs = self.parse_expr(16, in_print)?;
                 lhs = self.push_expr(Expr::Binary(BinOp::Concat, lhs, rhs))?;
@@ -557,22 +620,31 @@ impl<'a> Parser<'a> {
         }
         self.need(lex::Kind::RBracket)?; self.depth -= 1; Ok(idx)
     }
+    /// Parses one comma-separated argument list starting at `(`, into the shared
+    /// `print_args` arena. Used by call sites and parenthesized expressions.
+    #[inline(never)]
+    fn arg_list(&mut self, allow_empty: bool) -> PRes<(u32, u16)> {
+        self.enter()?; self.advance()?;
+        let mut items: KVec<u32> = KVec::new_in(self.budget);
+        if self.cur.is(lex::Kind::RParen) && !allow_empty { let tok = self.cur; return self.unexpected(&tok); }
+        if !self.cur.is(lex::Kind::RParen) {
+            loop {
+                let e = self.parse_expr(0, false)?;
+                let r = items.try_push(e); self.mem(r)?;
+                if !self.cur.is(lex::Kind::Comma) { break; }
+                self.advance()?; self.skip_newlines()?;
+            }
+        }
+        self.need(lex::Kind::RParen)?; self.depth -= 1;
+        self.push_args(items.as_slice())
+    }
     #[inline(never)]
     fn parse_paren(&mut self) -> PRes<u32> {
-        self.enter()?; self.op(2)?; self.advance()?;
-        let first = self.parse_expr(0, false)?;
-        let out = if !self.cur.is(lex::Kind::Comma) { self.need(lex::Kind::RParen)?; first } else {
-            let mut items: KVec<u32> = KVec::new_in(self.budget);
-            let r = items.try_push(first); self.mem(r)?;
-            while self.cur.is(lex::Kind::Comma) {
-                self.advance()?; self.skip_newlines()?;
-                let rhs = self.parse_expr(0, false)?; let r = items.try_push(rhs); self.mem(r)?;
-            }
-            self.need(lex::Kind::RParen)?;
-            let (start, count) = self.push_args(items.as_slice())?;
-            self.push_expr(Expr::Tuple(start, count))?
-        };
-        self.op(2)?; self.depth -= 1; Ok(out)
+        self.op(2)?;
+        // A parenthesized expression is never empty: `print()` fails on its `)`.
+        let (start, count) = self.arg_list(false)?;
+        let out = if count == 1 { self.prog.print_args.as_slice()[start as usize] } else { self.push_expr(Expr::Tuple(start, count))? };
+        self.op(2)?; Ok(out)
     }
     #[inline(never)]
     fn parse_primary(&mut self) -> PRes<u32> {
@@ -593,6 +665,9 @@ impl<'a> Parser<'a> {
                 if self.cur.is(LBracket) {
                     let idx = self.parse_subscript()?;
                     self.push_expr(Expr::Arr(vid, idx))
+                } else if self.cur.is(LParen) {
+                    let (pstart, pcount) = self.arg_list(true)?;
+                    self.push_expr(Expr::Call(vid, pstart, pcount))
                 } else {
                     self.push_expr(Expr::Var(vid))
                 }
@@ -609,10 +684,10 @@ impl<'a> Parser<'a> {
     }
 }
 
-const CONCAT_MASK: u64 = (1u64 << lex::Kind::Name as u8) | (1u64 << lex::Kind::Number as u8)
-    | (1u64 << lex::Kind::Str as u8) | (1u64 << lex::Kind::Regex as u8) | (1u64 << lex::Kind::Other as u8)
-    | (1u64 << lex::Kind::Inc as u8) | (1u64 << lex::Kind::Dec as u8) | (1u64 << lex::Kind::LParen as u8)
-    | (1u64 << lex::Kind::Dollar as u8) | (1u64 << lex::Kind::Not as u8);
+const CONCAT_MASK: u128 = (1u128 << lex::Kind::Name as u8) | (1u128 << lex::Kind::Number as u8)
+    | (1u128 << lex::Kind::Str as u8) | (1u128 << lex::Kind::Regex as u8) | (1u128 << lex::Kind::Other as u8)
+    | (1u128 << lex::Kind::Inc as u8) | (1u128 << lex::Kind::Dec as u8) | (1u128 << lex::Kind::LParen as u8)
+    | (1u128 << lex::Kind::Dollar as u8) | (1u128 << lex::Kind::Not as u8);
 
 const ASSIGN_OPS: [AssignOp; 7] = [
     AssignOp::Eq, AssignOp::Bin(BinOp::Add), AssignOp::Bin(BinOp::Sub),
@@ -979,4 +1054,47 @@ mod tests {
         eq_src("NR == 1 { NR = 10; FNR = 5; FILENAME = \"custom\" } { print FILENAME, FNR, NR, $0 } END { print \"END:\", FILENAME, FNR, NR }", &[(b"a", b" a  02\tZ\nb:3\n"), (b"b", b"x,y\nend")], (0, "custom 5 10  a  02\tZ\ncustom 6 11 b:3\nb 1 12 x,y\nb 2 13 end\nEND: b 2 13\n", ""))?;
         Ok(())
     }
+    #[test]
+    fn functions_printf_and_redirects() -> Result<(), String> {
+        let caps = roomy();
+        eq("function f(x) { return x * 3 } BEGIN { print f(2) }", &caps, (0, "6\n", ""))?;
+        eq("BEGIN { print f(2) } function f(x) { return x * 3 }", &caps, (0, "6\n", ""))?;
+        eq("BEGIN { print g() } function g() { return \"a\" } function g() { return \"b\" }", &caps, (0, "b\n", ""))?;
+        eq("function f(a, b) { a = 9; b = a + 1; return b } BEGIN { x = 1; print f(x), x }", &caps, (0, "10 1\n", ""))?;
+        eq("function f(x) { if (x) return; return \"t\" } BEGIN { print \"[\" f(1) \"]\", \"[\" f(0) \"]\" }", &caps, (0, "[] [t]\n", ""))?;
+        eq("function f(x) { x + 1 } BEGIN { print \"[\" f(5) \"]\" }", &caps, (0, "[]\n", ""))?;
+        eq("function f(a) { a[1] = 1 } BEGIN { x = 5; f(x); print x, x[1] }", &caps, (0, "5 1\n", ""))?;
+        eq("function f(a) { a[1] = \"n\" } BEGIN { f(z); print z[1], (1 in z) }", &caps, (0, "n 1\n", ""))?;
+        eq("function f(a) { return a } BEGIN { n = 0; print \"[\" f(1, n++, n++) \"]\", \"n=\" n }", &caps, (0, "[1] n=0\n", ""))?;
+        eq("BEGIN { n = 0; print \"[\" nosuch(n++) \"]\"; print \"n=\" n }", &caps, (0, "[]\nn=0\n", ""))?;
+        eq("BEGIN { print close(\"x\"), close() }", &caps, (0, "0 0\n", ""))?;
+        eq("BEGIN { n = 0; print close(n++), fflush(n++), n }", &caps, (0, "0 0 0\n", ""))?;
+        eq("function length(x) { return 99 } BEGIN { print \"[\" length(\"abc\") \"]\" }", &caps, (0, "[]\n", ""))?;
+        eq("function sprintf(f) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%d\", 42) \"]\" }", &caps, (0, "[]\n", ""))?;
+        eq("function g(a) { f(a) } function f(b) { b[1] = \"X\" } BEGIN { g(z); print z[1] }", &caps, (0, "X\n", ""))?;
+        eq("function f(a, b) { a[1] = \"A\"; print \"[\" b[1] \"]\" } BEGIN { f(1, 2) }", &caps, (0, "[]\n", ""))?;
+        eq("function f(NR) { return NR } BEGIN { NR = 5; print f(9), NR }", &caps, (0, "5 5\n", ""))?;
+        eq_src("function f() { x = 1 } { return 5 } { print \"[\" f() \"]\" }", &[(b"", b"r1\n")], (0, "[]\n", ""))?;
+        eq("function f() { exit 3 } function g() { return 7 } BEGIN { print f() + g() } END { print \"END\" }", &caps, (3, "7\nEND\n", ""))?;
+        eq("function f() { exit 3 } function g() { print \"G\"; return 7 } BEGIN { print f() + g() } END { print \"END\" }", &caps, (3, "G\n0\nEND\n", ""))?;
+        eq_src("function f() { next } function g() { print \"G\"; return 1 } { print f() + g() }", &[(b"", b"r1\n")], (0, "G\n0\n", ""))?;
+        eq("BEGIN { print \"b\"; system(\"true\") }", &caps, (2, "b\n", "awk: system() is not supported - shell execution not allowed in sandboxed environment\n"))?;
+        eq("BEGIN { print systime() }", &caps, (2, "", "awk: function 'systime()' is not implemented\n"))?;
+        eq("function system(x) { return \"mine\" } BEGIN { print system(1) }", &caps, (2, "", "awk: system() is not supported - shell execution not allowed in sandboxed environment\n"))?;
+        eq("BEGIN { printf \"%s|%d|%o|%x|%X|%c|%%\\n\", \"s\", 42, 8, 255, 255, \"A\" }", &caps, (0, "s|42|10|ff|FF|A|%\n", ""))?;
+        eq("BEGIN { printf \"[%5s][%-5s][%.2f][%*d][%.*f]\\n\", \"ab\", \"ab\", 3.14159, 4, 42, 2, 3.14159 }", &caps, (0, "[   ab][ab   ][3.14][  42][3.14]\n", ""))?;
+        eq("BEGIN { printf \"%2$s %1$s\\n\", \"one\", \"two\" }", &caps, (0, "two one\n", ""))?;
+        eq("BEGIN { printf \"%s-\\n\", \"a\", \"b\" }", &caps, (0, "a-\n", ""))?;
+        eq("BEGIN { printf \"%u|%q|%a|%b|%F|%n|\\n\", 1 }", &caps, (0, "%u|%q|%a|%b|%F|%n|\n", ""))?;
+        eq("BEGIN { printf \"[%c]\\n\", 65 }", &caps, (0, "[A]\n", ""))?;
+        eq("BEGIN { print \"x\" > \"f\"; print \"y\" }", &caps, (0, "y\n", ""))?;
+        eq("function f() { print \"IN\"; return \"x\" } BEGIN { print f() > \"out\" }", &caps, (0, "IN\n", ""))?;
+        eq("BEGIN { printf \"%s\", \"a\" > \"f\" }", &caps, (0, "", ""))?;
+        eq("BEGIN { print 1 >> \"f\"; print 2 > \"f\" }", &caps, (0, "", ""))?;
+        eq("BEGIN { printf }", &caps, (1, "", "awk: Unexpected token: RBRACE at line 1:16\n"))?;
+        eq("BEGIN { printf() }", &caps, (1, "", "awk: Unexpected token: RPAREN at line 1:16\n"))?;
+        eq("BEGIN { print >> \"f\" }", &caps, (0, "", ""))?;
+        Ok(())
+    }
+
 }
