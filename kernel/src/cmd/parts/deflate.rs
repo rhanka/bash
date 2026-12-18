@@ -59,6 +59,7 @@ impl Trees {
         Some(literals.chain(Runs::new(self.dist.get(..self.nd)?)?))
     }
 
+    #[inline(never)]
     fn poll(&mut self, freq: &Histogram, fuel: &mut u64) -> Result<bool, Error> {
         while *fuel != 0 {
             let (widths, codes): (&mut [u8], &mut [u16]) = match self.building {
@@ -216,6 +217,7 @@ impl Block {
         })
     }
 
+    #[inline(never)]
     fn poll(
         &mut self,
         out: &mut Bits,
@@ -404,6 +406,8 @@ impl Encoder {
     }
 
     pub fn into_output(self) -> Option<KBytes> {
+        // Release the search window once for both completed and abandoned members.
+        drop(self.matcher);
         if matches!(self.stage, Stage::Done) {
             self.out.finish().ok()
         } else {

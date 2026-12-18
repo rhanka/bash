@@ -1015,9 +1015,6 @@ impl Fiber {
                         if abort {
                             return Ok(None);
                         }
-                        // The consumer reads a byte stream: a generated lone surrogate takes its byte
-                        // form here. A capture pipe is text and keeps the half (see `encode_surrogates`).
-                        let input = self.encode_surrogates_stream(input)?;
                         self.last_exit = previous_exit;
                         self.vm.frames.try_push(Frame::PipelineStage {
                             pipeline_idx,
@@ -2370,6 +2367,10 @@ impl Fiber {
         &mut self, replace: bool, id: u8, name: &[u8], args: &mut KVec<KBytes>, last_arg: &mut KBytes,
     ) -> Result<Option<Flow>, Fail> {
         if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+        if name == b"help" {
+            let args = self.finish_dispatch(args, last_arg)?;
+            return self.invoke_kernel_cmd(&crate::cmd::cmd_help::BUILTIN, args).map(Some);
+        }
         let flow = if matches!(name, b"read" | b"mapfile" | b"readarray") {
             let args = self.finish_dispatch(args, last_arg)?;
             self.run_builtin_io(name, &args)?
@@ -4421,6 +4422,10 @@ impl Fiber {
                     let mut args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
                     self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, N_DISPATCH, timeout)?;
                     let mut last = KBytes::new_in(&self.live);
+                    if word.as_slice() == b"help" {
+                        let flow = self.invoke_kernel_cmd(&crate::cmd::cmd_help::BUILTIN, args)?;
+                        return self.nested_result_after(flow);
+                    }
                     if let Some(flow) = self.dispatch_builtin(id, &word, &mut args, &mut last)? {
                         return self.nested_result_after(flow);
                     }

@@ -1,0 +1,44 @@
+{
+  "case": "l6b3-s2/91-help-path",
+  "caseHash": "8ecd90141cdfd56b6a7bbb703ea89c5b94b423e6987db996db309621c6cef75d",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "Available commands:\n\n  File operations:\n    ls, cat, head, tail, wc, touch, mkdir, mktemp, rm, cp, mv, ln, chmod, stat, readlink\n\n  Text processing:\n    grep, sed, awk, sort, uniq, cut, tr, tee, diff\n\n  Search:\n    find\n\n  Navigation & paths:\n    pwd, basename, dirname, tree, du\n\n  Environment & shell:\n    echo, printf, env, printenv, alias, unalias, history, clear, true, false, yes, bash, sh\n\n  Data processing:\n    xargs, jq, base64, date\n\n  Network:\n    html-to-markdown\n\n  Other:\n    column, comm, egrep, expand, expr, fgrep, file, fold, gunzip, gzip, help, hostname, join, md5sum, nl, od, paste, rev, rg, rmdir, seq, sha1sum, sha256sum, sleep, split, sqlite3, strings, tac, tar, time, timeout, unexpand, which, whoami, xan, yq, zcat\n\nUse '<command> --help' for details on a specific command.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "Available commands:\n\n  File operations:\n    ls, cat, head, tail, wc, touch, mkdir, mktemp, rm, cp, mv, ln, chmod, stat, readlink\n\n  Text processing:\n    grep, sed, awk, sort, uniq, cut, tr, tee, diff\n\n  Search:\n    find\n\n  Navigation & paths:\n    pwd, basename, dirname, tree, du\n\n  Environment & shell:\n    echo, printf, env, printenv, alias, unalias, history, clear, true, false, yes, bash, sh\n\n  Data processing:\n    xargs, jq, base64, date\n\n  Network:\n    html-to-markdown\n\n  Other:\n    column, comm, egrep, expand, expr, fgrep, file, fold, gunzip, gzip, help, hostname, join, md5sum, nl, od, paste, rev, rg, rmdir, seq, sha1sum, sha256sum, sleep, split, sqlite3, strings, tac, tar, time, timeout, unexpand, which, whoami, xan, yq, zcat\n\nUse '<command> --help' for details on a specific command.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "help - display available commands\n\nUsage: help [command]\n\nOptions:\n  -h, --help    Show this help message\n\nIf a command name is provided, shows help for that command.\nOtherwise, lists all available commands.\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "help - display available commands\n\nUsage: help [command]\n\nOptions:\n  -h, --help    Show this help message\n\nIf a command name is provided, shows help for that command.\nOtherwise, lists all available commands.\n"
+    }
+  ]
+}
