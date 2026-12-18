@@ -37,7 +37,58 @@ fn start(ctx: &mut CmdCtx<'_>, argv: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     finish_frame(ctx, job)
 }
 
+// Keep each resumable adapter out of the frame dispatch loop.
+#[inline(never)]
+fn scan<'a>(scanner: &mut Scanner, args: &'a [KBytes], meter: &mut Meter,
+    ctx: &CmdCtx<'_>) -> Result<Scan<'a>, QueryFail> {
+    scanner.poll(args, meter, || ctx.should_yield())
+}
+
+#[inline(never)]
+fn acquire(input: &mut Input, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>,
+    doc: &mut Doc<'_>) -> Result<Option<CmdPoll>, QueryFail> {
+    input.poll(ctx, reply, doc.options, doc.meter)
+}
+
+#[inline(never)]
+fn publish(output: &mut Output, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>,
+    doc: &mut Doc<'_>, staged: &KChunks) -> Result<CmdPoll, QueryFail> {
+    output.poll(ctx, reply, doc.options, doc.meter, staged)
+}
+
+#[inline(never)]
+fn json(reader: &mut JsonReader, input: &[u8], doc: &mut Doc<'_>,
+    ctx: &CmdCtx<'_>) -> Result<Option<Value>, QueryFail> {
+    reader.poll(input, doc, || ctx.should_yield())
+}
+
+#[inline(never)]
+fn yaml_out(writer: &mut YamlWriter, doc: &mut Doc<'_>, out: &mut KChunks,
+    ctx: &CmdCtx<'_>) -> Result<bool, QueryFail> {
+    writer.poll(doc, out, || ctx.should_yield())
+}
+
+#[inline(never)]
+fn json_out(writer: &mut JsonWriter, root: Value, doc: &mut Doc<'_>, out: &mut KChunks,
+    ctx: &CmdCtx<'_>) -> Result<bool, QueryFail> {
+    writer.poll(root, doc, out, || ctx.should_yield())
+}
+
+#[inline(never)]
+fn evaluate(run: &mut Run, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>) -> Result<Option<Phase>, QueryFail> {
+    Ok(Some(match run.poll(doc, || ctx.should_yield())? {
+        None => return Ok(None),
+        Some(Next::End) => Phase::Publish,
+        Some(Next::Item(v)) => match doc.options.output {
+            Format::Yaml => Phase::EmitYaml(YamlWriter::new(v, doc)),
+            Format::Json => Phase::EmitJson(v, JsonWriter::new(v, doc)),
+            _ => return Err(doc.unsupported()),
+        },
+    }))
+}
+
 impl Job {
+    #[inline(never)]
     fn step(&mut self, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, QueryFail> {
         if let Phase::Help(pos) = &mut self.phase {
             return Ok(Some(support::flush_chunks(ctx, &self.staged, pos)?));
@@ -48,7 +99,7 @@ impl Job {
             support::write_stderr_parts(ctx, &parts)?;
             return Ok(Some(CmdPoll::Done(code)));
         }
-        let options = match self.scanner.poll(&self.argv, &mut self.meter, || ctx.should_yield())? {
+        let options = match scan(&mut self.scanner, &self.argv, &mut self.meter, ctx)? {
             Scan::Ready(options) => options,
             Scan::Help => {
                 jq_core::emit::put(&mut self.staged, &mut self.meter, HELP.as_bytes())?;
@@ -67,7 +118,7 @@ impl Job {
         let pause = || ctx.should_yield();
         self.phase = match &mut self.phase {
             Phase::Acquire => {
-                if let Some(p) = self.input.poll(ctx, reply, &options, doc.meter)? { return Ok(Some(p)); }
+                if let Some(p) = acquire(&mut self.input, ctx, reply, &mut doc)? { return Ok(Some(p)); }
                 match (self.input.document(), options.input) {
                     (None, _) => Phase::Compile(Value::Null),
                     (_, Format::Yaml) => Phase::DecodeYaml(YamlReader::new(&doc, caps)),
@@ -82,7 +133,7 @@ impl Job {
             }
             Phase::DecodeJson(reader) => {
                 let input = self.input.document().ok_or(Fail::Input)?;
-                let Some(v) = reader.poll(input, &mut doc, pause)? else { return Ok(Some(CmdPoll::Yield)) };
+                let Some(v) = json(reader, input, &mut doc, ctx)? else { return Ok(Some(CmdPoll::Yield)) };
                 Phase::Compile(v)
             }
             Phase::Compile(root) => {
@@ -94,26 +145,19 @@ impl Job {
             }
             Phase::Evaluate => {
                 let run = self.run.as_mut().ok_or(Fail::Input)?;
-                match run.poll(&mut doc, pause)? {
-                    None => return Ok(Some(CmdPoll::Yield)),
-                    Some(Next::End) => Phase::Publish,
-                    Some(Next::Item(v)) => match options.output {
-                        Format::Yaml => Phase::EmitYaml(YamlWriter::new(v, &doc)),
-                        Format::Json => Phase::EmitJson(v, JsonWriter::new(v, &doc)),
-                        _ => return Err(doc.unsupported()),
-                    },
-                }
+                let Some(next) = evaluate(run, &mut doc, ctx)? else { return Ok(Some(CmdPoll::Yield)) };
+                next
             }
             Phase::EmitYaml(writer) => {
-                if !writer.poll(&mut doc, &mut self.staged, pause)? { return Ok(Some(CmdPoll::Yield)); }
+                if !yaml_out(writer, &mut doc, &mut self.staged, ctx)? { return Ok(Some(CmdPoll::Yield)); }
                 Phase::Evaluate
             }
             Phase::EmitJson(root, writer) => {
-                if !writer.poll(*root, &mut doc, &mut self.staged, pause)? { return Ok(Some(CmdPoll::Yield)); }
+                if !json_out(writer, *root, &mut doc, &mut self.staged, ctx)? { return Ok(Some(CmdPoll::Yield)); }
                 Phase::Evaluate
             }
             Phase::Publish => {
-                let poll = self.output.poll(ctx, reply, &options, doc.meter, &self.staged)?;
+                let poll = publish(&mut self.output, ctx, reply, &mut doc, &self.staged)?;
                 return Ok(Some(match poll {
                     CmdPoll::Done(0) => CmdPoll::Done(self.run.as_ref().ok_or(Fail::Input)?.status()),
                     other => other,
