@@ -1,6 +1,6 @@
 {
   "case": "l15b3-s1/04-headers",
-  "caseHash": "7991abcae8696354cd1938003e2cc5740b25b1c7cfda22360b1ca7a9343d4b56",
+  "caseHash": "6a9267c36fac3a6d09b92add972c90bf66e68b477c07ccabd9f8b43b716fca6b",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -55,6 +55,134 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "[a\\.b]\nx=1\n\n[a\\;b]\nx=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[a.]\nx=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[a]\nx=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[a..b]\nx=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[a]\n=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "=1\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x[]=1\nx[]=2\nf=false\nt=null\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "root=1\n\nx=1\n\n[b]\ny=2\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[a]\nz=0\n\nx=1\n\n[b]\ny=2\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x=1\nz=3\n\n[c]\ny=2\n\n[a]\nn=0\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[a\\.b]\nx=1\n\n[\"q=r\"]\nx=2\n\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "y=2\n\n"
     }
   ]
 }

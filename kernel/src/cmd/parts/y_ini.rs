@@ -513,7 +513,7 @@ impl IniWriter {
         });
         self.stage = Stage::Key;
         if !group.started && group.name.is_some() {
-            emit::put(out, doc.meter, if self.wrote { b"\n[" } else { b"[" })?;
+            if self.wrote { emit::put(out, doc.meter, b"\n")?; }
             self.stage = Stage::Header(1, 0);
         }
         group.started = true;
@@ -543,9 +543,11 @@ impl IniWriter {
                     if let Some(id) = self.stack.get(i).and_then(|g| g.name) {
                         // Escape literal dots before inspecting the entire joined name.
                         if at == 0 {
-                            self.units += doc.values.units(id) as u64 + u64::from(i > 1);
+                            // Leading empty names disappear. After a name, even an empty child adds a dot.
+                            let dot = !self.header.is_empty();
+                            self.units += doc.values.units(id) as u64 + u64::from(dot);
                             doc.meter.string(self.units)?;
-                            if i > 1 { self.header.try_push(b'.')?; }
+                            if dot { self.header.try_push(b'.')?; }
                         }
                         let tail = doc.values.text(id).get(at..).ok_or(MemError::Overflow)?;
                         let piece = tail.get(..BYTE_CHUNK).unwrap_or(tail);
@@ -560,7 +562,10 @@ impl IniWriter {
                         }
                         self.stage = if piece.len() == tail.len() { Stage::Header(i + 1, 0) }
                             else { Stage::Header(i, at + piece.len()) };
+                    } else if self.header.is_empty() {
+                        self.stage = Stage::Key;
                     } else {
+                        emit::put(out, doc.meter, b"[")?;
                         doc.meter.charge(2 * self.header.len() as u64)?;
                         let units = u32::try_from(self.units).map_err(|_| MemError::Overflow)?;
                         let id = doc.values.try_text(&self.header, units)?;
@@ -783,6 +788,7 @@ mod tests {
             (b"k[]=v\nk=a", false, "maxArrayElements", 2),
             (br#"k="\ud83d\ude00""#, false, "maxStringLength", 2),
             (br#"{"x":";"}"#, true, "maxOutputSize", 6),
+            (br#"{"":{"x":1}}"#, true, "maxOutputSize", 5),
             (br#"{"a":{"b":{"c":true}}}"#, true, "maxQueryDepth", 3),
         ] {
             run(input, encode, &[(name, cap)], true)?;

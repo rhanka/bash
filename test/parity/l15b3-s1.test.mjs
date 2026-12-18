@@ -14,7 +14,7 @@ const active = existsSync(path("../../kernel/src/cmd/yq.rs")) &&
 test("I1 covers both directions and INI review regressions", () => {
   assert.deepEqual(invalid, []);
   assert.deepEqual(cases.map(({ name, obj }) => [name, obj.steps.length]), [
-    ["01-ini", 4], ["02-ini-out", 4], ["03-reader", 16], ["04-headers", 6],
+    ["01-ini", 4], ["02-ini-out", 4], ["03-reader", 16], ["04-headers", 22],
   ]);
 });
 
