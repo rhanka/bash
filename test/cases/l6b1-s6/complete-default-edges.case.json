@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1-s6/complete-default-edges",
+  "steps": [
+    {
+      "script": "complete -D; echo rc:$?; complete -p -D; echo rc:$?; complete -p; echo rc:$?; complete -F fnD -D; echo rc:$?; complete -p -D; echo rc:$?; complete -D -o nosuchopt; echo rc:$?; complete -p -D; echo rc:$?; complete -W w named1; compopt -o nospace named2; complete -p; echo rc:$?; complete -p -D missingname; echo rc:$?; complete -E -W ew ec; echo rc:$?; complete -p ec; echo rc:$?; complete -I -F ifn ic; echo rc:$?; complete -p ic; echo rc:$?; complete -E -r ec; echo rc:$?; complete -p ec; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "complete"
+  ],
+  "title": "complete -D empty and invalid forms, -E/-I registrations, -p -D with a missing name"
+}

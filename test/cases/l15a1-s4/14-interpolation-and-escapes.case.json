@@ -1,0 +1,129 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s4/14-interpolation-and-escapes",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"v\\((1,2))x\\((3,4))\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(empty)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"a\\(null)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\([1,2])\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\({a:1})\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"a\\(\"x\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\u00e9\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"a\\q\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(\"a\")\\(1)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"x\\(true)y\\(false)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"a\tb\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.\"a b\"'",
+      "stdin": "{\"a b\":3}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.\"x\\(1)\"'",
+      "stdin": "{\"x\\\\(1)\":8}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{\"a\\(1)b\":1}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\\(1)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1))\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"a\\(1'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1)\\(2)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\((.a,.b))\"'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"[\\(1)]\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(.a)\"'",
+      "stdin": "{\"a\":\"s\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(.)\"'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(\"a\tb\")\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\u00e9\\(1)\"'",
+      "stdin": "null"
+    }
+  ],
+  "title": "String interpolation, escapes and literal quoted keys"
+}

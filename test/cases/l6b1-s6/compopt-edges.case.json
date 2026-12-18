@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "",
+    "/w/b.txt": "",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1-s6/compopt-edges",
+  "steps": [
+    {
+      "script": "compopt +o nospace new1; echo rc:$?; complete -p new1; echo rc:$?; compopt -o nospace -o bashdefault -o nospace c1; complete -p c1; echo rc:$?; complete -o nospace -o bashdefault -o nospace c2; compopt -o bashdefault c2; complete -p c2; echo rc:$?; compopt -- -o; echo rc:$?; complete -p -- -o; echo rc:$?; compopt -x -o nospace c3; echo rc:$?; complete -p c3; echo rc:$?; compopt -o nospace -o nosuchopt c4; echo rc:$?; complete -p c4; echo rc:$?; compopt +o; echo rc:$?; compopt +onospace c5; echo rc:$?; complete -p c5; echo rc:$?; compopt -o nospace ''; echo rc:$?; complete -p ''; echo rc:$?; complete -o nospace -o bashdefault -o nospace d1; compopt +o plusdirs d1; complete -p d1; echo rc:$?; complete -o nospace -o bashdefault -o nospace d2; compopt d2; echo rc:$?; complete -p d2; echo rc:$?; complete -o nospace -o bashdefault -o nospace -o bashdefault d3; compopt -o dirnames d3; complete -p d3; echo rc:$?; complete -o nospace -o bashdefault -o nospace d4; compopt -o nospace d4; complete -p d4; echo rc:$?; complete -o nospace -o bashdefault -o nospace d5; compopt +o bashdefault d5; complete -p d5; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s6",
+    "compopt"
+  ],
+  "title": "compopt creation by +o, dedupe order, dash names, unknown words, late invalid option"
+}

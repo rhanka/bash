@@ -1,0 +1,1 @@
+{"id":"l16a1-s16/35-packing","title":"35 packing","env":{"TZ":"UTC"},"files":{"/d/f":"test"},"capture":{"fs":false},"steps":[{"replaceEnv":true,"script":"tar -cjf t d; head -c 10 t | base64; tar -xOf t d/f"}]}

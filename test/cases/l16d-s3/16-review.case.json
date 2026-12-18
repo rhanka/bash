@@ -1,0 +1,102 @@
+{
+  "id": "l16d-s3/16-review",
+  "title": "Global order, explicit links, ignore conflicts and unrestricted flag order",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/src/.gitignore": "x.js\n!y.js\n",
+    "/src/.ignore": "!x.js\ny.js\n",
+    "/src/.hdir/.gitignore": "secret\n",
+    "/src/.hdir/secret": "foo\n",
+    "/src/a.js": "foo\n",
+    "/src/z.ts": "foo\n",
+    "/src/sub/t.js": "foo\n",
+    "/src/sub/u.js": "foo\n",
+    "/src/sub.js": "foo\n",
+    "/src/sub-1": "foo\n",
+    "/src/x.js": "foo\n",
+    "/src/y.js": "foo\n",
+    "/src/𝄞": "foo\n",
+    "/src/Ｘ": "foo\n"
+  },
+  "cwd": "/src",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "rg --files z.ts a.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files sub sub"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files sub ."
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --sort path"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --sort none"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --sort none z.ts a.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files x.js y.js"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --hidden -u"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --hidden -uu"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --hidden --unrestricted"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --hidden -s -u"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files -u --hidden"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files --hidden --no-ignore"
+    },
+    {
+      "replaceEnv": true,
+      "script": "ln -s sub linkd; ln -s a.js linkf; ln -s missing bad; rg --files linkd"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files linkf"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files -L linkd linkf"
+    },
+    {
+      "replaceEnv": true,
+      "script": "rg --files -L"
+    }
+  ]
+}

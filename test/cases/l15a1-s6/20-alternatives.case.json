@@ -1,0 +1,55 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s6/20-alternatives",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1] as [$x] ?// {$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{x:2} as [$x] ?// {$x} | $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1 as [$x] ?// {$x} | 8'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1] as [$x] ?// $y | [$x,$y]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try ([1] as [$x] ?// $y | if $x then error(\"first\") else $y end) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1,2] as [$x,[$y]] ?// $z | [$x,$y,$z]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '([1],{x:2},3) as [$x] ?// {x:$y} ?// $z | [$x,$y,$z]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '9 as $x | {y:2} as [$x] ?// {y} | [$x,$y]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[] as [$x] ?// $y | [$x,$y]'",
+      "stdin": "null"
+    }
+  ],
+  "title": "First matching pattern, fallback, rollback and body errors"
+}

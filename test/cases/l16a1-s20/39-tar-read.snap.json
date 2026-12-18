@@ -1,0 +1,27 @@
+{
+  "case": "l16a1-s20/39-tar-read",
+  "caseHash": "c5c8ae8e5b7c0b3f268ada5a1bfc7337c45deea2f082bc6f8ac239bae84fe887",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "readd/\nd/f\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d/f\n"
+    }
+  ]
+}

@@ -16,7 +16,7 @@ delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
   `should_yield` and resume; no panic paths; no unsafe outside `kernel/src/mem`
   and `kernel/src/glue`; do not widen `Frame` (`test/l2-limits.test.mjs` must
   pass). Deletes act only inside the sandbox VFS.
-- Work and commits in local clone `tmp/lane-clone` from worktree `tmp/l9a2-s9`;
+- Work and commits in local clone `tmp/lane-clone` from worktree `tmp/fix-217`;
   commits <= 150 changed lines each (case snapshots excepted), atomic,
   author/committer Fabien Antoine <fabien.antoine@m4x.org>, English, no AI
   attribution. Deliver as `tmp/lane.bundle`; do not push.
@@ -35,7 +35,7 @@ delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
     `FindTraceStats`/`emit_find_trace` seam if a signature must follow
   - `test/cases/l9a2-s9/**`
   - `test/parity/l9a2-s9.test.mjs`
-  - `test/l2.test.mjs` — exact registry/coverage assertions (counts and tail)
+  - `test/registry/index.mjs` — find coverage flags consumed by `test/l2.test.mjs`
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`
@@ -48,7 +48,12 @@ delete after formatted print. Estimated 850 lines; stop line 0.75 KiB gzip core.
   - `test/parity/exclusions.json`, `DIVERGENCES.md` — only a justified minimal
     row if a snapshot cannot be reproduced; conductor approval per spec §1.4
 - **Exception process**:
-  - Declare exception ID `L9a2S9-EXn` in `## Feedback Loop` before touching any
+  - Declare exception ID `L9a2S9-EXn` in `## Review round 1
+- Merge main, keep its dynamic registry checks and register the S9 flags.
+- Fix descendant %T@ metadata sampling and %P with repeated trailing slashes.
+- Replay all format directives against the oracle and measure against origin/main.
+
+## Feedback Loop` before touching any
     conditional or forbidden path.
 
 ## Feedback Loop
