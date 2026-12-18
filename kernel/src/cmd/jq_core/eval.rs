@@ -373,6 +373,7 @@ impl Eval {
     }
 
     /// `..`: the input, then every descendant in preorder, from an explicit stack (§5.4).
+    #[inline(never)]
     fn recurse(&mut self, input: Value, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         self.items.clear();
         self.items.try_push(input)?;
@@ -448,6 +449,7 @@ impl Eval {
     }
 
     /// `BASE[START:END]` on arrays and text (§5.4): unit offsets, clamping and the scalar failure.
+    #[inline(never)]
     fn slice(&mut self, values: &mut Values, base: Value, start: f64, end: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
         match base {
             Value::Null => Ok(Value::Null),
@@ -575,6 +577,7 @@ impl Eval {
 
     /// The objects one builder produces: the left-to-right product of its entry streams, the last
     /// stream fastest, each entry inserted in source order so a repeated key replaces in place (§5.4).
+    #[inline(never)]
     fn product(&mut self, len: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let pairs = (len as usize).saturating_mul(2);
         self.dims.clear();
@@ -694,6 +697,7 @@ impl Eval {
 
     /// The values one binary node produces: every left result against every right result, left-major,
     /// so `(1,2) + (10,20)` answers 11, 21, 12, 22 (§5.4).
+    #[inline(never)]
     fn binary(&mut self, op: Op, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let (lefts, rights) = (self.len(0), self.len(1));
         for i in 0..lefts {
@@ -745,6 +749,7 @@ impl Eval {
 
     // The stack itself owns each closure. A Def links to its enclosing scope,
     // a Call links to the Def it resolved (mark), skipping later definitions.
+    #[inline(never)]
     fn user_call(&mut self, name: TextId, args: super::query::Args, prog: &Program,
         values: &Values, meter: &Meter) -> Result<(), QueryFail> {
         let definition = |index| {
@@ -835,6 +840,7 @@ impl Eval {
 
     // A builtin may request a filter on any input via spawn, then inspect its
     // whole stream or first result on the next turn. Keep node IDs for replay.
+    #[inline(never)]
     fn resume_builtin(&mut self, name: TextId, args: super::query::Args, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let input = self.current.input;
@@ -992,6 +998,7 @@ impl Eval {
     }
 
     /// `-`: numbers subtract, arrays drop every item equal to one of the right side, texts refuse.
+    #[inline(never)]
     fn sub(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         match (left, right) {
             (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a - b)),
@@ -1158,6 +1165,7 @@ impl Eval {
     }
 
     /// `*`: numbers multiply, text repeats by a truncated count, objects merge all the way down.
+    #[inline(never)]
     fn mul(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         match (left, right) {
             (Value::Num(a), Value::Num(b)) => Ok(Value::Num(a * b)),
@@ -1168,6 +1176,7 @@ impl Eval {
     }
 
     /// `/`: numbers divide, and a zero divisor is the one failure of the operator; texts split.
+    #[inline(never)]
     fn div(&mut self, values: &mut Values, left: Value, right: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         match (left, right) {
             (Value::Num(a), Value::Num(b)) => {
@@ -1389,6 +1398,7 @@ impl Eval {
     }
 
     // A matching node returns a single success marker. A mismatch returns an empty stream.
+    #[inline(never)]
     fn pattern(&mut self, object: bool, first: u32, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let (input, phase, at) = (self.current.input, self.current.phase, self.current.i);
@@ -1490,6 +1500,7 @@ impl Eval {
 
     // Normal bindings and folds share the generator, pattern staging and
     // scope rollback. Only a fold runs the body on a changing accumulator.
+    #[inline(never)]
     fn bind(&mut self, source: u32, pattern: u32, body: u32, fold: Option<super::query::Fold>,
         meter: &Meter) -> Result<(), QueryFail> {
         let (input, at, mark) = (self.current.input, self.current.i, self.current.mark);
