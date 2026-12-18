@@ -2,7 +2,7 @@ use super::{finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, Comma
 use super::jq_core::{self, Caps, Meter, Next, QueryFail, Value, Values};
 use super::parts::{y_emit::YamlWriter, y_format::{Csv, Doc, Format, Scan, Scanner},
     y_io::{Input, JsonReader, JsonWriter, Output}, y_run::{Diagnostic, Run}, y_yaml::YamlReader};
-use crate::fiber::{Fail, Outcome};
+use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::mem::{KBytes, KChunks, KVec};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -22,6 +22,8 @@ struct Job {
     values: Values,
     meter: Meter,
     csv: Csv,
+    filter_at: usize,
+    filter_units: u64,
     run: Option<Run>,
     staged: KChunks,
     output: Output,
@@ -32,7 +34,7 @@ fn start(ctx: &mut CmdCtx<'_>, argv: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let job = Job {
         argv, scanner: Scanner::default(), input: Input::new(b), phase: Phase::Acquire,
         values: Values::new_in(b), meter: Meter::new(Caps::of_limits(ctx.limits()), b),
-        csv: Csv::new(ctx.limits()), run: None, staged: KChunks::new_in(b), output: Output::default(),
+        csv: Csv::new(ctx.limits()), filter_at: 0, filter_units: 0, run: None, staged: KChunks::new_in(b), output: Output::default(),
     };
     finish_frame(ctx, job)
 }
@@ -175,8 +177,20 @@ impl Job {
                 single(v, &mut doc)?
             }
             Phase::Compile(root) => {
-                doc.meter.string(options.filter.len() as u64)?;
-                doc.meter.charge(options.filter.len() as u64)?;
+                // Like JsonReader, prepay the borrowed source in fuel-sized chunks.
+                while self.filter_at < options.filter.len() {
+                    if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                    let rest = options.filter.get(self.filter_at..).ok_or(Fail::Input)?;
+                    let mut n = rest.len().min(BYTE_CHUNK);
+                    doc.meter.charge(n as u64)?;
+                    while rest.get(n).is_some_and(|b| b & 0xc0 == 0x80) && n > BYTE_CHUNK - 3 {
+                        n -= 1;
+                    }
+                    self.filter_units += support::utf8::utf16_len(rest.get(..n).ok_or(Fail::Input)?);
+                    doc.meter.string(self.filter_units)?;
+                    self.filter_at += n;
+                }
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
                 let program = jq_core::parse(options.filter, doc.values, doc.meter)?;
                 self.run = Some(Run::new(program, *root, &doc, caps));
                 Phase::Evaluate
