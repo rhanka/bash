@@ -730,6 +730,21 @@ fn reduce(
     Ok(parts.try_push(prog.len() as u32 - 1)?)
 }
 
+/// Check even dormant branches after syntax validation. Reverse postfix visits the right
+/// child first, so save the left child's negation parity on the emptied operator stack.
+fn negated_delete(prog: &[u32], stack: &mut KVec<u32>) -> Result<bool, Fail> {
+    let mut negated = false;
+    for &node in prog.iter().rev() {
+        match op_of(node) {
+            OP_NOT => negated = !negated,
+            OP_AND | OP_OR => stack.try_push(u32::from(negated))?,
+            OP_DELETE if negated => return Ok(true),
+            _ => negated = stack.pop() == Some(1),
+        }
+    }
+    Ok(false)
+}
+
 /// Reduces pending operators down to `floor`, stopping at a group barrier or an empty stack.
 fn reduce_down(
     ops: &mut KVec<u32>,
@@ -1073,6 +1088,9 @@ impl Find {
             }
         }
         reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
+        if self.post && negated_delete(self.prog.as_slice(), &mut ops)? {
+            return diag1(ctx, b"refusing to evaluate `-delete' under negation", b"", b"");
+        }
         self.analyze(ctx)?;
         Ok(false)
     }

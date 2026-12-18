@@ -57,6 +57,36 @@
     },
     {
       "script": "mkdir -p ord/x; touch ord/x/f; find ord -delete; echo rc=$?; find ."
+    },
+    {
+      "script": "mkdir tree; touch tree/a.txt tree/b.txt tree/c"
+    },
+    {
+      "script": "find tree -name a.txt ! -delete"
+    },
+    {
+      "script": "find tree -type f -not \\( -name c -o -name b.txt -delete \\)"
+    },
+    {
+      "script": "find tree -print -o ! ! -not -delete"
+    },
+    {
+      "script": "find missing ! -delete"
+    },
+    {
+      "script": "find tree ! -delete -name"
+    },
+    {
+      "script": "find tree"
+    },
+    {
+      "script": "find tree -name c ! \\( -not -delete \\)"
+    },
+    {
+      "script": "find tree -name a.txt ! ! -delete"
+    },
+    {
+      "script": "find tree"
     }
   ]
 }
