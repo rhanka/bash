@@ -176,7 +176,6 @@ impl Fiber {
                     r.phase = Phase::Ready;
                     self.last_arg = r.last.take();
                     r.started = false;
-                    self.update_status()?;
                 }
                 INVOKE => {
                     self.start_call(&i)?;

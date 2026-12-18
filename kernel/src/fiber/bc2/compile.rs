@@ -344,29 +344,54 @@ impl Front {
     }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_DSEMI, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_DASH, W_EQ, W_QUOTED, W_SPECIAL};
+        if self.scan.is_some() {
+            if !self.scan_word(src, code)? { self.pending = Some(tok); }
+            return Ok(None);
+        }
+        let header = matches!(self.fst, 1..=3);
         match tok {
             Tok::Eof(l, c) => {
                 if self.redir { return Ok(Some(End::Syntax(l, c, b"Expected redirection target"))); }
-                if let Some(&top) = self.frames.last() { return Ok(Some(End::Syntax(l, c, EOF_MSGS.get(top as usize).copied().unwrap_or(b"syntax error")))); }
-                if self.unsupported { return Ok(Some(End::Unsupported)); }
-                self.flush_cmd(code)?; code.emit(RETURN, &[EXIT])?; self.stage = 3;
+                if let Some(&top) = self.frames.last() {
+                    let body = self.word > 0 || self.asg || self.opens.last().is_some_and(|o| o.n != self.count);
+                    return Ok(Some(End::Syntax(l, c, match top {
+                        3 if body => b"Expected FI, got EOF",
+                        5 if body => b"Expected DONE, got EOF",
+                        4 if self.fst == 1 => b"Expected NAME, got EOF",
+                        _ => EOF_MSGS.get(top as usize).copied().unwrap_or(b"syntax error"),
+                    })));
+                }
+                self.end_stmt(code)?;
+                if self.unsupported || self.sc.is_some() { return Ok(Some(End::Unsupported)); }
+                code.emit(RETURN, &[EXIT])?; self.stage = 3;
+            }
+            Tok::Newline | Tok::Op { kind: OP_SEMI, .. } if header => {
+                if self.fst == 3 { self.fst = 4; } else { self.unsupported = true; }
             }
             Tok::Newline => {
                 if self.redir { return Ok(Some(End::Syntax(self.lex.line, self.lex.col, b"Expected redirection target"))); }
-                self.flush_cmd(code)?; self.had_cmd = false;
+                self.end_stmt(code)?; (self.had_cmd, self.closed) = (false, false);
             }
             Tok::Op { kind, start, end, line, col } => {
                 if self.redir { return Ok(Some(End::Syntax(line, col, b"Expected redirection target"))); }
+                self.closed = false;
+                let and = src.get(start as usize..end as usize) == Some(b"&&");
                 match kind {
-                    OP_SEMI if self.had_cmd => { self.flush_cmd(code)?; self.had_cmd = false; }
+                    _ if header => self.unsupported = true,
+                    OP_SEMI if self.had_cmd => { self.end_stmt(code)?; self.had_cmd = false; }
                     OP_DSEMI if self.frames.last() == Some(&6) => (self.unsupported, self.word, self.had_cmd) = (true, 0, false),
+                    OP_BIN if self.had_cmd && (and || src.get(start as usize..end as usize) == Some(b"||")) => {
+                        self.flush_cmd(code)?;
+                        if !self.unsupported { self.sc = Some(code.branch(if and { JNZ } else { JZ }, 0)?); }
+                        self.had_cmd = false;
+                    }
                     OP_BIN if self.had_cmd => (self.unsupported, self.word, self.had_cmd) = (true, 0, false),
                     OP_LP if self.frames.last() == Some(&6) => self.unsupported = true,
                     OP_LP if !self.had_cmd || (self.word == 1 && src.get(end as usize) == Some(&b')')) => {
                         if let Some(e) = self.push_frame(0, line, col)? { return Ok(Some(e)); }
                         (self.unsupported, self.word, self.had_cmd) = (true, 0, false);
                     }
-                    OP_RP if self.frames.last() == Some(&0) => { self.frames.pop(); (self.unsupported, self.word, self.had_cmd) = (true, 0, true); }
+                    OP_RP if self.frames.last() == Some(&0) => { self.pop_frame()?; (self.unsupported, self.word) = (true, 0); }
                     OP_RP => (self.unsupported, self.word, self.had_cmd) = (true, 0, false),
                     OP_REDIR => (self.unsupported, self.redir) = (true, true),
                     _ => return Ok(Some(End::Unexpected(line, col, start, end))),
@@ -375,38 +400,30 @@ impl Front {
             Tok::Word { start, end, flags, line, col } => {
                 if self.redir { (self.redir, self.had_cmd) = (false, true); return Ok(None); }
                 let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
+                let bare = flags & (W_QUOTED | W_SPECIAL | W_EQ) == 0;
+                match self.fst {
+                    1 => { self.unsupported |= !bare || !syntax::identifier(text); self.fst = 2; self.opens.last_mut().ok_or(code::Fault::Invalid)?.name = (start, end); return Ok(None); }
+                    2 => { self.unsupported |= !bare || text != b"in"; self.fst = 3; return Ok(None); }
+                    3 => { self.word(tok, (start, end, flags), K_LIST, (0, 0), src, code)?; return Ok(None); }
+                    _ => {}
+                }
+                if self.closed { self.unsupported = true; }
                 if !self.had_cmd && flags & W_QUOTED == 0 && text.len() <= 8 {
-                    let top = self.frames.last().copied();
-                    match text {
-                        b"if" | b"while" | b"until" | b"for" | b"case" | b"{" | b"[[" => {
-                            let k = match text[0] { b'i' => 2, b'c' => 6, b'{' => 1, b'[' => 7, _ => 4 };
-                            if let Some(e) = self.push_frame(k, line, col)? { return Ok(Some(e)); }
-                            self.unsupported = true; return Ok(None);
-                        }
-                        b"then" if top == Some(2) => { if let Some(s) = self.frames.last_mut() { *s = 3; } return Ok(None); }
-                        b"elif" if top == Some(3) => { if let Some(s) = self.frames.last_mut() { *s = 2; } return Ok(None); }
-                        b"else" if top == Some(3) => return Ok(None),
-                        b"do" if top == Some(4) => { if let Some(s) = self.frames.last_mut() { *s = 5; } return Ok(None); }
-                        b"fi" | b"done" | b"esac" | b"}" if top == Some(match text[0] { b'f' => 3, b'd' => 5, b'e' => 6, _ => 1 }) => { self.frames.pop(); self.had_cmd = true; return Ok(None); }
-                        b"!" | b"time" | b"function" | b"coproc" | b"}" => { self.unsupported = true; return Ok(None); }
-                        b"then" | b"elif" | b"else" | b"fi" | b"do" | b"done" | b"esac" => return Ok(Some(End::Unexpected(line, col, start, end))),
-                        _ => {}
-                    }
+                    if let Some(end) = self.keyword(text, (start, end, line, col), code)? { return Ok(end); }
                 }
-                if self.frames.last() == Some(&7) && flags & W_QUOTED == 0 && text == b"]]" { self.frames.pop(); self.had_cmd = true; return Ok(None); }
+                if self.frames.last() == Some(&7) && flags & W_QUOTED == 0 && text == b"]]" { self.pop_frame()?; return Ok(None); }
                 self.had_cmd = true;
-                if !self.unsupported {
-                    if flags & W_SPECIAL != 0 || (self.word == 0 && flags & W_EQ != 0) { self.unsupported = true; }
-                    else if self.word == 0 {
-                        self.echo_cmd = text == b"echo" && !shell.is_custom(text);
-                        if !matches!(text, b"echo" | b"cat") && !shell.is_custom(text) { self.unsupported = true; }
-                    } else if self.word == 1 && self.echo_cmd && flags & W_DASH != 0 { self.unsupported = true; }
+                if self.word == 0 && flags & (W_EQ | W_QUOTED) == W_EQ {
+                    let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
+                    if !self.unsupported { code.emit(QUOTED, &[eq + 1, eq + 1])?; }
+                    self.asg = true;
+                    return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, code).map(|_| None);
                 }
-                if !self.unsupported {
-                    code.emit(if flags & W_QUOTED != 0 { code::QUOTED } else { LIT }, &[start, end])?;
-                    code.emit(END_WORD, &[])?;
-                    self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?;
-                }
+                if self.word == 0 {
+                    self.echo_cmd = text == b"echo" && !shell.is_custom(text);
+                    if self.asg || flags & W_SPECIAL != 0 || !(matches!(text, b"echo" | b"cat" | b"true" | b"false") || shell.is_custom(text)) { self.unsupported = true; }
+                } else if self.word == 1 && self.echo_cmd && flags & W_DASH != 0 { self.unsupported = true; }
+                self.word(tok, (start, end, flags), K_ARG, (0, 0), src, code)?;
             }
         }
         Ok(None)
