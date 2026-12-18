@@ -24,11 +24,36 @@ pub(super) struct Machine {
 
 impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { run: dispatch::Run::new(live), end: 0, fs_len: 0, next: 0, word: 0, writing: Some(Emitter::new(live)), checking: None, chunk: None }
+        Self {
+            run: dispatch::Run::new(live), end: 0, fs_len: 0, next: 0, word: 0,
+            writing: Some(Emitter::new(live)), checking: None, chunk: None,
+        }
     }
 }
 
 impl Fiber {
+    // Until incremental lexing, admit only one bounded parse block. Count
+    // punctuation separately so an operator run cannot hide extra tokens.
+    pub(super) fn small_unit(&self, source: &[u8]) -> bool {
+        if source.len() > WINDOW || self.args.len() > 8 { return false; }
+        let mut bytes = source.len();
+        for arg in self.args.iter() {
+            bytes = bytes.saturating_add(arg.len());
+            if bytes > WINDOW { return false; }
+        }
+        let mut tokens = self.args.len();
+        let mut word = false;
+        for &byte in source {
+            let ordinary = byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'/' | b'.' | b'-');
+            if (ordinary && !word) || (!ordinary && !matches!(byte, b' ' | b'\t')) {
+                tokens += 1;
+                if tokens > 8 { return false; }
+            }
+            word = ordinary;
+        }
+        true
+    }
+
     pub(super) fn begin_slice(&mut self, fuel: u64) -> Option<Step> {
         match self.state {
             State::Done => Some(self.done_step()),
