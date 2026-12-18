@@ -214,6 +214,94 @@ impl Fiber {
         Ok(())
     }
 
+    // A piece fetches its value once, then copies one block per tick into the
+    // open field. An empty unquoted literal opens a word that splits and globs.
+    fn bc_piece(&mut self, i: &Insn) -> Result<bool, Fail> {
+        let r = &mut self.vm.bc.run;
+        let at = r.param;
+        if r.off == 0 && r.held.is_none() {
+            // Coverage follows words: the command name counts the command and an
+            // assignment value (an empty quote after its sign) records nothing.
+            if !r.open {
+                (r.open, r.start) = (true, r.values.len());
+                let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && self.vm.bc.source.get(i.a as usize - 1) == Some(&b'=');
+                if !r.started { r.started = true; self.bc_count("bash:cmd:SimpleCommand")?; }
+                else if !asg { self.hit_coverage("bash:expansion:word_glob")?; }
+                if i.op == LIT && i.a == i.b {
+                    self.vm.bc.run.split = true;
+                    if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
+                    return Ok(false);
+                }
+            }
+            let m = &mut self.vm.bc;
+            let name = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
+            if i.op == QVAR && name == b"@" {
+                let Some(v) = self.params.get(at) else { return Ok(false) };
+                let v = bytes_in(v, &self.live)?;
+                let r = &mut self.vm.bc.run;
+                if at > 0 && r.split { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
+                if at > 0 && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
+                r.held = Some(v);
+            } else if matches!(i.op, VAR | QVAR) {
+                let src = core::mem::replace(&mut m.source, KBytes::new_in(&self.live));
+                let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.scalar(n));
+                self.vm.bc.source = src;
+                self.vm.bc.run.held = Some(v?.unwrap_or_else(|| KBytes::new_in(&self.live)));
+            }
+            let m = &mut self.vm.bc;
+            let len = m.run.held.as_ref().map_or(i.b - i.a, |v| v.len() as u32) as usize;
+            if m.run.split {
+                let kind = match i.op { LIT => Kind::Text, VAR => Kind::Split, _ => Kind::Quoted };
+                m.run.segs.try_push(Seg { kind, bytes: KBytes::new_in(&self.live) })?;
+            } else {
+                m.run.present |= matches!(i.op, QUOTED | QVAR);
+                let total = m.run.field.len().checked_add(len).ok_or(Fail::StringLength)?;
+                if total as u64 > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
+            }
+        }
+        let m = &mut self.vm.bc;
+        let r = &mut m.run;
+        let src = match &r.held { Some(v) => v.as_slice(), None => m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)? };
+        let off = r.off;
+        let end = off.saturating_add(BYTE_CHUNK).min(src.len());
+        let part = src.get(off..end).ok_or(Invalid)?;
+        let out = if r.split { &mut r.segs.last_mut().ok_or(Invalid)?.bytes } else { &mut r.field };
+        out.try_extend_from_slice(part)?;
+        r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
+        if end < src.len() { r.off = end; return Ok(true); }
+        (r.off, r.held) = (0, None);
+        if i.op == QVAR && src_is_at(&m.source, i) {
+            r.param = at + 1;
+            if r.param < self.params.len() { return Ok(true); }
+            r.param = 0;
+        }
+        Ok(false)
+    }
+
+    // A glob candidate uses the shared one-shot expansion. Otherwise fields are
+    // assembled one piece per tick. Returns false while the word is incomplete.
+    fn bc_end_word(&mut self) -> Result<bool, Fail> {
+        let r = &mut self.vm.bc.run;
+        if r.split {
+            let segs = core::mem::replace(&mut r.segs, KVec::new_in(&self.live));
+            let mut values = core::mem::replace(&mut r.values, KVec::new_in(&self.live));
+            let mut asm = r.asm.take();
+            let done = if r.meta { self.finish_fields(&Ast::new_in(&self.live), &segs, &mut values, false).map(|_| true) }
+                else { self.bc_assemble(&mut asm, &segs, &mut values) };
+            let r = &mut self.vm.bc.run;
+            r.values = values;
+            if !done? { (r.segs, r.asm) = (segs, asm); return Ok(false); }
+            (r.split, r.meta) = (false, false);
+        } else if r.present || !r.field.is_empty() {
+            let word = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
+            r.values.try_push(word)?;
+        }
+        let r = &mut self.vm.bc.run;
+        (r.present, r.open) = (false, false);
+        r.marks.try_push(r.start)?;
+        Ok(true)
+    }
+
     fn bc_assemble(&self, asm: &mut Option<Asm>, segs: &[Seg], values: &mut KVec<KBytes>) -> Result<bool, Fail> {
         let ast = Ast::new_in(&self.live);
         let ex = Expander { fiber: self, ast: &ast };
@@ -240,4 +328,8 @@ impl Fiber {
         if a.off >= seg.bytes.len() { (a.seg, a.off) = (a.seg + 1, 0); }
         Ok(false)
     }
+}
+
+fn src_is_at(source: &[u8], i: &Insn) -> bool {
+    source.get(i.a as usize..i.b as usize) == Some(b"@")
 }
