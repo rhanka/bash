@@ -217,7 +217,7 @@ enum Task {
 }
 
 #[derive(Clone, Copy)]
-struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, prev: u32, val: Val }
+struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, prev: u32, older: u32, newer: u32, val: Val }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
@@ -232,7 +232,7 @@ pub(crate) enum RunOut { Done, Yield }
 enum Ctrl {
     Eval(usize),
     Bind { fi: u32, start: u32, nargs: u16, pos: u32 },
-    Restore { count: u32, synth0: u32 },
+    Restore { count: u32 },
     Apply(u32),
     Print { idx: u32, pos: u16 },
     Redirect { slot: u32, append: bool },
@@ -240,7 +240,7 @@ enum Ctrl {
     Rules { ri: u32, phase: u8 },
     Loop { body: u32, cond: u32, step: u32, kind: u8, phase: u8, iters: u64 },
     ForIn { var: u32, arr: u32, body: u32, start: u32, len: u32, pos: u32, phase: u8 },
-    Delete { vid: u32, end: u32, single: bool, bucket: u32, idx: u32 },
+    Delete { aid: u32, single: bool, idx: u32 },
 }
 
 const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call";
@@ -311,7 +311,9 @@ pub(crate) struct State {
     call_vals: KVec<Val>,
     ret: Val,
     depth: u32,
-    synth_next: u32, synth_used: u32,
+    // One list head per variable, then one per active formal. Aliases
+    // write through to the caller's list and leave their own head empty.
+    arr_heads: KVec<u32>,
     targets: KVec<KBytes>,
     pub(crate) write: Option<VfsAccess>,
 }
@@ -422,13 +424,13 @@ impl State {
             err_code: 0, next_rec: false, next_file: false, exiting: false, exit_code: 0, loop_sig: Sig::None,
             limits: RunLimits::default(), recs: 0,
             alias: KVec::new_in(budget), call_vals: KVec::new_in(budget),
-            ret: Val::Uninit, depth: 0, synth_next: SYNTH_AID, synth_used: SYNTH_AID, targets: KVec::new_in(budget),
+            ret: Val::Uninit, depth: 0, arr_heads: KVec::new_in(budget), targets: KVec::new_in(budget),
             write: None,
         }
     }
     pub(crate) fn release(&mut self) {
         self.vars.clear(); self.vars.shrink_to_fit();
-        for v in [&mut self.arr_buckets, &mut self.for_in_keys, &mut self.lit_re_idx, &mut self.str_rc, &mut self.str_free] {
+        for v in [&mut self.arr_heads, &mut self.arr_buckets, &mut self.for_in_keys, &mut self.lit_re_idx, &mut self.str_rc, &mut self.str_free] {
             v.clear(); v.shrink_to_fit();
         }
         self.ents.clear(); self.ents.shrink_to_fit();
@@ -474,7 +476,7 @@ impl State {
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
-        self.alias.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.synth_next = SYNTH_AID; self.synth_used = SYNTH_AID;
+        self.alias.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.arr_heads.clear();
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.write = None;
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
@@ -489,6 +491,7 @@ impl State {
                 _ => Val::Uninit,
             };
             self.vars.try_push(v).map_err(Fail::Mem)?;
+            self.arr_heads.try_push(u32::MAX).map_err(Fail::Mem)?;
         }
         let mut nbuf = [0u8; 20];
         for ix in 0..=args.len() {
@@ -688,6 +691,9 @@ impl State {
         if e.prev & BUCKET_BIT != 0 { self.arr_buckets[(e.prev ^ BUCKET_BIT) as usize] = e.next; }
         else { self.ents[e.prev as usize].next = e.next; }
         if e.next != u32::MAX { self.ents[e.next as usize].prev = e.prev; }
+        if e.newer == u32::MAX { self.arr_heads[e.aid as usize] = e.older; }
+        else { self.ents[e.newer as usize].older = e.older; }
+        if e.older != u32::MAX { self.ents[e.older as usize].newer = e.newer; }
         self.free_slot(e.key);
         self.drop_val(e.val);
         self.ents[idx as usize].aid = u32::MAX;
@@ -718,7 +724,7 @@ impl State {
         let kept = self.retain_val(val)?;
         let kid = match self.alloc_slot(key) { Ok(k) => k, Err(e) => { self.drop_val(kept); return Err(e); } };
         let seq = self.arr_seq; self.arr_seq = seq.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
-        let ent = ArrEnt { aid, key: kid, seq, next: u32::MAX, prev: u32::MAX, val: kept };
+        let ent = ArrEnt { aid, key: kid, seq, next: u32::MAX, prev: u32::MAX, older: u32::MAX, newer: u32::MAX, val: kept };
         let idx = if self.free_head != u32::MAX {
             let i = self.free_head; self.free_head = self.ents[i as usize].next; self.ents[i as usize] = ent; i
         } else {
@@ -726,7 +732,14 @@ impl State {
         };
         let b = Self::arr_hash(aid, key) as usize & (self.arr_buckets.len() - 1);
         self.link_bucket(idx, b);
-        self.arr_live += 1; if counted { self.arr_total += 1; }
+        self.arr_live += 1;
+        if counted {
+            let head = &mut self.arr_heads[aid as usize];
+            if *head != u32::MAX { self.ents[*head as usize].newer = idx; }
+            self.ents[idx as usize].older = *head;
+            *head = idx;
+            self.arr_total += 1;
+        }
         Ok(())
     }
     fn arr_insert_raw(&mut self, aid: u32, key: &[u8], val: &[u8]) -> Res<()> {
@@ -748,7 +761,6 @@ impl State {
     fn arr_set_tmp(&mut self, vid: u32, val: Val) -> Res<()> {
         let key = core::mem::replace(&mut self.tmp_rec, KBytes::new_in(&self.budget));
         let aid = self.aid(vid);
-        if aid >= SYNTH_AID { self.synth_used = self.synth_used.max(aid + 1); }
         let r = self.arr_put(aid, key.as_slice(), val, true); self.tmp_rec = key; r
     }
     fn canonical_u32(s: &[u8]) -> Option<u32> {
@@ -1171,31 +1183,24 @@ impl<'a> Ctx<'a> {
             }
         }
     }
-    /// Incremental array deletion: at most 64 chain entries per step, charged
-    /// before the chunk.
+    // Key deletion follows one hash chain. Clearing follows only this array.
     #[inline(never)]
     fn step_delete(&mut self, frame: Ctrl) -> ERes<Option<Sig>> {
-        let Ctrl::Delete { vid, end, single, mut bucket, mut idx } = frame else { return Ok(None) };
-        if self.st.arr_buckets.is_empty() { return Ok(Some(Sig::None)); }
+        let Ctrl::Delete { aid, single, mut idx } = frame else { return Ok(None) };
         self.work_u(1)?;
-        let mut budget = 64u32;
-        'walk: loop {
-            while budget > 0 && idx == u32::MAX && !single && (bucket as usize) + 1 < self.st.arr_buckets.len() {
-                budget -= 1; bucket += 1; idx = self.st.arr_buckets[bucket as usize];
-            }
-            if idx == u32::MAX || budget == 0 { break; }
+        for _ in 0..64 {
+            if idx == u32::MAX { return Ok(Some(Sig::None)); }
             let e = self.st.ents[idx as usize];
-            budget -= 1;
-            if (vid..end).contains(&e.aid) && (!single || self.st.str_pool[e.key as usize].as_slice() == self.st.tmp_rec.as_slice()) {
+            if !single {
                 self.st.arr_remove(idx);
-                idx = e.next;
-                if single { break 'walk; }
-            } else {
-                idx = e.next;
-            }
+                idx = e.older;
+            } else if e.aid == aid && self.st.str_pool[e.key as usize].as_slice() == self.st.tmp_rec.as_slice() {
+                self.st.arr_remove(idx);
+                return Ok(Some(Sig::None));
+            } else { idx = e.next; }
         }
-        self.set_top(Ctrl::Delete { vid, end, single, bucket, idx });
-        Ok(if idx == u32::MAX && (single || (bucket as usize) + 1 >= self.st.arr_buckets.len()) { Some(Sig::None) } else { None })
+        self.set_top(Ctrl::Delete { aid, single, idx });
+        Ok(None)
     }
     // The consuming frame remains on the control stack until its operand is ready.
     fn operand(&mut self, eid: u32) -> ERes<()> {
@@ -1275,12 +1280,11 @@ impl<'a> Ctx<'a> {
                     let (strs, b) = (self.prog.strs.as_slice(), self.budget);
                     let r = val_to_tmp_rec(&mut self.st, strs, b, v); self.st.drop_val(v); self.res(r)?;
                 }
-                let vid = self.st.aid(vid);
-                let (bucket, head) = if self.st.arr_buckets.is_empty() { (0, u32::MAX) } else {
-                    let bkt = if single { State::arr_hash(vid, self.st.tmp_rec.as_slice()) as usize & (self.st.arr_buckets.len() - 1) } else { 0 };
-                    (bkt as u32, self.st.arr_buckets[bkt])
-                };
-                self.set_top(Ctrl::Delete { vid, end: vid + 1, single, bucket, idx: head });
+                let aid = self.st.aid(vid);
+                let idx = if !single { self.st.arr_heads[aid as usize] }
+                    else if self.st.arr_buckets.is_empty() { u32::MAX }
+                    else { self.st.arr_buckets[State::arr_hash(aid, self.st.tmp_rec.as_slice()) as usize & (self.st.arr_buckets.len() - 1)] };
+                self.set_top(Ctrl::Delete { aid, single, idx });
                 None
             }
             Stmt::Signal(sig, e) => {
@@ -1315,7 +1319,7 @@ impl<'a> Ctx<'a> {
                     bind_args(self, fi, start, nargs, pos)?;
                     None
                 }
-                Ctrl::Restore { count, synth0 } => restore_call(self, count, synth0, child)?,
+                Ctrl::Restore { count } => restore_call(self, count, child)?,
                 Ctrl::Print { idx, pos } => self.step_print(idx, pos)?,
                 Ctrl::Redirect { slot, append } => self.redirect(slot, append)?,
                 Ctrl::Apply(idx) => self.apply_stmt(idx)?,
@@ -1531,10 +1535,6 @@ fn pop_key(st: &mut Ctx<'_>, vals: &mut KVec<Val>) -> ERes<()> {
     let r = val_to_tmp_rec(&mut st.st, strs, b, v); st.st.drop_val(v); st.res(r)
 }
 
-/// The array identity of a call-local formal whose actual was not a plain variable:
-/// distinct per actual, and outside every interned name.
-const SYNTH_AID: u32 = 0x4000_0000;
-
 /// Runs one user function: binds the formals, aliases every formal's array to its
 /// actual, then runs the body. A formal also keeps a scalar copy, so a scalar actual is
 /// untouched by a scalar write while an array write still lands in the caller's array.
@@ -1550,7 +1550,7 @@ fn call_user(st: &mut Ctx<'_>, fi: u32, start: u32, nargs: u16) -> ERes<()> {
     }
     st.st.depth = depth + 1;
     st.st.set_ret(Val::Uninit);
-    st.push_ctrl(Ctrl::Restore { count: st.prog.funcs[fi as usize].pcount, synth0: st.st.synth_next })?;
+    st.push_ctrl(Ctrl::Restore { count: st.prog.funcs[fi as usize].pcount })?;
     st.push_ctrl(Ctrl::Bind { fi, start, nargs, pos: 0 })
 }
 
@@ -1563,13 +1563,14 @@ fn bind_args(st: &mut Ctx<'_>, fi: u32, start: u32, nargs: u16, pos: u32) -> ERe
         for i in pos..end {
             let fvid = st.prog.params.as_slice()[f.pstart as usize + i as usize];
             let arg_e = if i < u32::from(nargs) { st.prog.print_args.as_slice()[start as usize + i as usize] } else { u32::MAX };
-            let fresh = |st: &mut State| { let a = st.synth_next; st.synth_next = a.wrapping_add(1); a };
+            let fresh = st.st.arr_heads.len() as u32;
+            st.st.arr_heads.try_push(u32::MAX).map_err(Fail::Mem)?;
             let (aid, val) = match arg_e {
-                u32::MAX => (fresh(&mut st.st), Val::Uninit),
+                u32::MAX => (fresh, Val::Uninit),
                 e => {
                     let v = core::mem::replace(&mut st.st.vals[base + i as usize], Val::Uninit);
                     let kept = st.st.pin_one(v)?;
-                    let aid = match st.prog.exprs.as_slice()[e as usize] { Expr::Var(vid) => st.st.aid(vid), _ => fresh(&mut st.st) };
+                    let aid = match st.prog.exprs.as_slice()[e as usize] { Expr::Var(vid) => st.st.aid(vid), _ => fresh };
                     (aid, kept)
                 }
             };
@@ -1600,9 +1601,22 @@ fn bind_args(st: &mut Ctx<'_>, fi: u32, start: u32, nargs: u16, pos: u32) -> ERe
 }
 
 #[inline(never)]
-fn restore_call(st: &mut Ctx<'_>, count: u32, synth0: u32, sig: Option<Sig>) -> ERes<Option<Sig>> {
+fn restore_call(st: &mut Ctx<'_>, mut count: u32, sig: Option<Sig>) -> ERes<Option<Sig>> {
     if let Some(signal @ (Sig::Break | Sig::Continue)) = sig { st.st.loop_sig = signal; }
-    for _ in 0..count.min(64) {
+    if count > 0 { st.work_u(1)?; }
+    // Each step releases at most 64 entries or bindings, even when a
+    // forwarded local was populated deep in a nested call.
+    for _ in 0..64 {
+        if count == 0 { break; }
+        let Some(&head) = st.st.arr_heads.as_slice().last() else {
+            return Err(st.set_fail(Fail::Mem(MemError::Overflow)));
+        };
+        if head != u32::MAX {
+            st.st.arr_remove(head);
+            continue;
+        }
+        st.st.arr_heads.pop();
+        count -= 1;
         let (Some(binding), Some(old)) = (st.st.alias.pop(), st.st.call_vals.pop()) else {
             return Err(st.set_fail(Fail::Mem(MemError::Overflow)));
         };
@@ -1613,23 +1627,15 @@ fn restore_call(st: &mut Ctx<'_>, count: u32, synth0: u32, sig: Option<Sig>) -> 
             st.st.drop_val(cur);
         }
     }
-    if count > 64 {
-        st.set_top(Ctrl::Restore { count: count - 64, synth0 });
+    if count > 0 {
+        st.set_top(Ctrl::Restore { count });
         return Ok(None);
     }
     st.st.depth -= 1;
     let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
     let r = st.st.vals.try_push(out);
     st.mem(r)?;
-    // Newly allocated arrays form a contiguous range. Forwarded aliases
-    // belong to an older frame and must survive this incremental sweep.
-    st.st.synth_next = synth0;
-    let end = st.st.synth_used;
-    if end <= synth0 { return Ok(Some(Sig::None)); }
-    st.st.synth_used = synth0;
-    let idx = st.st.arr_buckets[0];
-    st.set_top(Ctrl::Delete { vid: synth0, end, single: false, bucket: 0, idx });
-    Ok(None)
+    Ok(Some(Sig::None))
 }
 
 #[inline(never)]

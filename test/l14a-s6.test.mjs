@@ -276,3 +276,26 @@ test("S6 deleting and reusing array slots preserves other keys through rehash", 
     BEGIN { replaceKeys(g); replaceKeys(g); print bad+0, g[1022], (1023 in g) }'`);
   assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "0 v1022 0\n", ""]);
 });
+
+test("S6 returning a local array costs work proportional to its own entries", async () => {
+  // Under this shared budget a scan of even the empty buckets per call would
+  // cost over 600,000 units. Include the scalar control and a cleared table.
+  const p = probed({ maxWorkUnits: 300000 });
+  for (const body of [
+    "x=i; y=i+1; return y",
+    "x[1]=i; x[2]=i+1; return x[2]",
+    "x[1]=i; delete x; x[2]=i+1; return x[2]",
+  ]) {
+    const r = await p.bash.exec(`awk '
+      function key(i, x,y,k) { ${body} }
+      BEGIN {
+        for(i=0;i<5000;i++) g[i]=i
+        for(i=0;i<1500;i++) a+=key(i)
+        print a, g[4999]
+        delete g
+        for(i=0;i<1000;i++) b+=key(i)
+        print b
+      }'`);
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "1125750 4999\n500500\n", ""], body);
+  }
+});
