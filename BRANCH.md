@@ -13,13 +13,14 @@ and replay the recorded L15b-1 cases with terminal limit checks.
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`, `kernel/src/cmd/yq.rs`, `test/registry/yq.json`
   - `test/l15b1-s7.test.mjs`, `test/parity/l15b1-s7.test.mjs`, `kernel/tests/l15b1-s7.rs`
-  - `test/cases/l15b1-s7/**` from origin/spec/remaining unchanged
+  - `test/cases/l15b1-s7/**` including the original 13-stream pair unchanged
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`
   - `Dockerfile*`, `docker-compose*.yml`, `spec/**`, `size-budget.json`, `.track/**`
   - Other command rows, generated files, exclusions and divergence records
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `kernel/src/cmd/parts/y_yaml.rs` for the owner-requested poll split only
+  - `kernel/src/cmd/parts/y_yaml.rs` for the poll split and document boundaries
+  - `harness/parity/replay.mjs`, `host/core/bytes.js`, `test/bytes-decode.test.mjs`
 - **Exception process**:
   - Record BR15b-EXn with rationale, impact and rollback before applying any exception.
 
@@ -32,12 +33,15 @@ and replay the recorded L15b-1 cases with terminal limit checks.
   the reader changes to restore the original poll loop. Keep R1 ≤ 49, R6 ≤ 21 and R10 ≤ 266.
 - J10 now exposes the shared jq core in production and adapters use json::message.
 
-- Release and both library configurations passed. The measured rules are R1 51,
-  R6 21 and R10 251. R1 still needs the parallel jq reduction before integration.
-- The Y7 replay checks raw bytes for the leading BOM consumed by the host.
-  Older wrappers need an exclusions default in the shared harness. See tmp/REPORT.md.
+- BR15b-EX2 — The owner requested strict replay of all registered YAML cases.
+  Route missing exclusions through the existing resolver. Preserve initial U+FEFF
+  in valid kernel text and count its bytes. Revert the decoder and harness fixes
+  separately to restore the prior decoding and explicit exclusions requirement.
+- BR15b-EX3 — A comment cannot start a document. Restrict slurp collection to
+  started documents. Revert the boundary change to restore the extra null entry.
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Merge Y5 and main and identify paired size baselines.
 - [x] Lot 1 — Register the frame and replay the recorded inputs.
 - [x] Lot 2 — Check release library tests, WASM, parity, limits, registry and size rules.
+- [ ] Lot 3 — Merge the J10 vector change, fix strict replay and check the full Node suite.
