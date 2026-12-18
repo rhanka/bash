@@ -1,6 +1,6 @@
 {
   "case": "l9a2-s9/41b-find-descendant-epoch",
-  "caseHash": "57121c3297d3a1fe629c96ef43de29f8535812ddb2fc3be8a39541e40879118b",
+  "caseHash": "46780b7e5e14a9ca366a00d4ec7a24743879401ec7962550b211dd4bfbf05405",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -114,6 +114,69 @@
       },
       "exitCode": 0,
       "stderr": "",
+      "stdout": "%Tz%Tz"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "        %T        %T"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "%T@%T@"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
       "stdout": "sub/b 1577952245.25\nsub/deep/c 1234567890\n"
     }
   ],
@@ -190,6 +253,81 @@
       "details": {
         "path": "sub",
         "resultsFound": 0
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 4,
+        "evalTimeMs": null,
+        "nodeCount": 4,
+        "otherTimeMs": null,
+        "readdirCalls": 2,
+        "readdirTimeMs": null,
+        "statCalls": 4,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "sub",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 4,
+        "evalTimeMs": null,
+        "nodeCount": 4,
+        "otherTimeMs": null,
+        "readdirCalls": 2,
+        "readdirTimeMs": null,
+        "statCalls": 4,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "sub",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 4,
+        "evalTimeMs": null,
+        "nodeCount": 4,
+        "otherTimeMs": null,
+        "readdirCalls": 2,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "sub",
+        "resultsFound": 2
       },
       "name": "searchPath"
     },

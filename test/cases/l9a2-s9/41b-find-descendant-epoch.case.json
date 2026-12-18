@@ -30,6 +30,15 @@
       "script": "find sub -name absent -printf '%T@\\n'"
     },
     {
+      "script": "find sub -type f -printf '%Tz'"
+    },
+    {
+      "script": "find sub -type f -printf '%10T'"
+    },
+    {
+      "script": "find sub -type f -printf '%%T@'"
+    },
+    {
       "script": "find sub -type f -delete -printf '%p %T@\\n'"
     }
   ]
