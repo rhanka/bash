@@ -461,7 +461,6 @@ async function main(argv = process.argv.slice(2)) {
   const engines = join(prRoot, "tmp", "bench-engines");
   const refRoot = fetch.installReference(pin, join(engines, "ref"), baseRoot);
   const refPkg = JSON.parse(readFileSync(join(refRoot, "package.json"), "utf8"));
-  if (refPkg.version !== pin.version) throw new Error(`reference ${refPkg.version} != pinned ${pin.version}`);
   const refEntry = fetch.resolveNodeEntry(refPkg);
   if (!refEntry) throw new Error("reference package.json names no node entry");
   const refUrl = JSON.stringify(pathToFileURL(assertEntryInside(refRoot, refEntry)).href);
@@ -505,7 +504,10 @@ async function main(argv = process.argv.slice(2)) {
   if (snapshot.error) ownerNotices.push(`SZ-A9 snapshot comparison failed at ${snapshot.stage ?? "unknown stage"}: ${snapshot.error} (info only, gating metrics unaffected)`);
   // M2x (deferred instantiation), info only: "new Bash() + first exec", after the gate so it cannot
   // influence it. A failure is reported in results.json and in the summary, never as a job failure.
-  const m2x = m2xReport(await runM2xComparison({ oursUrl, baseUrl, refUrl, work, gate, prRoot, deps: { run, dist } }));
+  const fullTable = process.env.BENCH_FULL_TABLE === "true";
+  const m2x = m2xReport(fullTable
+    ? await runM2xComparison({ oursUrl, baseUrl, refUrl, work, gate, prRoot, deps: { run, dist } })
+    : { kind: "unavailable", reason: "available with the full-table workflow dispatch" });
   if (m2x.error) ownerNotices.push(`M2x comparison failed at ${m2x.stage ?? "unknown stage"}: ${m2x.error} (info only, gating metrics unaffected)`);
   const sizes = fetch.referenceFileSizes(refRoot);
   const browserSizes = fetch.referenceBrowserSizes(refRoot);
@@ -524,7 +526,8 @@ async function main(argv = process.argv.slice(2)) {
     version: 2, slice: "SZ-BC2 B2", judgesFrom: from, attempt, verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
     engineRecords, metrics: pass, decision, rssSeeds, rowMs, required: b2.REQUIRED,
-    baseline: b2.baselineProposal(pass, decision),
+    fullTable, sampling: { M4: "L12 §5.3 Data/FS" },
+    baseline: fullTable ? b2.baselineProposal(pass, decision) : null,
     runner: { runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT,
       os: process.platform, arch: process.arch, node: process.version, image: process.env.ImageVersion },
     workloads,

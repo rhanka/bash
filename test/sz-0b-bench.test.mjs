@@ -39,6 +39,9 @@ test("the bench job runs the base runner on the PR tree and uploads the baseline
   assert.match(yml, /cache\/restore/); // restore on PRs, not save
   assert.match(yml, /upload-artifact/);
   assert.match(yml, /sz-0b-baseline/);
+  assert.match(yml, /if-no-files-found: error/);
+  assert.match(yml, /"\$BENCH_FULL_TABLE" == true \|\| ! -f tmp\/bench-base\/bench\/b2\.mjs/);
+  assert.match(yml, /node --test test\/szbc2-b1-bench\.test\.mjs test\/szbc2-b2-bench\.test\.mjs/);
 });
 
 test("the bench builds the base before any PR code with separate tool dirs", () => {
@@ -59,7 +62,8 @@ test("bench runs on every PR and main merge and remains available manually", () 
   const manual = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
   assert.match(check, /pull_request:\n  push:\n    branches: \[main\]/);
   assert.doesNotMatch(check, /paths(-ignore)?:/);
-  assert.match(manual, /workflow_dispatch:/);
+  assert.match(manual, /workflow_dispatch:\s+inputs:\s+full-table:/);
+  assert.match(check, /timeout-minutes: 20/);
   for (const yml of [check, manual]) {
     const bench = yml.split("\n  bench:\n")[1].split(/\n  \S/)[0];
     assert.doesNotMatch(bench, /needs:/);
@@ -515,13 +519,13 @@ test("the served bytes are what the page pulled, minus page and favicon", () => 
   assert.ok(!src.includes('indexOf("--out")'));
 });
 
-test("a PR that changes bench/ must also pass with its own judges", () => {
+test("the base judges gate PRs unless B2 bootstrap or dispatch selects the candidate", () => {
   const yml = readFileSync(join(repoRoot, ".github", "actions", "bench", "action.yml"), "utf8");
   assert.match(yml, /git diff --quiet "\$GITHUB_BASE_SHA\.\.\.HEAD" -- bench\/ \|\| rc=\$\?/);
-  assert.match(yml, /\*\) echo "judge-change detection failed[^\n]*exit "\$rc"/);
-  assert.match(yml, /if: env\.JUDGES_CHANGED == '1'/);
+  assert.match(yml, /if \(\( rc > 1 \)\); then echo "judge-change detection failed[^\n]*exit "\$rc"/);
+  assert.match(yml, /if: env\.SELF_CHECK == '1'/);
   assert.match(yml, /cp -a bench tmp\/bench-cand\/bench/);
   assert.match(yml, /node tmp\/bench-cand\/bench\/run\.mjs --base-root tmp\/bench-cand --pr-root \. --out tmp\/bench-self/);
-  // Without a judge change, a failing base-judge run still fails the job.
-  assert.match(yml, /if \[ "\$JUDGES_CHANGED" = "1" \]; then [^\n]*exit 0; fi\n\s*exit 1/);
+  // A failing base run blocks the job unless the candidate self-check decides.
+  assert.match(yml, /if \[ "\$SELF_CHECK" = "1" \]; then [^\n]*exit 0; fi\n\s*exit 1/);
 });

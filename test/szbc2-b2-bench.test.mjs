@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { repoRoot, scratch } from "./helpers.mjs";
@@ -86,6 +86,12 @@ test("M4 weights all three seed distributions equally", () => {
   assert.equal(row.baseP95, 3);
 });
 
+test("the entry point verifies engines before timing and dispatch controls baseline recording", () => {
+  const src = readFileSync(join(repoRoot, "bench/run.mjs"), "utf8").split("async function main(")[1];
+  assert.match(src, /verifyEngines\(labels,[^;]+;[\s\S]+measureRequired\(labels,/);
+  assert.match(src, /baseline: fullTable \? b2\.baselineProposal\(pass, decision\) : null/);
+});
+
 test("the default engine drives a real Fiber even when a stub could echo the same text", async () => {
   class Stub {
     async exec() { return { stdout: "hi\n", stderr: "", exitCode: 0 }; }
@@ -106,6 +112,20 @@ test("swapping distinct staged URLs or loading a different release fails before 
   const quoted = path => JSON.stringify(pathToFileURL(path));
   assert.throws(() => verifyEngines([["ours", quoted(entry)]], opts), /packed core differs/);
   assert.throws(() => verifyEngines([["ours", quoted(import.meta.filename)], ["base", quoted(entry)]], opts), /escapes/);
+  const ref = join(engines, "ref/consumer/node_modules/just-bash");
+  mkdirSync(ref, { recursive: true });
+  writeFileSync(join(ref, "package.json"), JSON.stringify({ name: "just-bash", version: "3.5.0" }));
+  const core = "dist/js/kernel/kernel.core.wasm";
+  const base = join(engines, "base/consumer/node_modules/@sentropic/bash");
+  mkdirSync(dirname(join(base, core)), { recursive: true });
+  for (const pkg of [root, base]) {
+    writeFileSync(join(pkg, "index.js"), "");
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@sentropic/bash" }));
+    writeFileSync(join(pkg, core), readFileSync(join(repoRoot, core)));
+  }
+  const labels = [["ours", quoted(entry)], ["base", quoted(join(base, "index.js"))], ["ref", quoted(join(ref, "index.js"))]];
+  assert.throws(() => verifyEngines(labels, { ...opts, pin: { name: "just-bash", version: "3.6.0" } }, () => {}),
+    /wrong engine for ref/);
 });
 
 function readings(caps = CAPS) {
