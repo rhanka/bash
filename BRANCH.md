@@ -4,7 +4,7 @@
 Slice S6 of lot L14a (AWK core): user-defined functions with array parameters by reference and
 scalars by value, recursion with the `maxCallDepth` diagnostic, `printf`/`sprintf` argument lists
 through the shared formatter, output redirection `>`, `>>` and `|` as the spec allows, `close`,
-deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-target cap.
+immediate writes through the sandbox VFS, and the `maxFileDescriptors` output-target cap.
 
 ## Scope / Guardrails
 - Scope limited to slice S6 of `spec/lots/L14a.md` (row S6: groups `04c`, `05d`, `31c`, `42d`,
@@ -42,7 +42,7 @@ deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-tar
 - `BR14a6-EX1` (`kernel/src/cmd/mod.rs`): the shared `VfsAccess::write_all` truncating write stops
   passing an explicit offset, so a whole command write follows the redirection path rules and
   refuses to replace a directory (S-L14a-5). Affected callers: `sed`, `tee`, `time`, `uniq`,
-  `touch` keep their contract; only a directory target now fails with `Is a directory` instead of
+  `touch`, `split`, `curl_out`, `curl_body`, `gz_io`, `tar_target` and `y_io` keep their contract; only a directory target now fails with `Is a directory` instead of
   being replaced, which matches GNU behaviour. Rollback: revert the `cmd/mod.rs` hunk.
 - `BR14a6-EX2` (`kernel/src/limits.rs`): add the `I_FILE_DESC` index so AWK reads the shared
   `maxFileDescriptors` ceiling. Affected callers: none (new constant). Rollback: revert the hunk.
@@ -67,3 +67,12 @@ deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-tar
 - [x] **Lot 4 — Final validation**: `node tools/build.mjs`, kernel tests with and without
       `test-commands`, parity and direct suites, `node tools/size-gate.mjs --base-root tmp/base`,
       `tmp/lane.bundle`, `tmp/REPORT.md`.
+
+## Round 3 — PR #200
+- L14a S6 remains limited to the allowed paths above. No changes to Track or size budgets.
+- B1. Finish each redirect through the VFS before resuming evaluation. Test preservation
+  across output, descriptor, work and runtime limits, deadlines and host cancellation.
+- B2. Move user calls onto the resumable evaluator stack. Exercise every loop form,
+  call sites in all phases and fuel-sliced execution with nested side effects.
+- Measure the shipped core against both the reviewed head and origin/main. Report
+  remaining divergences and any budget decision to the conductor.
