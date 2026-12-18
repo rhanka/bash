@@ -812,6 +812,38 @@ mod tests {
     }
 
     #[test]
+    fn absent_results_and_raised_diagnostics() -> TRes {
+        use super::super::y_emit::tests::{field, steps, text};
+        let mut cases = Vec::new();
+        {
+            let f = fiber_with(0, &[], |_| Ok(()))?;
+            let mut v = Values::new_in(f.live_budget());
+            let mut m = Meter::new(Caps::of_limits(&f.shell.lim), f.live_budget());
+            let inputs = steps(include_bytes!("../../../../test/cases/fix-297b/adapters.case.json"), &mut v, &mut m)?;
+            let snaps = steps(include_bytes!("../../../../test/cases/fix-297b/adapters.snap.json"), &mut v, &mut m)?;
+            chk(!inputs.is_empty() && inputs.len() == snaps.len(), "steps")?;
+            for (input, snap) in inputs.into_iter().zip(snaps) {
+                cases.push((text(input, b"script", &mut v)?, text(input, b"stdin", &mut v)?,
+                    text(snap, b"stdout", &mut v)?, text(snap, b"stderr", &mut v)?,
+                    field(snap, b"exitCode", &mut v)?));
+            }
+        }
+        for (script, stdin, stdout, stderr, code) in cases {
+            let line = std::str::from_utf8(&script).map_err(|_| "script")?;
+            let (flags, quoted) = line.split_once('\'').ok_or("filter")?;
+            let mut words: Vec<_> = flags.split_whitespace().skip(1).map(str::as_bytes).collect();
+            words.push(quoted.strip_suffix('\'').ok_or("quote")?.as_bytes());
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            f.stdin.try_append(&stdin).map_err(|_| "stdin")?;
+            let frame = Probe::new(&f, &words, Some(&stdin), b"")?;
+            let exit = run_frame(&mut f, frame, 1)?.0;
+            chk(code == Value::Num(exit as f64) && drain(&mut f, false) == stdout
+                && drain(&mut f, true) == stderr, line)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn edit_and_parse_failure() -> TRes {
         for (path, src, filter, expected, staged, status) in [
             ("a.yml", "v: 1\n", ".v = 2", "v: 1\n", "v: 2\n", 0),

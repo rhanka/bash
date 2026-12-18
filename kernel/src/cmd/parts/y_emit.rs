@@ -592,7 +592,7 @@ pub(crate) fn write(root: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use super::super::y_format::{Csv, Format, Scanner, Scan as Args, Write};
     use crate::cmd::jq_core::{Caps, JsonMode, Next, Reader, Style as JsonStyle, Writer};
@@ -614,18 +614,18 @@ mod tests {
         Ok(value)
     }
 
-    fn field(root: Value, name: &[u8], values: &mut Values) -> Test<Value> {
+    pub(in super::super) fn field(root: Value, name: &[u8], values: &mut Values) -> Test<Value> {
         let Value::Object(id) = root else { return Err("object") };
         let key = values.try_text(name, name.len() as u32).map_err(|_| "field")?;
         values.object_get(id, key).ok_or("missing field")
     }
 
-    fn text(root: Value, name: &[u8], values: &mut Values) -> Test<Vec<u8>> {
+    pub(in super::super) fn text(root: Value, name: &[u8], values: &mut Values) -> Test<Vec<u8>> {
         let Value::Text(id) = field(root, name, values)? else { return Err("text") };
         Ok(values.text(id).to_vec())
     }
 
-    fn steps(src: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Vec<Value>> {
+    pub(in super::super) fn steps(src: &[u8], values: &mut Values, meter: &mut Meter) -> Test<Vec<Value>> {
         let root = read(src, values, meter)?;
         let Value::Array(id) = field(root, b"steps", values)? else { return Err("steps") };
         Ok(values.array(id).to_vec())
