@@ -29,10 +29,15 @@ and replay the recorded L15b-1 cases with terminal limit checks.
 
 - BR15b-EX1 — The owner requested outlining YamlReader::poll for R6. Limit changes in
   Y3 to outlining cursor work, preserving its charges and phase transitions. Revert
-  that commit to restore the original poll loop. Keep R1 ≤ 49, R6 ≤ 21 and R10 ≤ 266.
+  the reader changes to restore the original poll loop. Keep R1 ≤ 49, R6 ≤ 21 and R10 ≤ 266.
 - J10 now exposes the shared jq core in production and adapters use json::message.
+
+- Release and both library configurations passed. The measured rules are R1 51,
+  R6 21 and R10 251. R1 still needs the parallel jq reduction before integration.
+- The Y7 replay checks raw bytes for the leading BOM consumed by the host.
+  Older wrappers need an exclusions default in the shared harness. See tmp/REPORT.md.
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Merge Y5 and main and identify paired size baselines.
-- [ ] Lot 1 — Register the frame and replay the recorded inputs.
-- [ ] Lot 2 — Check release library tests, WASM, parity, limits, registry and size rules.
+- [x] Lot 1 — Register the frame and replay the recorded inputs.
+- [x] Lot 2 — Check release library tests, WASM, parity, limits, registry and size rules.
