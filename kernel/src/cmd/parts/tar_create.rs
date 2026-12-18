@@ -118,6 +118,7 @@ impl From<tar_args::Error> for Error {
 #[derive(Default)]
 pub(crate) struct Lists {
     exclude: bool,
+    done: bool,
     access: Option<VfsAccess>,
     parsing: Option<(List, KChunks)>,
     used: u64,
@@ -162,6 +163,7 @@ impl Lists {
             }
             if self.exclude {
                 opts.check_sources()?;
+                self.done = true;
                 return Ok(None);
             }
             self.exclude = true;
@@ -268,7 +270,7 @@ enum Request { Stat, Entries, Data }
 pub(crate) struct Create {
     // Populated only for update. The last archived occurrence wins.
     pub(crate) archived: KMap<KBytes, u64>,
-    lists: Option<Lists>,
+    lists: Lists,
     archive: Archive,
     stack: KVec<Directory>,
     root: usize,
@@ -288,7 +290,7 @@ impl Create {
     pub(crate) fn new(ctx: &CmdCtx<'_>) -> Result<Self, Error> {
         let b = ctx.live_budget();
         Ok(Self {
-            archived: KMap::new_in(b), lists: Some(Lists::default()), archive: Archive::new(ctx)?,
+            archived: KMap::new_in(b), lists: Lists::default(), archive: Archive::new(ctx)?,
             stack: KVec::new_in(b), root: 0, visited: 0,
             name: KBytes::new_in(b), path: KBytes::new_in(b),
             select: None, access: None, remaining: 0, checkpoint: (0, 0),
@@ -423,9 +425,8 @@ impl Create {
     fn drive(
         &mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options, mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Error> {
-        if let Some(lists) = &mut self.lists {
-            if let Some(p) = lists.poll(ctx, opts, outcome.take())? { return Ok(Some(p)); }
-            self.lists = None;
+        if !self.lists.done {
+            if let Some(p) = self.lists.poll(ctx, opts, outcome.take())? { return Ok(Some(p)); }
         }
         while !self.done {
             if outcome.is_none() && ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }

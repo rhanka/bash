@@ -270,15 +270,15 @@ pub struct Parser {
 
 // Parse the decimal prefix one character per poll step, including across long runs of zeroes.
 struct Strip {
-    word: KBytes,
+    index: usize,
     pos: usize,
     negative: Option<bool>,
     number: Option<u64>,
 }
 
 impl Strip {
-    fn step(&mut self) -> bool {
-        let rest = self.word.get(self.pos..).unwrap_or_default();
+    fn step(&mut self, word: &[u8]) -> bool {
+        let rest = word.get(self.pos..).unwrap_or_default();
         let Some(&c) = rest.first() else { return false; };
         if self.negative.is_none() {
             if let Some(width) = (1..=3).find(|&n| rest.get(..n).and_then(|b| core::str::from_utf8(b).ok())
@@ -323,12 +323,17 @@ impl Parser {
                 continue;
             }
             if let Some(mut strip) = self.strip.take() {
-                if strip.step() {
+                let word = args.get_mut(strip.index).ok_or(Error::Missing(STRIP))?;
+                if strip.step(word) {
                     self.strip = Some(strip);
-                } else if let Some(n) = strip.number.filter(|&n| n == 0 || strip.negative != Some(true)) {
+                    continue;
+                }
+                let empty = KBytes::new_in(word.budget());
+                let value = core::mem::replace(word, empty);
+                if let Some(n) = strip.number.filter(|&n| n == 0 || strip.negative != Some(true)) {
                     out.strip = n;
                 } else {
-                    return Err(Error::Strip("tar: invalid number for --strip: '", strip.word, "'\n"));
+                    return Err(Error::Strip("tar: invalid number for --strip: '", value, "'\n"));
                 }
                 continue;
             }
@@ -347,12 +352,11 @@ impl Parser {
                     continue;
                 }
                 word.truncate(len);
-                let empty = KBytes::new_in(word.budget());
-                let word = core::mem::replace(word, empty);
                 if key == STRIP {
-                    self.strip = Some(Strip { word, pos: 0, negative: None, number: None });
+                    self.strip = Some(Strip { index, pos: 0, negative: None, number: None });
                 } else {
-                    out.value(key, word)?;
+                    let empty = KBytes::new_in(word.budget());
+                    out.value(key, core::mem::replace(word, empty))?;
                 }
                 continue;
             }

@@ -102,7 +102,8 @@ struct Plan {
     added_end: Option<usize>,
     bytes: usize,
     count: u64,
-    pending: Option<(usize, tar_list::Member)>,
+    pending: Option<tar_list::Member>,
+    extension_pos: usize,
 }
 
 impl Plan {
@@ -111,7 +112,7 @@ impl Plan {
             cursor: limits.cursor(budget), limits,
             replace: update.then(|| KMap::new_in(budget)), operands: KVec::new_in(budget),
             kept: KVec::new_in(budget), added_end: None,
-            bytes: wire::END.len(), count: 0, pending: None,
+            bytes: wire::END.len(), count: 0, pending: None, extension_pos: 0,
         }
     }
 
@@ -126,7 +127,8 @@ impl Plan {
         // A20 groups extension headers with the real member. Count each
         // physical header in the merged stream before queuing this range.
         if pos + wire::BLOCK < member.data.start {
-            self.pending = Some((pos, member));
+            self.extension_pos = pos;
+            self.pending = Some(member);
             return Ok(());
         }
         let record = member.record;
@@ -160,8 +162,9 @@ impl Plan {
                 continue;
             }
             let source = if self.added_end.is_none() { added } else { old };
-            if let Some((pos, m)) = self.pending.take() {
+            if let Some(m) = self.pending.take() {
                 *fuel -= 1;
+                let pos = self.extension_pos;
                 let start = pos + wire::BLOCK;
                 let block = source.get(pos..start).ok_or(INVALID)?;
                 let h = wire::parse(block, self.kept.budget()).map_err(tar_list::Error::from)?

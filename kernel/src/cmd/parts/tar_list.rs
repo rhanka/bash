@@ -160,21 +160,22 @@ impl Member {
 /// A8 and A13 keep this state while reading with a fixed set of options.
 pub struct Reader {
     cursor: Cursor,
-    pending: Option<(Member, Selection)>,
+    pending: Option<Member>,
+    selection: Selection,
 }
 
 impl Reader {
-    pub fn new(cursor: Cursor) -> Self { Self { cursor, pending: None } }
+    pub fn new(cursor: Cursor) -> Self { Self { cursor, pending: None, selection: Selection::default() } }
 
     #[inline(never)]
     pub fn next(&mut self, source: &[u8], opts: &Options, fuel: &mut u64) -> Result<Step, Error> {
         while *fuel != 0 {
-            if let Some((member, mut selection)) = self.pending.take() {
-                match selection.poll(opts, member.name(), fuel) {
+            if let Some(member) = self.pending.take() {
+                match self.selection.poll(opts, member.name(), fuel) {
                     Some(true) => return Ok(Step::Member(member)),
                     Some(false) => continue,
                     None => {
-                        self.pending = Some((member, selection));
+                        self.pending = Some(member);
                         return Ok(Step::Yield);
                     }
                 }
@@ -184,7 +185,8 @@ impl Reader {
             let step = self.cursor.next(source, fuel)?;
             let Step::Member(mut member) = step else { return Ok(step); };
             if member.strip(opts.strip)? {
-                self.pending = Some((member, Selection::default()));
+                self.selection = Selection::default();
+                self.pending = Some(member);
             }
         }
         Ok(Step::Yield)
