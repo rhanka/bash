@@ -10,6 +10,7 @@ including unoptimized native stack checks, and both required check names.
 - Use Node and shell, pinned tools, local release builds and the shared targets.
 - Restore Cargo's test profile in CI. Keep timing measurements on a quiet runner.
 - No local benchmark series or full check. No push or PR.
+- Lot 7 covers round two of PR #311. Keep all time limits and the full test partition.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -35,6 +36,9 @@ including unoptimized native stack checks, and both required check names.
   changes together to restore the artifact handoff.
 - **BR01-EX2** covers `Makefile` to consume prebuilt data in CI.
   Keep the local build prerequisite. Revert the split recipe with its CI caller.
+- **BR01-EX3** covers both workflow files for job timeouts and the check schedule.
+  Bound hung jobs and separate timed suites from concurrent verification builds.
+  Roll back the workflow edits together with the driver and its contract tests.
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Trace commands, scope and recent Actions logs.
@@ -46,4 +50,9 @@ including unoptimized native stack checks, and both required check names.
   - Exercise the driver with failing child processes and verify each exit status.
 - [x] Lot 6 — Verify coverage, failure handling, workflow syntax and release sizes.
   - All six commands passed locally. The two workflows queue check and bench independently.
-  - The hosted timing and live benchmark verdict remain unverified.
+  - The hosted run took 10m43s. Bench passed and five timing checks failed under load.
+- [ ] Lot 7 — Resolve round-two findings on branch scope, scheduling and logs.
+  - Check only changes introduced by the PR and preserve push comparisons.
+  - Protect native stack checks from profile overrides. Bound and stream each check.
+  - Validate the schedule, suite coverage, failure handling and release output locally.
+  - Verify timing on two consecutive hosted runs after delivery.
