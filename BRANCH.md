@@ -40,7 +40,7 @@ shipped core must stay byte-identical (0 B raw and gzip-9).
 - BR15a1-S5b-EX1 covers the two exhaustive matches in `kernel/src/cmd/parts/y_io.rs` added
   on main. S5b adds `QueryFail::Raise` to the shared error type. Propagate it from the JSON
   reader and map it to exit 5 in the yq test probe. Revert both arms if the variant is removed.
-- The S5a file `test/parity/l15a1-s5.test.mjs`, which already hashes every case under
+- The S5a test `test/parity/l15a1-s5.test.mjs` hashes every case under
   `test/cases/l15a1-s5` and reports the shell steps as not covered while `jq` is unregistered (S10).
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
@@ -84,10 +84,10 @@ shipped core must stay byte-identical (0 B raw and gzip-9).
   - [x] B8: an `if` section and a chained comparison name the keyword or closer they want.
   - [x] B9: a sign before an `if` group negates the term the group answers.
   - [x] Cases `20a`–`20i` recorded by running the oracle adapter and replayed natively.
-- [ ] **Lot 6 — Review round 2 (B10)**
-  - [ ] Keep the argument list attached to a signed call through the closing parenthesis.
-  - [ ] Record and replay signed error, empty and unknown calls, including empty argument lists.
-- [ ] **Lot N — Final validation**
-  - [ ] Run both release library suites, the build, S5 parity and the requested Node gates.
-  - [ ] Compare core gzip-9 and R4 with main and check R6 and R10.
-  - [ ] Write the round 2 report and verify the fast-forward bundle before removing the clone.
+- [x] **Lot 6 — Review round 2 (B10)**
+  - [x] Open an argument frame only after a bare call name and apply signs when the term closes.
+  - [x] Record and replay 22 steps in `20j-signed-calls` for error, empty and unknown calls.
+- [x] **Lot N — Final validation**
+  - [x] Run both release library suites, the build, S5 parity and the requested Node gates.
+  - [x] Compare core gzip-9 and R4 with main and check R6 and R10.
+  - [x] Record the round 2 checks in `tmp/REPORT-fix.md` and `tmp/REPORT.md`.
