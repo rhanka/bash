@@ -1,0 +1,132 @@
+use super::*;
+use crate::{fs::Vfs, mem::testing, shell::Config};
+
+type Test = Result<(), &'static str>;
+const FUELS: [u64; 4] = [1, 7, 4096, u64::MAX];
+
+fn spawn(script: &[u8], overrides: &[(&str, u64)]) -> Result<Fiber, &'static str> {
+    let ceiling = 1 << 30;
+    testing::reset(ceiling);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "meta")?;
+    let volume = Vfs::create(1 << 20, LimitId::new(30)).map_err(|_| "volume")?;
+    let vfs = KRc::try_new_in(volume, &meta).map_err(|_| "vfs")?;
+    let cfg = Config { profile: 1, grants: G_CUSTOM, custom_commands: &["foo"], overrides, ..Config::default() };
+    let shell = Shell::create(vfs, &cfg, ceiling).map_err(|_| "shell")?;
+    let shell = KRc::try_new_in(shell, &meta).map_err(|_| "owner")?;
+    Fiber::spawn(shell, None, &Opts { script, ..Opts::default() }).map_err(|_| "fiber")
+}
+
+fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
+    for _ in 0..1000 {
+        let before = f.work.get();
+        let step = f.run(fuel);
+        if f.work.get() > before.saturating_add(fuel.saturating_mul(16)) { return Err("slice overrun"); }
+        match step {
+            Step::Done(result) => return Ok(result),
+            Step::Host { .. } => return Err("unexpected request"),
+            Step::OutOfFuel => {}
+        }
+    }
+    Err("no progress")
+}
+
+#[test]
+fn slices_preserve_ticks_and_command_starts() -> Test {
+    for script in [b"echo hi".as_slice(), b"echo one; echo two", b"cat"] {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            if script == b"cat" {
+                f.write_stdin(&[b'x'; 16384], true).map_err(|_| "stdin")?;
+            }
+            let before = f.work.get();
+            if !matches!(f.run(0), Step::OutOfFuel) || before != f.work.get()
+                || f.work.cmds.get() != 0 || f.script.is_none() { return Err("zero fuel"); }
+            let result = finish(&mut f, fuel)?;
+            let seen = (f.work.get(), f.work.cmds.get(), f.stdout.len());
+            if result.exit != 0 || first.is_some_and(|v| v != seen) { return Err("slicing"); }
+            if script == b"cat" && seen.2 != 16384 { return Err("short read"); }
+            first = Some(seen);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn work_refusal_is_exact_and_does_not_restart_invocation() -> Test {
+    let ticks = {
+        let mut f = spawn(b"echo hi", &[])?;
+        finish(&mut f, 1)?;
+        f.work.get()
+    };
+    for limit in [ticks.saturating_sub(1), ticks, ticks.saturating_add(1)] {
+        for fuel in FUELS {
+            let mut f = spawn(b"echo hi", &[("maxWorkUnits", limit)])?;
+            let result = finish(&mut f, fuel)?;
+            if f.work.get() > limit || f.work.cmds.get() != 1 { return Err("work meter"); }
+            if limit < ticks {
+                if result.exit != 126 || result.limit_name.as_ref().map(KString::as_str) != Some("maxWorkUnits") {
+                    return Err("hard refusal");
+                }
+            } else if result.exit != 0 { return Err("last ticks"); }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn overflow_cannot_wrap_into_a_fresh_slice() -> Test {
+    let mut f = spawn(b"foo", &[])?;
+    f.work.set(u64::MAX);
+    if !matches!(f.charge_work(1), Err(Fail::Work)) { return Err("counter wrapped"); }
+    let result = finish(&mut f, u64::MAX)?;
+    if result.exit != 126 || f.work.get() != u64::MAX || f.work.cmds.get() != 0 {
+        return Err("work limit");
+    }
+    Ok(())
+}
+
+#[test]
+fn suspended_native_frame_and_vm_are_released_exactly_once() -> Test {
+    struct Probe(KRc<Cell<u8>>);
+    impl CmdFrame for Probe {
+        fn resume(&mut self, _: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            Ok(CmdPoll::Yield)
+        }
+        fn release(&mut self) {
+            self.0.set(self.0.get().saturating_add(1));
+        }
+    }
+    for cancel in [false, true] {
+        let mut f = spawn(b"cat", &[])?;
+        let seen = KRc::try_new_in(Cell::new(0), &f.scratch).map_err(|_| "counter")?;
+        let frame = KBox::try_new_in(Probe(seen.clone()), &f.live).map_err(|_| "frame")?;
+        f.active = Some(crate::cmd::dyn_frame(frame));
+        if !matches!(f.run(1), Step::OutOfFuel) || seen.get() != 0 { return Err("early release"); }
+        if cancel {
+            let r = f.cancel(CancelReason::Aborted);
+            f.cancel(CancelReason::Deadline);
+            if seen.get() != 1 || r.status != Status::Aborted || f.active.is_some()
+                || f.vm.cur.is_some() || f.vm.bc.chunk.is_some() { return Err("cancel"); }
+        }
+        drop(f);
+        if seen.get() != 1 { return Err("release count"); }
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_partial_read_retains_prior_bytes_and_discards_the_cursor() -> Test {
+    let mut f = spawn(b"cat", &[])?;
+    f.write_stdin(&[b'a'; 16384], true).map_err(|_| "stdin")?;
+    for _ in 0..100 {
+        if !matches!(f.run(1), Step::OutOfFuel) { return Err("read did not yield"); }
+        if f.active.is_some() && !f.stdout.is_empty() { break; }
+    }
+    let bytes = f.stdout.len();
+    if bytes == 0 || bytes >= 16384 || f.work.cmds.get() != 1 { return Err("read progress"); }
+    let r = f.cancel(CancelReason::Aborted);
+    if r.status != Status::Aborted || f.active.is_some() || !f.stdin.is_empty()
+        || !matches!(f.run(1), Step::Done(_)) || f.stdout.len() != bytes { return Err("read cleanup"); }
+    Ok(())
+}

@@ -17,7 +17,7 @@ function spawn(module, script, overrides = []) {
   new Bash({ [INTERNAL]: hooks });
   const vfs = engine.Vfs.create(1000000n);
   const shell = engine.Shell.create(vfs, {
-    limits: { profile: "contain", overrides }, grants: { customCommands: true },
+    limits: { profile: "contain", overrides }, grants: { customCommands: true, hostFs: true },
     customCommands: ["foo"], env: [], defaultLayout: false, trace: true, coverage: true,
   });
   const fiber = engine.Fiber.spawn(shell, undefined, {
@@ -105,4 +105,143 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
+  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(65536)]) {
+    const step = run(candidate, script, 1n);
+    assert.equal(step.result.exitCode, 2);
+    assert.equal(step.calls.length, 0);
+    assert.equal(dec(step.err), "sh2: unsupported\n");
+  }
+});
+
+test("SZ-BC2 S1b uses command services without replaying a start", () => {
+  compare("echo hi", 0, "hi\n");
+  compare("echo a b c", 0, "a b c\n");
+  compare("echo one; echo two", 0, "one\ntwo\n");
+  compare("foo arg; echo again", 0, "keptagain\n");
+  compare("echo before; foo", 4, "before\nkept");
+  compare("echo hello; (", 2, "");
+  for (const d of [-1n, 0n, 1n]) {
+    compare("echo hello", d < 0 ? 126 : 0, d < 0 ? "" : "hello\n", undefined, [{ name: "maxStringLength", value: 5n + d }]);
+    compare("echo foo bar", d < 0 ? 126 : 0, d < 0 ? "" : "foo bar\n", undefined, [{ name: "maxArrayElements", value: 2n + d }]);
+  }
+  for (const value of [2n, 3n, 4n]) {
+    const r = compare("echo hi", value < 3n ? 126 : 0, value < 3n ? "hi" : "hi\n",
+      undefined, [{ name: "maxOutputSize", value }]);
+    if (value < 3n) assert.equal(r.result.limitName, "maxOutputSize");
+  }
+});
+
+function mounted(module, fuel, cancel) {
+  const { fiber, vfs } = spawn(module, "cat /m/data");
+  vfs.mountHost(enc("/m"), 7);
+  const bytes = new Uint8Array(513).fill(97);
+  const info = { kind: "file", size: 513n, mode: 0o644, mtimeMs: 0n, dev: 1n, ino: 1n };
+  const requests = [];
+  let step = fiber.run(fuel);
+  for (let n = 0; n < 500 && step.tag !== "done"; n++) {
+    if (step.tag === "out-of-fuel") {
+      step = fiber.run(fuel);
+      continue;
+    }
+    const { epoch, req } = step.val;
+    requests.push(step.val);
+    assert.equal(epoch, BigInt(requests.length));
+    assert.equal(req.tag, "fs-batch");
+    assert.equal(req.val.mountId, 7);
+    assert.equal(fiber.run(fuel).tag, "out-of-fuel");
+    if (cancel && epoch === 2n) {
+      step = { tag: "done", val: fiber.cancel("aborted") };
+      assert.throws(() => fiber.resume(epoch, { tag: "denied" }), { code: "bad-state" });
+      break;
+    }
+    if (module === candidate) {
+      assert.throws(() => fiber.resume(epoch, { tag: "command-exit", val: 0 }), { code: "bad-state" });
+    }
+    const replies = req.val.ops.map(({ tag, val }) => {
+      if (tag === "stat") return { tag: "ok", val: { tag: "info", val: info } };
+      assert.equal(tag, "read-file");
+      const offset = Number(val.offset);
+      return { tag: "ok", val: { tag: "data", val: bytes.slice(offset, offset + val.len) } };
+    });
+    step = fiber.resume(epoch, { tag: "fs", val: replies });
+  }
+  assert.equal(step.tag, "done");
+  assert.equal(step.val.exitCode, cancel ? 124 : 0);
+  assert.equal(requests.length, cancel ? 2 : 3);
+  const output = fiber.takeStdout(1024);
+  assert.deepEqual(output, bytes.slice(0, cancel ? 256 : 513));
+  return { requests, step, output, err: fiber.takeStderr(4096), changes: vfs.takeDirty(),
+    trace: fiber.takeTrace(1024), coverage: fiber.takeCoverage(4096) };
+}
+
+test("SZ-BC2 S1b mounted cat preserves ordered reads and cancellation at the second request", () => {
+  for (const cancel of [false, true]) {
+    const expected = mounted(shipped, fuels.at(-1), cancel);
+    for (const fuel of fuels) {
+      assert.deepEqual(mounted(shipped, fuel, cancel), expected);
+      if (candidate) assert.deepEqual(mounted(candidate, fuel, cancel), expected);
+    }
+  }
+});
+
+test("SZ-BC2 native command snapshots agree on both cores at each fuel", async () => {
+  const { evaluateCase } = await import("../harness/parity/replay.mjs");
+  const { loadCases } = await import("../harness/parity/validate.mjs");
+  const { default: adapter } = await import("../harness/parity/sentropic-adapter.mjs");
+  const { fileURLToPath } = await import("node:url");
+  const dir = fileURLToPath(new URL("./cases/szbc2", import.meta.url));
+  const { cases, invalid } = loadCases(dir);
+  assert.deepEqual(invalid, []);
+  assert.ok(cases.length);
+  for (const module of [shipped, candidate].filter(Boolean)) {
+    for (const fuel of fuels) {
+      const create = init => {
+        const hooks = internal({ onEngine({ Fiber }) {
+          const run = Fiber.prototype.run;
+          Fiber.prototype.run = function (n) { return run.call(this, n === 0n ? n : fuel); };
+        } });
+        hooks.kernel.module = module;
+        return adapter.create({ ...init, engine: { ...init.engine, [INTERNAL]: hooks } });
+      };
+      for (const entry of cases) {
+        const result = await evaluateCase({ adapter: { ...adapter, create }, entry, snapshotsDir: dir });
+        assert.equal(result.status, "passed", result.message);
+      }
+    }
+  }
+});
+
+if (candidate) test("SZ-BC2 S1b polls native commands with long and short stdin lines", () => {
+  const block = 1 << 20;
+  for (const length of [65536, 16 * block]) for (const line of ["a", "a\n"]) {
+    const input = enc(line.repeat(length / line.length));
+    for (const script of ["cat", "echo hi"]) {
+      const expected = script === "cat" ? input : enc("hi\n");
+      let base;
+      for (const module of [shipped, candidate]) for (const fuel of fuels) {
+        const { fiber } = spawn(module, script, [
+          { name: "maxOutputSize", value: 33554432n },
+          { name: "maxWorkUnits", value: 100000000n },
+        ]);
+        for (let i = 0; i < length; i += block) {
+          fiber.writeStdin(input.subarray(i, i + block), i + block >= length);
+        }
+        let step = fiber.run(fuel);
+        for (let i = 0; i < 100000 && step.tag === "out-of-fuel"; i++) step = fiber.run(fuel);
+        assert.equal(step.tag, "done");
+        assert.equal(step.val.exitCode, 0);
+        base ??= step.val;
+        assert.deepEqual(step.val, base);
+        let offset = 0;
+        for (;;) {
+          const part = fiber.takeStdout(block);
+          if (!part.length) break;
+          assert.deepEqual(part, expected.subarray(offset, offset + part.length));
+          offset += part.length;
+        }
+        assert.equal(offset, expected.length);
+        assert.equal(fiber.takeStderr(block).length, 0);
+      }
+    }
+  }
 });
