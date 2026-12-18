@@ -40,40 +40,7 @@ for (const row of [1, 2, 3, 4, 5, 6, 7, 8]) {
       assert.deepEqual(result.fs, snap.fs);
       return;
     }
-    if (name === "08c-document-tail") {
-      // Check the bytes the kernel actually emitted before host text decoding.
-      const chunks = [], outputs = [];
-      const observed = { async create(init) {
-        const session = await adapter.create({ ...init, engine: { ...init.engine,
-          [Symbol.for("@sentropic/bash.internal")]: { onEngine({ Fiber }) {
-            const take = Fiber.prototype.takeStdout;
-            Fiber.prototype.takeStdout = function (n) {
-              const bytes = take.call(this, n);
-              if (bytes.length) chunks.push(Buffer.from(bytes));
-              return bytes;
-            };
-          } },
-        } });
-        return { ...session, async exec(step) {
-          const result = await session.exec(step);
-          outputs.push(Buffer.concat(chunks.splice(0)));
-          return result;
-        } };
-      } };
-      const { result } = await runCase(observed, entry.obj);
-      assert.deepEqual(outputs, snap.steps.map(s => Buffer.from(s.stdout)));
-      assert.deepEqual(result.fs, snap.fs);
-      for (const [i, step] of result.steps.entries()) {
-        const expected = snap.steps[i];
-        if (i === 8 && step.stdout !== expected.stdout) {
-          t.diagnostic("The host strips the initial BOM at step 9. Kernel bytes match.");
-          assert.ok(expected.stdout.startsWith("\ufeff"));
-          assert.deepEqual(step, { ...expected, stdout: expected.stdout.slice(1) });
-        } else assert.deepEqual(step, expected);
-      }
-      return;
-    }
-    const outcome = await evaluateCase({ adapter, entry, snapshotsDir, exclusions: {} });
+    const outcome = await evaluateCase({ adapter, entry, snapshotsDir });
     assert.equal(outcome.status, "passed", outcome.message);
   });
 }
