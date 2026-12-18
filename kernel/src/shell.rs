@@ -70,6 +70,8 @@ pub struct Shell {
     pub lim: Resolved,
     pub grants: u8,
     pub commands: KVec<&'static CommandSpec>,
+    /// An explicit allowlist is independent of capability filtering.
+    pub(crate) commands_filtered: bool,
     pub paths: RefCell<KMap<KBytes, KBytes>>,
     pub process_info: ProcessInfo,
     pub trace: bool,
@@ -123,6 +125,7 @@ impl Shell {
         }
         let shell = Shell {
             root, lim, grants: cfg.grants, commands, paths: RefCell::new(KMap::new_in(&meta)),
+            commands_filtered: cfg.commands.is_some(),
             process_info: cfg.process_info.unwrap_or_default(), trace: cfg.trace, coverage: cfg.coverage,
             custom: RefCell::new(custom), env, cwd, live, meta,
             virt_ms: Cell::new(0), rng: Cell::new(0x9E37_79B9_7F4A_7C15),
