@@ -95,7 +95,9 @@ impl Limits {
 struct Plan {
     cursor: Cursor,
     limits: Limits,
-    replace: Option<KMap<KBytes, ()>>,
+    // A false value marks a slash-terminated operand until A18 emits it.
+    replace: Option<KMap<KBytes, bool>>,
+    operands: KVec<KBytes>,
     kept: KVec<Range<usize>>,
     added_end: Option<usize>,
     bytes: usize,
@@ -107,7 +109,7 @@ impl Plan {
     fn new(budget: &Budget, limits: Limits, update: bool) -> Self {
         Self {
             cursor: limits.cursor(budget), limits,
-            replace: update.then(|| KMap::new_in(budget)),
+            replace: update.then(|| KMap::new_in(budget)), operands: KVec::new_in(budget),
             kept: KVec::new_in(budget), added_end: None,
             bytes: wire::END.len(), count: 0, pending: None,
         }
@@ -116,7 +118,7 @@ impl Plan {
     fn include(&mut self, pos: usize, member: tar_list::Member) -> Result<(), Error> {
         let old = self.added_end.is_some();
         if pos == member.record.start && old
-            && self.replace.as_ref().is_some_and(|set| set.contains_key(&member.header.name)) {
+            && self.replace.as_ref().and_then(|set| set.get(&member.header.name)) == Some(&true) {
             return Ok(());
         }
         if self.count >= self.limits.entries { return Err(tar_list::Error::Entries.into()); }
@@ -131,7 +133,15 @@ impl Plan {
         self.bytes = self.bytes.checked_add(record.len()).ok_or(SIZE)?;
         if self.bytes as u64 > self.limits.archive { return Err(SIZE); }
         if !old {
-            if let Some(set) = &mut self.replace { set.try_insert(member.header.name, ())?; }
+            if let Some(set) = &mut self.replace {
+                // Compare the old wire name with the source spelling. A18 adds
+                // a slash to directory headers unless the operand supplied it.
+                let mut name = member.header.name;
+                if member.header.kind == b'5' && name.ends_with(b"/") && !set.contains_key(&name) {
+                    name.pop();
+                }
+                set.try_insert(name, true)?;
+            }
         } else if let Some(last) = self.kept.last_mut().filter(|r| r.end == record.start) {
             last.end = record.end;
         } else {
@@ -142,6 +152,13 @@ impl Plan {
 
     fn scan(&mut self, old: &[u8], added: &[u8], fuel: &mut u64) -> Result<bool, Error> {
         while *fuel != 0 {
+            if let Some(name) = self.operands.pop() {
+                *fuel -= 1;
+                if name.ends_with(b"/") {
+                    self.replace.as_mut().ok_or(INVALID)?.try_insert(name, false)?;
+                }
+                continue;
+            }
             let source = if self.added_end.is_none() { added } else { old };
             if let Some((pos, m)) = self.pending.take() {
                 *fuel -= 1;
@@ -184,8 +201,9 @@ pub struct Splice {
 
 impl Splice {
     /// Pass A18's finished archive as added. Never create a missing target.
+    /// Update takes the source names once A18 has finished walking them.
     pub fn new(
-        opts: &Options, old: Option<KBytes>, added: KBytes, limits: Limits,
+        opts: &mut Options, old: Option<KBytes>, added: KBytes, limits: Limits,
     ) -> Result<Self, Error> {
         let update = match opts.operation {
             Some(Operation::Update) => true,
@@ -195,8 +213,10 @@ impl Splice {
         select(opts, old.as_deref(), 0)?;
         let old = old.ok_or(Error::Missing)?;
         let budget = added.budget();
+        let mut plan = Plan::new(budget, limits, update);
+        if update { core::mem::swap(&mut plan.operands, &mut opts.names); }
         Ok(Self {
-            plan: Plan::new(budget, limits, update),
+            plan,
             output: KBytes::new_in(budget), stage: Stage::Scan,
             old, added, range: 0, copied: 0,
         })
@@ -338,22 +358,42 @@ mod tests {
     #[test]
     fn oracle_27_append_update_duplicates_and_missing() -> Check {
         let b = budget()?;
-        let r = options(&b, b"-rf", b"t")?;
-        let u = options(&b, b"-uf", b"t")?;
+        let mut r = options(&b, b"-rf", b"t")?;
+        let mut u = options(&b, b"-uf", b"t")?;
         let x = || archive(&b, &[(b"x", b"X")]);
         let mut t = x()?;
         let add = archive(&b, &[(b"d/a", b"A")])?;
-        t = run(Splice::new(&r, Some(t), add, CAPS).map_err(|_| "r")?).map_err(|_| "append")?;
+        t = run(Splice::new(&mut r, Some(t), add, CAPS).map_err(|_| "r")?).map_err(|_| "append")?;
         if observe(&t, false)?.as_slice() != b"x\nd/a\n" { return Err("order"); }
-        t = run(Splice::new(&u, Some(t), x()?, CAPS).map_err(|_| "u")?).map_err(|_| "update")?;
+        t = run(Splice::new(&mut u, Some(t), x()?, CAPS).map_err(|_| "u")?).map_err(|_| "update")?;
         if observe(&t, false)?.as_slice() != b"d/a\nx\n" { return Err("replacement"); }
-        t = run(Splice::new(&r, Some(t), x()?, CAPS).map_err(|_| "r")?).map_err(|_| "duplicate")?;
+        t = run(Splice::new(&mut r, Some(t), x()?, CAPS).map_err(|_| "r")?).map_err(|_| "duplicate")?;
         if observe(&t, true)?.as_slice() != b"XX" { return Err("duplicates"); }
-        let new = options(&b, b"-rf", b"new")?;
-        if !matches!(Splice::new(&new, None, x()?, CAPS), Err(Error::Missing))
+        let mut new = options(&b, b"-rf", b"new")?;
+        if !matches!(Splice::new(&mut new, None, x()?, CAPS), Err(Error::Missing))
             || select(&options(&b, b"-tf", b"new")?, None, 0) != Err(Error::Missing)
             || MISSING != ": Cannot open: No such file or directory\n"
         { return Err("missing archive"); }
+        Ok(())
+    }
+
+    #[test]
+    fn update_matches_source_names_before_directory_slashes_are_added() -> Check {
+        let b = budget()?;
+        for (operand, child) in [("d", "d/a"), ("d/", "d//a")] {
+            let mut u = options(&b, b"-uf", b"t")?;
+            *u.names.first_mut().ok_or("operand")? = bytes_in(operand.as_bytes(), &b).map_err(|_| "name")?;
+            let old = archive(&b, &[(b"d/", b""), (b"d/a", b"A")])?;
+            let added = archive(&b, &[(b"d/", b""), (child.as_bytes(), b"B")])?;
+            let state = Splice::new(&mut u, Some(old), added, CAPS).map_err(|_| "open")?;
+            let out = run(state).map_err(|_| "update")?;
+            let want = if operand == "d" {
+                archive(&b, &[(b"d/", b""), (b"d/", b""), (b"d/a", b"B")])?
+            } else {
+                archive(&b, &[(b"d/a", b"A"), (b"d/", b""), (b"d//a", b"B")])?
+            };
+            if out != want { return Err("directory update"); }
+        }
         Ok(())
     }
 
@@ -414,24 +454,24 @@ mod tests {
         let plain = || archive(&b, &[(b"x", b"X")]);
         let add = || archive(&b, &[(b"y", b"Y")]);
         for flag in ["-raf", "-uaf"] {
-            let opts = options(&b, flag.as_bytes(), b"t.gz")?;
-            let state = Splice::new(&opts, Some(plain()?), add()?, CAPS).map_err(|_| "auto")?;
+            let mut opts = options(&b, flag.as_bytes(), b"t.gz")?;
+            let state = Splice::new(&mut opts, Some(plain()?), add()?, CAPS).map_err(|_| "auto")?;
             let out = run(state).map_err(|_| "splice")?;
             if observe(&out, false)?.as_slice() != b"x\ny\n" { return Err("suffix"); }
         }
         for flag in ["-rf", "-uf"] {
-            let opts = options(&b, flag.as_bytes(), b"t")?;
+            let mut opts = options(&b, flag.as_bytes(), b"t")?;
             for prefix in [b"\x1f\x8b".as_slice(), b"BZh9"] {
                 let mut input = bytes_in(prefix, &b).map_err(|_| "magic")?;
                 input.try_resize(wire::BLOCK, 0).map_err(|_| "block")?;
-                let state = Splice::new(&opts, Some(input), add()?, CAPS).map_err(|_| "raw")?;
+                let state = Splice::new(&mut opts, Some(input), add()?, CAPS).map_err(|_| "raw")?;
                 if run(state).err() != Some(INVALID) { return Err("format"); }
             }
         }
         for flag in ["-rzf", "-ujf", "-rJf"] {
-            let opts = options(&b, flag.as_bytes(), b"t")?;
+            let mut opts = options(&b, flag.as_bytes(), b"t")?;
             for input in [Some(plain()?), None] {
-                if !matches!(Splice::new(&opts, input, add()?, CAPS), Err(Error::Usage(COMPRESSED))) {
+                if !matches!(Splice::new(&mut opts, input, add()?, CAPS), Err(Error::Usage(COMPRESSED))) {
                     return Err("explicit change");
                 }
             }
@@ -488,7 +528,7 @@ mod tests {
     #[test]
     fn exact_and_over_limits() -> Check {
         let b = budget()?;
-        let r = options(&b, b"-rf", b"t")?;
+        let mut r = options(&b, b"-rf", b"t")?;
         let exact = Limits { archive: 3072, entry: 2, entries: 2 };
         for (caps, error) in [
             (exact, None),
@@ -498,7 +538,7 @@ mod tests {
         ] {
             let old = archive(&b, &[(b"x", b"\0\xff")])?;
             let added = archive(&b, &[(b"x", b"!")])?;
-            let state = Splice::new(&r, Some(old), added, caps).map_err(|_| "open")?;
+            let state = Splice::new(&mut r, Some(old), added, caps).map_err(|_| "open")?;
             match (run(state), error) {
                 (Ok(a), None) if observe(&a, true)?.as_slice() == b"\0\xff!" => {}
                 (Err(got), Some(want)) if got == want => {}
@@ -511,10 +551,11 @@ mod tests {
     #[test]
     fn extensions_count_and_move_with_their_member() -> Check {
         let b = budget()?;
-        let r = options(&b, b"-rf", b"t")?;
-        let u = options(&b, b"-uf", b"t")?;
+        let mut r = options(&b, b"-rf", b"t")?;
+        let mut u = options(&b, b"-uf", b"t")?;
         let long = &[b'n'; 270][..];
-        for (op, count) in [(&r, 5), (&r, 6), (&u, 4)] {
+        for count in [5, 6, 4] {
+            let op = if count == 4 { &mut u } else { &mut r };
             let old = archive(&b, &[(b"a", b"1"), (long, b"2"), (b"b", b"3")])?;
             let added = archive(&b, &[(long, b"4")])?;
             let caps = Limits { entries: count, ..CAPS };
@@ -540,19 +581,19 @@ mod tests {
     #[test]
     fn truncation_corruption_and_empty_inputs() -> Check {
         let b = budget()?;
-        let r = options(&b, b"-rf", b"t")?;
+        let mut r = options(&b, b"-rf", b"t")?;
         let x = archive(&b, &[(b"x", b"X")])?;
         let empty = || archive(&b, &[]);
         for n in 0..x.len() {
             let short = bytes_in(&x[..n], &b).map_err(|_| "short")?;
-            let state = Splice::new(&r, Some(short), empty()?, CAPS).map_err(|_| "open")?;
+            let state = Splice::new(&mut r, Some(short), empty()?, CAPS).map_err(|_| "open")?;
             if run(state).is_ok() { return Err("truncation"); }
         }
         let mut bad = archive(&b, &[(b"x", b"X")])?;
         *bad.first_mut().ok_or("header")? ^= 1;
-        let state = Splice::new(&r, Some(empty()?), bad, CAPS).map_err(|_| "open")?;
+        let state = Splice::new(&mut r, Some(empty()?), bad, CAPS).map_err(|_| "open")?;
         if run(state).err() != Some(INVALID) { return Err("checksum"); }
-        let state = Splice::new(&r, Some(empty()?), empty()?, CAPS).map_err(|_| "open")?;
+        let state = Splice::new(&mut r, Some(empty()?), empty()?, CAPS).map_err(|_| "open")?;
         if run(state).ok() != Some(empty()?) { return Err("empty"); }
         Ok(())
     }
@@ -560,12 +601,13 @@ mod tests {
     #[test]
     fn cancellation_and_memory_refusal_never_publish() -> Check {
         let b = budget()?;
-        let u = options(&b, b"-uf", b"t")?;
         let before = b.used();
-        for stop in [0, 1, 4, 6, 9] {
+        for stop in [0, 1, 2, 5, 7, 10] {
+            let mut u = options(&b, b"-uf", b"t")?;
             let old = archive(&b, &[(b"a", b"A")])?;
             let new = archive(&b, &[(b"x", b"X")])?;
-            let mut state = Splice::new(&u, Some(old), new, CAPS).map_err(|_| "open")?;
+            let mut state = Splice::new(&mut u, Some(old), new, CAPS).map_err(|_| "open")?;
+            drop(u);
             if stop == 0 {
                 b.set_cap(b.used());
                 if !matches!(state.poll(&mut 64), Err(Error::Archive(tar_list::Error::Header(
