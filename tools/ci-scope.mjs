@@ -4,9 +4,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 
 const { exceptionIdPattern, forbiddenPathDefaults } = JSON.parse(readFileSync("harness.profile.json", "utf8"));
-const base = process.env.BASE_SHA;
+// A PR checkout includes main's changes in its synthetic merge. Compare
+// the topic to its merge base instead. A push covers every commit since before.
+const { BASE_SHA: base, PR_HEAD_SHA: head } = process.env;
+const range = head ? `${base}...${head}` : `${base}..HEAD`;
 const protectedPaths = base && !/^0+$/.test(base)
-  ? execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--", ...forbiddenPathDefaults],
+  ? execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", range, "--", ...forbiddenPathDefaults],
       { encoding: "utf8" }).split("\0").filter(Boolean)
   : [];
 for (const file of protectedPaths) console.log("Protected path", file);

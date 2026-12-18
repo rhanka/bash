@@ -28,6 +28,7 @@ jobs:
       - name: Lint CI sources and validate branch scope exceptions
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           for file in tools/*.mjs bench/*.mjs; do node --check "$file"; done
           node tools/ci-scope.mjs
