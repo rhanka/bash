@@ -1,26 +1,24 @@
-# SZ-BC2 S1b — Dispatch and suspend verified instructions
+# SZ-BC2 S2a-1 — Incremental input cursor and pre-effect verification
 
 ## Objective
-Execute validated calls via the shared command services. Check work overflow, slicing, cancellation and cleanup across native and host suspension.
+Preserve the candidate input cursor across polls and finish syntax verification before any effect, carrying literal and custom cases across long words, eight-token boundaries, late errors and exact work limits.
 
 ## Scope / Guardrails
-- Stack `feat/szbc2-s1b` on `feat/szbc2-s1a` in `tmp/szbc2-s`. Commit in the local clone.
+- Stack `feat/szbc2-s2a1` on `origin/feat/szbc2-s1b` in `tmp/szbc2-s2a1`. Commit in the local clone.
 - Keep the default release byte-identical. Select the candidate only at compile time.
-- Use at most 850 changed lines in this slice and 150 per commit. Use only Rust, Node and shell.
+- Use at most 600 changed lines in this slice and 150 per commit. Use only Rust, Node and shell.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `kernel/src/fiber.rs`
-  - `kernel/src/cmd/mod.rs`
-  - `kernel/src/fiber/vm.rs`
   - `kernel/src/fiber/bc2.rs`
+  - `kernel/src/fiber/bc2/lex.rs`
   - `kernel/src/fiber/bc2/compile.rs`
   - `kernel/src/fiber/bc2/dispatch.rs`
   - `kernel/src/fiber/bc2/tests.rs`
   - `test/szbc2.test.mjs`
   - `test/cases/szbc2/**`
-  - `test/parity/szbc2.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -40,9 +38,9 @@ Execute validated calls via the shared command services. Check work overflow, sl
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
-S1b-EX1 adds the required black-box snapshot and replay for the two native commands. It affects tests only. Removing those two paths rolls it back. Stop at the preceding tested branch if a gate fails.
+Part 1 of the three-part S2a split (`S2a-split.md`). Stop at the preceding tested seam if a gate fails.
 
 ## Plan / Todo (lot-based)
-- [ ] Verify the release baseline and the slice boundary in SZ-BC2 §6.2.
-- [ ] Run both kernel test configurations and the cumulative candidate proofs.
-- [ ] Rebuild, compare release hashes and named rules, run parity and size tests.
+- [ ] Verify the release baseline and the S2a-1 boundary from `S2a-split.md`.
+- [ ] Run both kernel test configurations and the S2a-1 cursor, late-error and work proofs.
+- [ ] Rebuild, verify byte-identical release output and R4 delta = 0, run parity and size tests.
