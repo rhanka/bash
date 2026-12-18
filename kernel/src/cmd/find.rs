@@ -196,26 +196,6 @@ fn dirname(display: &[u8]) -> &[u8] {
     }
 }
 
-/// The field cap of one format (§5.2): the offending kind, or none when every field fits.
-fn fmt_cap(fmt: &[u8]) -> Option<&'static [u8]> {
-    let mut i = 0usize;
-    while i < fmt.len() {
-        if fmt.get(i) != Some(&b'%') {
-            i = i.saturating_add(1);
-            continue;
-        }
-        let f = field_at(fmt, i)?;
-        if f.width > FMT_CAP {
-            return Some(b"width");
-        }
-        if f.prec > FMT_CAP as i64 {
-            return Some(b"precision");
-        }
-        i = f.end;
-    }
-    None
-}
-
 /// The `%T` letters the reference accepts (§5.2): the strftime format each one stands for. A
 /// letter outside this set keeps its directive text instead of a time.
 fn t_suffix(suffix: u8) -> Option<&'static [u8]> {
@@ -232,23 +212,24 @@ fn t_suffix(suffix: u8) -> Option<&'static [u8]> {
     }
 }
 
-/// True when the format reads sampled metadata (§5.4): only those `-printf` formats make the
-/// walk stat every entry it visits.
-fn fmt_needs_stat(fmt: &[u8]) -> bool {
-    let mut i = 0usize;
-    while i < fmt.len() {
-        if fmt.get(i) != Some(&b'%') {
-            i = i.saturating_add(1);
-            continue;
-        }
-        let Some(f) = field_at(fmt, i) else { return false };
-        // Every %T requests metadata, even when its suffix renders literally.
-        if matches!(f.conv, b's' | b'm' | b'M' | b't' | b'T') {
-            return true;
+/// Check each decoded format once. A dormant action still requests metadata, but only a
+/// reached action reports its first cap violation, before it writes any part of the format.
+fn inspect_fmt(fmt: &[u8], needs_stat: &mut bool) -> Option<&'static [u8]> {
+    let mut limit: Option<&'static [u8]> = None;
+    let mut i = 0;
+    while let Some(skip) = fmt.get(i..)?.iter().position(|&c| c == b'%') {
+        let f = field_at(fmt, i + skip)?;
+        *needs_stat |= matches!(f.conv, b's' | b'm' | b'M' | b't' | b'T');
+        if limit.is_none() {
+            if f.width > FMT_CAP {
+                limit = Some(b"width");
+            } else if f.prec > FMT_CAP as i64 {
+                limit = Some(b"precision");
+            }
         }
         i = f.end;
     }
-    false
+    limit
 }
 
 /// The cap failure (§5.2): `bash: format <what> limit exceeded (10485760 bytes)` at status 126,
@@ -850,7 +831,7 @@ struct Owned {
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
-    fmts: KVec<KBytes>,
+    fmts: KVec<(KBytes, Option<&'static [u8]>)>,
     glob_pats: KVec<KBytes>,
     regexes: KVec<crate::regex::CompiledRegex>,
     sizes: KVec<SizeSpec>,
@@ -1910,19 +1891,19 @@ impl Find {
     fn push_fmt(&mut self, ctx: &mut CmdCtx<'_>, raw: &[u8]) -> Result<u32, Fail> {
         let b = ctx.live_budget().clone();
         let cap = ctx.limits().vals[I_STRING_LENGTH] as usize;
+        let mut exceeded = false;
         let fmt = {
-            let mut work = |units| ctx.charge_work(units).map_err(|_| ());
+            let mut work = |units| ctx.charge_work(units).map_err(|_| exceeded = true);
             process_format_escapes(raw, cap, &b, &mut work)
         }
         .map_err(|e| match e {
+            _ if exceeded => Fail::Work,
             FormatLimitKind::Mem(err) => Fail::Mem(err),
             _ => Fail::StringLength,
         })?;
-        if fmt_needs_stat(fmt.as_slice()) {
-            self.needs_stat = true;
-        }
+        let limit = inspect_fmt(fmt.as_slice(), &mut self.needs_stat);
         let index = self.fmts.len() as u32;
-        self.fmts.try_push(fmt)?;
+        self.fmts.try_push((fmt, limit))?;
         Ok(index)
     }
 
@@ -1938,11 +1919,11 @@ impl Find {
     /// Renders one `-printf` format (§5.2) for the pending entry: the literal runs go out as
     /// decoded, and each directive is parsed once by `field_at`.
     fn render(&self, ctx: &mut CmdCtx<'_>, index: u32, display: &[u8]) -> Result<(), Fail> {
-        let Some(fmt) = self.fmts.get(index as usize) else {
+        let Some((fmt, limit)) = self.fmts.get(index as usize) else {
             return Ok(());
         };
         let fmt = fmt.as_slice();
-        if let Some(what) = fmt_cap(fmt) {
+        if let Some(what) = limit {
             return Err(fmt_limit(ctx, what));
         }
         let mut i = 0usize;
