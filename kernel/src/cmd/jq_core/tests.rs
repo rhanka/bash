@@ -568,7 +568,7 @@ fn recorded_query_cases_replay() -> T {
     let s6 = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s6");
     for case in [
         "19a-bindings", "19b-patterns", "19c-keys", "19d-malformed",
-        "19e-pattern-grammar", "20-alternatives", "21-labels", "21b-pipes",
+        "19e-pattern-grammar", "20-alternatives", "20b-question-alt", "21-labels", "21b-pipes",
     ] {
         replay_query(s6, case)?;
     }
@@ -615,6 +615,7 @@ fn recorded_query_cases_replay() -> T {
         "20g-error-empty-detail",
         "20h-if-and-chain-diagnostics",
         "20i-negated-if-term",
+        "20j-signed-calls",
     ] {
         replay_query(S5, case)?;
     }
@@ -1140,6 +1141,17 @@ fn check_continuations(filter: &[u8], expected: &[Value]) -> T {
         .map_err(|_| bad("uninterrupted evaluation"))?;
     ok(whole.as_slice() == result.as_slice(), "same stream")?;
     ok(work == (meter.work, meter.tokens, meter.iterations), "resuming does not repeat charges")
+}
+
+#[test]
+fn pattern_alternative_counts_both_tokens() -> T {
+    for filter in [b"1 as $x?//$y | $x".as_slice(), b"1 as $x? //$y | $x"] {
+        let exact = query_limited(b"null", filter, caps(&[("maxQueryTokens", 9)]));
+        ok(matches!(exact, Ok(bytes) if bytes == b"1\n"), "nine tokens including EOF")?;
+        let over = query_limited(b"null", filter, caps(&[("maxQueryTokens", 8)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryTokens", .. }))), "separator token cap")?;
+    }
+    Ok(())
 }
 
 #[test]
