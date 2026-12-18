@@ -151,11 +151,11 @@ impl CmdCtx<'_> {
     pub fn charge_work(&mut self, units: u64) -> Result<(), Fail> {
         self.fiber.charge_work(units)
     }
-    pub fn live_budget(&self) -> &Budget {
-        &self.fiber.live
-    }
+    pub fn live_budget(&self) -> &Budget { &self.fiber.live }
+
     pub fn should_yield(&self) -> bool {
-        self.fiber.should_yield_observability() || !self.fiber.tick()
+        #[cfg(feature = "bc2")] { self.fiber.bc_spent() }
+        #[cfg(not(feature = "bc2"))] { self.fiber.should_yield_observability() || !self.fiber.tick() }
     }
     pub fn coverage_enabled(&self) -> bool {
         self.fiber.coverage_enabled()

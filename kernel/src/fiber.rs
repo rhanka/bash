@@ -1640,8 +1640,14 @@ impl Fiber {
         }
         None
     }
-
     fn host(&mut self, pending: Pending, req: HostReq) -> Step {
+        #[cfg(feature = "bc2")]
+        if self.bc_spent() {
+            self.parked = Some((pending, req));
+            return Step::OutOfFuel;
+        } else if let Err(fail) = self.arm_request(&req) {
+            return self.end_fail(fail);
+        }
         #[cfg(feature = "test-commands")]
         let req = if let HostReq::Fetch { url } = req {
             let mut make = || {
@@ -1663,18 +1669,12 @@ impl Fiber {
         self.state = State::Pending(pending);
         self.body.clear();
         self.call_env = None;
-        Step::Host {
-            epoch: self.epoch,
-            req,
-        }
+        Step::Host { epoch: self.epoch, req }
     }
 
     fn command_poll(&mut self, poll: CmdPoll) -> Option<Step> {
         match poll {
-            CmdPoll::Done(code) => {
-                self.last_exit = code;
-                None
-            }
+            CmdPoll::Done(code) => { self.last_exit = code; None }
             CmdPoll::Yield => Some(Step::OutOfFuel),
             CmdPoll::Host(req) => Some(self.host(Pending::Kernel, req)),
             // `step_command` parks a request with its frame; a frame that cannot be parked never

@@ -11,6 +11,8 @@ pub(super) const WINDOW: usize = 256;
 
 pub(super) struct Machine {
     next: usize,
+    end: u64,
+    fs_len: usize,
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<Chunk>,
@@ -18,7 +20,7 @@ pub(super) struct Machine {
 
 impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { next: 0, writing: Some(Emitter::new(live)), checking: None, chunk: None }
+        Self { end: 0, fs_len: 0, next: 0, writing: Some(Emitter::new(live)), checking: None, chunk: None }
     }
 }
 
@@ -26,12 +28,49 @@ impl Fiber {
     pub(super) fn begin_slice(&mut self, fuel: u64) -> Option<Step> {
         match self.state {
             State::Done => Some(self.done_step()),
-            State::Ready if fuel != 0 => None,
+            State::Ready if fuel != 0 => {
+                if self.work.get() == u64::MAX { return Some(self.end_fail(Fail::Work)); }
+                self.vm.bc.end = self.work.get().saturating_add(fuel.saturating_mul(16));
+                None
+            }
             _ => Some(Step::OutOfFuel),
         }
     }
 
+    pub(super) fn arm_request(&mut self, request: &HostReq) -> Result<(), Fail> {
+        if self.epoch == u64::MAX { return Err(Fail::Work); }
+        self.charge_work(1)?;
+        if let HostReq::FsBatch { ops, .. } = request { self.vm.bc.fs_len = ops.len(); }
+        Ok(())
+    }
+
+    // The shared work account survives suspension. Only an actual run on a
+    // ready fiber may grant a new slice, never a pending run or a reply.
+    pub(crate) fn bc_spent(&self) -> bool {
+        self.work.get() >= self.vm.bc.end || self.should_yield_observability()
+            || self.shell.root.link_exhausted()
+    }
+
+    fn bc_credit(&self) -> Result<bool, Fail> {
+        if self.work.get() == u64::MAX { return Err(Fail::Work); }
+        Ok(!self.bc_spent())
+    }
+
     pub(super) fn check_reply(&self, pending: Pending, outcome: &Outcome<'_>) -> Result<(), CallError> {
+        if matches!(pending, Pending::Kernel | Pending::ResolveStat) {
+            match outcome {
+                Outcome::Fs(list) if list.len() == self.vm.bc.fs_len => {
+                    let slot = list.len().checked_sub(1).ok_or(CallError::BadState)?;
+                    match (pending, list.at(slot)) {
+                        (_, Some(Err(_))) | (Pending::ResolveStat, Some(Ok(BatchOk::Info(_)))) => {}
+                        (Pending::Kernel, Some(Ok(BatchOk::Data(bytes)))) if bytes.len() <= BYTE_CHUNK => {}
+                        _ => return Err(CallError::BadState),
+                    }
+                }
+                Outcome::Denied | Outcome::LimitExceeded(_) => {}
+                _ => return Err(CallError::BadState),
+            }
+        }
         if matches!(pending, Pending::Custom) && !matches!(outcome, Outcome::CommandExit(_)
             | Outcome::Denied | Outcome::Failed(_) | Outcome::LimitExceeded(_)) {
             return Err(CallError::BadState);
@@ -67,7 +106,7 @@ impl Fiber {
     // command or visits one instruction, including the terminal return.
     fn prepare_chunk(&mut self, ast: &Ast) -> Result<Option<Step>, Fail> {
         while self.vm.bc.chunk.is_none() {
-            if !self.tick() { return Ok(Some(Step::OutOfFuel)); }
+            if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             self.charge_work(1)?;
             if let Some(check) = self.vm.bc.checking.as_mut() {
                 if check.step(&[])? {
@@ -103,7 +142,7 @@ impl Fiber {
         if let Some(step) = self.prepare_chunk(ast)? { return Ok(Some(step)); }
         loop {
             let i = self.vm.bc.next;
-            if i < ast.root.len() && !self.take_fuel() { return Ok(Some(Step::OutOfFuel)); }
+            if i < ast.root.len() && !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             if i != 0 { self.update_status()?; }
             if i == ast.root.len() { return Ok(None); }
             let Some(name) = self.bare_call(ast, i) else { return Ok(Some(self.unsupported())) };
