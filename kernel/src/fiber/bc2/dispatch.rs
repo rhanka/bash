@@ -80,3 +80,57 @@ impl Fiber {
         }
     }
 }
+
+impl Fiber {
+    pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
+        let program = self.vm.cur.clone().ok_or(Invalid)?;
+        let ast = &program.ast;
+        if let Some(step) = self.prepare_chunk(ast)? { return Ok(Some(step)); }
+        loop {
+            if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
+            let m = &mut self.vm.bc;
+            let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
+            if matches!(m.run.phase, Phase::Lookup(_)) {
+                let Phase::Lookup(call) = core::mem::replace(&mut m.run.phase, Phase::Waiting)
+                    else { return Err(Invalid.into()) };
+                // Poll entry consumes no ticks. A host exchange or native yield keeps
+                // this instruction parked. The shared driver resumes active frames.
+                if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
+                continue;
+            }
+            self.charge_work(1)?;
+            let r = &mut self.vm.bc.run;
+            let mut next = i.next;
+            match i.op {
+                LIT | QUOTED => {
+                    let span = ast.bytes.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
+                    let len = r.field.len().checked_add(span.len()).ok_or(Fail::StringLength)?;
+                    if len as u64 > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
+                    r.field.try_extend_from_slice(span)?;
+                }
+                END_WORD => {
+                    let word = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
+                    r.values.try_push(word)?;
+                }
+                INVOKE if matches!(r.phase, Phase::Waiting) => {
+                    r.phase = Phase::Ready;
+                    self.last_arg = r.last.take();
+                    self.update_status()?;
+                }
+                INVOKE => {
+                    self.start_call(&i)?;
+                    continue;
+                }
+                JUMP => next = i.a,
+                JZ | JNZ => {
+                    if (self.last_exit == 0) == (i.op == JZ) { next = i.a; }
+                }
+                STATUS => self.last_exit = i.a as i32,
+                NOT => self.last_exit = i32::from(self.last_exit == 0),
+                RETURN if i.a == EXIT => return Ok(None),
+                _ => return Err(Invalid.into()),
+            }
+            self.vm.bc.run.pc = next;
+        }
+    }
+}

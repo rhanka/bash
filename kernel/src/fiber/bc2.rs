@@ -137,28 +137,4 @@ impl Fiber {
         }
         Ok(None)
     }
-
-    pub(super) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
-        let program = self.vm.cur.clone().ok_or(code::Fault::Invalid)?;
-        let ast = &program.ast;
-        if let Some(step) = self.prepare_chunk(ast)? { return Ok(Some(step)); }
-        loop {
-            let i = self.vm.bc.next;
-            if i < ast.root.len() && !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
-            if i != 0 { self.update_status()?; }
-            if i == ast.root.len() { return Ok(None); }
-            let Some(name) = self.bare_call(ast, i) else { return Ok(Some(self.unsupported())) };
-            let count = self.work.cmds.get();
-            if count >= self.shell.lim.vals[I_COMMAND_COUNT] { return Err(Fail::CommandCount); }
-            self.charge_work(1)?;
-            self.work.cmds.set(count + 1);
-            self.hit_coverage("bash:cmd:SimpleCommand")?;
-            self.vm.bc.next = i.checked_add(1).ok_or(Fail::Work)?;
-            match self.custom_call(ast.bytes(name), KVec::new_in(&self.live))? {
-                Flow::Host(pending, req) => return Ok(Some(self.host(pending, req))),
-                Flow::Next => {}
-                _ => return Err(Fail::Work),
-            }
-        }
-    }
 }
