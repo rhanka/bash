@@ -436,6 +436,7 @@ impl Job {
             p.nodes.try_push(Node::Bind { source, pattern: source + 1, body: p.root, fold: None })?;
             p.root = source + 2;
         } else {
+            self.buffer.clear();
             let args = v.try_object()?;
             let positional = v.try_text(b"positional", 10)?;
             let named = v.try_text(b"named", 5)?;
