@@ -1265,6 +1265,7 @@ impl Find {
 
     /// Compiles one `-name`/`-iname`/`-path`/`-ipath` pattern; an invalid pattern keeps `NO_GLOB`
     /// and never matches. The source pattern is kept for the `-path` root quirk of §5.2.
+    #[inline(never)]
     fn push_glob(&mut self, ctx: &CmdCtx<'_>, pattern: &[u8], nocase: bool) -> Result<u32, Fail> {
         let b = ctx.live_budget().clone();
         let depth = ctx.limits().vals[I_CALL_DEPTH].min(u64::from(u32::MAX)) as u32;
@@ -1954,7 +1955,7 @@ impl Find {
                 None => {
                     // A letter the reference does not know stays text, but still a field: the
                     // width pads it and the precision truncates it (§5.2 case 40).
-                    let mut txt = [b'%', b'T', f.suffix];
+                    let txt = [b'%', b'T', f.suffix];
                     let n = if f.suffix == 0 { 2 } else { 3 };
                     return put_field(ctx, f, &[txt.get(..n).unwrap_or(b"%T")]);
                 }
