@@ -504,6 +504,8 @@ struct ShellState {
     nested_env: Option<Env>,
     /// The wrapper's stdin buffer, held when the nested scope gets an empty stream (§3.1).
     nested_stdin: Option<KChunks>,
+    /// A capture isolates both the mounted buffer and its eventual position update.
+    nested_lease: Option<fdio::StdinLease>,
     /// The nested command-word search, resumed across slices (§3.1).
     nested_search: PathSearch,
     /// Script-level VM fields saved by `bash`/`sh` entry (`script_reset == true`).
@@ -1778,6 +1780,7 @@ impl Fiber {
             cells: self.frame_cells(),
             nested_env: None,
             nested_stdin: None,
+            nested_lease: None,
             nested_search: PathSearch::default(),
             script_reset: false,
             call_depth: 0,
@@ -1840,6 +1843,7 @@ impl Fiber {
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
         if s.script_reset {
+            self.vm.io.stdin_lease = s.nested_lease;
             self.vm.call_depth = s.call_depth;
             self.vm.source_depth = s.source_depth;
             self.vm.source_frames = s.source_frames;
@@ -4086,9 +4090,9 @@ impl Fiber {
         cmd_hit: bool,
         timeout: NestedTimeout,
     ) -> Result<(), Fail> {
-        // Settle the wrapper's lease here: the nested scope continues the same stream from the
-        // position the wrapper reached, so neither side releases it twice.
-        if self.vm.io.stdin_lease.is_some() {
+        // A forwarding child continues at the wrapper's offset. A capture gets
+        // empty stdin, so park the intact lease with the caller's script state.
+        if !matches!(timeout, NestedTimeout::Capture) && self.vm.io.stdin_lease.is_some() {
             self.unmount_stdin();
         }
         let io = self.vm.io.park();
@@ -4273,6 +4277,7 @@ impl Fiber {
             cells: self.frame_cells(),
             nested_env: None,
             nested_stdin: None,
+            nested_lease: self.vm.io.stdin_lease.take(),
             nested_search: PathSearch::default(),
             script_reset: true,
             call_depth: core::mem::take(&mut self.vm.call_depth),
