@@ -1,6 +1,7 @@
 //! Query lexing and parsing (L15a-1 §5.3): a byte lexer with UTF-16 positions and a flat node arena
 //! parsed through an explicit stack, so no filter depth reaches the Rust stack.
-use super::json::build;
+use super::json::message;
+use crate::cmd::support::fmt_u64;
 use super::value::{TextId, Value, Values};
 use super::{Meter, QueryFail};
 use crate::mem::KVec;
@@ -560,13 +561,10 @@ impl<'a> Lexer<'a> {
     fn bad_char(&self, values: &Values) -> QueryFail {
         let (at, unit) = (self.at, self.unit.saturating_sub(self.base()));
         let len = Self::width(self.peek().unwrap_or(0));
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Unexpected character '")?;
-            p.bytes(self.src.get(at..at.saturating_add(len)).unwrap_or(&[]))?;
-            p.bytes(b"' at position ")?;
-            p.number(unit as u64)
-        })
+        message(values.budget(), &[
+            b"Unexpected character '", self.src.get(at..at.saturating_add(len)).unwrap_or(&[]),
+            b"' at position ", fmt_u64(unit as u64, &mut [0; 20]),
+        ])
     }
     /// The next token, charging the token meter before it is emitted (§7). A paused string continues
     /// where its interpolation stopped, and a `$` starts a name.
@@ -911,13 +909,10 @@ impl<'a> Parser<'a> {
 
     /// `Unexpected token KIND at position P`.
     fn error(&self, token: Token, values: &Values) -> QueryFail {
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Unexpected token ")?;
-            p.bytes(token.kind.name())?;
-            p.bytes(b" at position ")?;
-            p.number(token.at as u64)
-        })
+        message(values.budget(), &[
+            b"Unexpected token ", token.kind.name(), b" at position ",
+            fmt_u64(token.at as u64, &mut [0; 20]),
+        ])
     }
 
     /// `Expected '<symbol>' at position P, got KIND`, or the plain unexpected form at the filter top
@@ -942,17 +937,10 @@ impl<'a> Parser<'a> {
         } else {
             (frame.open.closer(), b"")
         };
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Expected '")?;
-            p.bytes(symbol)?;
-            p.bytes(b"'")?;
-            p.bytes(note)?;
-            p.bytes(b" at position ")?;
-            p.number(token.at as u64)?;
-            p.bytes(b", got ")?;
-            p.bytes(token.kind.name())
-        })
+        message(values.budget(), &[
+            b"Expected '", symbol, b"'", note, b" at position ", fmt_u64(token.at as u64, &mut [0; 20]),
+            b", got ", token.kind.name(),
+        ])
     }
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
     #[inline(never)]
@@ -1049,35 +1037,22 @@ impl<'a> Parser<'a> {
 
     /// `Expected ':' at position P, got KIND`: a shorthand entry takes a bare name only (§5.4).
     fn expected_colon(&self, token: Token, values: &Values) -> QueryFail {
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Expected ':' at position ")?;
-            p.number(token.at as u64)?;
-            p.bytes(b", got ")?;
-            p.bytes(token.kind.name())
-        })
+        message(values.budget(), &[
+            b"Expected ':' at position ", fmt_u64(token.at as u64, &mut [0; 20]), b", got ",
+            token.kind.name(),
+        ])
     }
 
     /// `Expected object key at position P` (§5.4).
     fn expected_key(&self, token: Token, values: &Values) -> QueryFail {
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Expected object key at position ")?;
-            p.number(token.at as u64)
-        })
+        message(values.budget(), &[b"Expected object key at position ", fmt_u64(token.at as u64, &mut [0; 20])])
     }
 
-    fn diagnostic(&self, values: &Values, message: &[u8], got: bool) -> QueryFail {
-        build(values.budget(), |p| {
-            p.bytes(message)?;
-            p.bytes(b" at position ")?;
-            p.number(self.cur.at as u64)?;
-            if got {
-                p.bytes(b", got ")?;
-                p.bytes(self.cur.kind.name())?;
-            }
-            Ok(())
-        })
+    fn diagnostic(&self, values: &Values, detail: &[u8], got: bool) -> QueryFail {
+        message(values.budget(), &[
+            detail, b" at position ", fmt_u64(self.cur.at as u64, &mut [0; 20]),
+            if got { b", got " } else { b"" }, if got { self.cur.kind.name() } else { b"" },
+        ])
     }
 
     fn variable(&self, values: &Values, expected: &[u8], prefix: &[u8]) -> Result<TextId, QueryFail> {
