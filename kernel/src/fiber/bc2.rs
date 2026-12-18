@@ -10,7 +10,7 @@ use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 pub(super) struct Machine {
     pub(super) source: KBytes,
-    pub(super) front: compile::Front,
+    front: compile::Front,
     run: dispatch::Run,
     end: u64,
     fs_len: usize,

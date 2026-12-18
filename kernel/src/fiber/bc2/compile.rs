@@ -1,6 +1,13 @@
 //! Incremental preflight, syntax verification and literal command lowering.
 use super::*;
 
+fn preceding_space(buf: &[u8]) -> bool {
+    let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
+    let start = left.iter().rposition(|b| b & 0xC0 != 0x80);
+    start.and_then(|i| core::str::from_utf8(left.get(i..).unwrap_or(b"")).ok())
+        .and_then(|s| s.chars().next()).is_some_and(syntax::space)
+}
+
 impl Fiber {
     // One input word or one instruction checked per turn. No command can
     // observe a partial list, even when rejection comes at the last word.
@@ -22,6 +29,7 @@ impl Fiber {
                     if !fast { m.front.begin_norm(); } else if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); } else { m.front.stage = 2; }
                 },
                 1 => if m.front.step_norm(&m.source)? {
+                    if m.front.norm_hd { return Ok(Some(self.unsupported())); }
                     m.source = core::mem::replace(&mut m.front.norm, KBytes::new_in(&self.live));
                     let units = m.front.units;
                     if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); }
@@ -64,7 +72,7 @@ const EOF_MSGS: [&[u8]; 8] = [
 pub(super) enum End { Unsupported, Syntax(u32, u32, &'static [u8]), Unexpected(u32, u32, u32, u32) }
 pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
-    line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_sp: bool, pub(super) norm: KBytes,
+    line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, unsupported: bool, redir: bool,
 }
@@ -72,7 +80,7 @@ impl Front {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
-            norm_esc: false, norm_cmt: false, norm_sp: true, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
+            norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, unsupported: false, redir: false,
         }
     }
@@ -103,20 +111,26 @@ impl Front {
                 i += valid.len() - valid.trim_start_matches(|c| c != '\n' && syntax::space(c)).len();
                 let Some(&b) = chunk.get(i) else { break; };
                 if b == b'\n' { self.norm.try_push(b'\n')?; i += 1; continue; }
-                (self.line_start, self.norm_sp) = (false, true);
+                self.line_start = false;
             }
             let Some(&b) = chunk.get(i) else { break; };
+            let cmt_ok = b == b'#' && self.norm_q == 0 && !self.norm_cmt && !self.norm_esc
+                && (self.norm.is_empty() || preceding_space(&self.norm));
             self.norm.try_push(b)?; i += 1;
-            if b == b'\n' { (self.line_start, self.norm_cmt, self.norm_esc, self.norm_sp) = (true, false, false, true); }
+            if b == b'\n' { (self.line_start, self.norm_cmt, self.norm_esc, self.norm_lt) = (true, false, false, false); }
             else if self.norm_cmt { continue; }
-            else if self.norm_esc { (self.norm_esc, self.norm_sp) = (false, false); }
+            else if self.norm_esc { (self.norm_esc, self.norm_lt) = (false, false); }
+            else if cmt_ok { (self.norm_cmt, self.norm_lt) = (true, false); }
             else {
+                let was_lt = self.norm_lt;
+                self.norm_lt = false;
                 match (self.norm_q, b) {
                     (b'\'', b'\'') | (b'"', b'"') => self.norm_q = 0, (b'\'', _) => {}
                     (_, b'\\') => self.norm_esc = true, (0, b'\'' | b'"') => self.norm_q = b,
-                    (0, b'#') if self.norm_sp => self.norm_cmt = true, _ => {}
+                    (0, b'<') if was_lt => { self.norm_hd = true; return Ok(true); }
+                    (0, b'<') => self.norm_lt = true,
+                    _ => {}
                 }
-                self.norm_sp = matches!(b, b'\t'..=b'\r' | b' ');
             }
         }
         self.units += syntax::utf16_len(self.norm.get(before..).unwrap_or(b""));
