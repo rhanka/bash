@@ -3,11 +3,11 @@
 use super::*;
 use syntax::TOKEN_CAP;
 pub(super) const SCAN_STEP: usize = 128;
-pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_DASH: u8 = 8;
-pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_DSEMI: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_REDIR: u8 = 6;
+pub(super) const W_QUOTED: u8 = 1; pub(super) const W_EQ: u8 = 4; pub(super) const W_DASH: u8 = 8;
+pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_LP: u8 = 4;
 #[derive(Clone, Copy)]
-pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
-pub(super) enum LexErr { Mem(MemError), Unsupported, Syntax { line: u32, col: u32, msg: &'static [u8] } }
+pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8 } }
+pub(super) enum LexErr { Unsupported, Syntax { line: u32, col: u32, msg: &'static [u8] } }
 
 pub(super) fn step_end(bytes: &[u8], at: usize) -> usize {
     let mut end = at.saturating_add(SCAN_STEP).min(bytes.len());
@@ -23,12 +23,12 @@ fn is_special(b: u8) -> bool { matches!(b, b'"' | b'`' | b'\\' | b'$' | b'*' | b
 
 pub(super) struct Lex {
     pub(super) at: usize, pub(super) line: u32, pub(super) col: u32, pub(super) count: usize,
-    mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, q_line: u32, flags: u8,
+    mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, q_line: u32, flags: u8,
 }
 
 impl Lex {
     pub(super) fn new(_live: &Budget) -> Self {
-        Self { at: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, tok_l: 1, tok_c: 1, q_line: 1, flags: 0 }
+        Self { at: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, q_line: 1, flags: 0 }
     }
     fn adv(&mut self, src: &[u8], rem: &mut usize) {
         let s = self.at;
@@ -48,7 +48,7 @@ impl Lex {
     }
     fn end_word(&mut self) -> Result<Option<Tok>, LexErr> {
         let (s, e) = if self.flags & W_QUOTED != 0 { (self.seg_s, self.seg_e) } else { (self.tok_s, self.at) };
-        self.emit(Tok::Word { start: s as u32, end: e as u32, flags: self.flags, line: self.tok_l, col: self.tok_c })
+        self.emit(Tok::Word { start: s as u32, end: e as u32, flags: self.flags })
     }
     pub(super) fn step(&mut self, src: &[u8]) -> Result<Option<Tok>, LexErr> {
         let mut rem = SCAN_STEP;
@@ -77,24 +77,24 @@ impl Lex {
                 (0, Some(b'\n')) => { self.adv(src, &mut rem); return self.emit(Tok::Newline); }
                 (0, Some(b';')) => {
                     if matches!(src.get(self.at + 1), Some(b';' | b'&')) { return Err(LexErr::Unsupported); }
-                    let (start, line, col) = (self.at as u32, self.line, self.col);
+                    let (line, col) = (self.line, self.col);
                     self.adv(src, &mut rem);
-                    return self.emit(Tok::Op { kind: OP_SEMI, start, end: self.at as u32, line, col });
+                    return self.emit(Tok::Op { kind: OP_SEMI, line, col });
                 }
                 (0, Some(b'(')) => {
                     if src.get(self.at + 1) == Some(&b'(') { return Err(LexErr::Unsupported); }
-                    let (start, line, col) = (self.at as u32, self.line, self.col);
+                    let (line, col) = (self.line, self.col);
                     self.adv(src, &mut rem);
-                    return self.emit(Tok::Op { kind: OP_LP, start, end: self.at as u32, line, col });
+                    return self.emit(Tok::Op { kind: OP_LP, line, col });
                 }
                 (0, Some(b'&' | b'|' | b')' | b'<' | b'>')) => return Err(LexErr::Unsupported),
                 (0, Some(c)) if is_special(c) => return Err(LexErr::Unsupported),
                 (0, Some(b'\'')) => {
-                    (self.tok_s, self.tok_l, self.tok_c, self.q_line, self.flags, self.mode) = (self.at, self.line, self.col, self.line, W_QUOTED, 3);
+                    (self.tok_s, self.q_line, self.flags, self.mode) = (self.at, self.line, W_QUOTED, 3);
                     self.adv(src, &mut rem);
                     self.seg_s = self.at;
                 }
-                (0, Some(_)) => (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.mode) = (self.at, self.at, self.at, self.line, self.col, 0, 2),
+                (0, Some(_)) => (self.tok_s, self.seg_s, self.seg_e, self.flags, self.mode) = (self.at, self.at, self.at, 0, 2),
                 (_, None) => return self.end_word(),
                 (_, Some(c)) if is_delim(c) => return self.end_word(),
                 (_, Some(b'\'')) => return Err(LexErr::Unsupported),

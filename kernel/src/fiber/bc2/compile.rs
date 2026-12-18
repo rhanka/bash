@@ -41,19 +41,12 @@ impl Fiber {
                         return Ok(Some(match end {
                             End::Unsupported => self.unsupported(),
                             End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg]),
-                            End::Unexpected(l, c, s, e) => {
-                                let raw = self.vm.bc.source.get(s as usize..e as usize).unwrap_or(b"?");
-                                let mut buf = [0u8; 8]; let len = raw.len().min(buf.len());
-                                for (d, &b) in buf.iter_mut().zip(raw.iter()) { *d = b; }
-                                self.bc_syntax(l, c, &[b"syntax error near unexpected token `", buf.get(..len).unwrap_or(b"?"), b"'"])
-                            }
                         }));
                     }
                     if m.front.stage == 3 { m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.source.len())?); }
                 } else {
                     match m.front.lex.step(&m.source) {
                         Ok(tok) => m.front.pending = tok,
-                        Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
                         Err(lex::LexErr::Unsupported) => return Ok(Some(self.unsupported())),
                         Err(lex::LexErr::Syntax { line, col, msg }) => return Ok(Some(self.bc_syntax(line, col, &[msg]))),
                     }
@@ -65,23 +58,19 @@ impl Fiber {
     }
 }
 
-const EOF_MSGS: [&[u8]; 8] = [
-    b"Expected RPAREN, got EOF", b"Expected RBRACE, got EOF", b"Expected THEN, got EOF", b"syntax error near unexpected token `fi'",
-    b"Expected DO, got EOF", b"syntax error near unexpected token `done'", b"Expected ESAC, got EOF", b"Expected DBRACK_END, got EOF",
-];
-pub(super) enum End { Unsupported, Syntax(u32, u32, &'static [u8]), Unexpected(u32, u32, u32, u32) }
+pub(super) enum End { Unsupported, Syntax(u32, u32, &'static [u8]) }
 pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, unsupported: bool, redir: bool,
+    word: usize, stmts: usize, had_cmd: bool, echo_cmd: bool, expect_eof: u8, err_l: u32, err_c: u32,
 }
 impl Front {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, unsupported: false, redir: false,
+            pending: None, word: 0, stmts: 0, had_cmd: false, echo_cmd: false, expect_eof: 0, err_l: 0, err_c: 0,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -136,79 +125,57 @@ impl Front {
         self.units += syntax::utf16_len(self.norm.get(before..).unwrap_or(b""));
         Ok(self.at == src.len())
     }
-    fn push_frame(&mut self, k: u8, l: u32, c: u32) -> Result<Option<End>, Fail> {
-        if self.frames.len() >= syntax::DEPTH_CAP as usize { return Ok(Some(End::Syntax(l, c, b"Maximum parser nesting depth exceeded (200)"))); }
-        self.frames.try_push(k)?; Ok(None)
-    }
     fn flush_cmd(&mut self, code: &mut Emitter) -> Result<(), Fail> {
-        if !self.unsupported && self.word > 0 { code.emit(INVOKE, &[0, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
+        if self.word > 0 { code.emit(INVOKE, &[0, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
         (self.word, self.echo_cmd) = (0, false); Ok(())
     }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        use lex::{Tok, OP_BIN, OP_DSEMI, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_DASH, W_EQ, W_QUOTED, W_SPECIAL};
+        use lex::{Tok, OP_LP, OP_SEMI, W_DASH, W_EQ, W_QUOTED};
+        if self.expect_eof != 0 {
+            return Ok(match tok {
+                Tok::Newline => None,
+                Tok::Eof(l, c) => Some(match self.expect_eof {
+                    1 => End::Syntax(l, c, b"Expected RPAREN, got EOF"),
+                    2 => End::Syntax(l, c, b"Expected THEN, got EOF"),
+                    _ => End::Syntax(self.err_l, self.err_c, b"syntax error near unexpected token `;'"),
+                }),
+                _ => Some(End::Unsupported),
+            });
+        }
         match tok {
-            Tok::Eof(l, c) => {
-                if self.redir { return Ok(Some(End::Syntax(l, c, b"Expected redirection target"))); }
-                if let Some(&top) = self.frames.last() { return Ok(Some(End::Syntax(l, c, EOF_MSGS.get(top as usize).copied().unwrap_or(b"syntax error")))); }
-                if self.unsupported { return Ok(Some(End::Unsupported)); }
-                self.flush_cmd(code)?; code.emit(RETURN, &[EXIT])?; self.stage = 3;
-            }
-            Tok::Newline => {
-                if self.redir { return Ok(Some(End::Syntax(self.lex.line, self.lex.col, b"Expected redirection target"))); }
-                self.flush_cmd(code)?; self.had_cmd = false;
-            }
-            Tok::Op { kind, start, end, line, col } => {
-                if self.redir { return Ok(Some(End::Syntax(line, col, b"Expected redirection target"))); }
-                match kind {
-                    OP_SEMI if self.had_cmd => { self.flush_cmd(code)?; self.had_cmd = false; }
-                    OP_DSEMI if self.frames.last() == Some(&6) => (self.unsupported, self.word, self.had_cmd) = (true, 0, false),
-                    OP_BIN if self.had_cmd => (self.unsupported, self.word, self.had_cmd) = (true, 0, false),
-                    OP_LP if self.frames.last() == Some(&6) => self.unsupported = true,
-                    OP_LP if !self.had_cmd || (self.word == 1 && src.get(end as usize) == Some(&b')')) => {
-                        if let Some(e) = self.push_frame(0, line, col)? { return Ok(Some(e)); }
-                        (self.unsupported, self.word, self.had_cmd) = (true, 0, false);
-                    }
-                    OP_RP if self.frames.last() == Some(&0) => { self.frames.pop(); (self.unsupported, self.word, self.had_cmd) = (true, 0, true); }
-                    OP_RP => (self.unsupported, self.word, self.had_cmd) = (true, 0, false),
-                    OP_REDIR => (self.unsupported, self.redir) = (true, true),
-                    _ => return Ok(Some(End::Unexpected(line, col, start, end))),
+            Tok::Eof(_, _) => { self.flush_cmd(code)?; code.emit(RETURN, &[EXIT])?; self.stage = 3; }
+            Tok::Newline => { self.flush_cmd(code)?; self.had_cmd = false; }
+            Tok::Op { kind, line, col } => match kind {
+                OP_SEMI if self.had_cmd => { self.flush_cmd(code)?; self.had_cmd = false; }
+                OP_SEMI | OP_LP if !self.had_cmd => {
+                    if self.stmts >= syntax::TOP_STMT_CAP { return Ok(Some(End::Unsupported)); }
+                    if kind == OP_SEMI { (self.expect_eof, self.err_l, self.err_c) = (3, line, col); }
+                    else { self.expect_eof = 1; }
                 }
-            }
-            Tok::Word { start, end, flags, line, col } => {
-                if self.redir { (self.redir, self.had_cmd) = (false, true); return Ok(None); }
+                _ => return Ok(Some(End::Unsupported)),
+            },
+            Tok::Word { start, end, flags } => {
                 let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
-                if !self.had_cmd && flags & W_QUOTED == 0 && text.len() <= 8 {
-                    let top = self.frames.last().copied();
-                    match text {
-                        b"if" | b"while" | b"until" | b"for" | b"case" | b"{" | b"[[" => {
-                            let k = match text[0] { b'i' => 2, b'c' => 6, b'{' => 1, b'[' => 7, _ => 4 };
-                            if let Some(e) = self.push_frame(k, line, col)? { return Ok(Some(e)); }
-                            self.unsupported = true; return Ok(None);
-                        }
-                        b"then" if top == Some(2) => { if let Some(s) = self.frames.last_mut() { *s = 3; } return Ok(None); }
-                        b"elif" if top == Some(3) => { if let Some(s) = self.frames.last_mut() { *s = 2; } return Ok(None); }
-                        b"else" if top == Some(3) => return Ok(None),
-                        b"do" if top == Some(4) => { if let Some(s) = self.frames.last_mut() { *s = 5; } return Ok(None); }
-                        b"fi" | b"done" | b"esac" | b"}" if top == Some(match text[0] { b'f' => 3, b'd' => 5, b'e' => 6, _ => 1 }) => { self.frames.pop(); self.had_cmd = true; return Ok(None); }
-                        b"!" | b"time" | b"function" | b"coproc" | b"}" => { self.unsupported = true; return Ok(None); }
-                        b"then" | b"elif" | b"else" | b"fi" | b"do" | b"done" | b"esac" => return Ok(Some(End::Unexpected(line, col, start, end))),
-                        _ => {}
+                if !self.had_cmd && flags & W_QUOTED == 0 {
+                    if text == b"if" {
+                        if self.stmts >= syntax::TOP_STMT_CAP { return Ok(Some(End::Unsupported)); }
+                        self.expect_eof = 2; return Ok(None);
+                    }
+                    if matches!(text, b"then" | b"elif" | b"else" | b"fi" | b"for" | b"while" | b"until" | b"do" | b"done" | b"case" | b"in" | b"esac" | b"function" | b"time" | b"coproc" | b"!") {
+                        return Ok(Some(End::Unsupported));
                     }
                 }
-                if self.frames.last() == Some(&7) && flags & W_QUOTED == 0 && text == b"]]" { self.frames.pop(); self.had_cmd = true; return Ok(None); }
+                if self.word == 0 {
+                    if self.stmts >= syntax::TOP_STMT_CAP { return Ok(Some(End::Unsupported)); }
+                    self.stmts += 1;
+                    if flags & W_EQ != 0 { return Ok(Some(End::Unsupported)); }
+                    self.echo_cmd = text == b"echo" && !shell.is_custom(text);
+                    if !matches!(text, b"echo" | b"cat") && !shell.is_custom(text) { return Ok(Some(End::Unsupported)); }
+                } else if self.word == 1 && self.echo_cmd && flags & W_DASH != 0 { return Ok(Some(End::Unsupported)); }
                 self.had_cmd = true;
-                if !self.unsupported {
-                    if flags & W_SPECIAL != 0 || (self.word == 0 && flags & W_EQ != 0) { self.unsupported = true; }
-                    else if self.word == 0 {
-                        self.echo_cmd = text == b"echo" && !shell.is_custom(text);
-                        if !matches!(text, b"echo" | b"cat") && !shell.is_custom(text) { self.unsupported = true; }
-                    } else if self.word == 1 && self.echo_cmd && flags & W_DASH != 0 { self.unsupported = true; }
-                }
-                if !self.unsupported {
-                    code.emit(if flags & W_QUOTED != 0 { code::QUOTED } else { LIT }, &[start, end])?;
-                    code.emit(END_WORD, &[])?;
-                    self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?;
-                }
+                code.emit(if flags & W_QUOTED != 0 { code::QUOTED } else { LIT }, &[start, end])?;
+                code.emit(END_WORD, &[])?;
+                self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?;
             }
         }
         Ok(None)
