@@ -105,7 +105,8 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
-  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *"]) {
+  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *",
+    "foo; x=1 echo", "foo; echo $@", "foo; for x in; do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
     assert.equal(step.calls.length, 0);
@@ -255,5 +256,29 @@ if (candidate) test("SZ-BC2 S1b polls native commands with long and short stdin 
         assert.equal(fiber.takeStderr(block).length, 0);
       }
     }
+  }
+});
+
+test("SZ-BC2 S2a-2 words, lists, branches and loops match on both cores", () => {
+  compare("x='a  b'; echo $x \"$x\" ${x}c \"${x}\"", 0, "a b a  b a bc a  b\n");
+  compare('x=; echo "" $x "$x" a$x', 0, "  a\n");
+  compare("IFS=:; x=a::b; for i in $x; do echo \"[$i]\"; done; echo $?", 0, "[a]\n[]\n[b]\n0\n");
+  compare("x='*'; echo \"$x\"; y='a b'; for i in \"$y\" $y; do echo $i; done", 0, "*\na b\na\nb\n");
+  compare("false && echo a || echo b; true || echo c; echo $?", 0, "b\n0\n");
+  compare("foo && echo yes || echo no", 0, "keptno\n");
+  compare("if false; then echo a; elif cat /none; then echo b; else echo c; fi; if false; then echo d; fi; echo $?", 0, "c\n0\n");
+  compare("i=; for n in 1 2 3; do i=$i$n; done; echo $i; while false; do echo; done; echo $?", 0, "123\n0\n");
+  compare("false; for n in a b; do false; done; echo $?; until true; do echo; done; echo \"$#\" \"$@\"", 0, "1\n0\n");
+  compare("if true\nthen\n  for i in a \\\n b\n  do echo $i; done\nfi", 0, "a\nb\n");
+  compare("x=1; x=$x$x; x=\"$x\"'-'$x; echo $x a\\ b \"q\\$x\\\"\" \\$x", 0, "11-11 a b q$x\" $x\n");
+  compare("x=" + "y".repeat(4000) + "' z'; echo $x", 0, "y".repeat(4000) + " z\n");
+  const loops = [{ name: "maxLoopIterations", value: 3n }];
+  compare("while true; do echo; done", 126, "\n\n\n", undefined, loops);
+  compare("for i in a b c d; do echo $i; done", 126, "a\nb\nc\n", undefined, loops);
+  for (const [value, status, out] of [[3n, 126, "1\n2\n"], [4n, 0, "1\n2\n3\n"]]) {
+    compare("for i in 1 2 3; do echo $i; done", status, out, undefined, [{ name: "maxCommandCount", value }]);
+  }
+  for (const s of ["if true; then fi", "for x in a; do done", "if true; then echo; else echo; else echo; fi", "while true; do echo", "for"]) {
+    assert.equal(compare("foo; " + s, 2, "").calls.length, 0);
   }
 });

@@ -1,0 +1,15 @@
+{
+  "id": "szbc2/words",
+  "title": "Scalar words, splitting, short-circuit lists, branches and loop bodies",
+  "steps": [
+    {
+      "script": "x=\"a  b\"; echo $x \"$x\" ${x}c; y=; echo \"\" $y \"$y\" a$y; echo \"$#\" \"$@\" end; x=1; x=$x$x; x=\"$x\"'-'$x; echo $x a\\ b \"q\\$x\\\"\" \\$x"
+    },
+    {
+      "script": "false && echo a || echo b; true || echo c; cat /none && echo d || echo e; if false; then echo a; elif false; then echo b; fi; echo $?\nif true; then echo c; else echo d; fi; i=; for n in 1 2 3; do i=$i$n; done; echo $i; while false; do echo; done; echo $?\nfalse; for n in a; do false; done; echo $?; until true; do echo no; done; echo $?; IFS=:; x=a::b; for i in $x; do echo \"[$i]\"; done"
+    },
+    {
+      "script": "echo a; if true; then fi"
+    }
+  ]
+}
