@@ -1,0 +1,436 @@
+{
+  "case": "l15b1-s2/review-pairs",
+  "caseHash": "2859392eba858a85b5ee7eacc778162f79b6a2fb41e5db887dd0831f155ddad0",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":\"b\"}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":[{\"b\":\"c\"}]}\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b: c]\n    ^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":\"b\"},{\"a\":\"c\"},{\"a\":\"d\"}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":null},{\"b\":null},\"c\",{\"\":\"d\"},{\"\":null}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":[1,2]},{\"z\":{\"b\":2}},{\"k\":[{\"s\":\"t\"}]}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":\"b\"},{\"c\":[{\"d\":\"e\"},{\"f\":[{\"g\":\"h\"}]}]}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":true},{\"b\":false},{\"c\":null},{\"d\":10},{\"e\":\"12\"}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"1\":\"x\"},{\"16\":\"y\"},{\"true\":\"z\"},{\"\":\"z\"},{\"NaN\":\"d\"},{\"Infinity\":\"e\"},{\"01\":\"x\"}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":1},{\"x:y\":\"b:c\"},{\"c\":\"d\"},{\"k\":null},\"a: b\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a:b\",\"a :b\",\"https://a:b\",\"a::b\",\":word\",{\"a:b\":\"c\"},{\"a\":\"b:c\"}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":\"b\"},{\"c\":null},{\"\":2}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":\"b c\"}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":\"b\"},{\"c\":null},{\"\":2},{\"?a\":3},{\"\":null}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a b\":\"c\"}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":\"b\"}]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b: [c,d], e]\n    ^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b: 'c,d']\n    ^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b: 😀]\n    ^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: 'b': c]\n    ^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected : in flow sequence at line 1, column 5:\n\n[a: : c]\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys need to be on a single line at line 1, column 5:\n\n[a: b\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing , between flow sequence items at line 2, column 2:\n\n[a: b\n : d]\n ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing , between flow sequence items at line 1, column 8:\n\n[a: [b]: c]\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing , between flow sequence items at line 2, column 2:\n\n[a: b #foo\n c: d]\n ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys of flow sequence pairs need to be on a single line at line 1, column 5:\n\n['a'\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys of flow sequence pairs need to be on a single line at line 1, column 2:\n\n['a\n ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys of flow sequence pairs need to be on a single line at line 1, column 9:\n\n[a #note\n        ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys of flow sequence pairs need to be on a single line at line 1, column 3:\n\n[a\n  ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing , between flow sequence items at line 1, column 7:\n\n[a: ? b]\n      ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing , between flow sequence items at line 1, column 6:\n\n[a: ?]\n     ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected , in flow sequence at line 1, column 7:\n\n[a: b,,]\n      ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence must end with a ] at line 1, column 4:\n\n[a:\n   ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence must end with a ] at line 1, column 6:\n\n[a: b}\n     ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow map must end with a } at line 1, column 6:\n\n{a: b]\n     ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Flow sequence must end with a ] at line 1, column 2:\n\n[}\n ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected flow-seq-start at node end at line 1, column 6:\n\n[[1] [2]]\n     ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Unexpected flow-map-start at node end at line 1, column 9:\n\n[a: [1] {}]\n        ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n[a: b: c: d]\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n{a: b: c: d}\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n[a: b: c\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n[a: b: 'c':d]\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b: https://a:b]\n    ^^^^^^^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b: {e: 2, t: v}]\n    ^^^^^^^^^^^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit map keys need to be followed by map values at line 2, column 1:\n\n[a: b:\nc]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit map keys need to be followed by map values at line 2, column 1:\n\n{a: b:\nc}\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit map keys need to be followed by map values at line 3, column 1:\n\n# x\nc]\n^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b:\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b:\n    ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Block collections are not allowed within flow collections at line 1, column 5:\n\n[a: b:\n    ^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Nested mappings are not allowed in compact mappings at line 1, column 8:\n\n[a: b: ? c]\n       ^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Missing space after : in flow sequence at line 2, column 2:\n\n[a #hi\n :word]\n ^^^^^\n\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "yq: parse error: Implicit keys of flow sequence pairs need to be on a single line at line 1, column 9:\n\n['a' #hi\n        ^\n\n",
+      "stdout": ""
+    }
+  ]
+}

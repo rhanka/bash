@@ -1,0 +1,1 @@
+[{"name":"md5sum","kind":"Standard","flags":["-b","-c","-t"]},{"name":"sha1sum","kind":"Standard","flags":["-b","-c","-t"]},{"name":"sha256sum","kind":"Standard","flags":["-b","-c","-t"]}]
