@@ -1,7 +1,7 @@
 # Spec — SZ-BC2 bytecode migration after command parity
 
 ## Objective
-- [ ] Write an executable, measured plan for shrinking the shell and command evaluators while retaining parity, speed and sandbox limits.
+- [x] Write an executable, measured plan for shrinking the shell and command evaluators while retaining parity, speed and sandbox limits.
 
 ## Scope / Guardrails
 - [x] Limit this branch to design in `tmp/sz-bytecode` and use its local clone for commits and release builds.
@@ -33,9 +33,9 @@
   - [x] Build the release and named cores. Check the size gate measurements, module totals, spike evidence and raise history.
 - [x] **Lot 2 — Execution contract**
   - [x] Specify the VM, resource limits, compatibility boundaries and falsifiable feasibility tests.
-- [ ] **Lot 3 — Migration and exit gates**
+- [x] **Lot 3 — Migration and exit gates**
   - [x] Define differential cases, per-slice byte and speed gates and repayment of recorded raises.
   - [x] Order feasibility checks and the shell migration up to removal of the old interpreter.
-  - [ ] Plan evaluator trials, residual cuts and rollback.
+  - [x] Plan evaluator trials, residual cuts and rollback.
 - [ ] **Lot 4 — Final validation**
   - [ ] Recheck build, gzip, R4, document arithmetic, scope, attribution, commit sizes and bundle ref. Record results in `tmp/REPORT.md`.

@@ -489,3 +489,132 @@ candidate case. No remaining stage rejection. Check the named build for obsolete
 deletions. For example `wc -l kernel/src/fiber/{vm.rs,syntax/{parser,lexer,word}.rs}`
 gives 4,743, 3,036, 2,102 and 1,983 lines at L. Disconnect at the module boundary,
 then delete unreachable items in batches. Never claim the S9 saving again at S10.
+
+## 7. Commands after the shell switch
+
+### 7.1 Scope and cost test
+
+Start with `awk`, then the common `jq`/`yq` query evaluator, then a small `sed`
+trial. Rerank on B and after S9 by measured evaluator bodies, with native-only
+helpers separated. At L the `awk` evaluator alone has 2.68 times the optimized
+body bytes of `sed_core::exec`. The linked cost of the query engine is unknown.
+A test-only build cannot rank it.
+
+Share **one concrete dispatch loop**. Give each chunk a domain and each frame
+a checked index into that invocation's own state. Share instruction decoding,
+jumps, calls, return, iteration, yield and unwind. Limit each domain to its own
+operations and the shared control subset. Validate the target domain on calls.
+A shell field, awk scalar and JSON value keep their representations and coercions.
+Avoid a generic interpreter per value type, boxing every field or a second decoder.
+Reject a cross-domain operand before looking up a value or capability.
+
+At the command boundary keep the native argument, stream and output frame.
+In the candidate, park it when a script is ready and hand a chunk and result
+slot to the fiber through a private poll outcome. A completed chunk wakes the
+parked frame once with its value, signal or error. No recursive poll into the VM.
+Never hold a `CmdCtx` borrow across a yield. Charge each operation once to the
+exec and enforce the existing local iteration, depth and element limits as well.
+Keep string growth, record acquisition and fan-out resumable by cursor. Release
+record temporaries without freeing aggregates or queued output.
+
+**Proposed admission rule per evaluator.** Carry all §4 gates. Every precursor
+must leave the default binary unchanged. Test standalone new-only and native-only
+variants from one SHA, differing only at this command. Charge the first consumer
+all new shared machinery. Require a net **≥1,500 B** Node gzip reduction on the
+complete loader and lower named body sum at the switch. This minimum is a proposed
+return for taking on another evaluator, separate from SZ-BC's program denominator.
+Apply §5 to the measured delta against main. Confirm that both query commands
+share one evaluator on B. Replace it once and count its saving once. If they
+diverge, split the experiment and require independent evidence for each.
+
+In addition to M4, compare kernel time at 10,000 records and slope from 1,000
+to 10,000 to the same-commit native path. Require both ≤1.10× and end-to-end
+≤1.10× native on identical outputs, with SZ-BC §5.6 slope controls. Report the
+ratio to just-bash for each, including JSON field selection, fan-out and YAML
+round trip. Keep the B workloads pinned, including short invocations to expose
+compile cost. No new reference cap is assumed for queries. Apply V6-style peak
+and live-gap controls to long records and large result sets. Stop an uneconomic
+trial and retain native execution. Reprice the next trial without the rejected code.
+
+### 7.2 Independent trials
+
+Start each trial from the last accepted default. Use one PR per id in the table.
+A switch is conditional on the entire command surface. Keep the emitter private.
+If a temporary lowering from AST to instructions duplicates storage, measure it
+and replace it with direct emission before admission.
+
+| Order | Max lines each | Seam and cases |
+|---|---:|---|
+| E0 | 500 | Pin native bytes, names, workloads, output and meter boundaries. Include `test/parity/l13*`, `l14a*` and `l15*`. Verify actual execution after registration |
+| A1 | 700 | Add the private handoff with awk only. Feed `State::run_blocks`, `step_record` and `resume_record`. Test BEGIN, record and END yields |
+| A2 / A3 | 850 each | Lower `Ctrl` rules, loops and jumps from `cmd/awk/eval.rs`, then `Task` expressions, field and array writes. Compare `pump_inner` and `eval_loop` on mutation, coercion and short circuit |
+| A4 / A5 | 800 / 350 | Finish signals, functions, record ranges, `nextfile`, exit and iteration errors. Keep regex, fields and number conversion native. Replace the old pumps and ratchet only after admission |
+| J1 / J2 | 750 each | Lower `jq_core::query::Node` selectors, pipe and comma, then bind, branch and iterator resumptions. Keep `Values`, parser diagnostics and `Meter`. Test empty and multi-result streams |
+| J3 / J4 | 850 each | Replace `Eval::begin/poll` control for products, collect and updates supported on B, then break, try and `QueryFail::Raise`. Check output order, catch values, depth, element limits and cancellation |
+| J5 / J6 | 800 / 350 | Point both commands at one query path. Keep `y_*` adapters and JSON, YAML, XML, TOML, INI and CSV codecs native. Test round trips, diagnostics and in-place writes. Switch the pair once |
+| D1 / D2 | 700 each | `sed_core::exec::run` already advances `Machine.pc` over `Program.cmds`. Trial compact labels and group branches, then cycle and test jumps. Keep addresses, range state, pattern, hold space, regex and VFS native |
+| D3 | 350 | Switch sed only after `NeedLine`, `D`, `N`, substitution flag, append queue, deferred writes, in-place mode and per-line iteration reset pass |
+| E1[n] | 900 each | After each trial remove unused arms and old code in disconnected batches. Prove the old pump absent on acceptance, experimental glue absent on rejection. Zero growth and §4 |
+
+Keep `rg`, `grep`, `find`, byte scans, sort, regex, glob, codecs, hashes, arithmetic
+primitives, VFS and capability checks native. The large `rg` row covers traversal
+and matching. A new dispatcher would leave those costs in place. Reuse `cmd/support`,
+L8b kernels and the existing flag tables. Keep curl on its opt-in network path.
+
+### 7.3 Optional static programs
+
+This is a separate experiment from compiling user scripts. If P is selected in
+§6.1, run BC-8a (950 lines) on the frozen C loop after the fit, then BC-8b (900)
+before BC-10. Compile only under the P features. Generate the image deterministically
+and cover every shared instruction with the probe. Compare native, probe, add and
+remove builds for `wc` and `cut` on one coverage map per SZ-BC §§4.8 and 5.3.
+Require the six-file identity, `F_P ≤ 5,000 B`, `w_cut ≥ 1,500 B`,
+`0 < m_cut / w_cut ≤ 0.35`, V7 and V8 slopes ≤1.10, V9 and a program `go`.
+
+After S9 apply §7.1 admission to the pair including its image. Port the shared
+routine support in a separate 900-line precursor with identical default output.
+Before generalizing, require SZ-BC §6.5 and two owner-selected hold-outs in other
+families (PH1 / PH2, 900 lines each, PH3 control and report, 600). Require each
+ratio ≤0.50 and the combined ratio including added shared costs ≤0.35, expanded
+fixed cost ≤5,000 B and speed checks on both. Otherwise retain Rust outside the
+proven set. Allow 850 lines per command and 350 lines per switch with §4
+checks. Switch the pilot pair together so the first release pays the fixed cost. Keep every image in the graph, charging duplicated bytes in full.
+
+## 8. Risks, exit and recovery
+
+| Risk | Early signal and response |
+|---|---|
+| Decoding costs more than walking the AST | Compare M3a and both M3b forms. Profile dispatch counts separately. Fuse only frequent pairs that preserve charge and yield boundaries, then rerun size and speed |
+| Compiler retains source and expanded data twice | MEM1–3 or M5 grows. Inspect retained chunks and release marks. Preserve escaped values and recheck hard-limit equivalence |
+| Lost wakeup or duplicate write | Inject exhaustion before and after each request, reply and unwind. Compare ordered effect logs using deterministic mounts |
+| Build appears smaller through missing paths | Compare registry, ABI, rooted identities, emitted coverage and frozen outputs. Reject size evidence on any missing path |
+| Sharing expands domain-specific tables | Compare cumulative loader deltas and the named map after each switch. Drop the trial if the net gate fails |
+
+- **On failure** keep the last passing default. Preserve the failing case and
+  trace before repair. A changed judge, invalid fit, new base or unexplained
+  output voids dependent evidence. Rebuild from the last valid checkpoint.
+  After a shipped regression restore the previous verified distribution and
+  fix forward. A source rollback above a ratcheted cap needs the exact §5
+  decision. Never publish a fallback interpreter to mask failures.
+- **After S9** a saving of exactly 171,000 B at L would leave a 598,845 B core
+  and 176,998 B of measured cuts still needed just to repay core raises. Repeat
+  the map after every evaluator. At the cap repayment targets the core still
+  exceeds 67,500 by 354,347 B, eager exceeds 20,000 by 2,477 and lazy exceeds
+  9,000 by 530. Total distance is still **357,354 B**. No assumed yield from
+  unlinked queries, interpreter extrapolation or moving bytes to another file.
+- **Residual work** proceeds by measured return. Revisit SZ-A caller shims,
+  formatting and panic paths, packed tables, shared flag parsing and JS loader
+  duplication separately (one helper and its callers per PR, ≤900 lines, §4
+  and strict net decrease in the affected leaf). Keep G3 requirements visible
+  including R1/R3/R5 zero, R4 ≤10 listed, R6 ≤6,000 B per function with at most
+  three expiring exceptions and R10 ≤53. The shell switch alone cannot close them.
+- **Packaging** requires a separate SZ §9.2 G-B1 decision before any family
+  moves. Count duplicated engines, imports and manifests. Measure first use
+  and both browser paths. Never count a cold-only shift as a total saving.
+  If measured reductions cannot close the gap, publish the remaining bytes
+  by module and return to the owner for a revised architecture or target.
+- **Done** requires the full parity registry and approved divergences, zero
+  remaining raise balances, enforceable projection, actual core ≤67,500 B,
+  `P_cold ≤ 87,500 B` and `P_total ≤ 176,000 B` with the reserve, named rules,
+  sandbox, memory and §4 speed gates on the same release. Until then report
+  component savings, outstanding balances and open rows separately.
