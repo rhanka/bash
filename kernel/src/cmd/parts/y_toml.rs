@@ -268,7 +268,11 @@ impl TomlReader {
             _ if matches!(self.mode, Mode::Key) => {
                 if bare {
                     self.mode = Mode::Bare(self.pos);
-                } else if matches!(b, b'\'' | b'"') && !rest.starts_with(&[b; 3]) {
+                } else if matches!(b, b'\'' | b'"') {
+                    if rest.starts_with(&[b; 3]) {
+                        return self.bad(self.pos,
+                            b"illegal quoted key: multiline strings are not allowed", doc);
+                    }
                     self.scanner = Scanner::new(self.pos, 0, doc.values.budget());
                     self.mode = Mode::Token(None);
                 } else {
@@ -617,6 +621,25 @@ mod tests {
                     }
                 }
                 if !completed { return Err("stalled"); }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn multiline_key_diagnostics() -> Test {
+        run(|doc| {
+            for (src, caret) in [
+                (b"\"\"\"a\"\"\"=1".as_slice(), b"    ^\n".as_slice()),
+                (b"'''a'''=1", b"    ^\n"),
+                (b"a.\"\"\"b\"\"\"=1", b"      ^\n"),
+                (b"[[p.'''x''']]", b"        ^\n"),
+            ] {
+                let reason = b"Invalid TOML document: illegal quoted key: multiline strings are not allowed";
+                let expected = [reason.as_slice(), b"\n\n1:  ", src, b"\n", caret].concat();
+                if !matches!(read(src, doc), Err(QueryFail::Parse(d)) if d.as_slice() == expected) {
+                    return Err("wrong multiline key diagnostic");
+                }
             }
             Ok(())
         })

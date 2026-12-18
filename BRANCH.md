@@ -37,5 +37,5 @@ Preserve the recorded duplicate diagnostic and leave format activation to X6.
 - [x] Validate fixture bytes, limits, both kernel test modes and paired build sizes.
 
 ## Round 1 review
-- [ ] Match the multiline key diagnostic for both quote styles and verify the opening caret.
-- [ ] Recheck both release suites, shell fixtures and size limits against the PR base.
+- [x] Match the multiline key diagnostic for both quote styles and verify the opening caret.
+- [x] Recheck both release suites, shell fixtures and size limits against the PR base.
