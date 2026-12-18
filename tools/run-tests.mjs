@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // The single test runner: every test/**/*.test.mjs, recursively, so a subdirectory suite is never skipped.
 // Used by `make test` and by tools/check.mjs. Usage: node tools/run-tests.mjs [node i/n | parity | gates]
-import { availableParallelism } from "node:os";
 import { join, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -33,9 +32,9 @@ export function runTests(root = repoRoot, suite, shard) {
     console.error("run-tests: empty test selection under test/");
     return 1;
   }
-  // Leave a CPU for the parent, V8 and Cargo. Bound contention on larger hosts.
-  const workers = Math.min(3, Math.max(1, availableParallelism() - 1));
-  const args = suite ? ["--test-concurrency=" + workers] : [];
+  // The two shards and parity already run side by side with Cargo and G3.
+  // Keep one worker per suite on the shared runner and Node's default locally.
+  const args = suite ? ["--test-concurrency=1"] : [];
   console.log("run-tests:", suite ?? "all", shard ?? "", files.length, "files", ...args);
   return spawnSync("node", ["--test", ...args, ...files], { cwd: root, stdio: "inherit" }).status ?? 1;
 }
