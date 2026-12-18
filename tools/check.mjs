@@ -12,6 +12,17 @@ const quick = argv.includes("--quick");
 const oi = argv.indexOf("--only");
 const only = oi >= 0 ? argv[oi + 1] : null;
 
+// CI runs these stages concurrently. Local check still runs all.
+const rust = argv.includes("--rust");
+const gates = argv.includes("--gates");
+// Only the G3 run below can supply hashes to the tamper test.
+delete process.env.G3_TEST_HASHES;
+if ((rust || gates) && argv.length !== 1) throw new Error("CI stages take no other arguments");
+if (rust) {
+  testRust();
+  process.exit(0);
+}
+
 const ctx = { root: repoRoot, out: join(repoRoot, "dist"), toolsDir: toolsDir(), quick };
 let failed = false;
 for (const [id, name, fn] of GATES) {
@@ -47,30 +58,46 @@ if (!only) {
 }
 if (failed) process.exit(1);
 if (!only) {
-  // Native unit and integration tests of the Rust workspace, then the node tests.
+  if (!gates) testRust();
+  const bind = spawnSync("node", [join(repoRoot, "tools", "build.mjs"), "--check-bindings", "--component", "kernel"], { cwd: repoRoot, stdio: "inherit" });
+  if (bind.status !== 0) {
+    console.log("bindings regeneration check: FAIL");
+    process.exit(bind.status ?? 1);
+  }
+  if (!gates) process.exit(runTests());
+  // Run the tamper test against exactly the two fresh trees just verified.
+  // No disk cache or environment input can replace either G3 build.
+  if (!ctx.reproductions) throw new Error("G3 did not produce both builds");
+  process.env.G3_TEST_HASHES = JSON.stringify(ctx.reproductions);
+  process.exit(runTests(repoRoot, "gates"));
+}
+
+function testRust() {
+  // Keep native writes outside dist/ while G3 walks the shipped tree.
+  const env = { ...process.env, CARGO_TARGET_DIR: join(repoRoot, "tmp", "rust-target") };
+  // Optimization and debuginfo both change frame sizes on the 64 KiB stacks.
+  // Restore Cargo defaults for the test profile and its dev parent.
+  delete env.CARGO_PROFILE_DEV_OPT_LEVEL;
+  delete env.CARGO_PROFILE_TEST_OPT_LEVEL;
+  delete env.CARGO_PROFILE_DEV_DEBUG;
+  delete env.CARGO_PROFILE_TEST_DEBUG;
   const cargo = spawnSync("cargo", ["test", "--workspace", "--locked", "--offline", "--quiet"], {
     cwd: repoRoot,
     stdio: "inherit",
-    env: { ...process.env, CARGO_TARGET_DIR: join(repoRoot, "dist", "target") },
+    env,
   });
   if (cargo.status !== 0) {
     console.log("cargo test: FAIL");
     process.exit(cargo.status ?? 1);
   }
-  const cmds = spawnSync("cargo", ["test", "-p", "sentropic-bash-kernel", "--lib", "--features", "test-commands", "--offline", "--quiet"], {
+  const cmds = spawnSync("cargo", ["test", "--locked", "-p", "sentropic-bash-kernel", "--lib", "--features", "test-commands", "--offline", "--quiet"], {
     cwd: repoRoot,
     stdio: "inherit",
-    env: { ...process.env, CARGO_TARGET_DIR: join(repoRoot, "dist", "target") },
+    env,
   });
   if (cmds.status !== 0) {
     console.log("cargo test (test-commands): FAIL");
     process.exit(cmds.status ?? 1);
   }
   console.log("cargo test: OK");
-  const bind = spawnSync("node", [join(repoRoot, "tools", "build.mjs"), "--check-bindings", "--component", "kernel"], { cwd: repoRoot, stdio: "inherit" });
-  if (bind.status !== 0) {
-    console.log("bindings regeneration check: FAIL");
-    process.exit(bind.status ?? 1);
-  }
-  process.exit(runTests());
 }

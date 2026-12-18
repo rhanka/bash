@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/47f-call-continuations",
+  "steps": [
+    {
+      "script": "awk 'function f(v, j) { for(j=0;j<80;j++) ticks++; calls++; return v } BEGIN { for(i=f(0); f(i<3); i=f(i+1)) if(f(1)) print f(i); print calls,ticks }'"
+    },
+    {
+      "script": "awk 'function f(v, j) { for(j=0;j<80;j++) ticks++; calls++; return v } BEGIN { while(f(i<3)) ++i; do { --i } while(f(i>0)); print i,calls,ticks }'"
+    },
+    {
+      "script": "awk 'function f(v, j) { for(j=0;j<80;j++) ticks++; calls++; return v } f($1==\"a\"),f($1==\"b\") { print f($1) } f($1==\"c\"){print f(NR)} END { print calls,ticks }'",
+      "stdin": "a\nx\nb\nc\n"
+    },
+    {
+      "script": "awk 'function f(v, j) { for(j=0;j<80;j++) ticks++; calls++; return v } function g(x) { print \"inner\", f(x) >> \"out\"; return f(\"out\") } BEGIN { printf \"%s=%d\\n\", f(\"outer\"), f(f(7)) > g(f(3)); print calls,ticks }'"
+    },
+    {
+      "script": "cat out"
+    },
+    {
+      "script": "awk 'function f(v, j) { for(j=0;j<80;j++) ticks++; calls++; return v } { a[f(1)]=f($1); print a[f(1)],$(f(2)); delete a[f(1)]; print (f(1) in a), calls,ticks }'",
+      "stdin": "a b\n"
+    },
+    {
+      "script": "awk 'function f(v, j) { for(j=0;j<80;j++) ticks++; calls++; return v } function code(){return 3} function rec(n) { return n<=0 ? f(2) : f(n) + rec(n - 1) } BEGIN { print rec(4),calls,ticks; exit code() } END { print calls,ticks }'"
+    },
+    {
+      "script": "awk 'function left(){print \"L\",NR;return $1==\"a\"} function right(){print \"R\",NR;return $1==\"b\"} left(),right(){print $1}'",
+      "stdin": "q\na\nx\nb\nc\n"
+    }
+  ],
+  "title": "Side effects and return values across nested calls, loop phases, range patterns and redirect targets"
+}

@@ -21,7 +21,7 @@ const BASE_FLAGS = {
   echo: ["-n", "-e", "-E"],
   env: ["-i", "-u"],
   expand: ["-t", "-i"],
-  find: ["-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0"],
+  find: ["-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0", "-printf", "-delete"],
   fold: ["-w", "-s", "-b"],
   grep: ["-E", "-F", "-P", "-i", "-v", "-w", "-x", "-c", "-l", "-L", "-n", "-h", "-o", "-q", "-r", "-m", "-A", "-B", "-C", "-e", "-f"],
   head: ["-n", "-c", "-q", "-v"],

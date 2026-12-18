@@ -231,7 +231,15 @@ export function g3TwoBuildIdentity(ctx) {
   } finally {
     for (const d of ["g3-a", "g3-b"]) rmSync(join(base, d), { recursive: true, force: true });
   }
-  const [a, b] = hashes;
+  // Only the negative test consumes these in-memory results. The gate
+  // always produces both copies itself, independent of the shipped tree.
+  ctx.reproductions = hashes.map((hash) => [...hash]);
+  return compareReproductions(ctx, ctx.reproductions);
+}
+
+export function compareReproductions(ctx, [first, second]) {
+  const a = new Map(first);
+  const b = new Map(second);
   if (a.size === 0) return "no artefact produced";
   for (const k of new Set([...a.keys(), ...b.keys()])) {
     if (a.get(k) !== b.get(k)) return `${k} differs between the two builds (${a.get(k)} vs ${b.get(k)})`;

@@ -13,6 +13,7 @@ pub(crate) enum Kind {
     Dollar, Question, Colon, Not,
     Assign, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, CaretEq,
     Caret, StarStar, Star, Slash, Percent, Plus, Minus, Lt, Le, Eq, Ne, Ge, Gt, Match, NotMatch, And, Or,
+    Pipe, Function, Append,
 }
 
 const KINDS: [Kind; 62] = [
@@ -65,9 +66,9 @@ const TWO_OPS: [(u8, Kind, u8, Kind, Kind); 12] = [
     (b'=', Kind::Eq, 0, Kind::Assign, Kind::Assign),
     (b'=', Kind::Ne, b'~', Kind::NotMatch, Kind::Not),
     (b'=', Kind::Le, 0, Kind::Lt, Kind::Lt),
-    (b'=', Kind::Ge, 0, Kind::Gt, Kind::Gt),
+    (b'=', Kind::Ge, b'>', Kind::Append, Kind::Gt),
     (b'&', Kind::And, 0, Kind::Other, Kind::Other),
-    (b'|', Kind::Or, 0, Kind::Other, Kind::Other),
+    (b'|', Kind::Or, 0, Kind::Other, Kind::Pipe),
 ];
 
 /// One token. `span` is the source range for names and numbers; string and regex
@@ -163,6 +164,7 @@ impl<'a> Lexer<'a> {
             (b"break", Kind::Break), (b"continue", Kind::Continue),
             (b"next", Kind::Next), (b"nextfile", Kind::Nextfile),
             (b"exit", Kind::Exit), (b"return", Kind::Return), (b"delete", Kind::Delete),
+            (b"function", Kind::Function),
         ] {
             if s == kw { return k; }
         }

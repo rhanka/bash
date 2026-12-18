@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 64
+    }
+  },
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij\nshort\n",
+    "/w/append": "seed"
+  },
+  "id": "l14a-s6/52b-file-output-cap",
+  "steps": [
+    {
+      "script": "awk '{ print > \"copy\" }' in; echo st=$?"
+    },
+    {
+      "script": "awk 'function dest(){print \"target\";return \"append\"} BEGIN { print \"before\"; OFS=\":\"; ORS=\"!\"; print \"abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij\", 1, 2.5 >> dest(); print \"after\" }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij\" > \"literal\"; print \"ok\" }'"
+    },
+    {
+      "script": "awk 'BEGIN { OFS=\"abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij\"; print 1, 2 > \"fields\"; ORS=\"abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij\"; print 3 > \"fields\" }'"
+    },
+    {
+      "script": "wc -c < copy"
+    }
+  ],
+  "title": "Redirected records, values and separators can exceed the stdout limit"
+}

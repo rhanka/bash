@@ -1,0 +1,18 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6-fix/04-stale-return",
+  "steps": [
+    {
+      "script": "awk 'function f() { x = 1 } { return 5 } { print \"[\" f() \"]\" }' ",
+      "stdin": "r1\n"
+    },
+    {
+      "script": "awk 'function g() { return 7 } function f() { y = g() } BEGIN { print \"[\" f() \"]\" }' "
+    }
+  ],
+  "title": "a fall-through call returns empty whatever an earlier return left behind"
+}

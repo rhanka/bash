@@ -1,0 +1,37 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/out2": "old\n"
+  },
+  "id": "l14a-s6-fix/07-bare-print-redirect",
+  "steps": [
+    {
+      "script": "awk '{ print > \"out\" }' ",
+      "stdin": "rec\n"
+    },
+    {
+      "script": "cat out"
+    },
+    {
+      "script": "awk '{ print >> \"out2\" }' ",
+      "stdin": "rec2\n"
+    },
+    {
+      "script": "cat out2"
+    },
+    {
+      "script": "awk 'BEGIN { printf > \"out3\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { $0 = \"b1\"; print > \"out4\" }' "
+    },
+    {
+      "script": "cat out4"
+    }
+  ],
+  "title": "bare print with a redirect writes the record, printf without a format still fails"
+}

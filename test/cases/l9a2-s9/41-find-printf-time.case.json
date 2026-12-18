@@ -1,0 +1,65 @@
+{
+  "id": "l9a2-s9/41-find-printf-time",
+  "title": "find -printf textual mtime and the %T suffixes on fixed fractional timestamps",
+  "tags": [
+    "s9",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/t1": "1",
+    "/work/t2": "2",
+    "/work/t3": "3",
+    "/work/t4": "4"
+  },
+  "steps": [
+    {
+      "script": "touch -d '2020-01-02 03:04:05.250' t1; touch -d '2020-12-31 23:59:59' t2; touch -d '2001-02-03 04:05:06.999' t3; touch -d '1999-07-08 09:10:11.005' t4; echo rc=$?"
+    },
+    {
+      "script": "find t1 t2 t3 t4 -printf '%p %t\\n'"
+    },
+    {
+      "script": "find t1 -printf '%t\\n%s\\n'"
+    },
+    {
+      "script": "find t1 -printf '%TY|%Tm|%Td|%TH|%TM|%TS|%TF|%TT\\n'"
+    },
+    {
+      "script": "find t2 -printf '%TY|%Tm|%Td|%TH|%TM|%TS|%TF|%TT\\n'"
+    },
+    {
+      "script": "find t3 t4 -printf '%p %TY-%Tm-%Td %TH:%TM:%TS %TF %TT\\n'"
+    },
+    {
+      "script": "find t1 t2 t3 t4 -printf '%p %T@\\n' | sed 's/^t[0-9] [0-9]*/EPOCH/'"
+    },
+    {
+      "script": "find t3 -printf '%T@\\n' | sed 's/^[0-9]*//'; find t2 -printf '%T@\\n' | sed 's/^[0-9]*//'"
+    },
+    {
+      "script": "find t1 -printf '[%20TY][%.2TY][%10TT][%-6TF]\\n'"
+    },
+    {
+      "script": "find t1 -printf '[%T][%Tz][%.2Tz][%5.3TQ]\\n'"
+    },
+    {
+      "script": "find t1 -printf '%Ts|%T%%\\n'"
+    },
+    {
+      "script": "touch -d '2020-01-02 03:04:05' u; find u -printf '%T@\\n' | sed 's/^[0-9]*//'; find t2 -printf '[%TS][%.3TS]\\n'"
+    },
+    {
+      "script": "find t1 -printf '%.1TY %03TH %-4Tm\\n'"
+    },
+    {
+      "script": "find t1 -printf '[%5.2TH][%-3.1TM][%08TS]\\n'"
+    },
+    {
+      "script": "touch -d 1969-12-31T23:59:59.500Z t1; touch -d 1969-12-31T23:59:58.001Z t2; find t1 t2 -printf '[%T@][%9T@][%.3T@]\\n'"
+    }
+  ]
+}

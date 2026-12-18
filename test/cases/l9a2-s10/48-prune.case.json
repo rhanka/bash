@@ -1,0 +1,37 @@
+{
+  "id": "l9a2-s10/48-prune",
+  "title": "Early prune and inconclusive alternatives",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/d/leaf": "a",
+    "/work/d/child/grand": "b"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "find d -name d -prune -o -exec echo BAD \\;"
+    },
+    {
+      "script": "find d -mindepth 1 -name d -prune -o -exec echo BAD \\;"
+    },
+    {
+      "script": "find d -mindepth 1 -exec sh -c 'echo called >> log' \\; -prune -o -print"
+    },
+    {
+      "script": "find d -name none -a -exec echo BAD \\; -o -prune -o -print"
+    },
+    {
+      "script": "find d -not -prune -o -exec echo effect \\; -a -size 0c -print"
+    }
+  ]
+}

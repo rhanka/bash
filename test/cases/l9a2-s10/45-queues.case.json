@@ -1,0 +1,47 @@
+{
+  "id": "l9a2-s10/45-queues",
+  "title": "One queue per action across roots, duplicates, order and empty selections",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "find dir a dir/c.txt -type f -exec echo all '{}' +"
+    },
+    {
+      "script": "find a B.txt a -exec echo first '{}' + -exec echo second '{}' + -print"
+    },
+    {
+      "script": "find a B.txt -name B.txt -exec echo B '{}' + -o -exec echo A '{}' +"
+    },
+    {
+      "script": "find dir -name none -exec echo BAD '{}' +"
+    },
+    {
+      "script": "find dir -type f -exec sh -c 'echo \"$#:$1:$2\"; exit 9' _ '{}' + -exec true '{}' +"
+    },
+    {
+      "script": "find a -exec echo queued '{}' + -exec echo now '{}' \\; -exec echo queued '{}' +"
+    },
+    {
+      "script": "printf hidden | find a -exec sh -c 'cat; echo end' _ '{}' +"
+    }
+  ]
+}

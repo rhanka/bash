@@ -1,0 +1,16 @@
+{
+  "cwd": "/w",
+  "id": "l14a-s6-fix/12-time-after-redirect",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"keep\" > \"out/child\" }'"
+    },
+    {
+      "script": "\"time\" -o out -f '%C' sh -c 'exit 5'"
+    },
+    {
+      "script": "cat out out/child"
+    }
+  ],
+  "title": "time replaces the parent entry of an AWK output file and retains the child"
+}

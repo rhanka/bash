@@ -5,19 +5,23 @@ use super::{
     finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, FindTraceStats, KBytes, KVec, Outcome,
     VfsAccess, VfsPoll, VfsReply,
 };
+use crate::fiber::BYTE_CHUNK;
+use crate::format::{format_strftime, process_format_escapes, FormatLimitKind};
 use crate::fs::{Code, Kind};
 use crate::glob::{CompiledGlob, GlobError, GlobOptions};
-use crate::limits::{self, I_CALL_DEPTH, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
+use crate::limits::{self, I_CALL_DEPTH, I_STRING_LENGTH, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
 use crate::mem::{Budget, MemError};
+use crate::num::next_utf8_recovery;
 use crate::util::bytes_in;
 use core::cmp::Ordering;
-use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "find",
     kind: CommandKind::Standard,
-    flags: &["-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0"],
+    flags: &[
+        "-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0", "-printf", "-delete",
+    ],
     start,
 }];
 
@@ -42,6 +46,13 @@ const OP_PERM: u32 = 14;
 const OP_MTIME: u32 = 15;
 const OP_NEWER: u32 = 16;
 const OP_PRUNE: u32 = 17;
+const OP_PRINTF: u32 = 18;
+const OP_DELETE: u32 = 19;
+const OP_EXEC: u32 = 20;
+const OP_PLUS: u32 = 21;
+// Internal markers for replay after all roots have been sampled (§5.4).
+const ROOT: u32 = 30;
+const VISIT: u32 = 31;
 
 /// Pre-check outcomes of §5.4 for one entry.
 const PRE_DESCEND: u8 = 0;
@@ -84,6 +95,8 @@ const PH_COPY: u8 = 8;
 const PH_REF: u8 = 9;
 const PH_PUSH: u8 = 10;
 const PH_EVAL: u8 = 11;
+const PH_ACTION: u8 = 12;
+const PH_SCAN: u8 = 13;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -91,6 +104,7 @@ const PT_STAT: u8 = 1;
 const PT_READ: u8 = 2;
 const PT_REF: u8 = 3;
 const PT_FOLLOW: u8 = 4;
+const PT_DEL: u8 = 5;
 
 /// A walk entry's tag: depth, entry kind, known emptiness and the post-order marker.
 const TAG_DEPTH: u32 = 0xFFFF;
@@ -158,11 +172,13 @@ fn display_of(raw: &[u8]) -> &[u8] {
     }
 }
 
-/// The child display path of §5.1: the parent display, a slash and the entry name.
+/// A slash-only root already supplies the separator. Keep extra slashes on named roots (§5.1).
 fn child_display(parent: &[u8], name: &[u8], b: &Budget) -> Result<KBytes, Fail> {
     let mut out = KBytes::new_in(b);
     out.try_extend_from_slice(parent)?;
-    out.try_push(b'/')?;
+    if parent.is_empty() || !parent.iter().all(|&c| c == b'/') {
+        out.try_push(b'/')?;
+    }
     out.try_extend_from_slice(name)?;
     Ok(out)
 }
@@ -176,6 +192,237 @@ fn basename(display: &[u8]) -> &[u8] {
         Some(i) => display.get(i + 1..).unwrap_or(b""),
         None => display,
     }
+}
+
+/// `%h`: the display path up to its last slash, or `.` when there is none (§5.2).
+fn dirname(display: &[u8]) -> &[u8] {
+    match display.iter().rposition(|&c| c == b'/') {
+        Some(i) if i > 0 => display.get(..i).unwrap_or(b"."),
+        _ => b".",
+    }
+}
+
+/// The `%T` letters the reference accepts (§5.2): the strftime format each one stands for. A
+/// letter outside this set keeps its directive text instead of a time.
+fn t_suffix(suffix: u8) -> Option<&'static [u8]> {
+    match suffix {
+        b'Y' => Some(b"%Y"),
+        b'm' => Some(b"%m"),
+        b'd' => Some(b"%d"),
+        b'H' => Some(b"%H"),
+        b'M' => Some(b"%M"),
+        b'S' => Some(b"%S"),
+        b'F' => Some(b"%Y-%m-%d"),
+        b'T' => Some(b"%H:%M:%S"),
+        _ => None,
+    }
+}
+
+/// Check each decoded format once. A dormant action still requests metadata, but only a
+/// reached action reports its first cap violation, before it writes any part of the format.
+fn inspect_fmt(fmt: &[u8], needs_stat: &mut bool) -> Option<&'static [u8]> {
+    let mut limit: Option<&'static [u8]> = None;
+    let mut i = 0;
+    while let Some(skip) = fmt.get(i..)?.iter().position(|&c| c == b'%') {
+        let f = field_at(fmt, i + skip)?;
+        *needs_stat |= matches!(f.conv, b's' | b'm' | b'M' | b't' | b'T');
+        if limit.is_none() {
+            if f.width > FMT_CAP {
+                limit = Some(b"width");
+            } else if f.prec > FMT_CAP as i64 {
+                limit = Some(b"precision");
+            }
+        }
+        i = f.end;
+    }
+    limit
+}
+
+/// The cap failure (§5.2): `bash: format <what> limit exceeded (10485760 bytes)` at status 126,
+/// with everything the run printed dropped.
+fn fmt_limit(ctx: &CmdCtx<'_>, what: &[u8]) -> Fail {
+    let mut text = KBytes::new_in(ctx.live_budget());
+    let mut nb = [0u8; 20];
+    let built = (|| {
+        text.try_extend_from_slice(b"format ")?;
+        text.try_extend_from_slice(what)?;
+        text.try_extend_from_slice(b" limit exceeded (")?;
+        text.try_extend_from_slice(support::fmt_u64(FMT_CAP, &mut nb))?;
+        text.try_extend_from_slice(b" bytes)")
+    })();
+    match built {
+        Ok(()) => Fail::CmdLimit { text, limit: "maxStringLength" },
+        Err(err) => Fail::Mem(err),
+    }
+}
+
+/// The action loop already spends one tick. Large paths and numeric operands also pay
+/// for each additional byte chunk scanned or copied by a single operation.
+fn action_work(ctx: &mut CmdCtx<'_>, bytes: usize) -> Result<(), Fail> {
+    let extra = (bytes.saturating_sub(1) / BYTE_CHUNK) as u64;
+    ctx.charge_work(1 + extra)?;
+    ctx.fiber.burn_ticks(extra);
+    Ok(())
+}
+
+const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
+
+/// Width and precision count UTF-16 units across the parts, as in printf. Stream complete
+/// UTF-8 scalars and replace a lone high surrogate at the precision boundary.
+fn put_field(ctx: &mut CmdCtx<'_>, f: &mut Field<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
+    let mut left = if f.prec < 0 { usize::MAX } else { f.prec as usize };
+    if f.width != 0 {
+        let len: usize = parts.iter().map(|p| support::utf8::utf16_len(p) as usize).sum();
+        f.pad = (f.width as usize).saturating_sub(len.min(left));
+    }
+    if !f.left && f.pad != 0 {
+        return Ok(());
+    }
+    for &part in parts {
+        if f.prec < 0 {
+            ctx.stdout(part)?;
+            continue;
+        }
+        let mut tail = part;
+        while left > 0 && !tail.is_empty() {
+            let (cp, n) = next_utf8_recovery(tail);
+            let units = if cp > 0xffff { 2 } else { 1 };
+            if units > left {
+                break;
+            }
+            left -= units;
+            tail = tail.get(n..).unwrap_or_default();
+        }
+        ctx.stdout(part.get(..part.len() - tail.len()).unwrap_or_default())?;
+        if !tail.is_empty() {
+            if left != 0 {
+                ctx.stdout(REPLACEMENT)?;
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Drain padding independently so yielding never repeats output or restarts the padding.
+fn spaces(ctx: &mut CmdCtx<'_>, remaining: &mut usize) -> Result<(), Fail> {
+    const RUN: &[u8] = b"                                                                ";
+    while *remaining != 0 && !ctx.should_yield() {
+        let take = (*remaining).min(RUN.len());
+        ctx.charge_work(1)?;
+        ctx.stdout(RUN.get(..take).unwrap_or_default())?;
+        *remaining -= take;
+    }
+    Ok(())
+}
+
+/// Writes an unrecognised directive back as text (§5.2 case 40): the marker, the left flag, the
+/// width, `.`, the precision (absent is `-1`) and the byte itself, with no padding at all.
+fn put_spec(ctx: &mut CmdCtx<'_>, f: &Field<'_>) -> Result<(), Fail> {
+    if f.conv == 0 {
+        // The format ended inside the directive: only the marker is written (§5.2 case 40).
+        return ctx.stdout(b"%");
+    }
+    let mut buf = [0u8; 56];
+    let mut n = 0usize;
+    let mut push = |b: u8| {
+        if let Some(slot) = buf.get_mut(n) {
+            *slot = b;
+            n += 1;
+        }
+    };
+    push(b'%');
+    if f.width != 0 || f.prec >= 0 {
+        if f.left && f.width != 0 {
+            push(b'-');
+        }
+        let mut wb = [0u8; 24];
+        for &c in digits(&mut wb, f.width, 10) {
+            push(c);
+        }
+        push(b'.');
+        if f.prec < 0 {
+            push(b'-');
+        }
+        let mut pb = [0u8; 24];
+        for &c in digits(&mut pb, f.prec.unsigned_abs(), 10) {
+            push(c);
+        }
+    }
+    push(f.conv);
+    ctx.stdout(buf.get(..n).unwrap_or(b""))
+}
+
+/// Writes `v` in `base` (10 or 8) at the tail of `buf` and returns the digits written (§5.2).
+fn digits(buf: &mut [u8], mut v: u64, base: u64) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i = i.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(i) {
+            *slot = b'0' + (v % base) as u8;
+        }
+        v /= base;
+        if v == 0 || i == 0 {
+            break;
+        }
+    }
+    buf.get(i..).unwrap_or(b"0")
+}
+
+/// The `%` directive of one `-printf` format (§5.2): `at` is the index of the marker, `end` the
+/// index just past the conversion byte, and `suffix` the full `%T` suffix scalar, if present.
+struct Field<'a> {
+    pad: usize,
+    left: bool,
+    digits: bool,
+    width: u64,
+    prec: i64,
+    conv: u8,
+    suffix: &'a [u8],
+    end: usize,
+}
+
+/// Parses the directive at `at`, tolerating a format that ends inside it (§5.2 case 40).
+fn field_at(fmt: &[u8], at: usize) -> Option<Field<'_>> {
+    let mut i = at.checked_add(1)?;
+    let left = fmt.get(i) == Some(&b'-');
+    if left {
+        i = i.saturating_add(1);
+    }
+    let mut digits = false;
+    let mut width = 0u64;
+    while let Some(&c) = fmt.get(i) {
+        if !c.is_ascii_digit() {
+            break;
+        }
+        digits = true;
+        width = width.saturating_mul(10).saturating_add(u64::from(c - b'0'));
+        i = i.saturating_add(1);
+    }
+    let mut prec: i64 = -1;
+    if fmt.get(i) == Some(&b'.') {
+        i = i.saturating_add(1);
+        prec = 0;
+        while let Some(&c) = fmt.get(i) {
+            if !c.is_ascii_digit() {
+                break;
+            }
+            prec = prec.saturating_mul(10).saturating_add(i64::from(c - b'0'));
+            i = i.saturating_add(1);
+        }
+    }
+    let conv = fmt.get(i).copied().unwrap_or(0);
+    if conv != 0 {
+        i = i.saturating_add(1);
+    }
+    let suffix = if conv == b'T' && i < fmt.len() {
+        let tail = fmt.get(i..)?;
+        tail.get(..next_utf8_recovery(tail).1)?
+    } else {
+        b""
+    };
+    let end = i + suffix.len();
+    Some(Field { pad: 0, left, digits, width, prec, conv, suffix, end })
 }
 
 /// The resumable heapsort state of one directory listing (§5.1): the heap bound `hi`, the next
@@ -272,7 +519,24 @@ fn diag1(ctx: &mut CmdCtx<'_>, pre: &[u8], arg: &[u8], post: &[u8]) -> Result<bo
     Ok(true)
 }
 
+/// The node-style words of a refused removal (§5.3): the adapter reports the errno name, the
+/// message and the `rm` call against the VFS path.
+fn del_words(code: Code) -> &'static [u8] {
+    match code {
+        Code::NotEmpty => b"ENOTEMPTY: directory not empty, rm '",
+        Code::NotFound => b"ENOENT: no such file or directory, rm '",
+        Code::Permission => b"EACCES: permission denied, rm '",
+        Code::ReadOnly => b"EROFS: read-only file system, rm '",
+        Code::IsDirectory => b"EISDIR: illegal operation on a directory, rm '",
+        _ => b"EIO: i/o error, rm '",
+    }
+}
+
 /// The largest numeric bound the oracle accepts for `-size`/`-mtime`: 2^53-1 (§5.2 cases 36-37).
+/// The one field cap of `-printf` (§5.2): a wider field or a longer precision fails the run with
+/// that number, whatever the limits say.
+const FMT_CAP: u64 = 10_485_760;
+
 const NUM_MAX: u128 = 9_007_199_254_740_991;
 
 /// Parses `[+-]digits` within `NUM_MAX` into (relation, value): relation -1/0/1 for `-`/none/`+`.
@@ -409,6 +673,9 @@ const WORDS: &[(&[u8], u32, u8)] = &[
     (b"-mtime", OP_MTIME, 1),
     (b"-newer", OP_NEWER, 1),
     (b"-prune", OP_PRUNE, 0),
+    (b"-printf", OP_PRINTF, 1),
+    (b"-delete", OP_DELETE, 0),
+    (b"-exec", OP_EXEC, 0),
     (b"-print", OP_PRINT, 0),
     (b"-print0", OP_PRINT0, 0),
 ];
@@ -416,30 +683,6 @@ const WORDS: &[(&[u8], u32, u8)] = &[
 /// The token of one expression word and the number of words it consumes.
 fn word_of(w: &[u8]) -> Option<(u32, u8)> {
     WORDS.iter().find(|(name, _, _)| *name == w).map(|&(_, code, step)| (code, step))
-}
-
-/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan, and
-/// applies a `-depth` word wherever it stands — even as another predicate's operand (§5.1).
-fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize, post: &mut bool) -> Result<bool, Fail> {
-    let mut i = from;
-    while let Some(w) = args.get(i).map(KBytes::as_slice) {
-        if w == b"-depth" {
-            *post = true;
-        }
-        if w == b"-maxdepth" || w == b"-mindepth" {
-            match args.get(i + 1) {
-                None => return diag1(ctx, b"missing argument to `", w, b"'"),
-                Some(v) if depth_value(v.as_slice()).is_none() => {
-                    let parts = [b"find: invalid argument `", v.as_slice(), b"' to `", w, b"'\n"];
-                    support::write_stderr_parts(ctx, &parts)?;
-                    return Ok(true);
-                }
-                Some(_) => {}
-            }
-        }
-        i += 1;
-    }
-    Ok(false)
 }
 
 fn push_node(prog: &mut KVec<u32>, op: u32, aux: u32) -> Result<(), Fail> {
@@ -474,6 +717,21 @@ fn reduce(
     };
     push_node(prog, code, child)?;
     Ok(parts.try_push(prog.len() as u32 - 1)?)
+}
+
+/// Check even dormant branches after syntax validation. Reverse postfix visits the right
+/// child first, so save the left child's negation parity on the emptied operator stack.
+fn negated_delete(prog: &[u32], stack: &mut KVec<u32>) -> Result<bool, Fail> {
+    let mut negated = false;
+    for &node in prog.iter().rev() {
+        match op_of(node) {
+            OP_NOT => negated = !negated,
+            OP_AND | OP_OR => stack.try_push(u32::from(negated))?,
+            OP_DELETE if negated => return Ok(true),
+            _ => negated = stack.pop() == Some(1),
+        }
+    }
+    Ok(false)
 }
 
 /// Reduces pending operators down to `floor`, stopping at a group barrier or an empty stack.
@@ -544,9 +802,16 @@ struct Meta {
     mtime: i64,
 }
 
-/// The buffers one `find` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
-/// `Find::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds only
-/// scalars of its own and releases these by hand.
+// A plus action owns one accumulated argv across roots and traversal waves.
+struct Queue {
+    argv: KVec<KBytes>,
+    bytes: u64,
+    from: usize,
+    hole: usize,
+}
+
+/// Buffers must also drop when abort or timeout unwinds a parked
+/// find frame without calling CmdFrame::release on the active command.
 struct Owned {
     prog: KVec<u32>,
     globs: KVec<CompiledGlob>,
@@ -560,6 +825,13 @@ struct Owned {
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
+    drain: KVec<u32>,
+    queues: KVec<Queue>,
+    argv: KVec<KBytes>,
+    args: KVec<KBytes>,
+    samples: KVec<Meta>,
+    paths: KVec<KBytes>,
+    fmts: KVec<(KBytes, Option<&'static [u8]>)>,
     glob_pats: KVec<KBytes>,
     regexes: KVec<crate::regex::CompiledRegex>,
     sizes: KVec<SizeSpec>,
@@ -575,10 +847,9 @@ struct Owned {
     root_res: KBytes,
 }
 
-/// The resumable `find` walk. Field access reaches `Owned` through `Deref`, so the frame owns no
-/// buffer of its own and costs no drop glue (rule R10).
+/// The resumable find walk and its saved action state.
 struct Find {
-    owned: ManuallyDrop<Owned>,
+    owned: Owned,
     probe_tag: u8,
     pending_tag: u32,
     maxdepth: u32,
@@ -606,6 +877,20 @@ struct Find {
     meta_mode: u32,
     meta_mtime: i64,
     has_action: bool,
+    act_at: u32,
+    queue: usize,
+    drain_at: usize,
+    copy_at: usize,
+    argv_bytes: u64,
+    holes: usize,
+    operand: bool,
+    cmd_from: usize,
+    scan_at: usize,
+    sample_at: usize,
+    path_at: usize,
+    defer: bool,
+    fmt_at: usize,
+    fmt_pad: usize,
     stats: FindTraceStats,
     final_stats: FindTraceStats,
 }
@@ -627,7 +912,7 @@ impl Find {
     fn new(ctx: &CmdCtx<'_>) -> Result<Self, Fail> {
         let b = ctx.live_budget();
         Ok(Self {
-            owned: ManuallyDrop::new(Owned {
+            owned: Owned {
                 prog: KVec::new_in(b),
                 globs: KVec::new_in(b),
                 roots: KVec::new_in(b),
@@ -640,6 +925,13 @@ impl Find {
                 eval_work: KVec::new_in(b),
                 eval_vals: KVec::new_in(b),
                 eval_actions: KVec::new_in(b),
+                drain: KVec::new_in(b),
+                queues: KVec::new_in(b),
+                argv: KVec::new_in(b),
+                args: KVec::new_in(b),
+                samples: KVec::new_in(b),
+                paths: KVec::new_in(b),
+                fmts: KVec::new_in(b),
                 glob_pats: KVec::new_in(b),
                 regexes: KVec::new_in(b),
                 sizes: KVec::new_in(b),
@@ -653,7 +945,7 @@ impl Find {
                 root_raw: KBytes::new_in(b),
                 root_disp: KBytes::new_in(b),
                 root_res: KBytes::new_in(b),
-            }),
+            },
             probe_tag: 0,
             pending_tag: 0,
             // The walk tag encodes depth in 16 bits, so the effective bound never exceeds it.
@@ -682,55 +974,34 @@ impl Find {
             meta_mode: 0,
             meta_mtime: 0,
             has_action: false,
+            act_at: 0,
+            queue: 0,
+            drain_at: 0,
+            copy_at: 0,
+            argv_bytes: 0,
+            holes: 0,
+            operand: false,
+            cmd_from: 0,
+            scan_at: 0,
+            sample_at: 0,
+            path_at: 0,
+            defer: false,
+            fmt_at: 0,
+            fmt_pad: 0,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         })
-    }
-
-    /// Hands every buffer back to its budget, handle included: `Done` ends the walk, and so does
-    /// an error or a cancellation. The frame itself owns nothing that needs dropping (rule R10),
-    /// so no destructor runs this; each container also drops its cloned live-budget handle, which
-    /// `clear` alone would leave pinned on the fibre's budget tree.
-    fn release(&mut self) {
-        let owned = &mut *self.owned;
-        owned.prog.release();
-        owned.globs.release();
-        owned.roots.release();
-        owned.stack.release();
-        owned.stack_tags.release();
-        owned.stack_meta.release();
-        owned.levels.release();
-        owned.entries.release();
-        owned.list.release();
-        owned.eval_work.release();
-        owned.eval_vals.release();
-        owned.eval_actions.release();
-        owned.glob_pats.release();
-        owned.regexes.release();
-        owned.sizes.release();
-        owned.mtimes.release();
-        owned.newers.release();
-        owned.newer_times.release();
-        owned.spans.release();
-        owned.alts.release();
-        owned.pending = None;
-        owned.root_raw.release();
-        owned.root_disp.release();
-        owned.root_res.release();
-        owned.probe = None;
     }
 
     /// Scans the expression of §5.1 into `prog` and `globs`; `Ok(true)` is a written diagnostic.
     #[inline(never)]
     fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
         let b = ctx.live_budget().clone();
-        // The depth globals are validated over the whole expression before the main scan (§5.1).
-        if depth_globals(ctx, args, from, &mut self.post)? {
-            return Ok(true);
-        }
+
         let mut ops = KVec::<u32>::new_in(&b);
         let mut parts = KVec::<u32>::new_in(&b);
         let mut expect = true;
+        let mut command = 0;
         let mut i = from;
         while let Some(w) = args.get(i).map(KBytes::as_slice) {
             let Some((code, step)) = word_of(w) else {
@@ -792,7 +1063,25 @@ impl Find {
                     if !expect {
                         push_and(&mut ops, &mut parts, &mut self.prog)?;
                     }
-                    let Some((opcode, aux)) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
+                    let (opcode, aux) = if code == OP_EXEC {
+                        let from = i + 1;
+                        i = *self.eval_work.get(command).ok_or(Fail::Arguments)? as usize;
+                        command += 1;
+                        self.has_action = true;
+                        self.defer = true;
+                        if args.get(i).is_some_and(|a| a.as_slice() == b"+") {
+                            let id = self.queues.len() as u32;
+                            self.queues.try_push(Queue {
+                                argv: KVec::new_in(&b), bytes: 0, from, hole: i - 1,
+                            })?;
+                            (OP_PLUS, id)
+                        } else {
+                            (OP_EXEC, from as u32)
+                        }
+                    } else {
+                        let Some(leaf) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
+                        leaf
+                    };
                     push_node(&mut self.prog, opcode, aux)?;
                     parts.try_push(self.prog.len() as u32 - 1)?;
                     expect = false;
@@ -814,6 +1103,9 @@ impl Find {
             }
         }
         reduce_down(&mut ops, &mut parts, &mut self.prog, OPS_OR)?;
+        if self.post && negated_delete(self.prog.as_slice(), &mut ops)? {
+            return diag1(ctx, b"refusing to evaluate `-delete' under negation", b"", b"");
+        }
         self.analyze(ctx)?;
         Ok(false)
     }
@@ -946,6 +1238,20 @@ impl Find {
                 self.has_empty = true;
                 (OP_EMPTY, NO_AUX)
             }
+            OP_PRINTF => {
+                let Some(v) = args.get(i + 1) else {
+                    diag1(ctx, b"missing argument to `", w, b"'")?;
+                    return Ok(None);
+                };
+                self.has_action = true;
+                (OP_PRINTF, self.push_fmt(ctx, v.as_slice())?)
+            }
+            OP_DELETE => {
+                // `-delete` is an action, and it forces the post-order walk of §5.1.
+                self.has_action = true;
+                self.post = true;
+                (OP_DELETE, NO_AUX)
+            }
             OP_PRINT => {
                 self.has_action = true;
                 (OP_PRINT, NO_AUX)
@@ -992,6 +1298,7 @@ impl Find {
 
     /// Compiles one `-name`/`-iname`/`-path`/`-ipath` pattern; an invalid pattern keeps `NO_GLOB`
     /// and never matches. The source pattern is kept for the `-path` root quirk of §5.2.
+    #[inline(never)]
     fn push_glob(&mut self, ctx: &CmdCtx<'_>, pattern: &[u8], nocase: bool) -> Result<u32, Fail> {
         let b = ctx.live_budget().clone();
         let depth = ctx.limits().vals[I_CALL_DEPTH].min(u64::from(u32::MAX)) as u32;
@@ -1226,7 +1533,10 @@ impl Find {
             } else {
                 self.eval_work.clear();
                 self.eval_vals.clear();
-                self.eval_actions.clear();
+                if !self.defer {
+                    self.eval_actions.clear();
+                }
+                self.act_at = self.eval_actions.len() as u32;
                 self.eval_collect = true;
                 self.eval_pruned = false;
                 let root = (self.prog.len() as u32).saturating_sub(1);
@@ -1338,6 +1648,18 @@ impl Find {
         for idx in 0..self.alts.len() {
             let alt = *self.alts.as_slice().get(idx).unwrap_or(&0);
             if !self.alt_eligible(alt) {
+                // A final conjunction can independently prune before listing
+                // even after an action made a previous branch inconclusive
+                // (48c). A bare prune still needs the full fallback (48).
+                if self.defer && tag_kind(self.pending_tag) == Kind::Dir {
+                    if let Some(&last) = self.alts.last() {
+                        if self.prog.get(last as usize).is_some_and(|&n| op_of(n) == OP_AND)
+                            && self.alt_eligible(last) && self.eval_sync(ctx, last)?.1
+                        {
+                            return Ok(PRE_EARLY);
+                        }
+                    }
+                }
                 return Ok(PRE_INCONCLUSIVE);
             }
             let (val, pruned) = self.eval_sync(ctx, alt)?;
@@ -1357,7 +1679,6 @@ impl Find {
     fn eval_sync(&mut self, ctx: &mut CmdCtx<'_>, root: u32) -> Result<(bool, bool), Fail> {
         self.eval_work.clear();
         self.eval_vals.clear();
-        self.eval_actions.clear();
         self.eval_collect = false;
         self.eval_pruned = false;
         self.eval_work.try_push(word(W_EVAL, root))?;
@@ -1383,33 +1704,208 @@ impl Find {
             let Some(matched) = self.eval_step(ctx)? else {
                 continue;
             };
-            // The finished evaluation prints its recorded actions — or the implicit print on a
-            // match — and opens the child-queue phase of the pending entry.
+            // The finished evaluation opens the action phase of the pending entry: every reached
+            // explicit action runs or queues once, and the implicit print belongs to a match with
+            // no action anywhere in the expression (§5.1).
+            if self.has_action && !self.defer {
+                self.act_at = 0;
+                self.phase = PH_ACTION;
+                return Ok(None);
+            }
             let Some(display) = self.pending.take() else {
                 self.phase = PH_WALK;
                 return Ok(None);
             };
-            if self.has_action {
-                let mut at = 0;
-                while at < self.eval_actions.len() {
-                    let zero = self.eval_actions.get(at).map_or(false, |a| op_of(*a) == OP_PRINT0);
-                    self.print(ctx, display.as_slice(), zero)?;
-                    at += 1;
-                }
-            } else if matched {
+            if matched && !self.has_action {
                 self.print(ctx, display.as_slice(), false)?;
             }
-            let tag = self.pending_tag;
-            if tag_kind(tag) == Kind::Dir && tag_depth(tag) < self.maxdepth && !tag_post(tag) {
-                self.pending = Some(display);
-                self.push_marked = false;
-                self.phase = PH_PUSH;
-            } else {
-                self.entries.clear();
-                self.phase = PH_WALK;
-            }
+            return self.queue_kids(display);
+        }
+    }
+
+    // Keep a single sample for the reached actions of one visit. An unselected
+    // entry needs no storage. Never run a child during traversal or pre-check.
+    fn save_visit(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let tag = self.pending_tag;
+        let meta = Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime };
+        let display = self.pending.as_ref().ok_or(Fail::Arguments)?;
+        ctx.charge_work(1)?;
+        let path = bytes_in(display.as_slice(), ctx.live_budget())?;
+        self.paths.try_push(path)?;
+        self.samples.try_push(meta)?;
+        self.eval_actions.try_push(word(VISIT, tag))?;
+        Ok(())
+    }
+
+    fn saved_path(&mut self, ctx: &CmdCtx<'_>) -> Result<KBytes, Fail> {
+        let i = self.path_at;
+        self.path_at += 1;
+        let path = self.paths.get_mut(i).ok_or(Fail::Arguments)?;
+        Ok(core::mem::replace(path, KBytes::new_in(ctx.live_budget())))
+    }
+
+    // Copy at most one window per tick. The source is always a complete
+    // argv word or the original display path, never parsed shell input.
+    #[inline(never)]
+    fn copy_arg(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        ctx.charge_work(1)?;
+        let owned = &mut self.owned;
+        let word = owned.args.get(self.cmd_from).ok_or(Fail::Arguments)?.as_slice();
+        if word == b"+" {
+            let queue = owned.queues.get_mut(self.queue).ok_or(Fail::Arguments)?;
+            core::mem::swap(&mut owned.argv, &mut queue.argv);
+            core::mem::swap(&mut self.argv_bytes, &mut queue.bytes);
+            self.cmd_from = 0;
             return Ok(None);
         }
+        if word == b";" {
+            self.cmd_from = 0;
+            self.argv_bytes = 0;
+            let argv = core::mem::replace(&mut owned.argv, KVec::new_in(ctx.live_budget()));
+            return Ok(Some(CmdPoll::Request { argv, stdin: super::NestedStdin::Empty }));
+        }
+        let source = if word == b"{}" {
+            owned.pending.as_ref().ok_or(Fail::Arguments)?.as_slice()
+        } else {
+            word
+        };
+        if self.copy_at == 0 {
+            let cap = ctx.limits().vals[limits::I_ARRAY_ELEMENTS];
+            if owned.argv.len() as u64 >= cap {
+                return Err(support::limit(ctx, "find", "array elements", cap, false, "maxArrayElements"));
+            }
+            let bytes = ctx.limits().vals[I_STRING_LENGTH];
+            self.argv_bytes = self.argv_bytes.saturating_add(source.len() as u64);
+            if self.argv_bytes > bytes {
+                return Err(support::limit(ctx, "find", "string length", bytes, true, "maxStringLength"));
+            }
+            owned.argv.try_push(KBytes::new_in(ctx.live_budget()))?;
+        }
+        let end = self.copy_at.saturating_add(crate::fiber::BYTE_CHUNK).min(source.len());
+        let dest = owned.argv.as_mut_slice().last_mut().ok_or(Fail::Arguments)?;
+        dest.try_extend_from_slice(source.get(self.copy_at..end).ok_or(Fail::Arguments)?)?;
+        self.copy_at = end;
+        if end == source.len() {
+            self.copy_at = 0;
+            self.cmd_from += 1;
+        }
+        Ok(None)
+    }
+
+    /// Runs the recorded actions of the pending entry one per yield check (§5.4): the frame keeps
+    /// the action cursor, so a slow action resumes where it stopped.
+    #[inline(never)]
+    fn step_action(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            if self.cmd_from != 0 {
+                if let Some(poll) = self.copy_arg(ctx)? {
+                    return Ok(Some(poll));
+                }
+                continue;
+            }
+            let Some(&node) = self.eval_actions.get(self.act_at as usize) else {
+                if self.defer {
+                    if let Some(&id) = self.drain.get(self.drain_at) {
+                        ctx.charge_work(1)?;
+                        self.drain_at += 1;
+                        let q = self.queues.get_mut(id as usize).ok_or(Fail::Arguments)?;
+                        let argv = core::mem::replace(&mut q.argv, KVec::new_in(ctx.live_budget()));
+                        return Ok(Some(CmdPoll::Request { argv, stdin: super::NestedStdin::Empty }));
+                    }
+                    return Ok(Some(CmdPoll::Done(self.status)));
+                }
+                let Some(display) = self.pending.take() else {
+                    self.phase = PH_WALK;
+                    return Ok(None);
+                };
+                return self.queue_kids(display);
+            };
+            ctx.charge_work(1)?;
+            if op_of(node) == OP_PLUS {
+                self.queue = aux_of(node) as usize;
+                let owned = &mut self.owned;
+                let q = owned.queues.get_mut(self.queue).ok_or(Fail::Arguments)?;
+                // Case 45: independent alternatives can reach the second
+                // queue first. Record each queue once, on first use.
+                self.cmd_from = if q.argv.is_empty() {
+                    owned.drain.try_push(aux_of(node))?;
+                    q.from
+                } else {
+                    q.hole
+                };
+                core::mem::swap(&mut owned.argv, &mut q.argv);
+                core::mem::swap(&mut self.argv_bytes, &mut q.bytes);
+                self.act_at += 1;
+                continue;
+            }
+            if op_of(node) == OP_EXEC {
+                self.cmd_from = aux_of(node) as usize;
+                self.act_at += 1;
+                continue;
+            }
+            if op_of(node) == ROOT {
+                self.root_disp = self.saved_path(ctx)?;
+                self.root_res = self.saved_path(ctx)?;
+                self.act_at += 1;
+                continue;
+            }
+            if op_of(node) == VISIT {
+                self.pending = Some(self.saved_path(ctx)?);
+                self.pending_tag = aux_of(node);
+                let meta = *self.samples.get(self.sample_at).ok_or(Fail::Arguments)?;
+                self.meta_size = meta.size;
+                self.meta_mode = meta.mode;
+                self.meta_mtime = meta.mtime;
+                self.sample_at += 1;
+                self.act_at += 1;
+                continue;
+            }
+            let Some(display) = self.pending.take() else {
+                self.phase = PH_WALK;
+                return Ok(None);
+            };
+            let op = op_of(node);
+            if op == OP_PRINTF {
+                let done = self.render(ctx, aux_of(node), display.as_slice())?;
+                self.pending = Some(display);
+                if !done {
+                    continue;
+                }
+                self.act_at = self.act_at.saturating_add(1);
+                continue;
+            }
+            if op == OP_DELETE {
+                action_work(ctx, display.len())?;
+                // A removal counts as a result even when it fails (§5.3), and it leaves its reply
+                // to `del_reply`, which resumes this same phase.
+                let path = self.vpath(display.as_slice(), ctx.live_budget())?;
+                self.pending = Some(display);
+                self.probe = Some(VfsAccess::remove(ctx, path.as_slice(), false, false)?);
+                self.probe_tag = PT_DEL;
+                return Ok(None);
+            }
+            self.print(ctx, display.as_slice(), op == OP_PRINT0)?;
+            self.pending = Some(display);
+            self.act_at = self.act_at.saturating_add(1);
+        }
+    }
+
+    /// Ends the pending entry after its last action: a descended directory still queues its
+    /// children, every other entry returns to the walk (§5.1).
+    fn queue_kids(&mut self, display: KBytes) -> Result<Option<CmdPoll>, Fail> {
+        let tag = self.pending_tag;
+        if tag_kind(tag) == Kind::Dir && tag_depth(tag) < self.maxdepth && !tag_post(tag) {
+            self.pending = Some(display);
+            self.push_marked = false;
+            self.phase = PH_PUSH;
+        } else {
+            self.entries.clear();
+            self.phase = PH_WALK;
+        }
+        Ok(None)
     }
 
     /// One work item of the pending expression evaluation (short-circuit, no recursion): the work
@@ -1471,7 +1967,7 @@ impl Find {
                                 // The display and the pattern set are disjoint fields of the
                                 // owned bag, so the search reads one while the engine
                                 // state of the other is taken mutably.
-                                let owned = &mut *self.owned;
+                                let owned = &mut self.owned;
                                 let subject = owned.pending.as_ref().map_or(b"".as_slice(), |d| d.as_slice());
                                 match owned.regexes.as_mut_slice().get_mut(index as usize) {
                                     Some(re) if index != NO_GLOB => regex_hit(ctx, re, subject)?,
@@ -1511,6 +2007,10 @@ impl Find {
                             },
                             _ => {
                                 if self.eval_collect {
+                                    if self.defer && self.act_at as usize == self.eval_actions.len() {
+                                        self.save_visit(ctx)?;
+                                    }
+                                    self.stats.results_found = self.stats.results_found.saturating_add(1);
                                     self.eval_actions.try_push(node)?;
                                 }
                                 true
@@ -1538,10 +2038,178 @@ impl Find {
     }
 
     fn print(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], zero: bool) -> Result<(), Fail> {
+        action_work(ctx, display.len())?;
         ctx.stdout(display)?;
         ctx.stdout(if zero { b"\0".as_slice() } else { b"\n".as_slice() })?;
-        self.stats.results_found = self.stats.results_found.saturating_add(1);
+        if !self.has_action {
+            self.stats.results_found = self.stats.results_found.saturating_add(1);
+        }
         Ok(())
+    }
+
+    /// Decodes and stores one `-printf` format (§5.2): the literal escapes resolve once, at
+    /// parse time, into the byte string the action renders.
+    fn push_fmt(&mut self, ctx: &mut CmdCtx<'_>, raw: &[u8]) -> Result<u32, Fail> {
+        let b = ctx.live_budget().clone();
+        let cap = ctx.limits().vals[I_STRING_LENGTH] as usize;
+        let mut exceeded = false;
+        let fmt = {
+            let mut work = |units| ctx.charge_work(units).map_err(|_| exceeded = true);
+            process_format_escapes(raw, cap, &b, &mut work)
+        }
+        .map_err(|e| match e {
+            _ if exceeded => Fail::Work,
+            FormatLimitKind::Mem(err) => Fail::Mem(err),
+            _ => Fail::StringLength,
+        })?;
+        let limit = inspect_fmt(fmt.as_slice(), &mut self.needs_stat);
+        let index = self.fmts.len() as u32;
+        self.fmts.try_push((fmt, limit))?;
+        Ok(index)
+    }
+
+    /// `%P`: the display path without the walked root (§5.2); a slash-only root keeps it whole.
+    fn rel<'a>(&self, display: &'a [u8]) -> &'a [u8] {
+        match display.get(self.root_disp.len()..) {
+            Some([b'/', relative @ ..]) => relative,
+            Some([_, ..]) => display,
+            _ => b"",
+        }
+    }
+
+    /// Advance by one directive or one literal chunk per action tick. The entry, action
+    /// index and result count stay put until the whole format has been written.
+    #[inline(never)]
+    fn render(&mut self, ctx: &mut CmdCtx<'_>, index: u32, display: &[u8]) -> Result<bool, Fail> {
+        let resume = self.fmt_pad != 0;
+        if resume {
+            spaces(ctx, &mut self.fmt_pad)?;
+            if self.fmt_pad != 0 {
+                return Ok(false);
+            }
+        }
+        let Some((fmt, limit)) = self.fmts.get(index as usize) else {
+            return Ok(true);
+        };
+        if let Some(what) = limit {
+            return Err(fmt_limit(ctx, what));
+        }
+        let fmt = fmt.as_slice();
+        let at = self.fmt_at;
+        let tail = fmt.get(at..).unwrap_or_default();
+        let end = if tail.first() == Some(&b'%') {
+            let Some(mut f) = field_at(fmt, at) else { return Ok(true) };
+            if resume && f.left {
+                // Only a split %T surrogate can follow the trailing padding.
+                if f.suffix.len() == 4 {
+                    ctx.stdout(REPLACEMENT)?;
+                }
+            } else {
+                if resume {
+                    f.width = 0;
+                } else {
+                    // Charge long digit runs and path scans even when precision suppresses output.
+                    let path = if matches!(f.conv, b'p' | b'P' | b'f' | b'h') { display.len() } else { 0 };
+                    action_work(ctx, (f.end - at).saturating_add(path))?;
+                }
+                self.field(ctx, &mut f, display)?;
+                if f.pad != 0 {
+                    self.fmt_pad = f.pad;
+                    return Ok(false);
+                }
+            }
+            f.end
+        } else {
+            let run = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+            let len = run.iter().position(|&b| b == b'%').unwrap_or(run.len());
+            ctx.charge_work(1)?;
+            ctx.stdout(run.get(..len).unwrap_or_default())?;
+            at + len
+        };
+        let done = end == fmt.len();
+        self.fmt_at = if done { 0 } else { end };
+        Ok(done)
+    }
+
+    /// Writes one parsed directive (§5.2): a conversion takes its padded value from the entry, a
+    /// lone `%%` is the marker itself and anything else keeps its own text.
+    fn field(&self, ctx: &mut CmdCtx<'_>, f: &mut Field<'_>, display: &[u8]) -> Result<(), Fail> {
+        let mut nb = [0u8; 24];
+        let mut mode = [0u8; 10];
+        let value: &[u8] = match f.conv {
+            b'p' => display,
+            b'f' => basename(display),
+            b'h' => dirname(display),
+            b'P' => self.rel(display),
+            b'd' => digits(&mut nb, u64::from(tag_depth(self.pending_tag)), 10),
+            b's' => digits(&mut nb, self.meta_size, 10),
+            b'm' => digits(&mut nb, u64::from(self.meta_mode & 0o777), 8),
+            b'M' => {
+                // A link reports its own mode under a `-` marker, so only a directory keeps `d`.
+                let kind = if tag_kind(self.pending_tag) == Kind::Dir { Kind::Dir } else { Kind::File };
+                support::mode_fmt::mode_string(kind, self.meta_mode, &mut mode);
+                &mode
+            }
+            b't' => return self.strf(ctx, b"%a %b %e %H:%M:%S %Y", f),
+            b'T' if f.suffix == b"@" => return self.epoch_at(ctx, f),
+            b'T' => match t_suffix(f.suffix.first().copied().unwrap_or(0)) {
+                Some(sfx) => return self.strf(ctx, sfx, f),
+                None => {
+                    // %T takes one UTF-16 unit. The low surrogate follows the field as
+                    // literal text. Keep the pair intact unless padding or a cut separates it.
+                    if f.suffix.len() == 4 {
+                        if (0..3).contains(&f.prec) || (f.left && f.width > 3) {
+                            put_field(ctx, f, &[b"%T", REPLACEMENT])?;
+                            return if f.pad == 0 { ctx.stdout(REPLACEMENT) } else { Ok(()) };
+                        }
+                        f.pad = (f.width as usize).saturating_sub(3);
+                        if f.pad != 0 {
+                            return Ok(());
+                        }
+                        ctx.stdout(b"%T")?;
+                        return ctx.stdout(f.suffix);
+                    }
+                    let suffix = f.suffix;
+                    return put_field(ctx, f, &[b"%T", suffix]);
+                }
+            },
+            b'%' if !f.left && !f.digits && f.prec < 0 => return ctx.stdout(b"%"),
+            _ => return put_spec(ctx, f),
+        };
+        put_field(ctx, f, &[value])
+    }
+
+    /// Writes one strftime-backed field (§5.2): `%t` and the `%T` letters share the renderer of
+    /// `date`, and the padding of a field applies to the bytes it returns.
+    fn strf(&self, ctx: &mut CmdCtx<'_>, fmt: &[u8], f: &mut Field<'_>) -> Result<(), Fail> {
+        let mut noop = |_: u64| Ok(());
+        let text = format_strftime(fmt, self.meta_mtime.div_euclid(1000), None, 1024, 4096, ctx.live_budget(), &mut noop)
+            .map_err(|e| match e {
+                FormatLimitKind::Mem(err) => Fail::Mem(err),
+                _ => Fail::Mem(MemError::Ceiling),
+            })?;
+        put_field(ctx, f, &[text.as_slice()])
+    }
+
+    /// Writes `%T@` (§5.2): the epoch seconds, then the milliseconds behind a dot with their
+    /// trailing zeros dropped, and no dot at all for a whole second.
+    fn epoch_at(&self, ctx: &mut CmdCtx<'_>, f: &mut Field<'_>) -> Result<(), Fail> {
+        let magnitude = self.meta_mtime.unsigned_abs();
+        let sign: &[u8] = if self.meta_mtime < 0 { b"-" } else { b"" };
+        let mut buf = [0u8; 20];
+        let seconds = support::fmt_u64(magnitude / 1000, &mut buf);
+        let ms = magnitude % 1000;
+        let fraction = [
+            b'.',
+            b'0' + (ms / 100) as u8,
+            b'0' + ((ms / 10) % 10) as u8,
+            b'0' + (ms % 10) as u8,
+        ];
+        let mut len = if ms == 0 { 0 } else { fraction.len() };
+        while len > 2 && fraction.get(len - 1) == Some(&b'0') {
+            len -= 1;
+        }
+        put_field(ctx, f, &[sign, seconds, fraction.get(..len).unwrap_or(b"")])
     }
 
     #[inline(never)]
@@ -1593,6 +2261,12 @@ impl Find {
     /// Counts the root node and applies the stat-gated `-empty` shortcut once its kind is settled.
     fn root_ready(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.count_node(ctx, 0)?;
+        if self.defer {
+            let owned = &mut self.owned;
+            owned.paths.try_push(bytes_in(owned.root_disp.as_slice(), ctx.live_budget())?)?;
+            owned.paths.try_push(bytes_in(owned.root_res.as_slice(), ctx.live_budget())?)?;
+            owned.eval_actions.try_push(ROOT)?;
+        }
         if self.needs_stat {
             self.stat_done = true;
             let kind = tag_kind(self.pending_tag);
@@ -1620,9 +2294,7 @@ impl Find {
                 self.stats.readdir_calls = 0;
                 self.stats.eval_calls = 0;
                 self.stats.results_found = 0;
-                self.count_node(ctx, 0)?;
-                self.phase = PH_NODE;
-                Ok(())
+                self.root_ready(ctx)
             }
             Ok(_) => {
                 self.root_diag(ctx, Code::Io)?;
@@ -1650,6 +2322,34 @@ impl Find {
         }
         self.phase = PH_NODE;
         Ok(())
+    }
+
+    /// Ends one `-delete` (§5.3): the walk continues either way, and a refused removal reports the
+    /// node-style words of the underlying `rm` against the display and the VFS paths.
+    fn del_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        self.act_at = self.act_at.saturating_add(1);
+        self.phase = PH_ACTION;
+        let Err(code) = reply else {
+            return Ok(());
+        };
+        if code == Code::NoSpace {
+            return Err(fs_err::fail_of(code));
+        }
+        // The last failure wins, including a delete after a synchronous child.
+        self.status = 1;
+        let Some(display) = self.pending.as_ref() else {
+            return Ok(());
+        };
+        let path = self.vpath(display.as_slice(), ctx.live_budget())?;
+        let parts: [&[u8]; 5] = [
+            b"find: cannot delete '",
+            display.as_slice(),
+            b"': ",
+            del_words(code),
+            path.as_slice(),
+        ];
+        support::write_stderr_parts(ctx, &parts)?;
+        ctx.stderr(b"'\n")
     }
 
     /// Stores one sampled `-newer` reference time (§5.4): the reference stat is sampled once
@@ -1708,7 +2408,7 @@ impl Find {
                 continue;
             }
             ctx.charge_work(1)?;
-            let owned = &mut *self.owned;
+            let owned = &mut self.owned;
             if sort_step(owned.entries.as_mut_slice(), &mut self.sort) {
                 self.sorting = false;
                 self.phase = PH_NODE;
@@ -1953,22 +2653,77 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return support::help(ctx, HELP);
     }
     let mut frame = Find::new(ctx)?;
-    // Every startup exit releases the frame by hand: it sits in `ManuallyDrop`, so dropping it
-    // here would skip the buffers and their budget handles entirely.
-    match frame.prepare(ctx, args.as_slice()) {
-        Ok(true) => {
-            frame.release();
-            Ok(CmdPoll::Done(1))
-        }
-        Ok(false) => finish_frame(ctx, frame),
-        Err(e) => {
-            frame.release();
-            Err(e)
-        }
-    }
+    frame.args = args;
+    frame.phase = PH_SCAN;
+    finish_frame(ctx, frame)
 }
 
 impl Find {
+    // Validate globals before compiling the expression. Child words belong
+    // to the child, even when they look like depth options. Remember the end
+    // of each command in the otherwise idle evaluation work stack.
+    #[inline(never)]
+    fn index_args(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        while let Some(arg) = self.owned.args.get(self.scan_at) {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            ctx.charge_work(1)?;
+            let w = arg.as_slice();
+            let i = self.scan_at;
+            if self.cmd_from != 0 {
+                if matches!(w, b";" | b"+") {
+                    if i == self.cmd_from {
+                        break;
+                    }
+                    if w == b"+" && (self.holes != 1 || self.args.get(i - 1).map(KBytes::as_slice) != Some(b"{}")) {
+                        invalid_arg(ctx, w, b"-exec")?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    }
+                    self.eval_work.try_push(i as u32)?;
+                    self.cmd_from = 0;
+                } else if w == b"{}" {
+                    self.holes += 1;
+                }
+            } else {
+                if matches!(w, b"-maxdepth" | b"-mindepth") {
+                    let Some(val) = self.args.get(i + 1) else {
+                        diag1(ctx, b"missing argument to `", w, b"'")?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    };
+                    if depth_value(val.as_slice()).is_none() {
+                        invalid_arg(ctx, val.as_slice(), w)?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    }
+                }
+                if w == b"-depth" {
+                    self.post = true;
+                }
+                if !self.operand && w == b"-exec" {
+                    self.cmd_from = i + 1;
+                    self.holes = 0;
+                } else {
+                    self.operand = !self.operand && word_of(w).is_some_and(|(_, n)| n == 1);
+                }
+            }
+            self.scan_at += 1;
+        }
+        if self.cmd_from != 0 {
+            diag1(ctx, b"missing argument to `", b"-exec", b"'")?;
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        let args = core::mem::replace(&mut self.args, KVec::new_in(ctx.live_budget()));
+        if self.prepare(ctx, args.as_slice())? {
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        if self.defer {
+            self.args = args;
+        }
+        self.eval_work.clear();
+        self.phase = PH_ROOT;
+        Ok(None)
+    }
+
     /// Collects the root operands and scans the expression; `Ok(true)` is a written diagnostic.
     fn prepare(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<bool, Fail> {
         let mut i = 0usize;
@@ -1992,25 +2747,22 @@ impl Find {
 
 impl CmdFrame for Find {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if let Some(Outcome::CommandExit(code)) = &outcome {
+            if *code != 0 {
+                self.status = *code;
+            }
+        }
         let poll = self.drive(ctx, outcome);
-        match &poll {
-            Ok(CmdPoll::Done(_)) => self.release(),
-            Err(_) => self.release(),
-            Ok(_) => {}
+        if let Ok(CmdPoll::Request { argv, .. }) = &poll {
+            // Use command lookup for an explicit script path (case 44).
+            ctx.fiber.nested_cmd_hit = argv.first().is_some_and(|w| w.contains(&b'/'));
         }
         poll
-    }
-
-    /// A cancelled or dropped fibre never resumes this frame again, so the hook frees the owned
-    /// bag, including the access in flight, before the fibre discards it.
-    fn release(&mut self) {
-        Find::release(self);
     }
 }
 
 impl Find {
-    /// The phase machine of one `find` run; `resume` wraps it to release the buffers on every
-    /// terminal path.
+    /// The phase machine of one find run.
     #[inline(never)]
     fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
@@ -2028,17 +2780,30 @@ impl Find {
                     PT_STAT => self.stat_reply(ctx, reply)?,
                     PT_REF => self.ref_reply(reply)?,
                     PT_FOLLOW => self.follow_reply(ctx, reply)?,
+                    PT_DEL => self.del_reply(ctx, reply)?,
                     _ => self.read_reply(ctx, reply)?,
                 }
                 continue;
             }
             match self.phase {
+                PH_SCAN => {
+                    if let Some(poll) = self.index_args(ctx)? {
+                        return Ok(poll);
+                    }
+                }
                 PH_ROOT => {
                     if !self.refs_done && !self.newers.is_empty() {
                         self.phase = PH_REF;
                         continue;
                     }
                     let Some(raw) = self.roots.pop() else {
+                        if self.defer {
+                            self.act_at = 0;
+                            self.phase = PH_ACTION;
+                            // Park the find frame before the first explicit-path
+                            // request, which uses the VM's command lookup mode.
+                            return Ok(CmdPoll::Yield);
+                        }
                         return Ok(CmdPoll::Done(self.status));
                     };
                     self.begin_root(raw.as_slice())?;
@@ -2095,17 +2860,24 @@ impl Find {
                     }
                     self.phase = PH_STAT;
                 }
-                PH_COPY | PH_PUSH | PH_EVAL => {
+                PH_COPY | PH_PUSH | PH_EVAL | PH_ACTION => {
                     let poll = match self.phase {
                         PH_COPY => self.step_list(ctx),
                         PH_PUSH => self.step_push(ctx),
+                        PH_ACTION => self.step_action(ctx),
                         _ => self.step_eval(ctx),
                     };
                     if let Some(poll) = poll? {
                         return Ok(poll);
                     }
                 }
-                PH_NODE => self.step_node(ctx)?,
+                PH_NODE => {
+                    // An empty expression prints here, including for consecutive file roots.
+                    if ctx.should_yield() {
+                        return Ok(CmdPoll::Yield);
+                    }
+                    self.step_node(ctx)?;
+                }
                 PH_WALK => {
                     if self.stack.is_empty() {
                         self.phase = PH_END;
@@ -2154,6 +2926,10 @@ mod tests {
 
     /// Runs `script` in a fresh shell over a fixture tree: `/w/a`, `/w/dir/c.txt`, `/w/dir/sub/z`.
     fn run(script: &str) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+        run_sliced(script, 200_000, &mut 0)
+    }
+
+    fn run_sliced(script: &str, fuel: u64, yields: &mut u32) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
         crate::mem::testing::reset(CEIL);
         let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|e| msg("meta", e))?;
         let vfs = Vfs::create(1 << 20, LimitId(30)).map_err(|e| msg("vfs", e))?;
@@ -2174,9 +2950,10 @@ mod tests {
         let opts = Opts { script: script.as_bytes(), ..Opts::default() };
         let mut fiber = Fiber::spawn(sh, None, &opts).map_err(|e| msg("spawn", e))?;
         let result = loop {
-            match fiber.run(200_000) {
+            match fiber.run(fuel) {
                 Step::Done(r) => break r,
-                Step::OutOfFuel => {}
+                Step::OutOfFuel if *yields < 100_000 => *yields += 1,
+                Step::OutOfFuel => return Err(String::from("find did not finish")),
                 Step::Host { .. } => return Err(String::from("unexpected host call")),
             }
         };
@@ -2184,6 +2961,23 @@ mod tests {
         fiber.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
         fiber.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
         Ok((result.exit, out, err))
+    }
+
+    #[test]
+    fn find_exec_fuel_one() -> Res {
+        let script = r#"find dir -name sub -prune -o \( -name c.txt \
+            -exec sh -c 'printf z > "$1"; echo sync >> log; echo sync' _ '{}' \; \
+            -size 3c -exec sh -c 'echo queued >> log; echo queued; find "$1" -maxdepth 0' _ '{}' + \
+            -printf '%s\n' \); cat log dir/c.txt"#;
+        let (code, out, err) = run_sliced(script, 1, &mut 0)?;
+        eq(code, 0, "exit")?;
+        eq(err.as_slice(), b"".as_slice(), "stderr")?;
+        eq(out.as_slice(), b"sync\n3\nqueued\ndir/c.txt\nsync\nqueued\nz".as_slice(), "actions")?;
+        let (code, out, _) = run_sliced(
+            r#"find a dir -exec echo -depth '{}' \; -exec sh -c 'exit 8' \; -exec true '{}' +"#, 1, &mut 0,
+        )?;
+        eq(code, 8, "status")?;
+        eq(out.as_slice(), b"-depth a\n-depth dir\n-depth dir/c.txt\n-depth dir/sub\n-depth dir/sub/z\n".as_slice(), "roots")
     }
 
     #[test]
@@ -2288,7 +3082,6 @@ mod tests {
     #[test]
     fn find_release_returns_every_live_budget_handle() -> Res {
         use super::{Find, FindTraceStats, KBytes, KVec, Owned};
-        use core::mem::ManuallyDrop;
         crate::mem::testing::reset(CEIL);
         let live = Budget::root(LimitId(99), 1 << 30).map_err(|e| msg("live", e))?;
         let base = live.used();
@@ -2305,6 +3098,13 @@ mod tests {
             eval_work: KVec::new_in(b),
             eval_vals: KVec::new_in(b),
             eval_actions: KVec::new_in(b),
+            drain: KVec::new_in(b),
+            queues: KVec::new_in(b),
+            argv: KVec::new_in(b),
+            args: KVec::new_in(b),
+            samples: KVec::new_in(b),
+            paths: KVec::new_in(b),
+            fmts: KVec::new_in(b),
             glob_pats: KVec::new_in(b),
             regexes: KVec::new_in(b),
             sizes: KVec::new_in(b),
@@ -2320,7 +3120,7 @@ mod tests {
             root_res: KBytes::new_in(b),
         };
         let mut frame = Find {
-            owned: ManuallyDrop::new(bag(&live)),
+            owned: bag(&live),
             probe_tag: 0,
             pending_tag: 0,
             maxdepth: 0,
@@ -2348,6 +3148,20 @@ mod tests {
             meta_mode: 0,
             meta_mtime: 0,
             has_action: false,
+            act_at: 0,
+            queue: 0,
+            drain_at: 0,
+            copy_at: 0,
+            argv_bytes: 0,
+            holes: 0,
+            operand: false,
+            cmd_from: 0,
+            scan_at: 0,
+            sample_at: 0,
+            path_at: 0,
+            defer: false,
+            fmt_at: 0,
+            fmt_pad: 0,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         };
@@ -2359,12 +3173,9 @@ mod tests {
         if live.used() <= base {
             return Err(format!("nothing held: {} base {base}", live.used()));
         }
-        frame.release();
-        eq(live.used(), base, "release returns every live charge")?;
-        for h in [frame.prog.budget(), frame.roots.budget(), frame.entries.budget(), frame.root_raw.budget()] {
-            eq(h.limit(), LimitId::HEADROOM, "handle back on the transfer account")?;
-        }
-        Ok(())
+        frame.paths.try_push(bytes_in(b"queued", &live).map_err(|e| msg("path", e))?).map_err(|e| msg("paths", e))?;
+        drop(frame);
+        eq(live.used(), base, "unwinding releases every live charge")
     }
 
     #[test]
@@ -2454,5 +3265,97 @@ mod tests {
         eq((code, err), (1, Vec::from(&b"find: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$`\n"[..])), "invalid glob diagnostic")?;
         let (code, closer, err) = run("printf x > ']'; find . -maxdepth 1 -name '[]]'; find . -maxdepth 1 -name '[^]]'")?;
         eq((code, closer, err), (0, Vec::from(&b"./]\n.\n./a\n"[..]), Vec::new()), "sole close member classes")
+    }
+
+    #[test]
+    fn find_resumes_inside_padding_and_between_actions() -> Res {
+        let mut short = 0;
+        run_sliced("find a -printf '%00001p'", 1, &mut short)?;
+        let mut wide = 0;
+        let (code, out, err) = run_sliced("find a -printf '%65537p'", 1, &mut wide)?;
+        eq(wide > short + 32, true, "padding itself spans many slices")?;
+        eq((code, out, err), (0, format!("{}a", " ".repeat(65536)).into_bytes(), Vec::new()), "right pad")?;
+
+        let literal = "é".repeat(4097);
+        let fields = "%p%.0t".repeat(128);
+        let script = format!("find a -print0 -printf '{literal}{fields}%-4097f' -delete -printf '%4099T😀|%-4099T😀' -print");
+        let pad = " ".repeat(4096);
+        let expected = format!("a\0{literal}{}a{pad}{pad}%T😀|%T\u{fffd}{pad}\u{fffd}a\n", "a".repeat(128));
+        for fuel in [1, 7, 2048] {
+            let (code, out, err) = run_sliced(&script, fuel, &mut 0)?;
+            eq((code, out.as_slice(), err), (0, expected.as_bytes(), Vec::new()), "resume each action once")?;
+        }
+        Ok(())
+    }
+
+    /// One fixture file carries no mtime, so the date conversions of the test tree are the epoch
+    /// itself: that pins the layout without depending on the machine clock.
+    #[test]
+    fn find_printf_tokens_and_padding() -> Res {
+        let (_, tokens, _) = run("find dir/c.txt -printf '%p|%f|%h|%P|%s|%d|%m|%M\\n'")?;
+        eq(
+            tokens,
+            Vec::from(&b"dir/c.txt|c.txt|dir||3|0|644|-rw-r--r--\n"[..]),
+            "path, size, depth and mode tokens of one root",
+        )?;
+        let (_, pad, _) = run("find dir -maxdepth 0 -printf '[%12p][%-8f][%.2p][%05d]\\n'")?;
+        eq(pad, Vec::from(&b"[         dir][dir     ][di][    0]\n"[..]), "width pads and precision truncates")?;
+        let (_, dates, _) = run("find dir -maxdepth 0 -printf '%t|%TY|%Tm|%Td|%TH|%TM|%TS|%TF|%TT|%T@\\n'")?;
+        eq(
+            dates,
+            Vec::from(&b"Thu Jan  1 00:00:00 1970|1970|01|01|00|00|00|1970-01-01|00:00:00|0\n"[..]),
+            "textual mtime and the date suffixes",
+        )?;
+        let (_, literal, _) = run("find dir -maxdepth 0 -printf 'a\\tb\\x41%%\\n'")?;
+        eq(literal, Vec::from(&b"a\tbA%\n"[..]), "decoded escapes and a doubled percent")
+    }
+
+    /// The reference rebuilds the directives it does not implement instead of dropping them, and a
+    /// format cut inside one keeps only its marker (§5.2 case 40).
+    #[test]
+    fn find_printf_unknown_directives() -> Res {
+        let (_, raw, _) = run("find dir -maxdepth 0 -printf '[%10q][%.3q][%5x][%-q][%10%%]'")?;
+        eq(
+            raw,
+            Vec::from(&b"[%10.-1q][%0.3q][%5.-1x][%q][%10.-1%%]"[..]),
+            "unknown directives keep their own spec",
+        )?;
+        let (_, cut, _) = run("find dir -maxdepth 0 -printf 'x%5'; find dir -maxdepth 0 -printf 'y%10T'")?;
+        eq(cut, Vec::from(&b"x%y        %T"[..]), "a cut directive keeps the marker only")?;
+        let (_, unknown_t, _) = run("find dir -maxdepth 0 -printf '[%10Tz][%.2Tz]'")?;
+        eq(unknown_t, Vec::from(&b"[       %Tz][%T]"[..]), "an unknown %T letter is a padded field")
+    }
+
+    /// The field cap is one fixed number, and it only fires when an action actually renders.
+    #[test]
+    fn find_printf_cap_and_delete() -> Res {
+        let (code, out, err) = run("find dir -maxdepth 0 -printf '%10485761p\\n'")?;
+        eq(
+            (code, out, err),
+            (
+                126,
+                Vec::new(),
+                Vec::from(&b"bash: format width limit exceeded (10485760 bytes)\n"[..]),
+            ),
+            "width past the cap fails the run",
+        )?;
+        let (code, out, _) = run("find dir -name absent -printf '%10485761p\\n'; echo rc=$?")?;
+        eq((code, out), (0, Vec::from(&b"rc=0\n"[..])), "an unrendered format never checks the cap")?;
+        let (code, out, err) = run("find dir/sub -delete; echo rc=$?; ls dir")?;
+        eq(
+            (code, out, err),
+            (0, Vec::from(&b"rc=0\nc.txt\n"[..]), Vec::new()),
+            "delete removes an empty directory after its children",
+        )?;
+        let (code, out, err) = run("find dir -maxdepth 0 -delete; echo rc=$?")?;
+        eq(
+            (code, out, err),
+            (
+                0,
+                Vec::from(&b"rc=1\n"[..]),
+                Vec::from(&b"find: cannot delete 'dir': ENOTEMPTY: directory not empty, rm '/w/dir'\n"[..]),
+            ),
+            "a nonempty removal reports the rm words and sets status 1",
+        )
     }
 }

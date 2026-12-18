@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f": "keep\n",
+    "/w/g": "keepG\n"
+  },
+  "id": "l14a-s6-fix/11-redirect-error-preserves",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"before\"; print system(\"true\") > \"f\"; print \"after\" }' "
+    },
+    {
+      "script": "cat f"
+    },
+    {
+      "script": "awk 'BEGIN { printf \"%s\", system(\"true\") > \"g\" }' "
+    },
+    {
+      "script": "cat g"
+    }
+  ],
+  "title": "an error in redirect arguments queues no write and leaves the target untouched"
+}

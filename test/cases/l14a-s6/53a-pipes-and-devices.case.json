@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "id": "l14a-s6/53a-pipes-and-devices",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"x\" | \"cat\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { print \"x\" |& \"cat\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { print \"err-line\" > \"/dev/stderr\"; print \"out-line\" > \"/dev/stdout\" }' "
+    },
+    {
+      "script": "awk 'BEGIN { printf \"fmt\\n\" > \"/dev/stdout\" }' "
+    }
+  ],
+  "title": "output pipe syntax diagnostics and virtual /dev writes"
+}
