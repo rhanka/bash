@@ -41,6 +41,7 @@ impl Extract {
 
     /// Pass the same options, effective header and unpadded data until true.
     /// False yields to the VM. Refusals and typed limits are terminal.
+    #[inline(never)]
     pub(crate) fn poll(
         &mut self, ctx: &mut CmdCtx<'_>, opts: &Options, h: &Header, data: &[u8],
     ) -> Result<bool, Error> {

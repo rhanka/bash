@@ -134,10 +134,18 @@ const EXCLUDE: u8 = 4;
 
 impl Compression {
     /// For A9 after explicit selection or suffix detection.
-    pub fn create_error(self) -> Option<&'static str> {
+    pub fn create_error(self) -> Option<&'static str> { self.error(true) }
+
+    pub fn error(self, creating: bool) -> Option<&'static str> {
+        macro_rules! message {
+            ($detail:literal) => {
+                Some(if creating { concat!("tar: error creating archive: ", $detail) }
+                    else { concat!("tar: ", $detail) })
+            };
+        }
         match self {
-            Self::Xz => Some("tar: error creating archive: xz compression requires node-liblzma which failed to load. Install liblzma-dev (apt) or xz (brew) and reinstall dependencies.\n"),
-            Self::Zstd => Some("tar: error creating archive: zstd compression requires @mongodb-js/zstd which is not installed. Install it with: npm install @mongodb-js/zstd\n"),
+            Self::Xz => message!("xz compression requires node-liblzma which failed to load. Install liblzma-dev (apt) or xz (brew) and reinstall dependencies.\n"),
+            Self::Zstd => message!("zstd compression requires @mongodb-js/zstd which is not installed. Install it with: npm install @mongodb-js/zstd\n"),
             _ => None,
         }
     }
@@ -167,6 +175,7 @@ fn takes_value(key: u8) -> bool {
     matches!(key, b'f' | b'C' | b'T' | b'X' | STRIP | EXCLUDE)
 }
 
+#[inline(never)]
 fn long(name: &[u8]) -> Option<u8> {
     Some(match name {
         b"create" => b'c',
@@ -302,6 +311,7 @@ impl Parser {
 
     /// Pass the same argument vector (without argv[0]) on each poll.
     /// Move whole words out and compact attached values in bounded pieces.
+    #[inline(never)]
     pub fn poll(&mut self, args: &mut [KBytes], out: &mut Options, fuel: &mut u64)
         -> Result<Parsed, Error>
     {
@@ -456,6 +466,7 @@ impl List {
         out.value(if self.exclude { EXCLUDE } else { 0 }, word)
     }
 
+    #[inline(never)]
     pub fn poll(&mut self, input: &crate::mem::KChunks, out: &mut Options, fuel: &mut u64)
         -> Result<bool, Error>
     {
@@ -507,6 +518,7 @@ pub struct Selection {
 impl Selection {
     /// Start with a fresh cursor per member. None means yield. A18 applies
     /// exclusions only, A20 also applies the requested names and directories.
+    #[inline(never)]
     pub fn poll(&mut self, opts: &Options, name: &[u8], fuel: &mut u64) -> Option<bool> {
         let trimmed = name.strip_suffix(b"/").unwrap_or(name);
         while *fuel != 0 {
@@ -525,6 +537,9 @@ impl Selection {
                 self.index = 0;
                 continue;
             };
+            let pattern = if self.include && opts.stdout && opts.operation == Some(Operation::Extract) {
+                pattern.strip_prefix(b"/").unwrap_or(pattern)
+            } else { pattern.as_slice() };
             let path = if self.retry && self.include { trimmed } else { name };
             let glob = !self.include || opts.wildcards;
             let token = pattern.get(self.pattern);

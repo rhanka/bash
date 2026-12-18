@@ -73,7 +73,7 @@ pub fn select(opts: &Options, input: Option<&[u8]>, compressed_cap: u64) -> Resu
             return Err(Error::CompressedLimit);
         }
     }
-    if let Some(message) = codec.create_error() { return Err(Error::Usage(message)); }
+    if let Some(message) = codec.error(opts.writing()) { return Err(Error::Usage(message)); }
     Ok(codec)
 }
 
@@ -204,6 +204,7 @@ pub struct Splice {
 impl Splice {
     /// Pass A18's finished archive as added. Never create a missing target.
     /// Update takes the source names once A18 has finished walking them.
+    #[inline(never)]
     pub fn new(
         opts: &mut Options, old: Option<KBytes>, added: KBytes, limits: Limits,
     ) -> Result<Self, Error> {
@@ -224,6 +225,7 @@ impl Splice {
         })
     }
 
+    #[inline(never)]
     pub fn poll(&mut self, fuel: &mut u64) -> Result<bool, Error> {
         let allowance = (*fuel).min(64);
         let mut left = allowance;
@@ -515,7 +517,8 @@ mod tests {
             let auto = options(&b, b"-caf", path.as_bytes())?;
             let read = options(&b, b"-tf", b"-")?;
             let want = codec.create_error().map_or(Ok(codec), |e| Err(Error::Usage(e)));
-            if select(&auto, None, 16) != want || select(&read, Some(prefix), 16) != want {
+            let reading = codec.error(false).map_or(Ok(codec), |e| Err(Error::Usage(e)));
+            if select(&auto, None, 16) != want || select(&read, Some(prefix), 16) != reading {
                 return Err("codec");
             }
         }
