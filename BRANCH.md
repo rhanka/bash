@@ -15,7 +15,7 @@ including unoptimized native stack checks, and both required check names.
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `tools/check.mjs`, `tools/run-tests.mjs`, `tools/gates.mjs`
-  - `tools/check-attribution.sh`, `tools/ci-*.mjs`
+  - `tools/check-attribution.sh`, `tools/ci-*.mjs`, `tools/ci-check.sh`
   - `test/runner.test.mjs`, `test/gates.test.mjs`, `test/ci-*.test.mjs`
   - `test/size-gate.test.mjs`, `test/sz-0b-bench.test.mjs` (workflow contracts only)
   - `.github/actions/**`
@@ -42,6 +42,7 @@ including unoptimized native stack checks, and both required check names.
 - [x] Lot 2 — Share artifacts, preserve base judges and require all jobs.
 - [x] Lot 3 — Validate YAML, graph, gates, release output and test coverage.
 - [x] Handoff — Document measurements and remaining runner uncertainty in the lane report.
-- [ ] Lot 4 — Restore native stack coverage, verify G3 inputs and remove retired staging.
-- [ ] Lot 5 — Run checks concurrently on one runner and schedule bench independently.
+- [x] Lot 4 — Restore native stack coverage, verify G3 inputs and remove retired staging.
+- [ ] Lot 5 — Run checks concurrently with a shell driver and schedule bench independently.
+  - Exercise the driver with failing child processes and verify each exit status.
 - [ ] Lot 6 — Verify coverage, failure handling, workflow syntax and release sizes.
