@@ -1,0 +1,119 @@
+{
+  "id": "l16a1-s5/93-stdin",
+  "title": "Stdin diagnostics by dialect and mode",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/a.gz": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMAAAA="
+    },
+    "/crc.gz": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAw0EkNQMAAAA="
+    },
+    "/size.gz": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQIAAAA="
+    },
+    "/trunc.gz": {
+      "base64": "H4sIAAAAAAAAA0tMSgYAwkEkNQMA"
+    }
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "printf bad | zcat"
+    },
+    {
+      "replaceEnv": true,
+      "script": "zcat -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -c -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -d",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -dc -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -t -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -tv",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "zcat -t -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -qd",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "zcat -q -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip -cf -",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "zcat a.gz - a.gz",
+      "stdin": "bad"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gzip -d"
+    },
+    {
+      "replaceEnv": true,
+      "script": "gunzip"
+    },
+    {
+      "replaceEnv": true,
+      "script": "zcat"
+    },
+    {
+      "replaceEnv": true,
+      "script": "printf abc | gzip | gunzip -tv -"
+    },
+    {
+      "replaceEnv": true,
+      "script": "cat crc.gz | zcat"
+    },
+    {
+      "replaceEnv": true,
+      "script": "cat size.gz | gzip -d"
+    },
+    {
+      "replaceEnv": true,
+      "script": "cat trunc.gz | gunzip -v"
+    },
+    {
+      "replaceEnv": true,
+      "script": "cat trunc.gz | gunzip -t"
+    }
+  ]
+}

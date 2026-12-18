@@ -65,9 +65,19 @@ impl FdIo {
 }
 
 impl Fiber {
+    /// Codec bytes need no text conversion in files or downstream commands.
+    /// Direct stdout and shell captures retain their usual channel semantics.
+    pub(crate) fn write_binary(&mut self, channel: Chan, data: &[u8]) -> Result<(), Fail> {
+        match self.fds.std[1] {
+            FdEntry::Output(_) | FdEntry::ReadWrite(_) | FdEntry::Pipeline(_) =>
+                self.write_fd_slow(Chan::Stdout, data, true),
+            _ => self.write_out(channel, data),
+        }
+    }
+
     /// Slow path of `write_out`: handles pipes, files, `<>` read-write, `/dev/null`, and closed/input fds.
     #[inline(never)]
-    pub(super) fn write_fd_slow(&mut self, channel: Chan, data: &[u8]) -> Result<(), Fail> {
+    pub(super) fn write_fd_slow(&mut self, channel: Chan, data: &[u8], raw: bool) -> Result<(), Fail> {
         let is_err = channel == Chan::Stderr;
         let idx = usize::from(is_err) + 1;
         if matches!(self.fds.std[idx], FdEntry::Closed | FdEntry::Input(_) | FdEntry::Stdin) {
@@ -93,20 +103,25 @@ impl Fiber {
         };
         if !self.out_len_ok(data.len() as u64) { return Err(Fail::Output); }
         self.out_total += data.len() as u64;
+        // Convert text while its origin is known. At stage end, a pipe may
+        // already contain both generated text and arbitrary binary data.
+        let encoded = if !raw && matches!(self.fds.std[idx],
+            FdEntry::Pipeline(_) | FdEntry::Output(_) | FdEntry::ReadWrite(_))
+        {
+            self.encode_surrogates(data)?
+        } else { None };
+        let data = match &encoded { Some(bytes) => bytes.as_slice(), None => data };
         match &self.fds.std[idx] {
             FdEntry::Stdout => {
                 self.stdout.try_append(data)?;
                 self.stdout_bytes |= channel == Chan::StdoutBytes;
             }
             FdEntry::Stderr => self.stderr.try_append(data)?,
-            &FdEntry::Pipe(pipe) => self.vm.pipes.as_mut_slice()[pipe].try_append(data)?,
+            &FdEntry::Pipe(pipe) | &FdEntry::Pipeline(pipe) => self.vm.pipes.as_mut_slice()[pipe].try_append(data)?,
             FdEntry::Null => {}
             FdEntry::Output(out) | FdEntry::ReadWrite(out) => {
                 let is_rw = matches!(self.fds.std[idx], FdEntry::ReadWrite(_));
                 if data.is_empty() || out.device || (is_err && self.vm.io.stderr_write_err) || (!is_err && self.vm.io.stdout_write_err) { return Ok(()); }
-                // A file holds real bytes: a generated lone surrogate takes its byte form here.
-                let encoded = self.encode_surrogates(data)?;
-                let data = match &encoded { Some(bytes) => bytes.as_slice(), None => data };
                 let out = out.clone();
                 self.charge_work(1 + ((out.path.len() + data.len()) as u64) / BYTE_CHUNK as u64)?;
                 self.burn_ticks(data.len().div_ceil(BYTE_CHUNK) as u64);
