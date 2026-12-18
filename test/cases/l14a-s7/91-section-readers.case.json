@@ -1,0 +1,64 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f3": "a1\na2\na3\n",
+    "/w/f5": "h\nr2\nr1\nr3\n",
+    "/w/f6": "b\na\nEND\nx\ny\n"
+  },
+  "id": "l14a-s7/91-section-readers",
+  "steps": [
+    {
+      "script": "exec 3< f6; { while read -r l && [ \"$l\" != END ]; do echo \"$l\"; done | sort; echo \"--\"; while read -r l; do echo \"next $l\"; done; } <&3"
+    },
+    {
+      "script": "exec 3< f6; sections() { while read -r l && [ \"$l\" != END ]; do echo \"$l\"; done | sort; echo \"--\"; while read -r l; do echo \"next $l\"; done; }; sections <&3"
+    },
+    {
+      "script": "exec 3< f6; for pass in 1; do while read -r l && [ \"$l\" != END ]; do echo \"$l\"; done | sort; echo \"--\"; while read -r l; do echo \"next $l\"; done; done <&3"
+    },
+    {
+      "script": "exec 3< f5; { read -r h; while read -r l; do echo \"row $l\"; done | sort; read -r x; echo \"after=[$x]\"; } <&3"
+    },
+    {
+      "script": "exec 3< f5; { read -r h; n=$(while read -r l; do echo \"$l\"; done | wc -l); echo \"n=$n\"; read -r x; echo \"after=[$x]\"; } <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do read m < /dev/stdin; echo \"l=$l m=$m\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do read m <&0; echo \"l=$l m=$m\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do x=$(read m; echo \"$m\"); echo \"l=$l x=$x\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do read m | true; echo \"l=$l\"; done <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a < /dev/stdin; read b; echo \"a=$a b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { ( read a; echo \"sub=$a\" ); read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { head -n 1; echo \"--\"; cat; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read v; echo \"x:$v\"; echo \"--\"; cat; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { cat <&3; echo \"--\"; cat; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read -u 0 a; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { cat /dev/stdin; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    }
+  ],
+  "title": "Pipeline stages, substitutions and fd 0 aliases advance the enclosing read loop"
+}

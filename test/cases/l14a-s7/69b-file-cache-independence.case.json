@@ -1,0 +1,15 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/b": "x,y\nend" },
+  "id": "l14a-s7/69b-file-cache-independence",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (getline v < \"b\"), v; print (getline v < \"b\"), v }'; awk 'BEGIN { print (getline v < \"b\"), v }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline v < \"b\"), v }'"
+    }
+  ],
+  "title": "file getline caches are independent across invocations and execs"
+}

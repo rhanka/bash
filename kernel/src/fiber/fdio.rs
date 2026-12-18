@@ -7,6 +7,16 @@ use crate::util::bytes_in;
 
 pub(super) struct HostWrite { pub out: KRc<OpenFile>, pub offset: Option<u64>, pub data: KBytes, pub is_err: bool }
 pub(super) struct StdinLease { prior: KChunks, pos: Option<(KRc<OpenFile>, u64)> }
+
+impl StdinLease {
+    pub(super) fn release(self, remaining: u64) -> KChunks {
+        if let Some((f, loaded)) = self.pos {
+            f.pos.set(f.pos.get().saturating_add(loaded.saturating_sub(remaining)));
+        }
+        self.prior
+    }
+}
+
 pub(super) enum ActiveCmd { None, Static(&'static [u8]), Owned(KBytes) }
 
 impl ActiveCmd {
@@ -162,16 +172,19 @@ impl Fiber {
         let mut buf = KChunks::new_in(&self.live);
         let pos_info = match self.fds.std[0].clone() {
             FdEntry::Input(f) | FdEntry::ReadWrite(f) => {
+                let shared = self.fds.grouped();
                 if !f.device {
                     let data = f.buf.borrow();
-                    let (mut at, total, mut scratch) = (f.pos.get(), data.len(), [0u8; BYTE_CHUNK]);
+                    let (mut at, total, mut scratch) = (if shared { f.group_pos.get() } else { f.pos.get() }, data.len(), [0u8; BYTE_CHUNK]);
                     while at < total {
                         let n = data.read_at(at, &mut scratch);
                         if n == 0 { break; }
                         self.charge_work(1)?; buf.try_append(&scratch[..n])?; at += n as u64;
                     }
                 }
-                Some((f, buf.len()))
+                // A group-level dup gives commands a copy. Shell read still
+                // advances the open file directly through the descriptor table.
+                if shared { None } else { Some((f, buf.len())) }
             }
             _ => None,
         };
@@ -183,8 +196,7 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn unmount_stdin(&mut self) {
         if let Some(lease) = self.vm.io.stdin_lease.take() {
-            if let Some((f, loaded)) = lease.pos { f.pos.set(f.pos.get().saturating_add(loaded.saturating_sub(self.stdin.len()))); }
-            self.stdin = lease.prior;
+            self.stdin = lease.release(self.stdin.len());
         }
     }
 

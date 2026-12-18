@@ -1,0 +1,86 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f3": "a1\na2\na3\n",
+    "/w/f2": "f1\nf2\n",
+    "/w/rd.sh": "read a; echo \"child=$a\"\n",
+    "/w/s.sh": "awk 'NR==1 {print; exit}'; cat\n"
+  },
+  "id": "l14a-s7/94-cursor-lifetime",
+  "steps": [
+    {
+      "script": "exec 3< f3; ff() { read v; echo \"x:$v\"; echo \"--\"; cat; }; ff <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { sh rd.sh; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; x=$(read c; echo \"$c\"); echo \"$a $x\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; ( read c | cat; read d; echo \"$d\" ); read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; read c < f2; echo \"$a $c\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; read c <&3; echo \"$a $c\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; { read c; echo \"$c\"; } <&3; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { mapfile -t a; echo \"${a[@]}\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "{ read v; echo \"x:$v\"; echo \"--\"; cat; } < f3"
+    },
+    {
+      "script": "ff() { read v; echo \"x:$v\"; echo \"--\"; cat; }; ff < f3"
+    },
+    {
+      "script": "{ while read -r l && [ \"$l\" != END ]; do echo \"$l\"; done | sort; echo \"--\"; while read -r l; do echo \"next $l\"; done; } < f3"
+    },
+    {
+      "script": "{ read a | true; read b; echo \"b=$b\"; } < f3"
+    },
+    {
+      "script": "while read l; do echo \"$l\"; read a | true; read b; echo \"b=$b\"; done < f3"
+    },
+    {
+      "script": "{ x=$(read a; echo \"$a\"); echo \"$x\"; read b; echo \"b=$b\"; } < f3"
+    },
+    {
+      "script": "while read l; do echo \"$l\"; x=$(read a; echo \"$a\"); echo \"$x\"; read b; echo \"b=$b\"; done < f3"
+    },
+    {
+      "script": "{ read a <&0; read b; echo \"b=$b\"; } < f3"
+    },
+    {
+      "script": "while read l; do echo \"$l\"; read a <&0; read b; echo \"b=$b\"; done < f3"
+    },
+    {
+      "script": "{ read a 0<&0; read b; echo \"b=$b\"; } < f3"
+    },
+    {
+      "script": "while read l; do echo \"$l\"; read a 0<&0; read b; echo \"b=$b\"; done < f3"
+    },
+    {
+      "script": "{ read a < /dev/stdin; read b; echo \"b=$b\"; } < f3"
+    },
+    {
+      "script": "while read l; do echo \"$l\"; read a < /dev/stdin; read b; echo \"b=$b\"; done < f3"
+    },
+    {
+      "script": "printf 'a1\\na2\\na3\\n' | { read a | true; read b; echo \"b=$b\"; }"
+    },
+    {
+      "script": "{ x=$(read a; echo \"$a\"); echo \"$x\"; read b; echo \"b=$b\"; } <<< $'a1\\na2\\na3'"
+    }
+  ],
+  "title": "Restore local script input, keep explicit descriptor reads separate and preserve ordinary input"
+}

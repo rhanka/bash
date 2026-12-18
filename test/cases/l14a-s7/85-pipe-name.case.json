@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "one 1\ntwo 2\nthree 3\n",
+    "/w/b": "B 7\n",
+    "/w/m": "M 8\n",
+    "/w/e": "E 9\n"
+  },
+  "id": "l14a-s7/85-pipe-name",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { \"echo x${0}y\" | getline v; print v }'"
+    },
+    {
+      "script": "awk 'BEGIN { \"echo $0/$1\" | getline; print $0 }' in"
+    }
+  ],
+  "title": "A captured command receives the shell name and no positional arguments"
+}

@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": "A 1\nB 2\nC 3\n",
+    "/w/b": "D 4\nE 5\n",
+    "/w/path": "out\n",
+    "/w/empty": ""
+  },
+  "id": "l14a-s7/74-close",
+  "steps": [
+    {
+      "script": "awk 'BEGIN {print (getline x < \"b\"),x,close(\"b\"); print (getline x < \"./b\"),x,close(\"./b\"); print (getline x < \"b\"),x}'"
+    },
+    {
+      "script": "awk 'BEGIN {print \"a\" > \"out\"; print close(\"out\"); print \"b\" > \"out\"; print (getline v < \"out\"),v}'; cat out"
+    }
+  ],
+  "title": "Closing a file keeps the read position, including EOF"
+}

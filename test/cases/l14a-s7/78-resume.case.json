@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": "A 1\nB 2\nC 3\n",
+    "/w/b": "D 4\nE 5\n",
+    "/w/path": "out\n",
+    "/w/empty": ""
+  },
+  "id": "l14a-s7/78-resume",
+  "steps": [
+    {
+      "script": "awk 'function inner(p) { print \"inner\",++n,(getline v < p),v; return v } function outer(p) { return inner(p) } BEGIN {print \"start\",i++,outer(\"a\"),i,outer(\"b\"),i,n}'"
+    },
+    {
+      "script": "awk 'BEGIN {if(1) {print \"before\"}; print (getline x < \"b\"),x;print \"after\"}'"
+    },
+    {
+      "script": "awk '(++n>0), (getline v < \"a\") { print NR,n,v }' b"
+    },
+    {
+      "script": "awk 'BEGIN {i=0;print i++ > ((getline t < \"bad\") ? \"oops\" : \"out\");print i}'; cat out"
+    },
+    {
+      "script": "awk 'function f(p) { print \"seen\" > p; return (getline v < p) } BEGIN { print i++, f(\"tmp\"), v, i }'"
+    }
+  ],
+  "title": "Calls and blocks resume once after reading a new path"
+}
