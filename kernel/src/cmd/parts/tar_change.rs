@@ -241,3 +241,108 @@ impl Splice {
         matches!(self.stage, Stage::Done).then_some(self.output)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::tar_args::{Parsed, Parser};
+    use crate::mem::LimitId;
+    use crate::util::bytes_in;
+
+    type Check<T = ()> = Result<T, &'static str>;
+    const CAPS: Limits = Limits { archive: 32768, entry: 4096, entries: 16 };
+
+    fn budget() -> Check<Budget> {
+        Budget::root(LimitId(7), 1 << 20).map_err(|_| "budget")
+    }
+
+    fn options(b: &Budget, flags: &[u8], path: &[u8]) -> Check<Options> {
+        let mut opts = Options::new(b, CAPS.entries);
+        let mut args = [
+            bytes_in(flags, b).map_err(|_| "flags")?,
+            bytes_in(path, b).map_err(|_| "path")?,
+            bytes_in(b"x", b).map_err(|_| "name")?,
+        ];
+        match Parser::default().poll(&mut args, &mut opts, &mut 128) {
+            Ok(Parsed::Ready) => Ok(opts),
+            _ => Err("parse"),
+        }
+    }
+
+    fn archive(b: &Budget, files: &[(&[u8], &[u8])]) -> Check<KBytes> {
+        let mut out = KBytes::new_in(b);
+        for &(name, body) in files {
+            let h = wire::Header {
+                name: bytes_in(name, b).map_err(|_| "name")?,
+                kind: if name.ends_with(b"/") { b'5' } else { b'0' },
+                size: body.len() as u64, mode: 0o644, mtime: 1, link: KBytes::new_in(b),
+            };
+            match wire::emit(&h) {
+                Ok(block) => out.try_extend_from_slice(&block),
+                Err(wire::Error::NeedsPax) => {
+                    let headers = wire::emit_extended(&h, CAPS.entry, CAPS.archive).map_err(|_| "pax")?;
+                    out.try_extend_from_slice(&headers)
+                }
+                _ => return Err("header"),
+            }.map_err(|_| "headers")?;
+            out.try_extend_from_slice(body).map_err(|_| "data")?;
+            out.try_resize(out.len() + wire::padding(h.size), 0).map_err(|_| "pad")?;
+        }
+        out.try_extend_from_slice(&wire::END).map_err(|_| "end")?;
+        Ok(out)
+    }
+
+    fn run(mut splice: Splice) -> Result<KBytes, Error> {
+        if splice.poll(&mut 0)? { return Err(INVALID); }
+        for _ in 0..4096 {
+            let mut fuel = 1;
+            let done = splice.poll(&mut fuel)?;
+            if fuel != 0 { return Err(INVALID); }
+            if done { return splice.into_output().ok_or(INVALID); }
+        }
+        Err(INVALID)
+    }
+
+    fn observe(a: &KBytes, extract_x: bool) -> Check<KBytes> {
+        let mut out = KBytes::new_in(a.budget());
+        let mut cursor = CAPS.cursor(a.budget());
+        for _ in 0..128 {
+            match cursor.next(a, &mut 1).map_err(|_| "cursor")? {
+                Step::Yield => continue,
+                Step::End(n) if n + wire::END.len() == a.len() => return Ok(out),
+                Step::End(_) => return Err("extra padding"),
+                Step::Member(m) if !extract_x => {
+                    let line = m.listing(false, 4096).map_err(|_| "listing")?;
+                    out.try_extend_from_slice(&line).map_err(|_| "line")?;
+                }
+                Step::Member(m) if m.name() == b"x" => {
+                    out.try_extend_from_slice(a.get(m.data).ok_or("range")?).map_err(|_| "x")?;
+                }
+                Step::Member(_) => {}
+            }
+        }
+        Err("cursor stalled")
+    }
+
+    #[test]
+    fn oracle_27_append_update_duplicates_and_missing() -> Check {
+        let b = budget()?;
+        let r = options(&b, b"-rf", b"t")?;
+        let u = options(&b, b"-uf", b"t")?;
+        let x = || archive(&b, &[(b"x", b"X")]);
+        let mut t = x()?;
+        let add = archive(&b, &[(b"d/a", b"A")])?;
+        t = run(Splice::new(&r, Some(t), add, CAPS).map_err(|_| "r")?).map_err(|_| "append")?;
+        if observe(&t, false)?.as_slice() != b"x\nd/a\n" { return Err("order"); }
+        t = run(Splice::new(&u, Some(t), x()?, CAPS).map_err(|_| "u")?).map_err(|_| "update")?;
+        if observe(&t, false)?.as_slice() != b"d/a\nx\n" { return Err("replacement"); }
+        t = run(Splice::new(&r, Some(t), x()?, CAPS).map_err(|_| "r")?).map_err(|_| "duplicate")?;
+        if observe(&t, true)?.as_slice() != b"XX" { return Err("duplicates"); }
+        let new = options(&b, b"-rf", b"new")?;
+        if !matches!(Splice::new(&new, None, x()?, CAPS), Err(Error::Missing))
+            || select(&options(&b, b"-tf", b"new")?, None, 0) != Err(Error::Missing)
+            || MISSING != ": Cannot open: No such file or directory\n"
+        { return Err("missing archive"); }
+        Ok(())
+    }
+}
