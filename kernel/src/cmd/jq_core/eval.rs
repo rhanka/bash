@@ -1827,7 +1827,7 @@ impl Eval {
     }
 
     #[inline(never)]
-    fn resume_neg(&mut self, base: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+    fn resume_neg(&mut self, base: u32, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let phase = self.current.phase;
         let input = self.current.input;
         if phase == 0 {
@@ -1840,6 +1840,69 @@ impl Eval {
                 Value::Text(_) => return Err(self.neg_error(values, value, meter)),
                 _ => self.acc(Value::Null)?,
             }
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_index(&mut self, base: u32, index: u32, values: &Values) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        if phase == 1 {
+            let at = self.current.i;
+            if at >= self.len(0) {
+                self.phase(DONE);
+                return Ok(());
+            }
+            let Some(value) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
+            self.current.cur = value;
+            self.current.i = at.saturating_add(1);
+            self.cut(1);
+            return self.spawn(index, value);
+        }
+        let base = self.current.cur;
+        let mut at = 0;
+        while at < self.last_len() {
+            if let Some(index) = self.last(at) {
+                let value = get(values, base, index);
+                self.acc(value)?;
+            }
+            at += 1;
+        }
+        self.phase(1);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_iterate(&mut self, base: u32, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            self.members(value, values, meter)?;
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_field(&mut self, base: u32, name: TextId, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(base, input);
+        }
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            let field = self.field_of(values, value, name, meter)?;
+            self.acc(field)?;
         }
         self.phase(DONE);
         Ok(())
@@ -1965,18 +2028,7 @@ impl Eval {
                     self.absorb()?;
                     self.phase(1);
                 }
-                Node::Field { base, name } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    for at in 0..self.len(0) {
-                        let Some(value) = self.get(0, at) else { break };
-                        let field = self.field_of(values, value, name, meter)?;
-                        self.acc(field)?;
-                    }
-                    self.phase(DONE);
-                }
+                Node::Field { base, name } => self.resume_field(base, name, values, meter)?,
                 Node::Neg { base } => self.resume_neg(base, values, meter)?,
                 Node::Binary { op, left, right } => self.resume_binary(op, left, right, values, meter)?,
                 Node::Def { rest, .. } if phase == 0 => {
@@ -2053,46 +2105,8 @@ impl Eval {
                 }
                 // A section the parser folded into an `if`; the root never names one (§5.4).
                 Node::Branch { .. } => self.phase(DONE),
-                Node::Iterate { base } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    for at in 0..self.len(0) {
-                        let Some(value) = self.get(0, at) else { break };
-                        self.members(value, values, meter)?;
-                    }
-                    self.phase(DONE);
-                }
-                Node::Index { base, index } => {
-                    if phase == 0 {
-                        self.spawn(base, input)?;
-                        continue;
-                    }
-                    if phase == 1 {
-                        let at = self.current.i;
-                        if at >= self.len(0) {
-                            self.phase(DONE);
-                            continue;
-                        }
-                        let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
-                        self.current.cur = value;
-                        self.current.i = at.saturating_add(1);
-                        self.cut(1);
-                        self.spawn(index, value)?;
-                        continue;
-                    }
-                    let base = self.current.cur;
-                    let mut at = 0;
-                    while at < self.last_len() {
-                        if let Some(index) = self.last(at) {
-                            let value = get(values, base, index);
-                            self.acc(value)?;
-                        }
-                        at += 1;
-                    }
-                    self.phase(1);
-                }
+                Node::Iterate { base } => self.resume_iterate(base, values, meter)?,
+                Node::Index { base, index } => self.resume_index(base, index, values)?,
                 Node::Array { inner } => {
                     if phase == 0 && inner != NONE {
                         self.spawn(inner, input)?;
