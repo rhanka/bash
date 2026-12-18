@@ -29,8 +29,8 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Check `spec/sz-bytecode`, base revision, template and boundaries. Verify the clone uses the shared targets.
-- [ ] **Lot 1 — Evidence**
-  - [ ] Build the release and named cores. Check the size gate measurements, module totals, spike evidence and raise history.
+- [x] **Lot 1 — Evidence**
+  - [x] Build the release and named cores. Check the size gate measurements, module totals, spike evidence and raise history.
 - [ ] **Lot 2 — Execution contract**
   - [ ] Specify the VM, resource limits, compatibility boundaries and falsifiable feasibility tests.
 - [ ] **Lot 3 — Migration and exit gates**
