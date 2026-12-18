@@ -237,7 +237,7 @@ impl YamlReader {
             return Ok(());
         }
         if let Some(id) = self.stream {
-            if !self.ended && (self.started || eof) {
+            if self.started && !self.ended {
                 doc.meter.member(true, doc.values.array(id).len())?;
                 doc.values.try_push(id, self.root.take().unwrap_or(Value::Null))?;
             }
@@ -937,6 +937,8 @@ mod tests {
     #[test]
     fn stream_markers_and_document_local_anchors() -> Check {
         session(true, |doc, caps| {
+            check(b"# only", b"[]\n", doc, caps)?;
+            check(b"---\n# empty", b"[null]\n", doc, caps)?;
             check(b"---\nx: 1\n---\nx: 2\n", b"[{\"x\":1},{\"x\":2}]\n", doc, caps)?;
             check(b"---\nx: '---'\n...\n---\nk: |-\n  ---\n",
                 b"[{\"x\":\"---\"},{\"k\":\"---\"}]\n", doc, caps)?;

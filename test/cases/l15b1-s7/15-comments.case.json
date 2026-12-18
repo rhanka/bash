@@ -1,0 +1,39 @@
+{
+  "id": "l15b1-s7/15-comments",
+  "title": "Comments do not start YAML documents in slurp mode",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -s -o json -c .",
+      "stdin": "# only"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -s -o json -c .",
+      "stdin": "  # first\r\n\n# second\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -s -o json -c .",
+      "stdin": "# before\n---\n# empty\n"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -s -o json -c .",
+      "stdin": "# before\na: 1\n...\n# after"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -s -o json -c .",
+      "stdin": "null\n# after"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -o json -c .",
+      "stdin": "# only\n"
+    }
+  ]
+}
