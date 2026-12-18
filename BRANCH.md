@@ -35,6 +35,9 @@ Record the same-runner measurements for owner review and freezing in B3.
 - **BR2-EX2** permits `test/szbc2-b2-bench.test.mjs` for standard test discovery
   and `test/l14a-s4.test.mjs` to share its log fixture with M4. Revert the test
   changes and restore the local fixture to roll back.
+- **BR2-EX3** permits `test/sz-0b-bench.test.mjs` to check mandatory base staging
+  and the injectable child runner. Restore the previous assertions if the
+  nullable bootstrap path and original runner return.
 
 ## Plan / Todo (lot-based)
 - [ ] Check the L12 oracles before timing M4.
