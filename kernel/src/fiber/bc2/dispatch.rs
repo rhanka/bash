@@ -49,7 +49,7 @@ impl Fiber {
             let copy = bytes_in(last, &self.live)?;
             Some(KRc::try_new_in(copy, &self.live).map_err(|(_, e)| e)?)
         };
-        self.bc_command_hit(&name)?;
+        self.bc_command_hit(&name, i.b)?;
         let call = Call { name, args, search: vm::PathSearch::default() };
         let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
         self.work.cmds.set(count);
@@ -82,6 +82,7 @@ impl Fiber {
 }
 
 impl Fiber {
+    #[inline(never)]
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
         let program = self.vm.cur.clone().ok_or(Invalid)?;
         let ast = &program.ast;

@@ -105,10 +105,17 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
+  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(65536)]) {
+    const step = run(candidate, script, 1n);
+    assert.equal(step.result.exitCode, 2);
+    assert.equal(step.calls.length, 0);
+    assert.equal(dec(step.err), "sh2: unsupported\n");
+  }
 });
 
 test("SZ-BC2 S1b uses command services without replaying a start", () => {
   compare("echo hi", 0, "hi\n");
+  compare("echo a b c", 0, "a b c\n");
   compare("echo one; echo two", 0, "one\ntwo\n");
   compare("foo arg; echo again", 0, "keptagain\n");
   compare("echo before; foo", 4, "before\nkept");

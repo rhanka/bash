@@ -1863,7 +1863,7 @@ impl Fiber {
             },
         ))
     }
-
+    #[cfg_attr(feature = "bc2", inline(never))]
     fn complete(&mut self, p: Pending, o: Outcome<'_>) -> Result<Option<(Pending, HostReq)>, CompleteError> {
         match p {
             Pending::Custom => {

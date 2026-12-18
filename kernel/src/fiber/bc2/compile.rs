@@ -28,6 +28,7 @@ fn literal(ast: &Ast, id: WordId) -> Option<(u8, Span)> {
 impl Fiber {
     // One input word or one instruction checked per turn. No command can
     // observe a partial list, even when rejection comes at the last word.
+    #[inline(never)]
     pub(super) fn prepare_chunk(&mut self, ast: &Ast) -> Result<Option<Step>, Fail> {
         while self.vm.bc.chunk.is_none() {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
@@ -55,8 +56,21 @@ impl Fiber {
                 let id = if m.word == 0 { cmd.name } else { args.get(m.word - 1).copied() };
                 let Some((op, span)) = id.and_then(|id| literal(ast, id))
                     else { return Ok(Some(self.unsupported())) };
+                let text = ast.bytes.get(span.range()).ok_or(code::Fault::Invalid)?;
+                if op == LIT && text.iter().any(|b| matches!(b, b'*' | b'?' | b'[')) {
+                    return Ok(Some(self.unsupported()));
+                }
                 if m.word == 0 {
-                    let name = ast.bytes.get(span.range()).ok_or(code::Fault::Invalid)?;
+                    let name = text;
+                    if name == b"echo" && !self.shell.is_custom(name) {
+                        let first = args.first().and_then(|id| literal(ast, *id))
+                            .and_then(|(_, s)| ast.bytes.get(s.range()));
+                        // Stage B admits option processing. A leading dash stays
+                        // outside this literal-only command adapter until then.
+                        if first.is_some_and(|arg| arg.starts_with(b"-")) {
+                            return Ok(Some(self.unsupported()));
+                        }
+                    }
                     if !matches!(name, b"echo" | b"cat") && !self.shell.is_custom(name) {
                         return Ok(Some(self.unsupported()));
                     }
