@@ -318,7 +318,7 @@ pub(crate) struct State {
     synth_next: u32, synth_used: u32,
     targets: KVec<KBytes>,
     pub(crate) write: Option<VfsAccess>,
-    main_src: KChunks,
+    pub(crate) main_src: KChunks,
     main_pos: u64,
     main_on: bool,
     gl_raw: KBytes,
@@ -753,10 +753,10 @@ impl State {
         (n < u64::from(u32::MAX)).then_some(n as u32)
     }
     fn pop_for_in(&mut self, start: usize, len: usize) { for i in start..start + len { self.free_slot(self.for_in_keys[i]); } self.for_in_keys.truncate(start); }
-    /// Installs one main source: strips a leading BOM and marks the cursor current.
-    pub(crate) fn set_main_source(&mut self, mut chunks: KChunks) {
-        strip_bom_chunks(&mut chunks);
-        self.main_src = chunks; self.main_pos = 0; self.main_on = true;
+    /// Keep the shell buffer intact. Only the AWK cursor skips a leading BOM.
+    pub(crate) fn set_main_source(&mut self, chunks: KChunks) {
+        self.main_pos = bom_len(&chunks);
+        self.main_src = chunks; self.main_on = true;
     }
     /// Pulls the next raw LF record of the current main source into `out`.
     pub(crate) fn main_next(&mut self, out: &mut KBytes, runner: &mut dyn Runner) -> Res<bool> {
@@ -774,10 +774,10 @@ impl State {
     }
     /// Transfer the pending path or command to the cursor without copying it.
     #[inline(never)]
-    pub(crate) fn install_cursor(&mut self, mut chunks: KChunks) -> Res<()> {
-        strip_bom_chunks(&mut chunks);
+    pub(crate) fn install_cursor(&mut self, chunks: KChunks) -> Res<()> {
+        let pos = bom_len(&chunks);
         let key = core::mem::replace(&mut self.gl_norm, KBytes::new_in(&self.budget));
-        self.cursors.try_push(Cursor { pipe: self.gl_pipe, norm: key, chunks, pos: 0 }).map_err(Fail::Mem)
+        self.cursors.try_push(Cursor { pipe: self.gl_pipe, norm: key, chunks, pos }).map_err(Fail::Mem)
     }
     #[inline(never)]
     fn cursor_next(&mut self, ix: usize, runner: &mut dyn Runner) -> Res<bool> {
@@ -1848,10 +1848,9 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, bas
     Ok((tasks.len() == base).then_some(Sig::None))
 }
 
-
-fn strip_bom_chunks(chunks: &mut KChunks) {
+fn bom_len(chunks: &KChunks) -> u64 {
     let mut bom = [0u8; 3];
-    if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { chunks.drain_front(3, |_| {}); }
+    if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { 3 } else { 0 }
 }
 
 /// Extracts one raw LF record from `chunks` at `pos` into `out` (LF excluded, CR kept).

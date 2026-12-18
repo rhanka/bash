@@ -310,6 +310,8 @@ impl Frame {
                     else {
                         let cur = replace(ctx.stdin(), KChunks::new_in(&b));
                         if cur.len() > self.rem_input { drop(cur); return Err(self.input_limit(&b)); }
+                        // Past the operand list marks the shell buffer borrowed until completion.
+                        self.op_ix += 1;
                         self.rem_input -= cur.len(); o.st.set_main_source(cur); self.phase = Phase::Records;
                     }
                 }
@@ -338,6 +340,9 @@ impl Frame {
                         let end = self.written.saturating_add(BYTE_CHUNK).min(o.st.out.len());
                         ctx.stdout(&o.st.out.as_slice()[self.written..end])?;
                         self.written = end;
+                    }
+                    if self.op_ix > o.args.len() {
+                        ::core::mem::swap(ctx.stdin(), &mut self.owned.st.main_src);
                     }
                     return Ok(CmdPoll::Done(self.code));
                 }
