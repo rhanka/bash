@@ -1737,6 +1737,65 @@ impl Eval {
         Ok(())
     }
 
+    #[inline(never)]
+    fn resume_join(&mut self, inner: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(inner, input);
+        }
+        self.text.clear();
+        self.current.i = 0;
+        let mut at = 0;
+        while at < self.last_len() {
+            let Some(value) = self.last(at) else { break };
+            self.piece(values, value, meter)?;
+            at += 1;
+        }
+        let units = u32::try_from(self.current.i).unwrap_or(u32::MAX);
+        self.current.i = 0;
+        meter.string(u64::from(units))?;
+        let text = values.try_text(self.text.as_slice(), units)?;
+        self.text.clear();
+        self.emit(Value::Text(text))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_cat(&mut self, left: u32, right: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 {
+            return self.spawn(left, input);
+        }
+        if phase == 1 {
+            self.current.cur = self.get(0, 0).unwrap_or(Value::Null);
+            return self.spawn(right, input);
+        }
+        let first = self.current.cur;
+        let second = self.get(1, 0).unwrap_or(Value::Null);
+        let joined = self.concat(values, first, second, meter)?;
+        self.emit(joined)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn resume_object(&mut self, first: u32, len: u32, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let input = self.current.input;
+        let pairs = (len as usize).saturating_mul(2);
+        if (self.current.j as usize) < pairs {
+            let at = (first as usize).saturating_add(self.current.j / 2);
+            let Some(entry) = prog.entries.as_slice().get(at).copied() else { self.phase(DONE); return Ok(()) };
+            let node = if self.current.j % 2 == 0 { entry.key } else { entry.value };
+            self.current.j = self.current.j.saturating_add(1);
+            self.phase(0);
+            return self.spawn(node, input);
+        }
+        self.product(len, values, meter)?;
+        self.phase(DONE);
+        Ok(())
+    }
+
     /// The machine itself: the current frame, the child streams it waits for, and the results of a
     /// completed root, with no `try` in sight (§5.4).
     fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
@@ -2040,55 +2099,9 @@ impl Eval {
                     }
                     self.emit(Value::Array(out))?;
                 }
-                Node::Object { first, len } => {
-                    let pairs = (len as usize).saturating_mul(2);
-                    if (self.current.j as usize) < pairs {
-                        let at = (first as usize).saturating_add(self.current.j / 2);
-                        let Some(entry) = prog.entries.as_slice().get(at).copied() else { self.phase(DONE); continue };
-                        let node = if self.current.j % 2 == 0 { entry.key } else { entry.value };
-                        self.current.j = self.current.j.saturating_add(1);
-                        self.phase(0);
-                        self.spawn(node, input)?;
-                        continue;
-                    }
-                    self.product(len, values, meter)?;
-                    self.phase(DONE);
-                }
-                Node::Join { inner } => {
-                    if phase == 0 {
-                        self.spawn(inner, input)?;
-                        continue;
-                    }
-                    self.text.clear();
-                    self.current.i = 0;
-                    let mut at = 0;
-                    while at < self.last_len() {
-                        let Some(value) = self.last(at) else { break };
-                        self.piece(values, value, meter)?;
-                        at += 1;
-                    }
-                    let units = u32::try_from(self.current.i).unwrap_or(u32::MAX);
-                    self.current.i = 0;
-                    meter.string(u64::from(units))?;
-                    let text = values.try_text(self.text.as_slice(), units)?;
-                    self.text.clear();
-                    self.emit(Value::Text(text))?;
-                }
-                Node::Cat { left, right } => {
-                    if phase == 0 {
-                        self.spawn(left, input)?;
-                        continue;
-                    }
-                    if phase == 1 {
-                        self.current.cur = self.get(0, 0).unwrap_or(Value::Null);
-                        self.spawn(right, input)?;
-                        continue;
-                    }
-                    let first = self.current.cur;
-                    let second = self.get(1, 0).unwrap_or(Value::Null);
-                    let joined = self.concat(values, first, second, meter)?;
-                    self.emit(joined)?;
-                }
+                Node::Object { first, len } => self.resume_object(first, len, prog, values, meter)?,
+                Node::Join { inner } => self.resume_join(inner, values, meter)?,
+                Node::Cat { left, right } => self.resume_cat(left, right, values, meter)?,
                 Node::Slice { base, start, end } => self.resume_slice(base, start, end, values, meter)?,
             }
         }
