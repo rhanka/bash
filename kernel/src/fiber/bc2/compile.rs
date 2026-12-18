@@ -46,6 +46,7 @@ impl Fiber {
                     match m.front.lex.step(&m.source) {
                         Ok(tok) => m.front.pending = tok,
                         Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                        Err(lex::LexErr::Unsupported) => return Ok(Some(self.unsupported())),
                         Err(lex::LexErr::Syntax { line, col, msg }) => return Ok(Some(self.bc_syntax(line, col, &[msg]))),
                     }
                 },
