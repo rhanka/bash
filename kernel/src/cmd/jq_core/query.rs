@@ -651,10 +651,13 @@ struct Frame {
     update: u32,
 }
 
+// Current node, comma chain, pipe chain and interpolation accumulator, in resume order.
+type Level = (u32, u32, u32, u32);
+
 /// The parser state: one token of lookahead, the arena, the frame stack, the pending operators of the
 /// levels and the signs of the level.
 pub(crate) struct Parser<'a> {
-    paused: Option<(u32, u32, u32, u32)>,
+    paused: Option<Level>,
     lex: Lexer<'a>,
     cur: Token,
     nodes: KVec<Node>,
@@ -1522,37 +1525,13 @@ impl<'a> Parser<'a> {
                     Tok::Ident => cur = self.name_term(token, values)?,
                     // `not` is a bare term of the language, not a call: it takes no argument (§5.3).
                     Tok::Not => cur = self.node(Node::Not)?,
-                    // `try` opens a group that only `catch` or the level around it ends (§5.5).
-                    Tok::Try => {
-                        self.push(Self::frame(Tok::Try, NONE, NONE, (left, pipe, acc)), meter)?;
+                    Tok::Try | Tok::If | Tok::Open | Tok::Bracket | Tok::Brace => {
+                        self.push(Self::frame(token.kind, NONE, NONE, (left, pipe, acc)), meter)?;
                         (left, pipe, acc) = (NONE, NONE, NONE);
-                        self.advance(values, meter)?;
-                        continue;
-                    }
-                    // `if` opens the group its four keywords close (§5.4).
-                    Tok::If => {
-                        self.push(Self::frame(Tok::If, NONE, NONE, (left, pipe, acc)), meter)?;
-                        (left, pipe, acc) = (NONE, NONE, NONE);
-                        self.advance(values, meter)?;
-                        continue;
-                    }
-                    Tok::Open => {
-                        self.push(Self::frame(Tok::Open, NONE, NONE, (left, pipe, acc)), meter)?;
-                        (left, pipe, acc) = (NONE, NONE, NONE);
-                        self.advance(values, meter)?;
-                        continue;
-                    }
-                    Tok::Bracket => {
-                        self.push(Self::frame(Tok::Bracket, NONE, NONE, (left, pipe, acc)), meter)?;
-                        (left, pipe, acc) = (NONE, NONE, NONE);
-                        self.advance(values, meter)?;
-                        continue;
-                    }
-                    Tok::Brace => {
-                        self.push(Self::frame(Tok::Brace, NONE, NONE, (left, pipe, acc)), meter)?;
-                        (left, pipe, acc) = (NONE, NONE, NONE);
-                        self.advance_name(values, meter)?;
-                        continue;
+                        if token.kind == Tok::Brace {
+                            self.advance_name(values, meter)?;
+                            continue;
+                        }
                     }
                     // `f()` is a call the argument list leaves empty, unlike the empty group `()` that
                     // a plain parenthesis opens (§5.5).
