@@ -81,11 +81,12 @@ test("swapping distinct staged URLs or loading a different release fails before 
   assert.throws(() => verifyEngines([["ours", quoted(import.meta.filename)], ["base", quoted(entry)]], opts), /escapes/);
 });
 
-function readings() {
+function readings(caps = CAPS) {
   return Object.fromEntries(REQUIRED.map(id => {
-    const { absolute, recorded, ratioCap } = CAPS[id];
+    const { absolute, recorded, ratioCap } = caps[id];
     const ref = recorded ?? absolute / ratioCap;
-    const ours = Math.min(absolute, ref * ratioCap) / 2;
+    const half = Math.min(absolute, ref * ratioCap) / 2;
+    const ours = id === "M5" ? Math.round(half) : half;
     return [id, { ours, ref, base: ours, baseP95: 2 * ours }];
   }));
 }
@@ -105,27 +106,30 @@ test("every Node row requires three medians and a finite base p95", () => {
 });
 
 test("record missing bands once and distinguish a new breach from a pinned one", () => {
-  const rows = readings();
-  const first = judgeRequired(rows);
+  // Exercise the transition even after B3 fills the runner records.
+  const pending = { ...CAPS, ...ADDITIONAL };
+  const rows = readings(pending);
+  const first = judgeRequired(rows, pending, {});
   assert.equal(first.verdict, "pass");
   assert.equal(first.releaseReady, false);
-  const { recorded } = baselineProposal(rows, first);
+  const { recorded } = baselineProposal(rows, first, pending, {});
   assert.deepEqual(Object.keys(recorded).sort(), Object.keys(ADDITIONAL).sort());
   const frozen = { ...CAPS };
   for (const [id, ref] of Object.entries(recorded)) frozen[id] = { ...CAPS[id], recorded: ref };
-  assert.equal(judgeRequired(rows, frozen).releaseReady, true);
+  assert.equal(judgeRequired(rows, frozen, {}).releaseReady, true);
   rows.M4_sort = { ours: 4.1, base: 4, baseP95: 6, ref: 10 };
-  assert.equal(judgeRequired(rows, frozen).verdict, "fail");
+  assert.equal(judgeRequired(rows, frozen, {}).verdict, "fail");
   rows.M4_sort.base = 4.1;
-  const open = judgeRequired(rows, frozen);
+  const open = judgeRequired(rows, frozen, {});
   assert.equal(open.metrics.M4_sort.verdict, "open breach");
   assert.equal(open.releaseReady, false);
-  const { breachCeilings } = baselineProposal(rows, open, frozen);
+  const { breachCeilings } = baselineProposal(rows, open, frozen, {});
   assert.deepEqual(breachCeilings, { M4_sort: 4.1 });
+  assert.deepEqual(baselineProposal(rows, open, frozen, breachCeilings), { recorded: {}, breachCeilings: {} });
   Object.assign(rows.M4_sort, { ours: 4.61, base: 4.6 });
   assert.equal(judgeRequired(rows, frozen, breachCeilings).verdict, "fail");
   rows.M4_sort.ref = 13;
-  assert.equal(judgeRequired(rows, frozen).verdict, "void");
+  assert.equal(judgeRequired(rows, frozen, {}).verdict, "void");
 });
 
 test("void retries stop at the first valid table or after three retries without recording", () => {
