@@ -37,7 +37,7 @@ pub(crate) enum Node {
     Label { name: TextId, body: u32 },
     Break(TextId),
     Variable(TextId),
-    Pattern { object: bool, first: u32, len: u32 },
+    Pattern { object: bool, first: u32 },
     Choice { left: u32, right: u32 },
     Capture { name: TextId, nested: u32 },
     Bind { source: u32, pattern: u32, body: u32 },
@@ -95,8 +95,8 @@ impl Op {
 pub(crate) struct Entry {
     pub(crate) key: u32,
     pub(crate) value: u32,
-    /// The entry this one follows in the same object, NONE at the first.
-    pub(crate) prior: u32,
+    /// Previous builder entry or next pattern slot, NONE at the end of the chain.
+    pub(crate) link: u32,
 }
 
 /// A parsed filter: the node arena, the object entries and the root, node 0 being the implicit input.
@@ -868,7 +868,7 @@ impl<'a> Parser<'a> {
     /// Records one object entry and returns its index; the frame links the entries of one object.
     fn entry(&mut self, key: u32, value: u32, prior: u32) -> Result<u32, QueryFail> {
         let at = u32::try_from(self.entries.len()).unwrap_or(NONE);
-        self.entries.try_push(Entry { key, value, prior })?;
+        self.entries.try_push(Entry { key, value, link: prior })?;
         Ok(at)
     }
 
@@ -880,7 +880,7 @@ impl<'a> Parser<'a> {
         while at != NONE {
             let Some(entry) = self.entries.as_slice().get(at as usize).copied() else { break };
             self.entries.try_push(entry)?;
-            at = entry.prior;
+            at = entry.link;
         }
         let len = u32::try_from(self.entries.len()).unwrap_or(NONE).saturating_sub(first);
         let block = self.entries.as_mut_slice().get_mut(first as usize..).unwrap_or_default();
@@ -1013,7 +1013,18 @@ impl<'a> Parser<'a> {
             if f.acc != NONE {
                 cur = self.node(Node::Capture { name: TextId(f.acc), nested: cur })?;
             }
-            f.start = self.entry(f.base, cur, f.start)?;
+            // Link slots forward as they arrive so closing a wide pattern costs one step.
+            let count = u64::from(f.pipe) + 1;
+            meter.over(count, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+            meter.over(count, meter.caps.array, b"query array index", false, "maxArrayElements")?;
+            let index = self.entry(f.base, cur, NONE)?;
+            if let Some(tail) = self.entries.as_mut_slice().get_mut(f.start as usize) {
+                tail.link = index;
+            } else {
+                f.left = index;
+            }
+            f.start = index;
+            f.pipe = f.pipe.saturating_add(1);
             if self.cur.kind == Tok::Comma {
                 (f.base, f.acc, f.phase) = (NONE, NONE, PATTERN);
                 if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
@@ -1026,12 +1037,11 @@ impl<'a> Parser<'a> {
             }
         }
         if f.open != Tok::As && self.cur.kind == close && (cur != NONE || f.phase == PATTERN) {
-            let (first, len) = self.block(f.start)?;
             self.frames.pop();
             self.floor = f.floor as usize;
             self.signs = f.signs;
             self.advance(values, meter)?;
-            return self.node(Node::Pattern { object, first, len });
+            return self.node(Node::Pattern { object, first: f.left });
         }
         if object && f.phase == PATTERN {
             if self.cur.kind == Tok::Open {
@@ -1069,7 +1079,7 @@ impl<'a> Parser<'a> {
         }
         if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
         if matches!(self.cur.kind, Tok::Bracket | Tok::Brace) {
-            let mut level = Self::frame(self.cur.kind, NONE, NONE, (NONE, NONE, NONE));
+            let mut level = Self::frame(self.cur.kind, NONE, NONE, (NONE, 0, NONE));
             level.phase = PATTERN;
             self.push(level, meter)?;
             if level.open == Tok::Brace { self.advance_name(values, meter)? } else { self.advance(values, meter)? }

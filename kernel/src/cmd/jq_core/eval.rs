@@ -1229,7 +1229,7 @@ impl Eval {
     }
 
     // A matching node returns a single success marker. A mismatch returns an empty stream.
-    fn pattern(&mut self, object: bool, first: u32, len: u32, prog: &Program,
+    fn pattern(&mut self, object: bool, first: u32, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let (input, phase, at) = (self.current.input, self.current.phase, self.current.i);
         if !matches!((object, input), (true, Value::Object(_)) | (false, Value::Array(_))) {
@@ -1246,10 +1246,10 @@ impl Eval {
             }
             return Ok(());
         }
-        if at >= len as usize {
+        let index = if at == 0 { first as usize } else { self.current.mark };
+        if index == NONE as usize {
             return self.emit(Value::Bool(true));
         }
-        let index = (first as usize).saturating_add(at);
         let Some(entry) = prog.entries.as_slice().get(index) else { self.phase(DONE); return Ok(()) };
         let key = if object {
             if phase == 0 {
@@ -1263,6 +1263,7 @@ impl Eval {
             Value::Num(at as f64)
         };
         self.phase(1);
+        self.current.mark = entry.link as usize;
         self.spawn(entry.value, get(values, input, key))
     }
 
@@ -1526,7 +1527,7 @@ impl Eval {
                         None => self.emit(Value::Null)?,
                     }
                 }
-                Node::Pattern { object, first, len } => self.pattern(object, first, len, prog, values, meter)?,
+                Node::Pattern { object, first } => self.pattern(object, first, prog, values, meter)?,
                 Node::Choice { left, right } => match phase {
                     0 => {
                         self.current.mark = self.staged.len();
