@@ -6,7 +6,7 @@ import adapter from "../../harness/parity/sentropic-adapter.mjs";
 import { loadCases } from "../../harness/parity/validate.mjs";
 
 for (const [slice, names] of [
-  [2, ["02-help", "03-topics-usage", "04-topics-brief", "05-topics-full", "90-help-flags"]],
+  [2, ["02-help", "03-topics-usage", "04-topics-brief", "05-topics-full", "90-help-flags", "91-help-path", "92-help-filter"]],
   [3, ["07-filter"]],
   [6, ["13-index"]],
 ]) {

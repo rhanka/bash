@@ -16,7 +16,7 @@ pub struct File<'a> {
 impl File<'_> {
     fn prefix(&self) -> &[u8] {
         let f = &self.opts.flags;
-        if self.names && !f.no_filename && !f.heading { self.path } else { b"" }
+        if (self.names || f.with_filename) && !f.no_filename && !f.heading { self.path } else { b"" }
     }
 
     fn heading(&self, first: bool) -> &[u8] {
@@ -63,7 +63,8 @@ pub struct Lines {
     row: Row,
     last: u64,
     through: u64,
-    before: Option<Before>,
+    covered: usize,
+    context: Option<Context>,
     occurrence: usize,
     base: Position,
     column: Position,
@@ -72,6 +73,7 @@ pub struct Lines {
 impl Lines {
     /// Finish with the totals before -m truncation. Done(0) contributes a hit to R5.
     /// For --files call this directly for each candidate, without opening it.
+    #[inline(never)]
     pub fn finish(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks, file: &File<'_>,
         lines: u64, matches: u64) -> Result<CmdPoll, Fail> {
         if ctx.should_yield() { return Ok(CmdPoll::Yield); }
@@ -137,21 +139,22 @@ impl Position {
 
 impl Lines {
     fn emit(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks, file: &File<'_>,
-        number: u64, body: &[u8], matched: bool, context: bool) -> Result<bool, Fail> {
+        number: u64, body: &[u8], matched: bool, positioned: bool) -> Result<bool, Fail> {
         let f = &file.opts.flags;
         let columns = f.column || f.vimgrep;
         let sep = if matched { b":" } else { b"-" };
         let heading = file.heading(self.last == 0);
-        let gap = context && self.last != 0 && number > self.last.saturating_add(1);
+        let groups = f.before != 0 || f.after != 0 || (f.multiline && !f.invert);
+        let gap = groups && self.last != 0 && number > self.last.saturating_add(1);
         let path = file.prefix();
         let (mut a, mut b, mut c) = ([0; 20], [0; 20], [0; 20]);
-        let offset: &[u8] = if f.byte_offset && !context {
+        let offset: &[u8] = if f.byte_offset && positioned {
             support::fmt_u64(self.base.units.saturating_add(self.column.units), &mut a)
         } else { b"" };
         let num: &[u8] = if f.line_number.unwrap_or(file.numbers || columns) {
             support::fmt_u64(number, &mut b)
         } else { b"" };
-        let col: &[u8] = if matched && columns && (!context || (f.only_matching && !f.passthru)) {
+        let col: &[u8] = if columns && (positioned || (matched && f.only_matching && !f.passthru)) {
             support::fmt_u64(self.column.units.saturating_add(1), &mut c)
         } else { b"" };
         if !self.row.write(ctx, out, &[
@@ -160,7 +163,7 @@ impl Lines {
             path, suffix(path, sep), offset, suffix(offset, sep), num, suffix(num, sep),
             col, suffix(col, sep), body, b"\n",
         ])? { return Ok(false); }
-        self.last = number;
+        self.last = self.last.max(number);
         Ok(true)
     }
 
@@ -169,24 +172,43 @@ impl Lines {
         let f = &file.opts.flags;
         let only = f.only_matching && !f.passthru;
         let repeated = only || (f.vimgrep && !context);
-        if f.byte_offset && !context && !self.base.advance(ctx, file.input, line.base)? {
+        // Multiline positions belong to the first span covering a row. With -o
+        // each occurrence has its own position, even on a continuation row.
+        let positioned = if f.multiline { !f.invert && (only || line.base >= self.covered) }
+            else { !context };
+        if f.byte_offset && positioned && !self.base.advance(ctx, file.input, line.base)? {
             return Ok(false);
         }
         loop {
             let span = line.spans.get(self.occurrence).filter(|_| !f.invert);
             if repeated && span.is_none() { break; }
             let at = span.map_or(0, |s| s.start);
-            if (f.byte_offset || f.column || f.vimgrep) && (!context || only)
+            if (f.byte_offset || f.column || f.vimgrep) && (positioned || only)
                 && !self.column.advance(ctx, line.text, at)? { return Ok(false); }
             let mut body = line.text;
             if only {
                 let s = span.ok_or(Fail::Input)?;
-                body = body.get(s.start..s.end).ok_or(Fail::Input)?;
+                body = file.input.get(line.base..).and_then(|row| row.get(s.start..s.end)).ok_or(Fail::Input)?;
             }
-            if only || (!context && !f.vimgrep) {
+            if only || f.multiline || (!context && !f.vimgrep) {
                 if let Some(rendered) = line.rendered.get(self.occurrence) { body = rendered; }
             }
-            if !self.emit(ctx, out, file, line.number, body, true, context)? { return Ok(false); }
+            // -U -o prints the trailing window before the next occurrence, even
+            // when that occurrence starts on a row just printed as context.
+            if self.context.is_none()
+                && !self.emit(ctx, out, file, line.number, body, true, positioned)? { return Ok(false); }
+            if only && f.multiline && f.after > 0 {
+                let end = line.base + span.ok_or(Fail::Input)?.end;
+                let start = line.base + line.text.len() + 1;
+                let number = line.number + 1;
+                let stop = number.saturating_add(f.after);
+                if start < end || stop > self.last + 1 {
+                    let cursor = self.context.take().unwrap_or(Context {
+                        number, target: stop, start, end: start, seeking: false,
+                    });
+                    if !self.window(ctx, out, file, cursor, end)? { return Ok(false); }
+                }
+            }
             if !repeated { break; }
             self.occurrence += 1;
         }
@@ -198,7 +220,7 @@ impl Lines {
 
 /// Locate leading context in the retained input instead of staging a ring of lines.
 /// Stop at the last emitted row even when -B exceeds the entire input.
-struct Before {
+struct Context {
     number: u64,
     target: u64,
     start: usize,
@@ -206,7 +228,7 @@ struct Before {
     seeking: bool,
 }
 
-impl Before {
+impl Context {
     fn locate(&mut self, ctx: &mut CmdCtx<'_>, input: &[u8]) -> Result<bool, Fail> {
         while self.seeking {
             if ctx.should_yield() { return Ok(false); }
@@ -235,35 +257,53 @@ impl Lines {
         line: &Line<'_>, count: u64) -> Result<bool, Fail> {
         let target = line.number.saturating_sub(count).max(self.last.saturating_add(1));
         if target >= line.number { return Ok(true); }
-        let mut cursor = self.before.take().unwrap_or(Before {
+        let mut cursor = self.context.take().unwrap_or(Context {
             number: line.number, target, start: line.base, end: line.base, seeking: true,
         });
-        if cursor.locate(ctx, file.input)? {
-            while cursor.number < line.number {
-                if ctx.should_yield() { break; }
-                ctx.charge_work(1)?;
-                let stop = cursor.end.saturating_add(BYTE_CHUNK).min(line.base);
-                let bytes = file.input.get(cursor.end..stop).ok_or(Fail::Input)?;
-                let Some(n) = bytes.iter().position(|&b| b == b'\n') else {
-                    if stop == line.base { return Err(Fail::Input); }
-                    cursor.end = stop;
-                    continue;
-                };
-                cursor.end += n;
-                let text = file.input.get(cursor.start..cursor.end).ok_or(Fail::Input)?;
-                if !self.emit(ctx, out, file, cursor.number, text, false, true)? { break; }
-                cursor.number += 1;
-                cursor.start = cursor.end + 1;
-                cursor.end = cursor.start;
-            }
-            if cursor.number == line.number { return Ok(true); }
+        if !cursor.locate(ctx, file.input)? {
+            self.context = Some(cursor);
+            return Ok(false);
         }
-        self.before = Some(cursor);
-        Ok(false)
+        cursor.target = line.number;
+        self.window(ctx, out, file, cursor, 0)
+    }
+
+    fn window(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks, file: &File<'_>,
+        mut cursor: Context, match_end: usize) -> Result<bool, Fail> {
+        while cursor.number < cursor.target && cursor.start < file.input.len() {
+            if ctx.should_yield() {
+                self.context = Some(cursor);
+                return Ok(false);
+            }
+            ctx.charge_work(1)?;
+            let stop = cursor.end.saturating_add(BYTE_CHUNK).min(file.input.len());
+            let bytes = file.input.get(cursor.end..stop).ok_or(Fail::Input)?;
+            if let Some(n) = bytes.iter().position(|&b| b == b'\n') {
+                cursor.end += n;
+            } else {
+                cursor.end = stop;
+                if stop < file.input.len() { continue; }
+            }
+            if cursor.start < match_end {
+                self.last = self.last.max(cursor.number);
+                cursor.target = cursor.target.saturating_add(1);
+            } else if cursor.number > self.last {
+                let text = file.input.get(cursor.start..cursor.end).ok_or(Fail::Input)?;
+                if !self.emit(ctx, out, file, cursor.number, text, false, false)? {
+                    self.context = Some(cursor);
+                    return Ok(false);
+                }
+            }
+            cursor.number += 1;
+            cursor.start = cursor.end + 1;
+            cursor.end = cursor.start;
+        }
+        Ok(true)
     }
 
     /// Feed lines in order including misses. Done means the caller can advance.
     /// Count and file modes only need finish. The first hit unlocks --passthru.
+    #[inline(never)]
     pub fn poll_line(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks,
         file: &File<'_>, line: &Line<'_>) -> Result<CmdPoll, Fail> {
         if ctx.should_yield() { return Ok(CmdPoll::Yield); }
@@ -280,7 +320,7 @@ impl Lines {
         // A later hit inside -A keeps the context dash but extends the window.
         let trailing = if f.passthru { !hit && self.last != 0 } else { line.number <= self.through };
         if trailing {
-            if !self.emit(ctx, out, file, line.number, line.text, false, true)? {
+            if !self.emit(ctx, out, file, line.number, line.text, false, false)? {
                 return Ok(CmdPoll::Yield);
             }
         } else if hit {
@@ -290,7 +330,19 @@ impl Lines {
                 return Ok(CmdPoll::Yield);
             }
         }
-        if hit { self.through = line.number.saturating_add(f.after); }
+        if hit && f.multiline && f.only_matching {
+            self.last = self.last.max(line.number);
+        } else if hit {
+            // Start -A at the end of each span, including one that ends on
+            // the opening row of another span. A final LF belongs to this row.
+            let next = line.base + line.text.len() + 1;
+            let ends = (self.covered > line.base && self.covered <= next)
+                || line.spans.first().is_some_and(|s| s.end <= line.text.len() + 1);
+            if !f.multiline || ends { self.through = line.number.saturating_add(f.after); }
+            if f.multiline {
+                if let Some(s) = line.spans.last() { self.covered = line.base + s.end; }
+            }
+        }
         Ok(CmdPoll::Done(0))
     }
 }

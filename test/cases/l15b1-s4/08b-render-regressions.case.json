@@ -1,0 +1,159 @@
+{
+  "id": "l15b1-s4/08b-render-regressions",
+  "title": "YAML scalar contexts, escapes and block indentation",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"a\\tb\":\"a\\t\\tb\",\"tabs\":[\"\\t\",\"\\ta\",\"a\\t\",\"a\\t \",\"\\tx\\ny\\n\",\"a\\nb\\tc\\nd\\n\",\"\\t\\n\",\" \\t x\\n\"],\"end\":1}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 4 .",
+      "stdin": "[{\"x\":1,\"y\":2},[1,2],{\"b\":[1,{\"c\":\"x\\ny\\n\",\"d\":\" x\\ny\\n\"}]}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 1 .",
+      "stdin": "{\"x\":[\"\\n\",\"\\na\\n\",\"\\n\\n x\\n\",\"\\nx\\n\\n\",\"a\\n\\nb\\n\"],\"y\":\" x\\ny\\n\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "[\"\\u0000\\u0007\\u000b\\u001b\",\"\\u0001\\u0006\\u000e\\u0019\\u001a\\u001c\\u001f\",\"\\b\\t\\r\\f\\n\",\"\",\"\",\"a\\nb\\n\",\"\",\" \",\"\\ud800\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\u0001\\nx\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"---\":\"...\",\"...foo\":[\"---\",\"---foo\",\"...\",\"...foo\"],\"\\\"foo\":[\"\\\"\",\"\\\"hi\\\"\",\"\\\"a:b\",\"\\\"a \",\" \\\"a\",\"\\\"x\\\"y\",\"\\\"a'b\",\"\\\"a\\nb\"]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 9 .",
+      "stdin": "\"---foo\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 1 .",
+      "stdin": "{\"kk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"kkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"kkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 3 .",
+      "stdin": "{\"kkkkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"kkkkkkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"kkkkkkkkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 4 .",
+      "stdin": "{\"o\":{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 9 .",
+      "stdin": "[{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\"}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a bc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a bc\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "\"ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab end\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 3 .",
+      "stdin": "[\"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word end\",\"abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef abcdef end\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\",\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a bc\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\ufeff\\ufeff\\ufeff\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a \\ufeff\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a \\u00a0\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a \\u3000\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a \\u2007\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a 界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界🙂 next word\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\t next word\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"a\\\\b\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"k\\\"k\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"t\\tz\":\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a x\",\"\\\"foo\":\"ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab z\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 32 .",
+      "stdin": "{\"k\":{\"o\":[\"a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a b\"]}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\t\\t\\t\\t\\t\\t\"}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"outer\":{\"kkk\":\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb            \"}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "yq -p json -o yaml -I 2 .",
+      "stdin": "{\"k\":\"a a a a a a a a a a a a bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  \"}"
+    }
+  ]
+}
