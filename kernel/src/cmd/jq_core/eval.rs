@@ -1338,6 +1338,9 @@ impl Eval {
                 self.spawn(source, input)?;
             }
             1 => {
+                if at == 0 {
+                    meter.over(self.len(0) as u64, meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+                }
                 let Some(item) = self.get(0, at) else { self.phase(DONE); return Ok(()) };
                 self.current.i = at.saturating_add(1);
                 self.spawn(pattern, item)?;
@@ -1696,6 +1699,7 @@ impl Eval {
                 // A `try` answers its body's stream; a failure unwinds to it and runs its handler, so
                 // reaching this frame with a phase means the body completed (§5.5).
                 Node::Break(name) => {
+                    meter.string((values.units(name) as u64).saturating_add(6))?;
                     meter.charge(values.text(name).len() as u64)?;
                     return Err(build(values.budget(), |p| {
                         p.bytes(b"break ")?;

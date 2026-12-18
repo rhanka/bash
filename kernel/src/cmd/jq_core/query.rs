@@ -397,7 +397,7 @@ impl<'a> Lexer<'a> {
 
     /// A bare name, interned as the text a literal or a call would carry. A leading `$` belongs to the
     /// name (§5.3), which is what makes `{$x}` a literal key.
-    fn ident(&mut self, values: &mut Values) -> Result<TextId, QueryFail> {
+    fn ident(&mut self, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
         let start = self.at;
         let mut units = 0;
         if self.peek() == Some(b'$') {
@@ -408,6 +408,8 @@ impl<'a> Lexer<'a> {
             self.step();
             units += 1;
         }
+        meter.string(u64::from(units))?;
+        meter.charge(u64::from(units))?;
         Ok(values.try_text(self.src.get(start..self.at).unwrap_or(&[]), units)?)
     }
 
@@ -524,7 +526,7 @@ impl<'a> Lexer<'a> {
                 Tok::Number
             }
             _ if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
-                token.text = self.ident(values)?;
+                token.text = self.ident(values, meter)?;
                 // A keyword is a keyword unless the word is a bare key or the field an adjacent word
                 // spells after a `.` (§5.3).
                 if if dot { token.adjacent } else { key } { Tok::Ident } else { keyword(values.text(token.text)) }
@@ -988,6 +990,8 @@ impl<'a> Parser<'a> {
     // Advance one pattern frame. Containers share the object builder's entry arena.
     fn pattern(&mut self, mut f: Frame, mut cur: u32, values: &mut Values, meter: &mut Meter) -> Result<u32, QueryFail> {
         meter.charge(1)?;
+        // A container uses left/start as first/last slot, pipe as count, base as key
+        // and acc for a sigilled field's extra capture. An As frame saves the outer level.
         let object = f.open == Tok::Brace;
         let close = if object { Tok::BraceEnd } else { Tok::BracketEnd };
         if f.phase == COMPUTED {
@@ -1093,6 +1097,7 @@ impl<'a> Parser<'a> {
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
         should_yield: &mut dyn FnMut() -> bool) -> Result<Option<Program>, QueryFail> {
+        if self.paused.is_none() && should_yield() { return Ok(None) }
         let (mut cur, mut left, mut pipe, mut acc) = match self.paused.take() {
             Some(level) => level,
             None => {

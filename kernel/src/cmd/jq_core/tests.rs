@@ -1098,6 +1098,8 @@ fn binding_continuations_resume_once() -> T {
     let mut values = Values::new_in(&budget);
     let mut meter = Meter::new(caps(&[]), &budget);
     let mut parser = super::query::Parser::new(filter, &values).map_err(|_| bad("parser"))?;
+    let paused = parser.poll(&mut values, &mut meter, &mut || true);
+    ok(matches!(paused, Ok(None)) && meter.tokens == 0, "no token without fuel")?;
     let mut turns = 0;
     let program = loop {
         turns += 1;
@@ -1137,6 +1139,11 @@ fn binding_limits_escape_try() -> T {
         let result = query_limited(b"null", filter, caps(&[(name, cap)]));
         ok(matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
     }
+    let slots = b"[] as [$x,$y] | $x";
+    let set = caps(&[("maxArrayElements", 2)]);
+    ok(matches!(query_limited(b"null", slots, set), Ok(bytes) if bytes == b"null\n"), "pattern width")?;
+    let over = query_limited(b"null", slots, caps(&[("maxArrayElements", 1)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))), "slot cap")?;
     let deep = "label $a | ".repeat(2000) + "break $a";
     let set = caps(&[("maxQueryDepth", 2000), ("maxQueryTokens", 10000)]);
     ok(matches!(query_limited(b"null", deep.as_bytes(), set), Ok(bytes) if bytes.is_empty()), "deep label")?;
