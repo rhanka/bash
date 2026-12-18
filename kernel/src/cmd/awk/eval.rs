@@ -228,6 +228,8 @@ pub(crate) enum RunOut { Done, Yield }
 /// suspend at any checkpoint and resume without replaying side effects.
 #[derive(Clone, Copy)]
 enum Ctrl {
+    Eval(usize),
+    Restore { count: u32, synth0: u32 },
     Apply(u32),
     Print { idx: u32, pos: u16 },
     Redirect { slot: u32, append: bool },
@@ -278,6 +280,7 @@ pub(crate) struct State {
     vals: KVec<Val>,
     tasks: KVec<Task>,
     ctrl: KVec<Ctrl>,
+    child: Option<Sig>,
     pub(crate) mid_record: bool,
     pub(crate) blk_ix: usize,
     // In-progress snapshot scratch (collect/sort phases of one for-in). Idle
@@ -403,7 +406,7 @@ impl State {
             lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget), dyn_re: KVec::new_in(budget),
             dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget),
             fs_pat: KBytes::new_in(budget), fs_set: false, range_on: KBytes::new_in(budget),
-            vals: KVec::new_in(budget), tasks: KVec::new_in(budget), ctrl: KVec::new_in(budget), mid_record: false, blk_ix: 0,
+            vals: KVec::new_in(budget), tasks: KVec::new_in(budget), ctrl: KVec::new_in(budget), child: None, mid_record: false, blk_ix: 0,
             snap_scan: 0, snap_gap: 0, snap_si: 0, snap_sj: 0, snap_sv: 0, snap_on: false,
             print_vals: KVec::new_in(budget),
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
@@ -459,7 +462,7 @@ impl State {
     #[inline(never)]
     pub(crate) fn init(&mut self, prog: &Program, args: &[KBytes], env: &Env, limits: RunLimits) -> Res<()> {
         self.limits = limits; self.recs = 0; self.err_code = 0; self.out.clear(); self.err_msg.clear();
-        self.ctrl.clear(); self.mid_record = false; self.blk_ix = 0;
+        self.ctrl.clear(); self.child = None; self.mid_record = false; self.blk_ix = 0;
         self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0; self.loop_sig = Sig::None;
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
         self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
@@ -1195,9 +1198,10 @@ impl<'a> Ctx<'a> {
     }
     // The consuming frame remains on the control stack until its operand is ready.
     fn operand(&mut self, eid: u32) -> ERes<()> {
-        let v = eval_expr(self, eid)?;
-        let r = self.st.vals.try_push(v);
-        self.mem(r)
+        let base = self.st.tasks.len();
+        let r = self.st.tasks.try_push(Task::Eval(eid));
+        self.mem(r)?;
+        self.push_ctrl(Ctrl::Eval(base))
     }
     fn result(&mut self) -> ERes<Val> {
         self.st.vals.pop().ok_or_else(|| self.set_fail(Fail::Mem(MemError::Overflow)))
@@ -1296,38 +1300,20 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// Drives the control stack until it empties or the host slice ends. Every
-    /// handler step does bounded work and leaves resumable state in `ctrl`, so
-    /// a yield never replays a side effect. On error, retained snapshot keys
-    /// are released before the failure propagates.
+    // A child signal, like its values and tasks, survives a fuel boundary.
+    // Calls push a body above the suspended expression and never nest pumps.
     #[inline(never)]
     fn pump(&mut self) -> ERes<RunOut> {
-        match self.pump_until(0) {
-            Ok(Some(_)) => Ok(RunOut::Done),
-            Ok(None) => Ok(RunOut::Yield),
-            Err(()) => { self.unwind(); Err(()) }
-        }
-    }
-    fn unwind(&mut self) {
-        while let Some(frame) = self.st.ctrl.pop() {
-            if let Ctrl::ForIn { start, phase, len, .. } = frame {
-                if phase >= 2 {
-                    let emitted = if phase >= 6 { len as usize } else { self.st.for_in_keys.len() - start as usize };
-                    self.st.pop_for_in(start as usize, emitted);
-                }
-            }
-        }
-    }
-    // Only the outer pump can suspend. An expression invokes this pump
-    // synchronously with its caller's control frames below the boundary.
-    #[inline(never)]
-    fn pump_until(&mut self, base: usize) -> ERes<Option<Sig>> {
-        let mut child: Option<Sig> = None;
-        loop {
-            if self.st.ctrl.len() == base { return Ok(Some(child.unwrap_or(Sig::None))); }
-            let Some(frame) = self.st.ctrl.last().copied() else { return Ok(Some(Sig::None)) };
-            if base == 0 && child.is_none() && self.runner.poll_yield() { return Ok(None); }
+        while let Some(frame) = self.st.ctrl.last().copied() {
+            if self.st.err_code != 0 { break; }
+            if self.runner.poll_yield() { return Ok(RunOut::Yield); }
+            let child = self.st.child.take();
             let done = match frame {
+                Ctrl::Eval(base) => eval_expr(self, base)?,
+                Ctrl::Restore { count, synth0 } => {
+                    restore_call(self, count, synth0, child)?;
+                    Some(Sig::None)
+                }
                 Ctrl::Print { idx, pos } => self.step_print(idx, pos)?,
                 Ctrl::Redirect { slot, append } => self.redirect(slot, append)?,
                 Ctrl::Apply(idx) => self.apply_stmt(idx)?,
@@ -1337,11 +1323,10 @@ impl<'a> Ctx<'a> {
                 Ctrl::ForIn { .. } => self.step_for_in(frame, child)?,
                 Ctrl::Delete { .. } => self.step_delete(frame)?,
             };
-            child = match done {
-                Some(sig) => { self.st.ctrl.pop(); Some(sig) }
-                None => None,
-            };
+            if done.is_some() { self.st.ctrl.pop(); self.st.child = done; }
         }
+        self.st.child = None;
+        Ok(RunOut::Done)
     }
     #[inline(never)]
     fn step_slice(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
@@ -1507,18 +1492,13 @@ fn eval_binary(st: &mut Ctx<'_>, op: BinOp, lhs: Val, rhs: Val) -> ERes<Val> {
 }
 
 #[inline(never)]
-fn eval_expr(st: &mut Ctx<'_>, root: u32) -> ERes<Val> {
+fn eval_expr(st: &mut Ctx<'_>, base: usize) -> ERes<Option<Sig>> {
     let budget = st.budget;
     let mut vals = core::mem::replace(&mut st.st.vals, KVec::new_in(budget));
     let mut tasks = core::mem::replace(&mut st.st.tasks, KVec::new_in(budget));
-    vals.clear(); tasks.clear();
-    let r = eval_loop(st, &mut vals, &mut tasks, root);
-    for &v in vals.iter() { st.st.drop_val(v); }
-    vals.clear(); tasks.clear();
-    // Same rule as `run_out`: the displaced buffers are dropped, because a user call reached
-    // from this expression swaps its own in and would otherwise leak one block per call.
-    drop(core::mem::replace(&mut st.st.vals, vals));
-    drop(core::mem::replace(&mut st.st.tasks, tasks));
+    let r = eval_loop(st, &mut vals, &mut tasks, base);
+    st.st.vals = vals;
+    st.st.tasks = tasks;
     r
 }
 
@@ -1556,10 +1536,10 @@ const SYNTH_AID: u32 = 0x4000_0000;
 /// actual, then runs the body. A formal also keeps a scalar copy, so a scalar actual is
 /// untouched by a scalar write while an array write still lands in the caller's array.
 #[inline(never)]
-fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u16, base: usize) -> ERes<Val> {
+fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u16, base: usize) -> ERes<()> {
     let depth = st.st.depth;
     // AWK 3.6.0 keeps its 100-frame ceiling even when the shell limit
-    // rises. Bound native expression recursion here and honor lower caps.
+    // rises. Honor lower configured limits too.
     const STACK_CALL_LIMIT: u64 = 100;
     let limit = st.st.limits.max_depth.min(STACK_CALL_LIMIT);
     if u64::from(depth) >= limit {
@@ -1598,15 +1578,15 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     st.res(r)?;
     st.st.depth = depth + 1;
     st.st.set_ret(Val::Uninit);
-    let boundary = st.st.ctrl.len();
-    st.push_ctrl(Ctrl::Slice { start: f.bstart, idx: 0, count: f.bcount as u16 })?;
-    let sig = st.pump_until(boundary);
-    st.st.depth = depth;
-    let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
-    if let Some(signal @ (Sig::Break | Sig::Continue)) = sig? {
-        st.st.loop_sig = signal;
-    }
-    for _ in 0..f.pcount {
+    st.push_ctrl(Ctrl::Restore { count: f.pcount, synth0 })?;
+    st.push_ctrl(Ctrl::Slice { start: f.bstart, idx: 0, count: f.bcount as u16 })
+}
+
+#[inline(never)]
+fn restore_call(st: &mut Ctx<'_>, count: u32, synth0: u32, sig: Option<Sig>) -> ERes<()> {
+    st.st.depth -= 1;
+    if let Some(signal @ (Sig::Break | Sig::Continue)) = sig { st.st.loop_sig = signal; }
+    for _ in 0..count {
         let (Some(binding), Some(old)) = (st.st.alias.pop(), st.st.call_vals.pop()) else {
             return Err(st.set_fail(Fail::Mem(MemError::Overflow)));
         };
@@ -1618,19 +1598,15 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
         }
         if (synth0..st.st.synth_next).contains(&aid) { st.st.arr_del(aid, false); }
     }
-    Ok(out)
+    let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
+    let r = st.st.vals.try_push(out);
+    st.mem(r)
 }
 
 #[inline(never)]
 fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()> {
     let budget = st.budget;
     match task {
-        Task::Call(fi, pstart, pcount) => {
-            let base = vals.len().saturating_sub(pcount as usize);
-            let out = call_user(st, vals, st.prog.funcs.as_slice()[fi as usize], pstart, pcount, base)?;
-            for _ in 0..pcount { if let Some(v) = vals.pop() { st.st.drop_val(v); } }
-            st.push_v(vals, out)
-        }
         Task::ArrRead(vid) => { pop_key(st, vals)?; let r = st.st.arr_get_tmp(vid); let out = st.res(r)?; st.push_v(vals, out) }
         Task::InKey(vid) => { pop_key(st, vals)?; let hit = st.st.arr_has(vid, st.st.tmp_rec.as_slice()); st.push_bool(vals, hit) }
         Task::InTuple(vid, count) => {
@@ -1686,14 +1662,19 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
 }
 
 #[inline(never)]
-fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, root: u32) -> ERes<Val> {
+fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, base: usize) -> ERes<Option<Sig>> {
     let mut ticks = 0u64;
-    st.push_t(tasks, Task::Eval(root))?;
-    while let Some(task) = tasks.pop() {
+    while tasks.len() > base && ticks < 64 && st.err_code == 0 {
+        let Some(task) = tasks.pop() else { break };
         ticks += 1;
-        if ticks == 64 { st.work_u(64)?; ticks = 0; }
-        if st.err_code != 0 { return Ok(Val::Uninit); }
         match task {
+            Task::Call(fi, start, n) => {
+                st.work_u(ticks)?;
+                let offset = vals.len().saturating_sub(n as usize);
+                call_user(st, vals, st.prog.funcs[fi as usize], start, n, offset)?;
+                for _ in 0..n { if let Some(v) = vals.pop() { st.st.drop_val(v); } }
+                return Ok(None);
+            }
             Task::Eval(id) => eval_push(st, vals, tasks, id)?,
             Task::FieldRead => { let n = st.pop_num(vals)?; st.push_v(vals, st.read_field(n))?; }
             Task::Unary(UnOp::Not) => { let b = !st.pop_bool(vals)?; st.push_bool(vals, b)?; }
@@ -1720,7 +1701,7 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, roo
         }
     }
     if ticks > 0 { st.work_u(ticks)?; }
-    st.pop_v(vals)
+    Ok((tasks.len() == base).then_some(Sig::None))
 }
 
 fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
@@ -1979,6 +1960,8 @@ mod tests {
     fn pump_suspends_inside_loops_snapshot_and_delete() -> Result<(), &'static str> {
         let cases: &[(&[u8], &[u8], u64)] = &[
             (b"BEGIN { for(i=0;i<100000;i++); print i }", b"100000\n", 1000),
+            (b"function f(n, i){ for(i=0;i<n;i++) x++; return x } BEGIN { print 1 + f(1000) + f(500) }", b"2501\n", 500),
+            (b"function f(n){ while(n>0) { n--; x++ } do { x-- } while(x>1); return x } BEGIN { print f(500) }", b"1\n", 500),
             (b"BEGIN { for(j=0;j<1000;j++) a[j]=j; s=0; for(k in a) s+=a[k]; delete a; print s, (\"0\" in a) }", b"499500 0\n", 50),
         ];
         for &(src, want, min_yields) in cases {
