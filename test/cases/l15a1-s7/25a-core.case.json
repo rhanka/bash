@@ -1,0 +1,75 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/25a-core",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'select(false,true)'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'select(true,true)'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'select()'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'select(empty)'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'select(false;true)'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'select(true,error(\"later\"))'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'empty(error(\"x\"))'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'error(empty)'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error(empty) catch .'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error catch .'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try error(3;error(4)) catch .'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'env(error(\"x\")) == $ENV'",
+      "stdin": "7"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try missing(error(\"unused\")) catch .'",
+      "stdin": "7"
+    }
+  ],
+  "title": "Core control calls, ignored arguments and complete predicate streams"
+}

@@ -1,0 +1,55 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s7/24b-foreach",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; .+$x)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x ((0,9); (.+$x,100); (.,$x))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (empty; empty; .)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; .+$x; empty)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach empty as $x (error(\"init\"); .; .)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach ([1],2,[3]) as [$x] (0; .+$x; [$x,.])'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; .+$x; if .>2 then . else empty end)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; .+$x; (.,error(\"extract\")))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'foreach .[] as $x (0; .+$x; .),$x'",
+      "stdin": "[1,2,3]"
+    }
+  ],
+  "title": "Extract streams and pattern scope across iterations"
+}

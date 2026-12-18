@@ -119,7 +119,7 @@ fn null_error(doc: &mut Doc<'_>, table: bool) -> Result<(), QueryFail> {
     };
     doc.meter.charge(detail.len() as u64)?;
     doc.meter.string(detail.len() as u64)?;
-    Err(json::build(doc.values.budget(), |p| p.bytes(detail)))
+    Err(json::message(doc.values.budget(), &[detail]))
 }
 
 impl TomlWriter {
@@ -200,7 +200,7 @@ impl TomlWriter {
             if let Some(slot) = t.keys.get_mut(t.deferred) { *slot = key; }
             t.deferred += 1;
         }
-        if section || value == Value::Null {
+        if section || matches!(value, Value::Missing | Value::Null) {
             self.tasks.try_push(Task::Rows(t, 0))?;
             return Ok(());
         }
@@ -267,7 +267,7 @@ impl TomlWriter {
 
     fn value(&mut self, value: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
         match value {
-            Value::Null => return null_error(doc, false),
+            Value::Missing | Value::Null => return null_error(doc, false),
             Value::Text(id) => self.quote(id, doc, out)?,
             Value::Num(n) => number(n, out, doc.meter, &mut self.number)?,
             Value::Bool(b) => put(out, doc.meter, if b { b"true" } else { b"false" })?,

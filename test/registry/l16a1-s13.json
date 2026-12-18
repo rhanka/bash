@@ -1,0 +1,1 @@
+[{ "name": "tar", "kind": "Standard", "flags": ["-c", "-x", "-t", "-f", "-z", "-j", "-v", "-C", "--exclude"] }]

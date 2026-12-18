@@ -1095,6 +1095,18 @@ fn query_division_and_remainder() -> T {
 #[test]
 fn binding_continuations_resume_once() -> T {
     let filter = br#"7 as $k | (label $b | 9 as $k | break $b),([1],{"x":2}) as [$a] ?// {("x"):$a} | $k+$a"#;
+    check_continuations(filter, &[Value::Num(8.0), Value::Num(9.0)])
+}
+
+#[test]
+fn call_and_fold_continuations() -> T {
+    let filter = b"def f(x;y): foreach x as $v (y; .+$v; .); f((1,2,3);4)";
+    check_continuations(filter, &[Value::Num(5.0), Value::Num(7.0), Value::Num(10.0)])?;
+    let filter = b"def f(x): reduce x as $v (0; .+$v); try f((1,error(2))) catch f((.,3))";
+    check_continuations(filter, &[Value::Num(5.0)])
+}
+
+fn check_continuations(filter: &[u8], expected: &[Value]) -> T {
     let budget = budget()?;
     let mut values = Values::new_in(&budget);
     let mut meter = Meter::new(caps(&[]), &budget);
@@ -1121,7 +1133,7 @@ fn binding_continuations_resume_once() -> T {
         if let Some(result) = piece.map_err(|_| bad("pattern eval"))? { break result }
     };
     ok(turns > 20, "yield during evaluation")?;
-    ok(result.as_slice() == [Value::Num(8.0), Value::Num(9.0)], "restore scope across break")?;
+    ok(result.as_slice() == expected, "stream after resume")?;
     let work = (meter.work, meter.tokens, meter.iterations);
     let mut meter = Meter::new(caps(&[]), &budget);
     let program = parse(filter, &mut values, &mut meter).map_err(|_| bad("uninterrupted parse"))?;
@@ -1161,4 +1173,339 @@ fn binding_limits_escape_try() -> T {
     ok(matches!(query_limited(b"null", deep.as_bytes(), set), Ok(bytes) if bytes.is_empty()), "deep label")?;
     let over = query_limited(b"null", deep.as_bytes(), caps(&[("maxQueryDepth", 1999)]));
     ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "parse depth")
+}
+
+const S7: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s7");
+
+#[test]
+fn recorded_calls() -> T {
+    for case in ["22a-definitions", "22b-syntax", "22c-calls", "23-arguments", "25a-core"] {
+        replay_query(S7, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn environment_roots() -> T {
+    let mut cases = Doc::load(&format!("{S7}/25b-environment.case.json"))?;
+    let mut snaps = Doc::load(&format!("{S7}/25b-environment.snap.json"))?;
+    let recorded = snaps.list("steps")?;
+    // Supply the effective environment at the CLI boundary until S10.
+    let environments: &[&[u8]] = &[br#"{"private":"local"}"#, br#"{"SCOPED":"command"}"#, b"{}"];
+    let steps = cases.list("steps")?;
+    ok(steps.len() == environments.len() && recorded.len() == steps.len(), "environment fixtures")?;
+    for ((step, snap), env) in steps.into_iter().zip(recorded).zip(environments) {
+        let script = cases.field(step, "script").and_then(|v| cases.text(v)).ok_or_else(|| bad("script"))?;
+        let filter = script.split(|b| *b == b'\'').nth(1).ok_or_else(|| bad("filter"))?;
+        let want = snaps.field(snap, "stdout").and_then(|v| snaps.text(v)).ok_or_else(|| bad("stdout"))?;
+        let (mut values, roots) = decode(env)?;
+        let Some(Value::Object(id)) = roots.first() else { return Err(bad("env")) };
+        let mut meter = Meter::new(caps(&[]), values.budget());
+        let program = parse(filter, &mut values, &mut meter).map_err(|_| bad("environment filter"))?;
+        let mut eval = Eval::new(values.budget());
+        eval.env = Some(*id);
+        let stream = eval.run(&program, program.root, Value::Null, &mut values, &mut meter)
+            .map_err(|_| bad("environment read"))?;
+        let bytes = render(&values, stream.as_slice(), compact(), caps(&[])).map_err(|_| bad("render env"))?.0;
+        ok(bytes == want, "effective environment")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn call_limits() -> T {
+    let filter = b"def f: if .>0 then .-1 | f else . end; try f catch 8";
+    let two = caps(&[("maxCallDepth", 2)]);
+    ok(matches!(query_limited(b"1", filter, two), Ok(v) if v == b"0\n"), "exact call depth")?;
+    let result = query_limited(b"2", filter, two);
+    ok(matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxCallDepth", .. }))), "call depth")?;
+    let set = caps(&[("maxCallDepth", 2048), ("maxQueryDepth", 10000), ("maxJqIterations", 100000)]);
+    ok(matches!(query_limited(b"2047", filter, set), Ok(v) if v == b"0\n"), "iterative recursion")
+}
+
+#[test]
+fn recorded_folds() -> T {
+    for case in ["24a-reduce", "24b-foreach", "24c-grammar", "24d-scopes", "24e-empty"] {
+        replay_query(S7, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn call_and_fold_elements() -> T {
+    for filter in [
+        "def f(x): x; try f((1,2)) catch 0",
+        "def f(x;y): x,y; f(1;2)",
+        "try (foreach (1,2) as $x (0; $x)) catch 0",
+        "try (foreach 1 as $x (0; $x; .,2)) catch 0",
+    ] {
+        let run = |cap| query_limited(b"null", filter.as_bytes(), caps(&[("maxQueryElements", cap)]));
+        ok(matches!(run(2), Ok(v) if v == b"1\n2\n"), filter)?;
+        ok(matches!(run(1), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), filter)?;
+    }
+    for (filter, cap) in [
+        ("try select((false,true)) catch 0", 1),
+        ("try error((1,2)) catch 0", 1),
+        ("try (reduce 1 as $x (0; (1,2))) catch 0", 1),
+        ("def f(x;y): 1; try f((1,2);3) catch 0", 2),
+    ] {
+        let over = query_limited(b"null", filter.as_bytes(), caps(&[("maxQueryElements", cap)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), filter)?;
+    }
+    Ok(())
+}
+
+const S8: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s8");
+
+#[test]
+fn update_results() -> T {
+    replay_query(S8, "26-results")?;
+    replay_query(S8, "26b-more")
+}
+
+#[test]
+fn update_paths() -> T {
+    replay_query(S8, "27-paths")?;
+    replay_query(S8, "27b-creation")?;
+    replay_query(S8, "27c-bounds")
+}
+
+#[test]
+fn update_compounds() -> T {
+    replay_query(S8, "28-compounds")?;
+    replay_query(S8, "28b-types")?;
+    replay_query(S8, "28c-false")?;
+    replay_query(S8, "28d-missing")?;
+    replay_query(S8, "28e-collections")
+}
+
+#[test]
+fn update_precedence() -> T {
+    replay_query(S8, "29-shapes")?;
+    replay_query(S8, "29b-fallback")?;
+    replay_query(S8, "29c-syntax")
+}
+
+#[test]
+fn update_selectors() -> T {
+    replay_query(S8, "30-selectors")?;
+    replay_query(S8, "30b-order")?;
+    replay_query(S8, "30c-keys")
+}
+
+#[test]
+fn update_continuations() -> T {
+    let filter = br#"{"i":1,"a":[[0,2],[1,3]]} | .a[][.i] *= 4 | .a[][1]"#;
+    check_continuations(filter, &[Value::Num(8.0), Value::Num(12.0)])?;
+    let filter = br#"{"x":{"3":4,"a":2},"y":{"b":1}} | .[] += {"b":9} | .[].b"#;
+    check_continuations(filter, &[Value::Num(9.0), Value::Num(9.0)])?;
+    let filter = br#"[1,2,3] | try (.[] |= if .==2 then error(6) else 4 end) catch (.,. + 1)"#;
+    check_continuations(filter, &[Value::Num(6.0), Value::Num(7.0)])?;
+    let filter = br#"{"a":[1,2],"i":0} | .a += [.i] | .a[40] = 7 | .a[40]"#;
+    check_continuations(filter, &[Value::Num(7.0)])
+}
+
+#[test]
+fn update_limits() -> T {
+    let sparse = b"try (.[3] = 7) catch 0";
+    for name in ["maxArrayElements", "maxQueryElements"] {
+        let exact = query_limited(b"[]", sparse, caps(&[(name, 4)]));
+        ok(matches!(exact, Ok(v) if v == b"[null,null,null,7]\n"), "exact sparse cap")?;
+        let over = query_limited(b"[]", sparse, caps(&[(name, 3)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    for (name, cap) in [("maxJqIterations", 10), ("maxWorkUnits", 40), ("maxArrayElements", 1000)] {
+        let over = query_limited(b"null", b"try (.[1000] = 2) catch 0", caps(&[(name, cap)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    let over = query_limited(b"{}", b"try (.x = (1,2,3)) catch 0", caps(&[("maxQueryElements", 2)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), "whole rhs")?;
+    let over = query_limited(b"{}", b"try (.[1,2,3] = 4) catch 0", caps(&[("maxQueryElements", 2)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryElements", .. }))), "whole key")
+}
+
+#[test]
+fn update_depth() -> T {
+    let filter = ".x".repeat(2000) + " = 1";
+    let exact = caps(&[("maxQueryDepth", 2000), ("maxQueryTokens", 8000)]);
+    let result = query_limited(b"{}", filter.as_bytes(), exact);
+    ok(matches!(result, Ok(v) if v == b"{\"x\":null}\n"), "walk depth")?;
+    let over = query_limited(b"{}", filter.as_bytes(), caps(&[("maxQueryDepth", 1999), ("maxQueryTokens", 8000)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "selector depth")?;
+    let filter = ". = ".repeat(2000) + "3";
+    // Five continuation charges per assignment plus one for the final literal.
+    let over = query_limited(b"null", filter.as_bytes(), Caps { iterations: 10_000, ..exact });
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxJqIterations", .. }))), "iteration cap")?;
+    let result = query_limited(b"null", filter.as_bytes(), Caps { iterations: 10_001, ..exact });
+    ok(matches!(result, Ok(v) if v == b"3\n"), "right-associated updates")
+}
+
+#[test]
+fn update_append_bounds() -> T {
+    let text = "a".repeat(crate::fiber::BYTE_CHUNK - 1) + "😀";
+    let filter = String::from("{s:[\"") + &text + "\"],i:0} | .s[.i] += .s[0] | .s[0] == \""
+        + &text + &text + "\"";
+    check_continuations(filter.as_bytes(), &[Value::Bool(true)])?;
+    let filter = b"try (. += . | 1)";
+    for (input, name) in [(&b"[1,2]"[..], "maxArrayElements"), (b"\"xy\"", "maxStringLength")] {
+        let exact = query_limited(input, filter, caps(&[(name, 4)]));
+        ok(matches!(exact, Ok(v) if v == b"1\n"), name)?;
+        let over = query_limited(input, filter, caps(&[(name, 3)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    Ok(())
+}
+
+const S9: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s9");
+
+#[test]
+fn path_reads() -> T {
+    replay_query(S9, "32-read")
+}
+
+#[test]
+fn path_writes() -> T {
+    replay_query(S9, "32b-write")?;
+    replay_query(S9, "32c-containers")
+}
+
+#[test]
+fn path_shapes() -> T {
+    for case in ["31-selectors", "31b-fallback", "31c-iteration", "32d-arguments"] {
+        replay_query(S9, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn path_groups_and_descent() -> T {
+    replay_query(S9, "31d-groups")?;
+    replay_query(S9, "31e-descent")?;
+    replay_query(S9, "31f-prefix")
+}
+
+#[test]
+fn path_splice_order() -> T {
+    let input = b"[[0,1],[2,3],[4,5]]";
+    for filter in ["delpaths([[0],[1,0]])", "delpaths([[1,0],[0]])"] {
+        ok(query_of(input, filter.as_bytes()) == Ok(b"[[3],[4,5]]\n".to_vec()), filter)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn path_deletions() -> T {
+    for case in ["33-delete", "33b-splice", "33c-nested", "33d-modes", "33e-groups"] {
+        replay_query(S9, case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn path_validation_order() -> T {
+    let bad_key = br#"setpath(["constructor",true];error("later"))"#;
+    let detail = b"path components must be strings or integers";
+    ok(query_of(b"{}", bad_key) == Err(detail.to_vec()), "validate all keys before value")?;
+    let wrong_base = br#"setpath([0];error("first"))"#;
+    ok(query_of(b"{}", wrong_base) == Err(b"first".to_vec()), "value before container")
+}
+
+#[test]
+fn path_pipe_inputs() -> T {
+    let src = br#"{"a":[{"i":1},2],"i":0}"#;
+    for filter in ["del(.a[.i].i)", "del(.a | .[.i] | .i)"] {
+        let detail = br#"Cannot index array with string "i""#;
+        ok(query_of(src, filter.as_bytes()) == Err(detail.to_vec()), filter)?;
+    }
+    for (filter, want) in [
+        ("del(.a[0] | .[])", r#"{"a":[{"i":1},2],"i":0}"#),
+        ("del(.a | .[0] | .[])", r#"{"a":[{},2],"i":0}"#),
+        ("del(.a[0].i | .)", r#"{"a":[{"i":1},2],"i":null}"#),
+        ("del(. | .a)", r#"{"i":0}"#),
+    ] {
+        ok(query_of(src, filter.as_bytes()) == Ok((String::from(want) + "\n").into_bytes()), filter)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn path_continuations() -> T {
+    let f = br#"{"a":[1,2],"b":4} | path(.a | .[],.[1]) | .[1]"#;
+    check_continuations(f, &[Value::Num(0.0), Value::Num(1.0), Value::Num(1.0)])?;
+    let f = br#"setpath(["a","b",40];7) | getpath(["a","b",40],["a","b",39])"#;
+    check_continuations(f, &[Value::Num(7.0), Value::Null])?;
+    let f = br#"{"a":[1,2,3,4],"i":1} | del(.a[.i]) | delpaths([["a",-1]]) | .a[]"#;
+    check_continuations(f, &[Value::Num(1.0), Value::Num(3.0)])?;
+    let f = br#"{"x":1} | try path(.x,.x[.bad]) catch (2,3)"#;
+    check_continuations(f, &[Value::Num(2.0), Value::Num(3.0)])
+}
+
+#[test]
+fn path_budgets() -> T {
+    for (name, cap) in [("maxArrayElements", 4), ("maxQueryElements", 5)] {
+        let filter = b"try setpath([3];9) catch 0";
+        let run = |n| query_limited(b"null", filter, caps(&[(name, n)]));
+        ok(matches!(run(cap), Ok(v) if v == b"[null,null,null,9]\n"), "sparse boundary")?;
+        ok(matches!(run(cap - 1), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    for index in ["-1", "1.5", "1e400", "100000000000"] {
+        let filter = String::from("try setpath([") + index + "];error(1)) catch 2";
+        let over = query_limited(b"null", filter.as_bytes(), caps(&[("maxArrayElements", 4)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))), index)?;
+    }
+    for (name, cap) in [("maxJqIterations", 50), ("maxWorkUnits", 150)] {
+        let over = query_limited(b"null", b"try setpath([400];1) catch 2", caps(&[(name, cap)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    let filter = String::from("path(") + &".x".repeat(2000) + ") | .[1999]";
+    let run = |n| query_limited(b"{}", filter.as_bytes(), caps(&[("maxQueryDepth", n), ("maxQueryTokens", 8000)]));
+    ok(matches!(run(2001), Ok(v) if v == b"\"x\"\n"), "deep iterative path")?;
+    ok(matches!(run(2000), Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "path depth")
+}
+
+#[test]
+fn path_descent_limits() -> T {
+    let f = br#"{"a":[[1],[],[2,3]]} | path(.a | ..,.[0]) | .[1]"#;
+    check_continuations(f, &[Value::Null, Value::Num(0.0), Value::Num(0.0), Value::Num(1.0),
+        Value::Num(2.0), Value::Num(2.0), Value::Num(2.0), Value::Num(0.0)])?;
+    let run = |name, n| query_limited(b"[[[1]]]", b"try path(..) catch 0", caps(&[(name, n)]));
+    for (name, cap) in [("maxArrayElements", 3), ("maxQueryElements", 6), ("maxQueryDepth", 4)] {
+        ok(matches!(run(name, cap), Ok(v) if v == b"[]\n[0]\n[0,0]\n[0,0,0]\n"), name)?;
+        ok(matches!(run(name, cap - 1), Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn sorted_keys_keep_the_original_object_and_text_ids() -> T {
+    let budget = budget()?;
+    {
+        let mut values = Values::new_in(&budget);
+        let object = values.try_object().map_err(|_| bad("object"))?;
+        let mut keys = KVec::new_in(&budget);
+        let mut meter = Meter::new(caps(&[]), &budget);
+        let mut expected = Vec::new();
+        // Cross several tree splits and both even and odd heap boundaries.
+        for n in 0..73 {
+            let prefix = ["a", "😀", "\u{e000}"][n % 3];
+            let text = format!("{}{}", prefix, (n * 31) % 73);
+            let units = text.encode_utf16().count() as u32;
+            let key = values.try_text(text.as_bytes(), units).map_err(|_| bad("intern"))?;
+            values.try_set(object, key, Value::Null).map_err(|_| bad("set"))?;
+            let same = values.try_text(text.as_bytes(), units).map_err(|_| bad("re-intern"))?;
+            ok(key == same, "text ID changed")?;
+            values.try_set(object, same, Value::Bool(true)).map_err(|_| bad("replace"))?;
+            expected.push(text);
+            values.keys_view(object, true, &mut keys, &mut meter).map_err(|_| bad("sort"))?;
+            let mut sorted = expected.clone();
+            sorted.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            ok(keys.iter().map(|k| values.text(*k)).eq(sorted.iter().map(String::as_bytes)), "sorted")?;
+        }
+        values.keys_in_order(object, &mut keys, &mut meter).map_err(|_| bad("order"))?;
+        ok(keys.iter().map(|k| values.text(*k)).eq(expected.iter().map(String::as_bytes)), "order")?;
+        for &key in keys.iter() {
+            ok(values.object_get(object, key) == Some(Value::Bool(true)), "replacement")?;
+        }
+    }
+    ok(budget.used() == 0 && budget.ref_count() == 1, "retained key storage or handle")
 }

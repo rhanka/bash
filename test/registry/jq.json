@@ -1,0 +1,1 @@
+[{"name":"jq","kind":"Standard","flags":["-R","-r","-c","-e","-s","-n","-j","-S","--tab"]}]

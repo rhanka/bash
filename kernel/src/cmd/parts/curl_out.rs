@@ -41,6 +41,7 @@ fn account(ctx: &mut CmdCtx<'_>, left: &mut u64, n: usize) -> Result<(), Fail> {
 }
 
 impl Head {
+    #[inline(never)]
     fn capture(ctx: &mut CmdCtx<'_>, opts: &Options, reply: Reply<'_>) -> Result<Self, Fail> {
         let mut left = ctx.limits().headroom() / 2;
         let b = ctx.live_budget().clone();
@@ -223,6 +224,7 @@ impl Finish {
     }
 
     // Process one argv action per tick. Explicit -H appends, named options replace.
+    #[inline(never)]
     fn request_field(&mut self, ctx: &mut CmdCtx<'_>, action: Action) -> Result<(), Fail> {
         let (name, loc) = match action {
             Action::Header(loc) => (None, loc),
@@ -255,6 +257,7 @@ impl Finish {
     }
 
     // The request precedes any redirects. The final URL belongs to write-out.
+    #[inline(never)]
     fn request(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let (prefix, field, next) = match self.stage {
             Stage::Method => (b"> ".as_slice(), if self.opts.head { b"HEAD" } else { self.opts.method() }, Stage::RequestUrl),
@@ -288,6 +291,7 @@ impl Finish {
         Ok(())
     }
 
+    #[inline(never)]
     fn write_out(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let Some(loc) = self.format else { self.stage = Stage::Done; return Ok(()) };
         let text = self.opts.value(loc).get(self.pos..).ok_or(Fail::Work)?;
@@ -319,6 +323,7 @@ impl Finish {
 }
 
 impl Finish {
+    #[inline(never)]
     fn open(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         if self.write.is_some() { return Ok(()); }
         let path = if self.stage == Stage::Dump {
@@ -349,6 +354,7 @@ impl Finish {
         Ok(())
     }
 
+    #[inline(never)]
     fn output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let verbose = self.stage == Stage::Verbose;
         let next = match self.stage {
@@ -404,6 +410,7 @@ impl Finish {
 }
 
 impl Finish {
+    #[inline(never)]
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             // Consume a borrowed reply before any yield, even with exhausted fuel.

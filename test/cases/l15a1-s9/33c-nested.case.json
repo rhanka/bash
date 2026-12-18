@@ -1,0 +1,18 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/33c-nested","title":"Query paths and nested",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[\"a\",1],[\"b\",\"c\"]])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[\"a\",-1]])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[\"a\",8]])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([[\"x\",\"y\"]])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'delpaths([\"bc\"])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.i | .[])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.z | .[])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.b | .[])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a[].x)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.missing.x)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a[1].x)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a | .[],.b)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a[1],.a[1])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(.a[1].x[.i])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'del(error(\"x\"))'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"}
+ ]}

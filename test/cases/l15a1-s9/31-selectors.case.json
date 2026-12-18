@@ -1,0 +1,18 @@
+{"cwd":"/","env":{"TZ":"UTC"},"id":"l15a1-s9/31-selectors","title":"Query paths and selectors",
+ "steps": [
+  {"replaceEnv":true,"script":"jq -c 'path(.)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[1])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a,.b.c)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.b | .c)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path((.a))'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[.i])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a?)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[0:2])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[1].x[.i])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[-1])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.[\"a\"][1])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[].x)'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.[.i])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"},
+  {"replaceEnv":true,"script":"jq -c 'path(.a[0,2])'","stdin":"{\"a\":[1,2,3,4],\"i\":1,\"b\":{\"c\":9}}"}
+ ]}

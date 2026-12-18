@@ -12,7 +12,7 @@ fn invalid(doc: &mut Doc<'_>) -> QueryFail {
         .and_then(|_| doc.meter.string(detail.len() as u64)) {
         return fail;
     }
-    json::build(doc.values.budget(), |p| p.bytes(detail))
+    json::message(doc.values.budget(), &[detail])
 }
 
 /// Track the start of this segment and the last retained byte and UTF-16

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { assertUnderTime } from "../timing.mjs";
 import { Bash } from "../../host/index.js";
 import { filterTraceEvent } from "../../harness/parity/run.mjs";
 import { defineParityTests } from "../../harness/parity/replay.mjs";
@@ -77,3 +78,63 @@ test("l9a2-s9 direct: -delete keeps the post-order and the format results in the
   assert.deepEqual({ ...filterTraceEvent(searched[0]).details }, { path: "tree", resultsFound: 8 });
   assert.equal((await b.exec("find tree; echo rc=$?")).stdout, "rc=1\n");
 });
+
+test("l9a2-s9 direct: zero-output fields consume work on every entry before a later delete", async () => {
+  const files = { "/work/fmt": "%.0p".repeat(4096) };
+  for (let i = 0; i < 32; i++) files["/work/d/f" + i] = "";
+  const b = new Bash({ cwd: "/work", files, executionLimits: { maxWorkUnits: 30000 } });
+  const one = await b.exec('find d/f0 -printf "$(cat fmt)"; echo done');
+  assert.deepEqual([one.exitCode, one.stdout], [0, "done\n"]);
+  const many = await b.exec('find d -type f -printf "$(cat fmt)" -delete; echo after');
+  assert.deepEqual([many.exitCode, many.stderr, many.stdout],
+    [126, "bash: execution: aggregate work limit exceeded (30000)\n", ""]);
+  assert.equal((await b.exec("test ! -e d/f0 && test -f d/f9")).exitCode, 0);
+});
+
+test("l9a2-s9 direct: exhausted work during format decoding keeps its limit name", async () => {
+  const files = { "/work/fmt": "%.0p".repeat(16384) };
+  const b = new Bash({ cwd: "/work", files, executionLimits: { maxWorkUnits: 2000 } });
+  const r = await b.exec('find fmt -printf "$(cat fmt)"');
+  assert.deepEqual([r.exitCode, r.stderr], [126, "bash: execution: aggregate work limit exceeded (2000)\n"]);
+});
+
+test("l9a2-s9 direct: a single padded field can exhaust work", async () => {
+  const b = new Bash({ executionLimits: { maxWorkUnits: 2000 } });
+  const r = await b.exec("find . -maxdepth 0 -printf '%1000000p'; echo after");
+  assert.deepEqual([r.exitCode, r.stderr], [126, "bash: execution: aggregate work limit exceeded (2000)\n"]);
+  assert.doesNotMatch(r.stdout, /\.|after/);
+});
+
+test("l9a2-s9 direct: long literals and leading zeros pay for every scan", async () => {
+  for (const fmt of ["x".repeat(32768), "%" + "0".repeat(32768) + ".0p"]) {
+    const files = { "/work/fmt": fmt };
+    for (let i = 0; i < 128; i++) files["/work/d/f" + i] = "";
+    const b = new Bash({ cwd: "/work", files, executionLimits: { maxWorkUnits: 12000 } });
+    const one = await b.exec('find d/f0 -printf "$(cat fmt)" >/dev/null');
+    assert.equal(one.exitCode, 0);
+    const r = await b.exec('find d -printf "$(cat fmt)" >/dev/null; echo after');
+    assert.deepEqual([r.exitCode, r.stderr, r.stdout],
+      [126, "bash: execution: aggregate work limit exceeded (12000)\n", ""]);
+  }
+});
+
+for (const mode of ["deadline", "abort"]) {
+  test("l9a2-s9 direct: heavy zero-output -printf observes " + mode, async () => {
+    const files = { "/work/fmt": "%.0t".repeat(5000) };
+    for (let i = 0; i < 256; i++) files["/work/d/f" + i] = "";
+    const executionLimits = { maxExecutionTimeMs: mode === "deadline" ? 40 : 5000 };
+    const b = new Bash({ cwd: "/work", files, executionLimits });
+    await b.exec(":");
+    const controller = new AbortController();
+    const start = performance.now();
+    const timer = mode === "abort" && setTimeout(() => controller.abort(), 40);
+    try {
+      const r = await b.exec('find d -printf "$(cat fmt)" | wc -c; echo after', { signal: controller.signal });
+      assertUnderTime("find -printf " + mode, performance.now() - start, 500);
+      assert.deepEqual([r.exitCode, r.stdout, r.stderr], [124, "", "bash: execution aborted\n"]);
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal((await b.exec("find d/f0")).stdout, "d/f0\n");
+  });
+}

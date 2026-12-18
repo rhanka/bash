@@ -1,0 +1,20 @@
+{
+  "case": "l16b-s9/14-timeout",
+  "caseHash": "37d864cbfa1ba135c74c3b7c15fac264b235086e9eace576270ca3bab284f831",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "28"
+      },
+      "exitCode": 28,
+      "stderr": "curl: (28) The operation was aborted\n",
+      "stdout": ""
+    }
+  ]
+}

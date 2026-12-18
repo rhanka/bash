@@ -1,0 +1,92 @@
+{
+  "case": "l15a1-s10/39b-errors",
+  "caseHash": "eb1cf119d9b4a2183b4c6bd11da6f0fa2f036bd0a590728b17aa3453423c5488",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: --arg takes two parameters (e.g. --arg varname value)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: --argjson takes two parameters (e.g. --argjson varname text)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: --rawfile takes two parameters (e.g. --rawfile varname filename)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: --slurpfile takes two parameters (e.g. --slurpfile varname filename)\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --argjson\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --argjson\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --argjson\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --argjson\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --jsonargs\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "jq: invalid JSON text passed to --jsonargs\n",
+      "stdout": ""
+    }
+  ]
+}
