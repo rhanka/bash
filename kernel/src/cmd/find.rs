@@ -1662,6 +1662,18 @@ impl Find {
         for idx in 0..self.alts.len() {
             let alt = *self.alts.as_slice().get(idx).unwrap_or(&0);
             if !self.alt_eligible(alt) {
+                // A final conjunction can independently prune before listing
+                // even after an action made a previous branch inconclusive
+                // (48c). A bare prune still needs the full fallback (48).
+                if self.defer && tag_kind(self.pending_tag) == Kind::Dir {
+                    if let Some(&last) = self.alts.last() {
+                        if self.prog.get(last as usize).is_some_and(|&n| op_of(n) == OP_AND)
+                            && self.alt_eligible(last) && self.eval_sync(ctx, last)?.1
+                        {
+                            return Ok(PRE_EARLY);
+                        }
+                    }
+                }
                 return Ok(PRE_INCONCLUSIVE);
             }
             let (val, pruned) = self.eval_sync(ctx, alt)?;
@@ -2720,6 +2732,11 @@ impl CmdFrame for Find {
         }
         let poll = self.drive(ctx, outcome);
         match &poll {
+            Ok(CmdPoll::Request { argv, .. }) => {
+                // Script dispatch requires command lookup for explicit paths.
+                // Keep bare names on ordinary nested lookup (case 47).
+                ctx.fiber.nested_cmd_hit = argv.first().is_some_and(|w| w.contains(&b'/'));
+            }
             Ok(CmdPoll::Done(_)) => self.release(),
             Err(_) => self.release(),
             Ok(_) => {}
@@ -2774,7 +2791,9 @@ impl Find {
                         if self.defer {
                             self.act_at = 0;
                             self.phase = PH_ACTION;
-                            continue;
+                            // Park the find frame before the first explicit-path
+                            // request, which uses the VM's command lookup mode.
+                            return Ok(CmdPoll::Yield);
                         }
                         return Ok(CmdPoll::Done(self.status));
                     };
