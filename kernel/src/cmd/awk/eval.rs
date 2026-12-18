@@ -226,6 +226,12 @@ enum Task {
 struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, val: Val }
 /// One cached explicit-file cursor: normalized path, captured bytes, byte position.
 struct Cursor { norm: KBytes, chunks: KChunks, pos: u64 }
+// A suspended function keeps its bindings and control frames in place. Its
+// caller resumes at the Call task, with the actual arguments already evaluated.
+struct ParkedCall {
+    boundary: usize, synth: u32, child: Option<Sig>, skip: bool,
+    vals: KVec<Val>, tasks: KVec<Task>, print: KVec<Val>, data: Option<KBytes>,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
@@ -330,6 +336,7 @@ pub(crate) struct State {
     cov_skip_stmt: bool,
     pump_child: Option<Sig>,
     redirect_data: Option<KBytes>,
+    parked: KVec<ParkedCall>,
 }
 
 fn cached_regex<'a>(
@@ -438,7 +445,7 @@ impl State {
             main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
             cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), open_failed: false, rem_input: u64::MAX,
             pend_open: false, eval_suspended: false, cov_skip_stmt: false, pump_child: None,
-            redirect_data: None,
+            redirect_data: None, parked: KVec::new_in(budget),
         }
     }
     pub(crate) fn release(&mut self) {
@@ -461,6 +468,7 @@ impl State {
         self.wq.clear(); self.wq.shrink_to_fit();
         while let Some(mut t) = self.targets.pop() { rel_bytes(&mut t); core::mem::forget(t); }
         self.targets.shrink_to_fit();
+        self.parked.clear(); self.parked.shrink_to_fit();
         self.main_src.clear(); self.main_on = false; self.main_pos = 0;
         self.clear_cursors();
         for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.wbuf, &mut self.gl_raw, &mut self.gl_norm] {
@@ -496,7 +504,7 @@ impl State {
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.wq.clear(); self.wbuf.clear();
         self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
-        self.clear_cursors(); self.gl_norm.clear(); self.open_failed = false; self.rem_input = limits.max_input;
+        self.parked.clear(); self.clear_cursors(); self.gl_norm.clear(); self.open_failed = false; self.rem_input = limits.max_input;
         self.pend_open = false; self.eval_suspended = false; self.cov_skip_stmt = false; self.pump_child = None;
         self.redirect_data = None;
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
@@ -1367,14 +1375,14 @@ impl<'a> Ctx<'a> {
             }
         }
     }
-    // Only the outer pump can suspend. An expression invokes this pump
-    // synchronously with its caller's control frames below the boundary.
+    // Re-enter the caller below any suspended function before resuming its body.
     #[inline(never)]
     fn pump_until(&mut self, base: usize) -> ERes<Option<Sig>> {
         let mut child = self.st.pump_child.take();
         loop {
             if self.st.ctrl.len() == base { return Ok(Some(child.unwrap_or(Sig::None))); }
-            let Some(frame) = self.st.ctrl.last().copied() else { return Ok(Some(Sig::None)) };
+            let top = self.st.parked.last().map_or(self.st.ctrl.len(), |c| c.boundary);
+            let Some(frame) = self.st.ctrl.get(top.saturating_sub(1)).copied() else { return Ok(Some(Sig::None)) };
             if base == 0 && child.is_none() && self.runner.poll_yield() { return Ok(None); }
             let res = match frame {
                 Ctrl::Slice { .. } => self.step_slice(frame, child),
@@ -1387,11 +1395,9 @@ impl<'a> Ctx<'a> {
                 Ok(d) => d,
                 Err(()) => {
                     if self.st.pend_open {
-                        // File-open suspend: keep the control stack and the child signal
-                        // for the resume; a statement hit is skipped only when the
-                        // suspended statement itself is re-dispatched (Slice on top).
-                        self.st.pump_child = child;
-                        if !matches!(self.st.ctrl.last(), Some(Ctrl::Slice { .. })) { self.st.cov_skip_stmt = false; }
+                        // Slice already consumed its child's signal and advanced idx.
+                        self.st.cov_skip_stmt = matches!(frame, Ctrl::Slice { .. });
+                        if !self.st.cov_skip_stmt { self.st.pump_child = child; }
                         return Ok(None);
                     }
                     return Err(());
@@ -1413,7 +1419,7 @@ impl<'a> Ctx<'a> {
         // Signals take effect between statements. A later operand may enter
         // a function and run its first statement, including a direct return.
         if idx >= count || self.err_code != 0 || (idx != 0 && (self.stop_flags() || self.loop_sig != Sig::None)) { return Ok(Some(Sig::None)); }
-        self.set_top(Ctrl::Slice { start, idx, count });
+        if !self.st.eval_suspended { self.set_top(Ctrl::Slice { start, idx, count }); }
         match self.dispatch(start + u32::from(idx))? {
             None => Ok(None),
             Some(Sig::None) => {
@@ -1651,6 +1657,56 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     if u64::from(depth) >= limit {
         return Err(st.set_fail(recursion_limit(st.budget, limit)));
     }
+    let (synth0, boundary) = if let Some(c) = st.st.parked.pop() {
+        st.st.vals = c.vals;
+        st.st.tasks = c.tasks;
+        st.st.print_vals = c.print;
+        st.st.redirect_data = c.data;
+        st.st.pump_child = c.child;
+        st.st.cov_skip_stmt = c.skip;
+        st.st.eval_suspended = true;
+        (c.synth, c.boundary)
+    } else {
+        bind_user(st, vals, f, pstart, nargs, base)?
+    };
+    st.st.depth = depth + 1;
+    let sig = st.pump_until(boundary);
+    st.st.depth = depth;
+    if st.st.pend_open {
+        let s = &mut *st.st;
+        let c = ParkedCall {
+            boundary, synth: synth0, child: s.pump_child.take(), skip: s.cov_skip_stmt,
+            vals: core::mem::replace(&mut s.vals, KVec::new_in(st.budget)),
+            tasks: core::mem::replace(&mut s.tasks, KVec::new_in(st.budget)),
+            print: core::mem::replace(&mut s.print_vals, KVec::new_in(st.budget)),
+            data: s.redirect_data.take(),
+        };
+        if let Err(e) = s.parked.try_push(c) {
+            s.pend_open = false;
+            return Err(st.set_fail(Fail::Mem(e)));
+        }
+        return Err(());
+    }
+    let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
+    if let Some(signal @ (Sig::Break | Sig::Continue)) = sig? {
+        st.st.loop_sig = signal;
+    }
+    for _ in 0..f.pcount {
+        let (Some(binding), Some(old)) = (st.st.alias.pop(), st.st.call_vals.pop()) else {
+            return Err(st.set_fail(Fail::Mem(MemError::Overflow)));
+        };
+        let (fvid, aid) = unpack_u64(binding);
+        if (fvid as usize) >= super::BUILTIN_VARS.len() {
+            let cur = st.st.vars[fvid as usize];
+            st.st.vars[fvid as usize] = old;
+            st.st.drop_val(cur);
+        }
+        if (synth0..st.st.synth_next).contains(&aid) { st.st.arr_del(aid, false); }
+    }
+    Ok(out)
+}
+#[inline(never)]
+fn bind_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u16, base: usize) -> ERes<(u32, usize)> {
     let synth0 = st.st.synth_next;
     let r = (|| -> Res<()> {
         for i in 0..f.pcount {
@@ -1682,29 +1738,10 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
         Ok(())
     })();
     st.res(r)?;
-    st.st.depth = depth + 1;
     st.st.set_ret(Val::Uninit);
     let boundary = st.st.ctrl.len();
     st.push_ctrl(Ctrl::Slice { start: f.bstart, idx: 0, count: f.bcount as u16 })?;
-    let sig = st.pump_until(boundary);
-    st.st.depth = depth;
-    let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
-    if let Some(signal @ (Sig::Break | Sig::Continue)) = sig? {
-        st.st.loop_sig = signal;
-    }
-    for _ in 0..f.pcount {
-        let (Some(binding), Some(old)) = (st.st.alias.pop(), st.st.call_vals.pop()) else {
-            return Err(st.set_fail(Fail::Mem(MemError::Overflow)));
-        };
-        let (fvid, aid) = unpack_u64(binding);
-        if (fvid as usize) >= super::BUILTIN_VARS.len() {
-            let cur = st.st.vars[fvid as usize];
-            st.st.vars[fvid as usize] = old;
-            st.st.drop_val(cur);
-        }
-        if (synth0..st.st.synth_next).contains(&aid) { st.st.arr_del(aid, false); }
-    }
-    Ok(out)
+    Ok((synth0, boundary))
 }
 
 /// Serves one file `getline` for the normalized path in `gl_norm`: a cached cursor first,
@@ -1718,12 +1755,11 @@ fn proceed_file(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, 
     if st.st.cursors.len() as u64 >= st.st.limits.max_fd {
         return Err(st.set_fail(raw_limit(st.budget, b"awk: file cursor", st.st.limits.max_fd, false, "maxFileDescriptors")));
     }
-    if st.st.depth == 0 && st.runner.suspends() {
-        // First open at top level: park the evaluator stacks and let the frame poll
+    if st.runner.suspends() {
+        // First open: park the evaluator stacks and let the frame poll
         // the metered read; `Fail::GlobHost` is the internal suspend sentinel here.
         st.push_t(tasks, Task::GetlineResume(dest))?;
         st.st.pend_open = true;
-        st.st.cov_skip_stmt = true;
         return Err(st.set_fail(Fail::GlobHost));
     }
     let (max, cap) = (st.st.rem_input, st.st.limits.max_input);
@@ -1863,7 +1899,11 @@ fn eval_loop_cont(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>
                 serve_file(st, vals, tasks, dest)?;
             }
             Task::GetlineResume(dest) => serve_file(st, vals, tasks, dest)?,
-            _ => eval_task_slow(st, vals, task)?,
+            _ => if eval_task_slow(st, vals, task).is_err() {
+                // Popping this task left room to put it back.
+                if st.st.pend_open { st.push_t(tasks, task)?; }
+                return Err(());
+            },
         }
     }
     if ticks > 0 { st.work_u(ticks)?; }

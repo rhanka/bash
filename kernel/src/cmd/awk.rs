@@ -120,23 +120,6 @@ impl Runner for CmdCtx<'_> {
         out.try_extend_from_slice(&p).map_err(Fail::Mem)
     }
     fn poll_yield(&mut self) -> bool { CmdCtx::should_yield(self) }
-    #[inline(never)]
-    fn read_file_sync(&mut self, path: &[u8], max: u64, cap: u64) -> Result<Option<KChunks>, Fail> {
-        let mut acc = VfsAccess::read_all_metered(self, path, max).map_err(Fail::Mem)?;
-        loop {
-            match acc.poll(self, None)? {
-                VfsPoll::Pending(CmdPoll::Yield) => continue,
-                VfsPoll::Pending(CmdPoll::Host(_)) => return Err(Fail::Work),
-                VfsPoll::Pending(_) => return Err(Fail::Work),
-                VfsPoll::Ready(Err(Code::TooLarge)) => {
-                    return Err(raw_limit(self.live_budget(), b"awk: aggregate input size", cap, true, "maxInputBytes"));
-                }
-                VfsPoll::Ready(Err(_)) => return Ok(None),
-                VfsPoll::Ready(Ok(VfsReply::Bytes(chunks))) => return Ok(Some(chunks)),
-                VfsPoll::Ready(Ok(_)) => return Ok(None),
-            }
-        }
-    }
 }
 
 #[inline(never)]
