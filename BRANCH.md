@@ -48,6 +48,14 @@ to the asynchronous fetch driver. Replay the pinned loopback suite.
 
 ## Plan / Todo (lot-based)
 - [x] Confirm N9 scope and locate prerequisites.
-- [ ] Wire grants, Node requests, explicit fetch and curl frames.
-- [ ] Replay recordings 01–15 and test capability isolation.
-- [ ] Verify release tests, build, paired sizes and bundle.
+- [x] Wire grants, Node requests, explicit fetch and curl frames.
+- [x] Replay recordings 01–15 and test capability isolation.
+- [x] Verify release tests, build, paired sizes and bundle.
+
+## Validation
+- All 15 recorded cases pass through the packaged Node shell, with no exclusions.
+- Release suites pass in both configurations. R4 is unchanged, R6 is 21 and R10 is 239.
+- JS raw bytes are 56,802 cold, 79,251 browser total and 115,096 default package total.
+- First linkage exceeds the N9 core stop. The shipped core grew 17,846 bytes
+  with gzip -9c and 17,556 by the size gate relative to 04d7078717. Escalate
+  to the owner before merge. No budget or Track changes are included.
