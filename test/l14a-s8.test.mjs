@@ -95,3 +95,69 @@ test("S8 reading a cached line consumes fuel independently of child output", asy
   const first = await cost(0);
   assert.ok(await cost(1) > first + 8);
 });
+
+test("S8 67 and 68b child grants follow each shell on a shared volume", async t => {
+  const ambient = t.mock.method(globalThis, "fetch", () => assert.fail("ambient fetch"));
+  const url = "https://example.invalid/test";
+  const script = `awk 'BEGIN {
+    print ("cat /m/input" | getline v),v
+    print ("curl ${url}" | getline w),w
+    print ("echo allowed" | getline z),z
+  }'`;
+  const calls = [];
+  const denied = new Bash({ [INTERNAL]: { onHostCall: r => calls.push(r.tag) } });
+  check(await denied.exec(script), "0 \n0 \n1 allowed\n");
+  assert.deepEqual(calls, []);
+  const fs = new MountableFs({
+    mounts: [{ mountPoint: "/m", filesystem: new InMemoryFs({ "/input": "mounted\n" }) }],
+  });
+  const restricted = new Bash({ fs, commands: ["awk"] });
+  const granted = new Bash({
+    fs, fetch: async target => {
+      calls.push(target);
+      return { url: target, status: 200, statusText: "OK", headers: {}, body: "network\n" };
+    },
+  });
+  check(await granted.exec(script), "1 mounted\n1 network\n1 allowed\n");
+  check(await restricted.exec(script), "0 \n0 \n0 \n");
+  assert.deepEqual(calls, [url]);
+  assert.equal(ambient.mock.callCount(), 0);
+});
+
+test("S8 67 nested execution stops at the parent budget and leaves a usable shell", async () => {
+  const files = {
+    "/tree": `awk 'BEGIN { print ("sh /tree" | getline x),x }'`,
+    "/work": `awk 'BEGIN { for(i=0;i<5000;i++) n++ }'`,
+  };
+  for (const [name, cap, child, err] of [
+    ["maxExecDepth", 8, "sh /tree", "bash: maximum nested execution depth (8) exceeded"],
+    ["maxWorkUnits", 500, "sh /work", "bash: execution: aggregate work limit exceeded (500)"],
+    ["maxCommandCount", 4, "echo 1; echo 2; echo 3; echo 4",
+      "bash: too many commands executed (>4), increase executionLimits.maxCommandCount"],
+    ...["", " >&2"].map(redir => ["maxOutputSize", 16, "echo 12345678901234567890" + redir,
+      "bash: pipeline: total output size exceeded (>16 bytes), increase executionLimits.maxOutputSize"]),
+    ["maxInputBytes", 6, "echo abc", "awk: aggregate input size limit exceeded (6 bytes)"],
+  ]) {
+    const { bash, stats } = probe({ executionLimits: { [name]: cap }, files }, true);
+    const script = `awk '{ print ("${child}" | getline x),x } END { print "end" }'; echo after`;
+    check(await bash.exec(script, { stdin: "row\n" }), "", 126, err + "\n");
+    assert.equal(stats.limit, name);
+    check(await bash.exec("awk '{print $0}'", { stdin: "ok\n" }), "ok\n");
+  }
+});
+
+test("S8 67 closing pipes keeps their input and descriptor charges", async () => {
+  const script = `awk 'BEGIN { c="echo a; echo b"
+    print (c | getline x),x,close(c),(c | getline x),x
+    print (c | getline x),x
+    print ((c " ") | getline x)
+  }'; echo after`;
+  for (const [name, cap, err] of [
+    ["maxInputBytes", 4, "awk: aggregate input size limit exceeded (4 bytes)"],
+    ["maxFileDescriptors", 1, "awk: file cursor limit exceeded (1)"],
+  ]) {
+    const { bash, stats } = probe({ executionLimits: { [name]: cap } });
+    check(await bash.exec(script), "1 a 0 1 b\n0 b\n", 126, err + "\n");
+    assert.equal(stats.limit, name);
+  }
+});
