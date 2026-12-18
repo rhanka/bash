@@ -115,3 +115,142 @@ for (const id of replayIds()) results[id] = await runCase(ad, entries.get(id))
 console.log(hashValue(results))
 NODE
 ```
+
+## Release inventory in bytes
+
+Use Linux x86-64, Node 22.24.0 (zlib 1.4-02826db), Rust 1.96.0,
+`wasm32-wasip2`, wasm-tools 1.263.0, wit-bindgen 0.63.0, Binaryen 132,
+jco-transpile 0.24.0 and TypeScript 7.0.2. B pins `rust-toolchain.toml`,
+`tools/{pins,components}.json` and `tools/package-lock.json`. The default
+kernel uses `--no-inline=* -Oz` with the component feature flags.
+
+Both [#309](https://github.com/rhanka/bash/actions/runs/50330638429/job/155257050044)
+and [B](https://github.com/rhanka/bash/actions/runs/50337570236/job/155281270634)
+report the same gzip values. Local Node 22.24.0 reproduces them. On identical
+files Node 22.22.1 (zlib 1.3.1) gives eager 23,479, lazy 9,563 and core 875,998.
+GNU gzip 1.14 gives 877,160 for the loader. Only CI Node gzip-9 per file sets G0.
+
+Run in the clone with the shared target links from §1.2 and `LANE` set to
+the worktree. Use B's budget for C0. Compare separate builds with B's judges
+and `--base-root` pointing to the saved base for the change check.
+
+```sh
+export SENTROPIC_TOOLS_DIR=/home/antoinefa/src/bash/tmp/tools
+export TMPDIR="$LANE/tmp" npm_config_cache="$LANE/tmp/npmcache"
+export CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+while pgrep -x cargo >/dev/null || pgrep -x rustc >/dev/null; do sleep 20; done
+nice -n 19 node tools/build.mjs
+gzip -9c dist/js/kernel/kernel.core.wasm | wc -c
+node --input-type=module -e 'import {COMMAND_NAMES as c} from "./dist/js/kernel/commands.js"; console.log(c.length,c)'
+while pgrep -x cargo >/dev/null || pgrep -x rustc >/dev/null; do sleep 20; done
+nice -n 19 node tools/size-gate.mjs --base-root . --pr-root .
+```
+
+| Browser graph | Raw | G0 | C0 | SZ goal |
+|---|---:|---:|---:|---:|
+| Eager JS | 56,798 | 23,637 | 30,157 | 20,000 |
+| Lazy JS | 22,596 | 9,585 | 10,042 | 9,000 |
+| JS graph | 79,394 | 33,222 | 40,199 | 29,000 |
+| Loader core | 2,158,904 | 880,181 | 921,303 | 67,500 |
+| Shipped JS + core | 2,238,298 | 913,403 | — | — |
+| P_cold | 2,215,702 | 903,818 | 951,460 | 87,500 |
+| P_total | 2,238,298 | 992,903 | 1,041,002 | 176,000 |
+
+Eager sums browser.js (768) and shared.js (22,869). P_total includes 74,500
+for 13 unbuilt families and 5,000 reserve. The projection fails at 2.81×
+353,000 (report-only before G2). Total and cold exceed target by 816,903
+and 816,318. The shipped graph alone exceeds 176,000 by 737,403.
+Counts against ceilings are R1 49/49, R3 40/61, R4 3,593/3,599 including tests,
+R5 0/6, R6 20/21 and R10 262/266.
+
+| File | SHA-256 |
+|---|---|
+| dist/js/browser.js | `48e1c14e5cbc5ef57cd3d86826d988e964e59d5e0d1563344d64e5627d076d4c` |
+| dist/js/shared.js | `ecb8c6a22bcf543e49b800ac0f0bc71bab4651dc885f5742e7b47cde57043264` |
+| dist/js/core/ext.js | `f63c4f73e86b4089a2db72e8be8d3793045a62d74cf8026f48704ef991bdba98` |
+| dist/js/kernel/commands.js | `7ae3ad8530bca9873e2982681eedb545dae46e3d91b20bc7c1bab86496802d27` |
+| dist/js/kernel/kernel.core.wasm | `7bdf13d3171e7b682263cf69915c469ff06019d9960364c815ca1e1092b9d210` |
+| dist/kernel.core.wasm before unbundling | `e4d6b2a634b49a7306fac80c924cf0d2555717eeb70d9e7676e24391643b8e68` |
+| tmp/size-named/kernel.core.wasm | `0b436c14db7b7f572ddba768612b201f1bea368c0dc207de49050df9b1a0dfa3` |
+| tmp/twin.wasm | `4ce621d244b55e8676b4a24c5b5c34178ed49f9354b6fb42188d94026b84214e` |
+
+### Body attribution
+
+Run the linked §1.2 strip, `-g` twin and `parseWasm` snippets on B. Group by
+outer path. All 4,419 named twin bodies match loader index and length. The
+61 anonymous lengths differ individually and stay in Other. The named build
+has 4,547 bodies in 3,692,248 bytes. The loader has 4,480 bodies and 183,840
+other bytes including 166,468 of data with header. Isolated gzip concatenates
+loader bodies in file order and excludes framing and data. It is nonadditive.
+
+| Module | Named | Optimized | Isolated gzip-9 |
+|---|---:|---:|---:|
+| cmd | 1,039,005 | 925,585 | 384,597 |
+| fiber | 706,558 | 629,740 | 256,231 |
+| Other paths, exports and anonymous | 139,612 | 116,817 | 43,778 |
+| mem | 129,996 | 99,410 | 26,342 |
+| regex | 41,459 | 36,185 | 15,379 |
+| fs | 39,383 | 34,604 | 14,493 |
+| format | 38,322 | 32,810 | 14,685 |
+| glob | 34,109 | 30,142 | 12,996 |
+| glue | 33,339 | 29,637 | 12,674 |
+| num | 22,173 | 18,920 | 8,789 |
+| shell | 6,582 | 5,634 | 2,641 |
+| inflate | 4,847 | 4,408 | 2,329 |
+| util | 9,424 | 4,318 | 1,789 |
+| hash | 4,954 | 4,023 | 1,739 |
+| base64 | 2,775 | 2,274 | 1,226 |
+| limits | 701 | 557 | 398 |
+| **Bodies** | **2,253,239** | **1,975,064** | — |
+
+Use the §1.2 path filter with the following additional command prefixes.
+A suffix `*` matches the rest of a module name. Nested rows overlap.
+
+| Area | Named | Optimized |
+|---|---:|---:|
+| `fiber::vm` | 343,372 | 307,980 |
+| `fiber::vm::compgen` | 41,449 | 36,775 |
+| `fiber::{expand,param,arith,array,brace,split}` | 108,210 | 97,177 |
+| `fiber::syntax` | 107,224 | 95,080 |
+| `fiber::sh2` | 0 | 0 |
+| `mem::{map,vec}` | 106,968 | 81,330 |
+| `cmd::cmd_jq` | 130,546 | 99,495 |
+| `cmd::cmd_jq::jq_core::eval` | 59,945 | 38,080 |
+| `cmd::cmd_jq::jq_core::query` | 35,124 | 28,738 |
+| `cmd::{cmd_yq,parts::y_*}` | 79,142 | 48,433 |
+| `cmd::{cmd_tar,parts::tar_*}` | 64,469 | 18,587 |
+| `cmd::{cmd_curl,parts::curl_*}` | 39,068 | 9,249 |
+| `cmd::{cmd_rg,parts::rg_*}` | 72,236 | 65,979 |
+| `cmd::cmd_awk` | 71,255 | 62,127 |
+| `cmd::cmd_awk::core::eval` | 41,200 | 36,285 |
+| `cmd::{cmd_sed,sed_core}` | 55,849 | 49,970 |
+| `cmd::sed_core::exec` | 14,565 | 12,968 |
+| `cmd::support` | 43,370 | 38,329 |
+| `cmd::cmd_find` | 27,736 | 24,822 |
+| `cmd::cmd_grep` | 25,269 | 22,697 |
+
+The jq CLI and `parts::y_run` use one `jq_core::Eval`. Count it once.
+Its optimized eval path exceeds awk by 1,795 bytes. Shared codecs and
+inlining prevent interpreting these rows as removable costs. At B the
+`y_xt` and `y_ic` dispatchers are absent. XML, TOML, INI and CSV have
+partial native coverage without full yq shell replay.
+
+The same 15 functions lead both builds, shown in named size order.
+
+| Function (abbreviated) | Named | Optimized |
+|---|---:|---:|
+| `ParseCtx::step_one_frame` | 37,654 | 34,361 |
+| `try_shell_builtin` | 21,992 | 19,649 |
+| `eval_arith_core` | 18,768 | 17,080 |
+| `Vfs::op` | 16,734 | 15,029 |
+| `resume_printf` | 15,971 | 13,885 |
+| `__analyze_sites` | 14,178 | 12,642 |
+| `param::apply_op` | 13,970 | 12,803 |
+| `step_redirs` | 12,373 | 11,454 |
+| `step_cold_ctrl` | 11,921 | 10,898 |
+| `GrepFrame::resume` | 11,205 | 10,240 |
+| `Fiber::advance` | 9,778 | 8,843 |
+| `step_nested` | 9,612 | 8,845 |
+| `step_conditional` | 9,236 | 8,433 |
+| `SliceFrame::resume` | 8,861 | 7,944 |
+| `cmd_tr::resume` | 8,249 | 7,438 |
