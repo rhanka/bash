@@ -1,0 +1,1 @@
+{"id":"l16a1-s2/11-lengths","title":"11 lengths","env":{"TZ":"UTC"},"files":{"/f":"abc"},"steps":[{"replaceEnv":true,"script":"gzip -c f | base64"},{"replaceEnv":true,"script":"gzip -1c f | base64"},{"replaceEnv":true,"script":"gzip -9c f | base64"},{"replaceEnv":true,"script":"gzip -c /dev/null | base64"},{"replaceEnv":true,"script":"gzip -nc f | base64"}]}

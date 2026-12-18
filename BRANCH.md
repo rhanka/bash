@@ -31,6 +31,7 @@ shipped core must stay byte-identical (0 B raw and gzip-9).
   - `size-budget.json`, `kernel/src/limits.rs`, `kernel/src/cmd/mod.rs`, `kernel/src/cmd/jq.rs`
   - `DIVERGENCES.md`, `test/parity/exclusions.json` (no new divergence is expected in this slice)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `kernel/src/cmd/parts/y_io.rs` (BR15a1-S5b-EX1 only)
   - `test/parity/l15a1-s5.test.mjs` (the gate for the case directory; it already covers 16–18)
 - **Exception process**:
   - Declare exception ID `BR15a1-S5b-EXn` in `## Feedback Loop` before touching any
@@ -38,8 +39,10 @@ shipped core must stay byte-identical (0 B raw and gzip-9).
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- No exception raised: no conditional or forbidden path was needed. The parity gate of the case
-  directory is the S5a file `test/parity/l15a1-s5.test.mjs`, which already hashes every case under
+- BR15a1-S5b-EX1 covers the two exhaustive matches in `kernel/src/cmd/parts/y_io.rs` added
+  on main. S5b adds `QueryFail::Raise` to the shared error type. Propagate it from the JSON
+  reader and map it to exit 5 in the yq test probe. Revert both arms if the variant is removed.
+- The S5a file `test/parity/l15a1-s5.test.mjs`, which already hashes every case under
   `test/cases/l15a1-s5` and reports the shell steps as not covered while `jq` is unregistered (S10).
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`

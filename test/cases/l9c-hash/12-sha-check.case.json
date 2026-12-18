@@ -1,0 +1,28 @@
+{
+  "id": "l9c-hash/12-sha-check",
+  "title": "the same check grammar on the two SHA digests",
+  "files": {
+    "/a.txt": "abc\n",
+    "/ck-md5.txt": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\n",
+    "/ck-sha1.txt": "03cfd743661f07975fa2f1220c5194cbaff48451  /a.txt\n",
+    "/ck-sha256.txt": "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb  /a.txt\n"
+  },
+  "steps": [
+    {
+      "script": "sha1sum -c /ck-md5.txt",
+      "stdin": ""
+    },
+    {
+      "script": "sha256sum -c /ck-md5.txt",
+      "stdin": ""
+    },
+    {
+      "script": "sha1sum -c /ck-sha1.txt",
+      "stdin": ""
+    },
+    {
+      "script": "sha256sum -c /ck-sha256.txt",
+      "stdin": ""
+    }
+  ]
+}

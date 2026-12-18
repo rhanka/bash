@@ -1,0 +1,52 @@
+{
+  "case": "l16d-s6/11-events",
+  "caseHash": "450f7860aa3edf45feb75cce8894e1eebd548df5105d3ad4dbcc17481938b947",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"a.js\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"a.js\"},\"lines\":{\"text\":\"foo food\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3},{\"match\":{\"text\":\"foo\"},\"start\":4,\"end\":7}]}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"a.js\"},\"lines\":{\"text\":\"FOO\\n\"},\"line_number\":2,\"absolute_offset\":9,\"submatches\":[{\"match\":{\"text\":\"FOO\"},\"start\":0,\"end\":3}]}}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "3\n\n3 matches\n3 matched lines\n1 files contained matches\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "<foo> <foo>d\n<FOO>\n<foo>\n"
+    }
+  ]
+}

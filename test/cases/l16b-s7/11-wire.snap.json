@@ -1,0 +1,44 @@
+{
+  "case": "l16b-s7/11-wire",
+  "caseHash": "23f6b7b9d78d60792d7a373670882f74119ecc396bcdbb4370f890e8ccccff1a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "POST|/v1/echo|-|hello\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 3\r\ncontent-type: text/plain\r\n\r\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 3\r\ncontent-type: text/plain\r\n\r\nok\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "absent\n"
+    }
+  ]
+}

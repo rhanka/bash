@@ -1,0 +1,116 @@
+{
+  "case": "l9c-s2/03-strings",
+  "caseHash": "9abf09c69356c06b1ef2fa65311cfea41a0e25d4e691aa4d2a7d5179b8650fbe",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "strings - print the sequences of printable characters in files\n\nUsage: strings [OPTION]... [FILE]...\n\nDescription:\n  For each FILE, print the printable character sequences that are at least MIN characters long. If no FILE is specified, standard input is read.\n\nOptions:\n  -n MIN       Print sequences of at least MIN characters (default: 4)\n  -t FORMAT    Print offset before each string (o=octal, x=hex, d=decimal)\n  -a           Scan the entire file (default behavior)\n  -e ENCODING  Select character encoding (s=7-bit, S=8-bit)\n\nExamples:\n  strings file.bin          # Extract strings (min 4 chars)\n  strings -n 8 file.bin     # Extract strings (min 8 chars)\n  strings -t x file.bin     # Show hex offset\n  echo 'hello' | strings    # Read from stdin\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "abcd\te\n@ABCD\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "AB\nabcd\te\n@ABCD\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "      3 abcd\te\n     11 @ABCD\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "      0 AB\n      3 abcd\te\n      b @ABCD\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "      3 abcd\te\n     13 @ABCD\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "abcd\te\n@ABCD\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "abcd\te\n@ABCD\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "strings: invalid minimum string length: '0'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "strings: invalid radix: 'q'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "strings: invalid encoding: 'l'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "strings: miss: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "hello\tworld\n"
+    }
+  ]
+}
