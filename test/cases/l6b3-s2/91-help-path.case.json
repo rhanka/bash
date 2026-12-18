@@ -1,0 +1,1 @@
+{"id":"l6b3-s2/91-help-path","title":"Explicit help lists commands unless a usage flag is present","env":{"TZ":"UTC"},"steps":[{"replaceEnv":true,"script":"/bin/help"},{"replaceEnv":true,"script":"/usr/bin/help"},{"replaceEnv":true,"script":"/bin/help -h"},{"replaceEnv":true,"script":"/usr/bin/help --help"}]}

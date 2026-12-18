@@ -186,6 +186,16 @@ pub(crate) struct JsonReader {
     diagnostic: Option<Diagnostic>,
 }
 
+// Only syntax errors and raw controls need the JSON location scan.
+fn json_item(next: Result<Next<Value>, QueryFail>, control: bool) -> Result<Option<Value>, QueryFail> {
+    match next {
+        Ok(Next::Item(value)) if !control => Ok(Some(value)),
+        Ok(Next::End) => Ok(Some(Value::Null)),
+        Err(QueryFail::Parse(_)) | Ok(Next::Item(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 impl JsonReader {
     pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
         mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>, QueryFail> {
@@ -215,11 +225,8 @@ impl JsonReader {
         if self.diagnostic.is_none() {
             if should_yield() { return Ok(None); }
             let mut reader = Reader::new(src, JsonMode::Single, doc.values.budget())?;
-            match reader.next(doc.values, doc.meter) {
-                Ok(Next::Item(value)) if !self.control => return Ok(Some(value)),
-                Ok(Next::End) => return Ok(Some(Value::Null)),
-                Err(e @ QueryFail::Fail(_)) => return Err(e),
-                Err(QueryFail::Parse(_)) | Ok(Next::Item(_)) => {}
+            if let Some(value) = json_item(reader.next(doc.values, doc.meter), self.control)? {
+                return Ok(Some(value));
             }
             self.diagnostic = Some(Diagnostic { close: KBytes::new_in(doc.values.budget()),
                 want: Want::Item, loc: Location::default() });
@@ -749,7 +756,17 @@ mod tests {
                     let mut values = Values::new_in(ctx.live_budget());
                     let mut csv = Csv::new(ctx.limits());
                     let mut doc = Doc { options: &opt, values: &mut values, meter: &mut self.meter, csv: &mut csv };
-                    read(input.document().unwrap_or_default(), &mut doc)?;
+                    let root = read(input.document().unwrap_or_default(), &mut doc)?;
+                    let program = crate::cmd::jq_core::parse(opt.filter, doc.values, doc.meter)?;
+                    let results = crate::cmd::jq_core::Eval::new(ctx.live_budget())
+                        .run(&program, program.root, root, doc.values, doc.meter)?;
+                    let write: super::super::y_format::Write = match opt.output {
+                        Format::Csv => super::super::y_csv_out::write,
+                        Format::Yaml => super::super::y_emit::write,
+                        Format::Toml => super::super::y_toml_out::write,
+                        _ => return Err(QueryFail::Fail(Fail::Input)),
+                    };
+                    for &value in results.as_slice() { write(value, &mut doc, &mut self.staged)?; }
                 }
                 if opt.filter == b".bad[" {
                     crate::cmd::jq_core::parse(opt.filter, &mut Values::new_in(ctx.live_budget()), &mut self.meter)?;
@@ -764,7 +781,10 @@ mod tests {
         fn resume(&mut self, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
             match self.poll(ctx, reply) {
                 Err(QueryFail::Fail(fail)) => Err(fail),
-                Err(QueryFail::Parse(_)) => Ok(CmdPoll::Done(5)),
+                Err(QueryFail::Parse(detail) | QueryFail::Raise(detail, _)) => {
+                    support::write_stderr_parts(ctx, &[b"yq: parse error: ", &detail, b"\n"])?;
+                    Ok(CmdPoll::Done(5))
+                }
                 Ok(p) => Ok(p),
             }
         }
@@ -780,6 +800,47 @@ mod tests {
         let mut data = Vec::new();
         f.drain_output(stderr, 65536, |s| data.extend_from_slice(s));
         data
+    }
+
+    #[test]
+    fn raised_reader_error_bypasses_json_diagnostics() -> TRes {
+        let f = fiber_with(0, &[], |_| Ok(()))?;
+        let detail = bytes_in(b"boom", f.live_budget()).map_err(|_| "detail")?;
+        let raised = QueryFail::Raise(detail, Value::Bool(false));
+        chk(matches!(json_item(Err(raised), true), Err(QueryFail::Raise(msg, Value::Bool(false)))
+            if msg.as_slice() == b"boom"), "raised payload and diagnostic")
+    }
+
+    #[test]
+    fn absent_results_and_raised_diagnostics() -> TRes {
+        use super::super::y_emit::tests::{field, steps, text};
+        let mut cases = Vec::new();
+        {
+            let f = fiber_with(0, &[], |_| Ok(()))?;
+            let mut v = Values::new_in(f.live_budget());
+            let mut m = Meter::new(Caps::of_limits(&f.shell.lim), f.live_budget());
+            let inputs = steps(include_bytes!("../../../../test/cases/fix-297b/adapters.case.json"), &mut v, &mut m)?;
+            let snaps = steps(include_bytes!("../../../../test/cases/fix-297b/adapters.snap.json"), &mut v, &mut m)?;
+            chk(!inputs.is_empty() && inputs.len() == snaps.len(), "steps")?;
+            for (input, snap) in inputs.into_iter().zip(snaps) {
+                cases.push((text(input, b"script", &mut v)?, text(input, b"stdin", &mut v)?,
+                    text(snap, b"stdout", &mut v)?, text(snap, b"stderr", &mut v)?,
+                    field(snap, b"exitCode", &mut v)?));
+            }
+        }
+        for (script, stdin, stdout, stderr, code) in cases {
+            let line = std::str::from_utf8(&script).map_err(|_| "script")?;
+            let (flags, quoted) = line.split_once('\'').ok_or("filter")?;
+            let mut words: Vec<_> = flags.split_whitespace().skip(1).map(str::as_bytes).collect();
+            words.push(quoted.strip_suffix('\'').ok_or("quote")?.as_bytes());
+            let mut f = fiber_with(0, &[], |_| Ok(()))?;
+            f.stdin.try_append(&stdin).map_err(|_| "stdin")?;
+            let frame = Probe::new(&f, &words, Some(&stdin), b"")?;
+            let exit = run_frame(&mut f, frame, 1)?.0;
+            chk(code == Value::Num(exit as f64) && drain(&mut f, false) == stdout
+                && drain(&mut f, true) == stderr, line)?;
+        }
+        Ok(())
     }
 
     #[test]

@@ -1,0 +1,83 @@
+{
+  "case": "l16a1-s5/17-files",
+  "caseHash": "eb51abcdce3f69c62379333e03bc8d8109cbf2402d12f28d6af68e154066270e",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/b.gz": {
+      "content": {
+        "base64": "H4sIAAAAAAAAA0tKSgIADc9lQAMAAAA="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/c.Z": {
+      "content": {
+        "base64": "H4sIAAAAAAAAA6uorAIAZ7qO6wMAAAA="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "gzip: /b.gz already exists; not overwritten\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "xyz"
+    }
+  ]
+}

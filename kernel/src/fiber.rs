@@ -815,7 +815,7 @@ impl Fiber {
                 self.out_total += data.len() as u64;
                 Ok(())
             }
-            _ => self.write_fd_slow(channel, data),
+            _ => self.write_fd_slow(channel, data, false),
         }
     }
 
@@ -1224,8 +1224,8 @@ impl Fiber {
     }
 
     /// Gives each generated lone-surrogate sentinel of a text chunk its byte form, the UTF-8 `U+FFFD`
-    /// that a reference text encoder substitutes for an unpaired half, so no byte store (file, here-doc
-    /// body, command pipe) ever holds the sentinel pattern. A chunk is text when its sentinel-free runs
+    /// that a reference text encoder substitutes for an unpaired half. Raw codec output bypasses
+    /// this conversion. A chunk is text when its sentinel-free runs
     /// are valid UTF-8; any other non-UTF-8 byte makes it a byte stream, which passes verbatim so that a
     /// copy of binary content keeps its bytes. `None` means "not text, or no sentinel": no allocation.
     #[inline(never)]
@@ -1253,22 +1253,6 @@ impl Fiber {
         }
         out.try_extend_from_slice(tail).map_err(Fail::Mem)?;
         Ok(Some(out))
-    }
-
-    /// `encode_surrogates` over a whole stream: a command's stdin is a byte stream.
-    #[inline(never)]
-    pub(super) fn encode_surrogates_stream(&mut self, chunks: KChunks) -> Result<KChunks, Fail> {
-        if !chunks.chunks().any(|chunk| chunk.contains(&0xF5)) {
-            return Ok(chunks);
-        }
-        let mut out = KChunks::new_in(&self.live);
-        for chunk in chunks.chunks() {
-            match self.encode_surrogates(chunk)? {
-                Some(encoded) => out.try_append(&encoded)?,
-                None => out.try_append(chunk)?,
-            }
-        }
-        Ok(out)
     }
 
     pub fn assign_variable(
