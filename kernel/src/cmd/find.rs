@@ -93,6 +93,7 @@ const PH_REF: u8 = 9;
 const PH_PUSH: u8 = 10;
 const PH_EVAL: u8 = 11;
 const PH_ACTION: u8 = 12;
+const PH_SCAN: u8 = 13;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -675,30 +676,6 @@ fn word_of(w: &[u8]) -> Option<(u32, u8)> {
     WORDS.iter().find(|(name, _, _)| *name == w).map(|&(_, code, step)| (code, step))
 }
 
-/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan, and
-/// applies a `-depth` word wherever it stands — even as another predicate's operand (§5.1).
-fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize, post: &mut bool) -> Result<bool, Fail> {
-    let mut i = from;
-    while let Some(w) = args.get(i).map(KBytes::as_slice) {
-        if w == b"-depth" {
-            *post = true;
-        }
-        if w == b"-maxdepth" || w == b"-mindepth" {
-            match args.get(i + 1) {
-                None => return diag1(ctx, b"missing argument to `", w, b"'"),
-                Some(v) if depth_value(v.as_slice()).is_none() => {
-                    let parts = [b"find: invalid argument `", v.as_slice(), b"' to `", w, b"'\n"];
-                    support::write_stderr_parts(ctx, &parts)?;
-                    return Ok(true);
-                }
-                Some(_) => {}
-            }
-        }
-        i += 1;
-    }
-    Ok(false)
-}
-
 fn push_node(prog: &mut KVec<u32>, op: u32, aux: u32) -> Result<(), Fail> {
     if aux != NO_AUX && aux > AUX_MAX {
         return Err(Fail::Arguments);
@@ -817,6 +794,7 @@ struct Owned {
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
+    args: KVec<KBytes>,
     samples: KVec<Meta>,
     paths: KVec<KBytes>,
     fmts: KVec<KBytes>,
@@ -867,6 +845,10 @@ struct Find {
     meta_mtime: i64,
     has_action: bool,
     act_at: u32,
+    holes: usize,
+    operand: bool,
+    cmd_from: usize,
+    scan_at: usize,
     sample_at: usize,
     path_at: usize,
     defer: bool,
@@ -904,6 +886,7 @@ impl Find {
                 eval_work: KVec::new_in(b),
                 eval_vals: KVec::new_in(b),
                 eval_actions: KVec::new_in(b),
+                args: KVec::new_in(b),
                 samples: KVec::new_in(b),
                 paths: KVec::new_in(b),
                 fmts: KVec::new_in(b),
@@ -950,6 +933,10 @@ impl Find {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            holes: 0,
+            operand: false,
+            cmd_from: 0,
+            scan_at: 0,
             sample_at: 0,
             path_at: 0,
             defer: false,
@@ -976,6 +963,7 @@ impl Find {
         owned.eval_work.release();
         owned.eval_vals.release();
         owned.eval_actions.release();
+        owned.args.release();
         owned.samples.release();
         owned.paths.release();
         owned.fmts.release();
@@ -998,10 +986,7 @@ impl Find {
     #[inline(never)]
     fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
         let b = ctx.live_budget().clone();
-        // The depth globals are validated over the whole expression before the main scan (§5.1).
-        if depth_globals(ctx, args, from, &mut self.post)? {
-            return Ok(true);
-        }
+
         let mut ops = KVec::<u32>::new_in(&b);
         let mut parts = KVec::<u32>::new_in(&b);
         let mut expect = true;
@@ -2502,22 +2487,77 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return support::help(ctx, HELP);
     }
     let mut frame = Find::new(ctx)?;
-    // Every startup exit releases the frame by hand: it sits in `ManuallyDrop`, so dropping it
-    // here would skip the buffers and their budget handles entirely.
-    match frame.prepare(ctx, args.as_slice()) {
-        Ok(true) => {
-            frame.release();
-            Ok(CmdPoll::Done(1))
-        }
-        Ok(false) => finish_frame(ctx, frame),
-        Err(e) => {
-            frame.release();
-            Err(e)
-        }
-    }
+    frame.args = args;
+    frame.phase = PH_SCAN;
+    finish_frame(ctx, frame)
 }
 
 impl Find {
+    // Validate globals before compiling the expression. Child words belong
+    // to the child, even when they look like depth options. Remember the end
+    // of each command in the otherwise idle evaluation work stack.
+    #[inline(never)]
+    fn index_args(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        while let Some(arg) = self.owned.args.get(self.scan_at) {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            ctx.charge_work(1)?;
+            let w = arg.as_slice();
+            let i = self.scan_at;
+            if self.cmd_from != 0 {
+                if matches!(w, b";" | b"+") {
+                    if i == self.cmd_from {
+                        break;
+                    }
+                    if w == b"+" && (self.holes != 1 || self.args.get(i - 1).map(KBytes::as_slice) != Some(b"{}")) {
+                        invalid_arg(ctx, w, b"-exec")?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    }
+                    self.eval_work.try_push(i as u32)?;
+                    self.cmd_from = 0;
+                } else if w == b"{}" {
+                    self.holes += 1;
+                }
+            } else {
+                if matches!(w, b"-maxdepth" | b"-mindepth") {
+                    let Some(val) = self.args.get(i + 1) else {
+                        diag1(ctx, b"missing argument to `", w, b"'")?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    };
+                    if depth_value(val.as_slice()).is_none() {
+                        invalid_arg(ctx, val.as_slice(), w)?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    }
+                }
+                if w == b"-depth" {
+                    self.post = true;
+                }
+                if !self.operand && w == b"-exec" {
+                    self.cmd_from = i + 1;
+                    self.holes = 0;
+                } else {
+                    self.operand = !self.operand && word_of(w).is_some_and(|(_, n)| n == 1);
+                }
+            }
+            self.scan_at += 1;
+        }
+        if self.cmd_from != 0 {
+            diag1(ctx, b"missing argument to `", b"-exec", b"'")?;
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        let args = core::mem::replace(&mut self.args, KVec::new_in(ctx.live_budget()));
+        if self.prepare(ctx, args.as_slice())? {
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        if self.defer {
+            self.args = args;
+        }
+        self.eval_work.clear();
+        self.phase = PH_ROOT;
+        Ok(None)
+    }
+
     /// Collects the root operands and scans the expression; `Ok(true)` is a written diagnostic.
     fn prepare(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<bool, Fail> {
         let mut i = 0usize;
@@ -2583,6 +2623,11 @@ impl Find {
                 continue;
             }
             match self.phase {
+                PH_SCAN => {
+                    if let Some(poll) = self.index_args(ctx)? {
+                        return Ok(poll);
+                    }
+                }
                 PH_ROOT => {
                     if !self.refs_done && !self.newers.is_empty() {
                         self.phase = PH_REF;
@@ -2861,6 +2906,7 @@ mod tests {
             eval_work: KVec::new_in(b),
             eval_vals: KVec::new_in(b),
             eval_actions: KVec::new_in(b),
+            args: KVec::new_in(b),
             samples: KVec::new_in(b),
             paths: KVec::new_in(b),
             fmts: KVec::new_in(b),
@@ -2908,6 +2954,10 @@ mod tests {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            holes: 0,
+            operand: false,
+            cmd_from: 0,
+            scan_at: 0,
             sample_at: 0,
             path_at: 0,
             defer: false,
