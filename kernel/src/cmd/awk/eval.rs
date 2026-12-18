@@ -1224,45 +1224,17 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// Runs one statement slice to completion for a user-function body. Bodies
-    /// execute synchronously inside expression evaluation, so the pump steps
-    /// them here without honouring a yield; the outer pump resumes after.
-    #[inline(never)]
-    fn exec_slice(&mut self, start: u32, count: u16) -> ERes<Sig> {
-        let base = self.st.ctrl.len();
-        self.push_ctrl(Ctrl::Slice { start, idx: 0, count })?;
-        self.pump_until(base)
-    }
-    fn pump_until(&mut self, base: usize) -> ERes<Sig> {
-        let mut child: Option<Sig> = None;
-        loop {
-            let Some(frame) = self.st.ctrl.last().copied() else { return Ok(child.unwrap_or(Sig::None)) };
-            let done = match frame {
-                Ctrl::Slice { .. } => self.step_slice(frame, child)?,
-                Ctrl::Rules { .. } => self.step_rules(frame, child)?,
-                Ctrl::Loop { .. } => self.step_loop(frame, child)?,
-                Ctrl::ForIn { .. } => self.step_for_in(frame, child)?,
-                Ctrl::Delete { .. } => self.step_delete(frame)?,
-            };
-            child = match done {
-                Some(sig) => {
-                    self.st.ctrl.pop();
-                    if self.st.ctrl.len() == base { return Ok(sig); }
-                    Some(sig)
-                }
-                None => None,
-            };
-        }
-    }
     /// Drives the control stack until it empties or the host slice ends. Every
     /// handler step does bounded work and leaves resumable state in `ctrl`, so
     /// a yield never replays a side effect. On error, retained snapshot keys
     /// are released before the failure propagates.
     #[inline(never)]
     fn pump(&mut self) -> ERes<RunOut> {
-        let r = self.pump_inner();
-        if r.is_err() { self.unwind(); }
-        r
+        match self.pump_until(0) {
+            Ok(Some(_)) => Ok(RunOut::Done),
+            Ok(None) => Ok(RunOut::Yield),
+            Err(()) => { self.unwind(); Err(()) }
+        }
     }
     fn unwind(&mut self) {
         while let Some(frame) = self.st.ctrl.pop() {
@@ -1274,11 +1246,15 @@ impl<'a> Ctx<'a> {
             }
         }
     }
-    fn pump_inner(&mut self) -> ERes<RunOut> {
+    // Only the outer pump can suspend. An expression invokes this pump
+    // synchronously with its caller's control frames below the boundary.
+    #[inline(never)]
+    fn pump_until(&mut self, base: usize) -> ERes<Option<Sig>> {
         let mut child: Option<Sig> = None;
         loop {
-            let Some(frame) = self.st.ctrl.last().copied() else { return Ok(RunOut::Done) };
-            if child.is_none() && self.runner.poll_yield() { return Ok(RunOut::Yield); }
+            if self.st.ctrl.len() == base { return Ok(Some(child.unwrap_or(Sig::None))); }
+            let Some(frame) = self.st.ctrl.last().copied() else { return Ok(Some(Sig::None)) };
+            if base == 0 && child.is_none() && self.runner.poll_yield() { return Ok(None); }
             let done = match frame {
                 Ctrl::Slice { .. } => self.step_slice(frame, child)?,
                 Ctrl::Rules { .. } => self.step_rules(frame, child)?,
@@ -1551,10 +1527,12 @@ fn call_user(st: &mut Ctx<'_>, vals: &KVec<Val>, f: Func, pstart: u32, nargs: u1
     st.res(r)?;
     st.st.depth = depth + 1;
     st.st.set_ret(Val::Uninit);
-    let sig = st.exec_slice(f.bstart, f.bcount as u16);
+    let boundary = st.st.ctrl.len();
+    st.push_ctrl(Ctrl::Slice { start: f.bstart, idx: 0, count: f.bcount as u16 })?;
+    let sig = st.pump_until(boundary);
     st.st.depth = depth;
     let out = core::mem::replace(&mut st.st.ret, Val::Uninit);
-    if let signal @ (Sig::Break | Sig::Continue) = sig? {
+    if let Some(signal @ (Sig::Break | Sig::Continue)) = sig? {
         st.st.loop_sig = signal;
     }
     for _ in 0..f.pcount {
