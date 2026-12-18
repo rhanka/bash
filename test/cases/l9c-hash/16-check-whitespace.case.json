@@ -1,0 +1,26 @@
+{
+  "id": "l9c-hash/16-check-whitespace",
+  "title": "JS whitespace separates hex from a name and survives inside it",
+  "files": {
+    "/a.txt": "abc\n",
+    "/a\u00a0b": "abc\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1\u00a0\u00a0/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u2003/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u3000/a.txt\n0bee89b07a248e27c83fc3d5951213c1\ufeff/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u2028/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u2029/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u205f/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u1680/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u2007/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u202f/a.txt\n0bee89b07a248e27c83fc3d5951213c1\t/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u000b/a.txt\n0bee89b07a248e27c83fc3d5951213c1\f/a.txt\n"
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1\u200b/a.txt\n0bee89b07a248e27c83fc3d5951213c1\u0085/a.txt\n"
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1\u00a0*/a\u00a0b\n"
+    },
+    {
+      "script": "md5sum -c",
+      "stdin": "0bee89b07a248e27c83fc3d5951213c1\u00a0\n0bee89b07a248e27c83fc3d5951213c1 \u00a0\n0bee89b07a248e27c83fc3d5951213c1 \u2003\n"
+    }
+  ]
+}

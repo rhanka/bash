@@ -1,0 +1,33 @@
+{
+  "id": "l9c-hash/03-data-markers",
+  "title": "the binary and text options print no marker",
+  "files": {
+    "/a.txt": "abc\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -b /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum --binary /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -t /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum --text /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -b -t /a.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -b",
+      "stdin": "abc\n"
+    }
+  ]
+}

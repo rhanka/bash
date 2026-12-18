@@ -48,6 +48,17 @@ impl Inputs {
     /// of `comm` and `join`), instead of draining it at the first `-`.
     pub(crate) fn set_repeat_stdin(&mut self) { self.repeat_stdin = true; }
 
+    /// A checked dash can refer to stdin even when stdin itself supplied the list.
+    pub(crate) fn check_stdin(&mut self, ctx: &mut CmdCtx<'_>) -> Option<&KChunks> {
+        if self.operands.is_empty() {
+            return self.inputs.first().map(|i| &i.data);
+        }
+        Some(self.stdin_cache.get_or_insert_with(|| {
+            let empty = KChunks::new_in(ctx.live_budget());
+            core::mem::replace(ctx.stdin(), empty)
+        }))
+    }
+
     /// Opt-in (`BR13-EX2`): starts the aggregate byte count at `seeded`, and drains of standard
     /// input are counted and bounded like any other input.
     pub(crate) fn set_aggregate(&mut self, seeded: u64) {
@@ -165,6 +176,9 @@ impl Inputs {
 
     /// Index and failure code of the first unreadable operand, if any (failures are recorded in operand order).
     pub(crate) fn first_failed(&self) -> Option<(usize, Code)> { self.failed.first().copied() }
+    /// Every unreadable operand, in operand order: a command that prints the diagnostic itself walks
+    /// this list alongside the readable inputs to keep the operand order of its output (`md5sum`).
+    pub(crate) fn failures(&self) -> &[(usize, Code)] { &self.failed }
     #[allow(dead_code)]
     pub(crate) fn operands(&self) -> &[KBytes] { &self.operands }
     /// Inputs that were read, in operand order. Unreadable operands are absent.
