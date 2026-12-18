@@ -239,7 +239,9 @@ fn fmt_needs_stat(fmt: &[u8]) -> bool {
             continue;
         }
         let Some(f) = field_at(fmt, i) else { return false };
-        if matches!(f.conv, b's' | b'm' | b'M' | b't') || (f.conv == b'T' && t_suffix(f.suffix).is_some()) {
+        if matches!(f.conv, b's' | b'm' | b'M' | b't')
+            || (f.conv == b'T' && (f.suffix == b'@' || t_suffix(f.suffix).is_some()))
+        {
             return true;
         }
         i = f.end;
