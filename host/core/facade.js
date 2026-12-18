@@ -263,7 +263,7 @@ function seedVolumeStubs(vfs, inst, names) {
  * Builds the facade classes for one loader.
  * @param {{ syncModule(): any, asyncModule(): Promise<any>, precompile(source?: unknown): Promise<void> }} loader
  */
-export function createFacade(loader, { browser = false } = {}) {
+export function createFacade(loader, { browser = false } = {}, network) {
   const InMemoryFs = createInMemoryFs(loader);
 
   class Bash {
@@ -276,7 +276,10 @@ export function createFacade(loader, { browser = false } = {}) {
       // per property. Every later use reads `v`, never `options`, so the predicate classifies
       // exactly the validated configuration (spec L2c 4.5).
       const v = Object.create(null);
-      for (const k of OPTION_NAMES) v[k] = options[k];
+      for (const k of OPTION_NAMES) {
+        if ((k === "fetch" || k === "network") && !Object.hasOwn(options, k)) continue;
+        v[k] = options[k];
+      }
       const profile = v.executionLimitProfile ?? DEFAULT_PROFILE;
       must(PROFILE_NAMES.includes(profile), `executionLimitProfile: unknown profile ${String(profile)}`);
       must(v.cwd === undefined || typeof v.cwd === "string", "cwd must be a string");
@@ -293,6 +296,22 @@ export function createFacade(loader, { browser = false } = {}) {
         const t = n === "journal" ? "boolean" : "function";
         must(v[n] === undefined || typeof v[n] === t, `${n} must be a ${t}`);
       }
+      // Only the Node entry may supply a policy factory. Never fall back to ambient fetch.
+      const adapter = browser || v.network === undefined ? undefined : network?.(v.network);
+      const fetch = v.fetch;
+      // Keep the public SecureFetch interface separate from the driver's byte lists.
+      const fetchHandler = fetch ? async ({ url, method, headers, body, followRedirects, timeoutMs, maxRedirects }, signal) => {
+        const r = await fetch(url, {
+          method, followRedirects, timeoutMs, maxRedirects, signal,
+          headers: Object.fromEntries(headers.map(h => [h.name, decodeUtf8(h.value)])),
+          body: body.length ? body : undefined,
+        });
+        return {
+          status: r.status, statusText: r.statusText, url: r.url, redirectChain: [],
+          body: typeof r.body === "string" ? utf8(r.body) : r.body,
+          headers: Object.entries(r.headers).map(([name, value]) => ({ name, value: utf8(value) })),
+        };
+      } : adapter;
       must(v.commands === undefined || (Array.isArray(v.commands) && !v.commands.some((c) => typeof c !== "string")), "commands must be an array of strings");
       must(v.logger === undefined || (isObject(v.logger) && typeof v.logger.info === "function" && typeof v.logger.debug === "function"), "logger needs info and debug functions");
       must(v.coverage === undefined || (isObject(v.coverage) && typeof v.coverage.hit === "function"), "coverage needs a hit function");
@@ -385,7 +404,8 @@ export function createFacade(loader, { browser = false } = {}) {
         commands: new Map(),
         commandNames: v.commands === undefined ? COMMAND_NAMES : COMMAND_NAMES.filter((name) => v.commands.includes(name)),
         sleep: v.sleep,
-        fetch: v.fetch,
+        fetch,
+        fetchHandler,
         network: v.network,
         trace: v.trace,
         coverage: v.coverage,
@@ -413,7 +433,7 @@ export function createFacade(loader, { browser = false } = {}) {
       // path discards it.
       const buildShellConfig = () => ({
         limits: { profile, overrides: Object.entries(overrides).map(([name, value]) => ({ name, value: BigInt(value) })) },
-        grants: { customCommands: true, realSleep: typeof v.sleep === "function", hostFs: userFs !== null || Boolean(separate) },
+        grants: { network: !!fetchHandler, customCommands: true, realSleep: typeof v.sleep === "function", hostFs: userFs !== null || Boolean(separate) },
         commands: v.commands?.slice(),
         customCommands: [...B.commands.keys()],
         env: envEntries.map(([n, e]) => ({ name: utf8(n), value: utf8(e), exported: exported.has(n) })),

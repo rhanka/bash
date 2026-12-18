@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { Bash } from "../host/index.js";
+import { Bash as Browser } from "../host/browser.js";
+import { bashState, createFacade } from "../host/core/facade.js";
+import { nodeLoader } from "../host/node/load.js";
+import { validate } from "../host/core/net-policy.js";
+
+const url = "https://example.invalid/v1";
+const req = {
+  url, method: "PATCH", timeoutMs: 100, followRedirects: true, maxRedirects: 3,
+  headers: [{ name: "x-demo", value: Uint8Array.of(65) }], body: Uint8Array.of(0, 255),
+};
+
+test("no default grant and no browser fallback to ambient fetch", async t => {
+  await Browser.precompile(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
+  const ambient = t.mock.method(globalThis, "fetch", () => assert.fail("ambient fetch"));
+  for (const b of [new Bash(), new Browser({ network: { allowedUrlPrefixes: [url] } })]) {
+    const state = bashState(b);
+    assert.equal(state.fetchHandler, undefined);
+    assert.equal(state.config().grants.network, false);
+    assert.ok(!b.getCommandNames().includes("curl"));
+    assert.equal((await b.exec("curl --help")).exitCode, 127);
+    assert.equal(await b.fs.exists("/usr/bin/curl"), false);
+  }
+  assert.equal(ambient.mock.callCount(), 0);
+});
+
+test("explicit fetch receives binary uploads and takes precedence over the policy transport", async () => {
+  let validations = 0;
+  const { Bash: Shell } = createFacade(nodeLoader, {}, config => {
+    validate(config);
+    validations++;
+    return () => assert.fail("unexpected policy request");
+  });
+  assert.throws(() => new Shell({ network: { allowedUrlPrefixes: ["no scheme"] } }), TypeError);
+  const calls = [];
+  const controller = new AbortController();
+  const b = new Shell({
+    network: {},
+    fetch: async (...args) => {
+      calls.push(args);
+      return { status: 200, statusText: "OK", headers: { kind: "demo" }, url, body: "é" };
+    },
+  });
+  assert.equal(validations, 1);
+  assert.throws(() => b.execSync(":"), { name: "AsyncCapabilityError" });
+  const state = bashState(b);
+  assert.equal(state.config().grants.network, true);
+  const response = await state.fetchHandler(req, controller.signal);
+  assert.deepEqual(calls, [[url, {
+    method: "PATCH", timeoutMs: 100, followRedirects: true, maxRedirects: 3,
+    headers: { "x-demo": "A" }, body: req.body, signal: controller.signal,
+  }]]);
+  assert.deepEqual(response.body, Uint8Array.of(195, 169));
+  assert.deepEqual(response.headers, [{ name: "kind", value: new TextEncoder().encode("demo") }]);
+  assert.deepEqual(response.redirectChain, []);
+});
+
+test("browser fetch is explicit and shell-local", async () => {
+  const body = Uint8Array.of(0, 255);
+  const b = new Browser({ fetch: async () => ({ status: 200, statusText: "OK", url, headers: {}, body }) });
+  const state = bashState(b);
+  assert.equal(state.config().grants.network, true);
+  assert.deepEqual((await state.fetchHandler(req)).body, body);
+  assert.equal(bashState(new Browser()).config().grants.network, false);
+});
+
+test("inherited transport options cannot grant network access", () => {
+  const { Bash: Shell } = createFacade(nodeLoader, {}, () => assert.fail("inherited policy"));
+  const b = new Shell(Object.create({ fetch() {}, network: {} }));
+  assert.equal(bashState(b).config().grants.network, false);
+  assert.equal(b.execSync("echo ok").stdout, "ok\n");
+});
