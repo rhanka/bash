@@ -58,7 +58,7 @@ function run(module, script, fuel, cancelAt, overrides) {
   assert.deepEqual(fiber.run(1n), step);
   return {
     result: step.val, calls, dirty: vfs.takeDirty(),
-    out: fiber.takeStdout(65536), err: fiber.takeStderr(65536),
+    out: fiber.takeStdout(131072), err: fiber.takeStderr(65536),
     trace: fiber.takeTrace(1024), coverage: fiber.takeCoverage(4096),
   };
 }
@@ -105,7 +105,7 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
-  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(65536)]) {
+  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
     assert.equal(step.calls.length, 0);
@@ -120,7 +120,19 @@ test("SZ-BC2 S1b uses command services without replaying a start", () => {
   compare("foo arg; echo again", 0, "keptagain\n");
   compare("echo before; foo", 4, "before\nkept");
   compare("echo hello; (", 2, "");
+  compare("echo " + "x".repeat(300), 0, "x".repeat(300) + "\n");
+  compare("foo; echo " + "x".repeat(65536), 0, "kept" + "x".repeat(65536) + "\n");
+  compare("echo '" + "a b;".repeat(1000) + "'", 0, "a b;".repeat(1000) + "\n");
+  compare("# " + "c".repeat(4096) + "\n  echo ok", 0, "ok\n");
+  compare("echo 'a\n  b'", 0, "a\n  b\n");
+  compare("echo a b c d e f g", 0, "a b c d e f g\n");
+  compare("echo a b c d e f g h", 0, "a b c d e f g h\n");
+  compare("foo; foo; foo; foo; foo", 4, "kept".repeat(5));
+  for (const s of ["foo; echo a b c d e f g h; (", "foo; echo " + "x".repeat(4096) + "; (", "foo; echo '" + "x".repeat(4096), "foo; echo a b c d e f g h; ;", "foo; echo a b c d e f g h; if"]) {
+    assert.equal(compare(s, 2, "").calls.length, 0);
+  }
   for (const d of [-1n, 0n, 1n]) {
+    compare("echo hello", d < 0 ? 126 : 0, d < 0 ? "" : "hello\n", undefined, [{ name: "maxSourceBytes", value: 10n + d }]);
     compare("echo hello", d < 0 ? 126 : 0, d < 0 ? "" : "hello\n", undefined, [{ name: "maxStringLength", value: 5n + d }]);
     compare("echo foo bar", d < 0 ? 126 : 0, d < 0 ? "" : "foo bar\n", undefined, [{ name: "maxArrayElements", value: 2n + d }]);
   }
