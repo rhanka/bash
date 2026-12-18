@@ -126,7 +126,8 @@ fn every_successor_and_return_must_be_provable() -> Test {
     for (op, args) in [
         (RETURN, &[CAPTURE][..]), (JUMP, &[0]), (STATUS, &[42]), (LIT, &[1, 0]),
         (VAR, &[0, 4]), (QVAR, &[1, 1]), (END_WORD, &[]), (INVOKE, &[0, 0]),
-        (INVOKE, &[u32::MAX, 1]), (SET, &[0, 1]), (REDIRECT, &[1, 0]), (ITER, &[0, 0]), (MARK, &[M_STMT + 1]),
+        (INVOKE, &[u32::MAX, 1]), (SET, &[0, 1]), (REDIRECT, &[1, 0]), (ITER, &[1, 0]),
+        (STAGE, &[2, 0]), (STAGE, &[0, 1]), (MARK, &[M_PIPE_END + 1]),
     ] {
         let mut e = Emitter::new(&live);
         e.emit(op, args)?;
@@ -197,6 +198,38 @@ fn reversed_or_missing_pool_ranges_fail_before_publication() -> Test {
         if v.step(&[]).is_ok() || v.finish().is_ok() { return Err("range"); }
     }
     Ok(())
+}
+
+#[test]
+fn stage_boundaries_and_empty_iterators_validate_or_reject() -> Test {
+    let live = budget(1 << 20)?;
+    let mut e = Emitter::new(&live);
+    let entry = e.branch(JUMP, 0)?;
+    let body = e.pc()?;
+    e.emit(STATUS, &[0])?;
+    let end = e.pc()?;
+    e.emit(MARK, &[M_STAGE_END])?;
+    let skip = e.branch(JUMP, 0)?;
+    e.patch(entry, e.pc()?)?;
+    e.emit(MARK, &[M_PIPE])?;
+    e.emit(STAGE, &[0, end])?;
+    e.emit(JUMP, &[body])?;
+    e.patch(skip, e.pc()?)?;
+    e.emit(MARK, &[M_PIPE_END])?;
+    let top = e.pc()?;
+    let exit = e.branch(ITER, 0)?;
+    e.emit(SET, &[0, 1])?;
+    e.emit(JUMP, &[top])?;
+    e.patch(exit, e.pc()?)?;
+    e.emit(RETURN, &[EXIT])?;
+    validate(e, ROOT, 1, &[])?;
+
+    let mut e = Emitter::new(&live);
+    e.emit(LIT, &[0, 1])?;
+    e.emit(STAGE, &[0, 0])?;
+    e.emit(END_WORD, &[])?;
+    e.emit(RETURN, &[EXIT])?;
+    reject(e)
 }
 
 #[test]

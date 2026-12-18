@@ -18,14 +18,18 @@ pub(super) const STATUS: u8 = 14;
 pub(super) const RETURN: u8 = 15;
 pub(super) const NOT: u8 = 16;
 pub(super) const MARK: u8 = 17;
+pub(super) const STAGE: u8 = 18;
 
-// MARK operands: compound starts, loop condition ticks and the loop status slot.
+// MARK operands: compound starts, loop condition ticks, loop status slot and pipelines.
 pub(super) const M_IF: u32 = 0;
 pub(super) const M_FOR: u32 = 3;
 pub(super) const M_TOP: u32 = 4;
 pub(super) const M_SAVE: u32 = 5;
 pub(super) const M_POP: u32 = 6;
 pub(super) const M_STMT: u32 = 7;
+pub(super) const M_PIPE: u32 = 8;
+pub(super) const M_STAGE_END: u32 = 9;
+pub(super) const M_PIPE_END: u32 = 10;
 
 pub(super) const SHELL: u8 = 0;
 pub(super) const EXIT: u32 = 0;
@@ -63,7 +67,7 @@ fn arity(op: u8) -> Result<usize, Fault> {
     match op {
         END_WORD | NOT => Ok(0),
         JUMP | JZ | JNZ | RETURN | STATUS | MARK => Ok(1),
-        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER => Ok(2),
+        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER | STAGE => Ok(2),
         _ => Err(Invalid),
     }
 }
@@ -260,10 +264,14 @@ impl Check {
             _ if open => return Err(Invalid),
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
             REDIRECT if a < 64 && b.checked_add(1) == Some(slots) => b * 2,
-            ITER if a < slots => {
+            ITER if a <= slots => {
                 // The iterator retains its list and pushes one element, popping the list at exhaustion.
                 self.join(b, a * 2)?;
                 depth.checked_add(2).ok_or(Invalid)?
+            }
+            STAGE if a <= 1 => {
+                self.join(b, depth)?;
+                depth
             }
             JUMP => return self.join(a, depth),
             JZ | JNZ => {
@@ -271,7 +279,7 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
-            MARK if a <= M_STMT => depth,
+            MARK if a <= M_PIPE_END => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());
