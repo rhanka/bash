@@ -1334,7 +1334,7 @@ fn update_append_bounds() -> T {
     let filter = String::from("{s:[\"") + &text + "\"],i:0} | .s[.i] += .s[0] | .s[0] == \""
         + &text + &text + "\"";
     check_continuations(filter.as_bytes(), &[Value::Bool(true)])?;
-    let filter = b"try (. += . | 1) catch 2";
+    let filter = b"try (. += . | 1)";
     for (input, name) in [(&b"[1,2]"[..], "maxArrayElements"), (b"\"xy\"", "maxStringLength")] {
         let exact = query_limited(input, filter, caps(&[(name, 4)]));
         ok(matches!(exact, Ok(v) if v == b"1\n"), name)?;
