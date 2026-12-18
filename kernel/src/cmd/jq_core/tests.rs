@@ -1090,3 +1090,56 @@ fn query_division_and_remainder() -> T {
     Ok(())
 }
 
+
+#[test]
+fn binding_continuations_resume_once() -> T {
+    let filter = br#"7 as $k | (label $b | 9 as $k | break $b),([1],{"x":2}) as [$a] ?// {("x"):$a} | $k+$a"#;
+    let budget = budget()?;
+    let mut values = Values::new_in(&budget);
+    let mut meter = Meter::new(caps(&[]), &budget);
+    let mut parser = super::query::Parser::new(filter, &values).map_err(|_| bad("parser"))?;
+    let mut turns = 0;
+    let program = loop {
+        turns += 1;
+        ok(turns < 500, "parse progress")?;
+        let mut fuel = 1;
+        let piece = parser.poll(&mut values, &mut meter, &mut || { fuel -= 1; fuel < 0 });
+        if let Some(program) = piece.map_err(|_| bad("pattern parse"))? { break program }
+    };
+    ok(turns > 20, "yield in nested pattern")?;
+    let mut eval = Eval::new(&budget);
+    eval.begin(program.root, Value::Null);
+    let mut turns = 0;
+    let result = loop {
+        turns += 1;
+        ok(turns < 500, "eval progress")?;
+        let mut fuel = 1;
+        let piece = eval.poll(&program, &mut values, &mut meter, &mut || { fuel -= 1; fuel < 0 });
+        if let Some(result) = piece.map_err(|_| bad("pattern eval"))? { break result }
+    };
+    ok(turns > 20, "yield during evaluation")?;
+    ok(result.as_slice() == [Value::Num(8.0), Value::Num(9.0)], "restore scope across break")?;
+    let work = (meter.work, meter.tokens, meter.iterations);
+    let mut meter = Meter::new(caps(&[]), &budget);
+    let program = parse(filter, &mut values, &mut meter).map_err(|_| bad("uninterrupted parse"))?;
+    let whole = eval.run(&program, program.root, Value::Null, &mut values, &mut meter)
+        .map_err(|_| bad("uninterrupted evaluation"))?;
+    ok(whole.as_slice() == result.as_slice(), "same stream")?;
+    ok(work == (meter.work, meter.tokens, meter.iterations), "resuming does not repeat charges")
+}
+
+#[test]
+fn binding_limits_escape_try() -> T {
+    let filter = b"try ((1,2) as $x | $x) catch 0";
+    let set = caps(&[("maxQueryElements", 2)]);
+    ok(matches!(query_limited(b"null", filter, set), Ok(bytes) if bytes == b"1\n2\n"), "element boundary")?;
+    for (name, cap) in [("maxQueryElements", 1), ("maxJqIterations", 5), ("maxWorkUnits", 8)] {
+        let result = query_limited(b"null", filter, caps(&[(name, cap)]));
+        ok(matches!(result, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    let deep = "label $a | ".repeat(2000) + "break $a";
+    let set = caps(&[("maxQueryDepth", 2000), ("maxQueryTokens", 10000)]);
+    ok(matches!(query_limited(b"null", deep.as_bytes(), set), Ok(bytes) if bytes.is_empty()), "deep label")?;
+    let over = query_limited(b"null", deep.as_bytes(), caps(&[("maxQueryDepth", 1999)]));
+    ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))), "parse depth")
+}
