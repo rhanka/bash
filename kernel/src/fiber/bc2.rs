@@ -1,17 +1,12 @@
 //! Private engine entry. Both paths use the fiber's syntax checks, FD leases,
 //! host epochs and finalization. No candidate call enters the frame loop.
 use super::*;
-use syntax::{Command, WordPart};
 
 mod code;
 mod compile;
 mod dispatch;
 mod lex;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
-
-// One bounded input block until the incremental front end replaces Ast::parse.
-#[allow(dead_code)]
-pub(super) const WINDOW: usize = 256;
 
 pub(super) struct Machine {
     pub(super) source: KBytes,
@@ -46,29 +41,6 @@ impl Fiber {
         if let Some(fail) = self.take_failure() { return Some(self.end_fail(fail)); }
         self.vm.bc.source = source;
         None
-    }
-
-    // Until incremental lexing, admit only one bounded parse block. Count
-    // punctuation separately so an operator run cannot hide extra tokens.
-    #[allow(dead_code)]
-    pub(super) fn small_unit(&self, source: &[u8]) -> bool {
-        if source.len() > WINDOW || self.args.len() > 8 { return false; }
-        let mut bytes = source.len();
-        for arg in self.args.iter() {
-            bytes = bytes.saturating_add(arg.len());
-            if bytes > WINDOW { return false; }
-        }
-        let mut tokens = self.args.len();
-        let mut word = false;
-        for &byte in source {
-            let ordinary = byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'/' | b'.' | b'-');
-            if (ordinary && !word) || (!ordinary && !matches!(byte, b' ' | b'\t')) {
-                tokens += 1;
-                if tokens > 8 { return false; }
-            }
-            word = ordinary;
-        }
-        true
     }
 
     pub(super) fn begin_slice(&mut self, fuel: u64) -> Option<Step> {

@@ -16,6 +16,7 @@ enum Phase {
 
 pub(super) struct Run {
     pc: u32,
+    off: usize,
     phase: Phase,
     last: Option<KRc<KBytes>>,
     field: KBytes,
@@ -24,7 +25,7 @@ pub(super) struct Run {
 
 impl Run {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { pc: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live) }
+        Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live) }
     }
 }
 
@@ -36,17 +37,23 @@ impl Fiber {
         }
         let len = u64::from(i.b - 1).checked_add(self.args.len() as u64).ok_or(Fail::Arguments)?;
         if len > self.shell.lim.vals[I_ARRAY_ELEMENTS] { return Err(Fail::Arguments); }
+        let last_src = self.args.last().or_else(|| r.values.last()).ok_or(Invalid)?;
+        if !last_src.is_empty() {
+            let end = r.off.saturating_add(BYTE_CHUNK).min(last_src.len());
+            r.field.try_extend_from_slice(last_src.get(r.off..end).ok_or(Invalid)?)?;
+            if end < last_src.len() { r.off = end; return Ok(()); }
+            r.off = 0;
+        }
+        let last = if r.field.is_empty() { None } else {
+            let copy = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
+            Some(KRc::try_new_in(copy, &self.live).map_err(|(_, e)| e)?)
+        };
         let mut args = core::mem::replace(&mut r.values, KVec::new_in(&self.live));
         let name = args.remove(0);
         for value in self.args.as_mut_slice() {
             args.try_push(core::mem::replace(value, KBytes::new_in(&self.live)))?;
         }
         self.args.clear();
-        let last = args.last().unwrap_or(&name);
-        let last = if last.is_empty() { None } else {
-            let copy = bytes_in(last, &self.live)?;
-            Some(KRc::try_new_in(copy, &self.live).map_err(|(_, e)| e)?)
-        };
         self.bc_builtin_hit(&name)?;
         let call = Call { name, args, search: vm::PathSearch::default() };
         let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
@@ -99,17 +106,23 @@ impl Fiber {
             let mut next = i.next;
             match i.op {
                 LIT | QUOTED => {
-                    if r.values.is_empty() {
+                    let off = r.off;
+                    if off == 0 && r.values.is_empty() {
                         let count = self.work.cmds.get().checked_add(1).ok_or(Fail::CommandCount)?;
                         if count > self.shell.lim.vals[I_COMMAND_COUNT] { return Err(Fail::CommandCount); }
                         self.work.cmds.set(count);
                         self.hit_coverage("bash:cmd:SimpleCommand")?;
-                    } else { self.hit_coverage("bash:expansion:word_glob")?; }
+                    } else if off == 0 { self.hit_coverage("bash:expansion:word_glob")?; }
                     let m = &mut self.vm.bc;
                     let span = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
-                    let len = m.run.field.len().checked_add(span.len()).ok_or(Fail::StringLength)?;
-                    if len as u64 > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
-                    m.run.field.try_extend_from_slice(span)?;
+                    if off == 0 {
+                        let len = m.run.field.len().checked_add(span.len()).ok_or(Fail::StringLength)?;
+                        if len as u64 > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
+                    }
+                    let end = off.saturating_add(BYTE_CHUNK).min(span.len());
+                    m.run.field.try_extend_from_slice(span.get(off..end).ok_or(Invalid)?)?;
+                    if end < span.len() { m.run.off = end; continue; }
+                    m.run.off = 0;
                 }
                 END_WORD => {
                     let word = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));

@@ -1,31 +1,5 @@
-//! The initial lowering accepts literal argument lists for command polling.
-//! Control-flow and expansion instructions are admitted by later slices.
+//! Incremental preflight, syntax verification and literal command lowering.
 use super::*;
-use syntax::{SimpleCmd, Span, WordId};
-
-#[allow(dead_code)]
-fn simple(ast: &Ast, index: usize) -> Option<&SimpleCmd> {
-    let id = ast.stmt_lists.get(ast.root.range())?.get(index)?;
-    let stmt = ast.stmts.get(id.0 as usize)?;
-    let [pipe] = ast.pipelines.get(stmt.pipelines.range())? else { return None };
-    if stmt.background || stmt.deferred_error.is_some() || pipe.has_negation || pipe.timed {
-        return None;
-    }
-    let [cmd] = ast.cmd_lists.get(pipe.commands.range())? else { return None };
-    let Command::Simple(simple) = ast.commands.get(cmd.0 as usize)? else { return None };
-    (simple.assigns.is_empty() && simple.redirs.is_empty()).then_some(simple)
-}
-
-#[allow(dead_code)]
-fn literal(ast: &Ast, id: WordId) -> Option<(u8, Span)> {
-    let word = ast.words.get(id.0 as usize)?;
-    let [part] = ast.parts.get(word.parts.range())? else { return None };
-    match part {
-        WordPart::Literal(span) => Some((LIT, *span)),
-        WordPart::SingleQuoted(span) => Some((code::QUOTED, *span)),
-        _ => None,
-    }
-}
 
 impl Fiber {
     // One input word or one instruction checked per turn. No command can
@@ -82,21 +56,17 @@ impl Fiber {
     }
 }
 
-#[allow(dead_code)]
 const EOF_MSGS: [&[u8]; 8] = [
     b"Expected RPAREN, got EOF", b"Expected RBRACE, got EOF", b"Expected THEN, got EOF", b"syntax error near unexpected token `fi'",
     b"Expected DO, got EOF", b"syntax error near unexpected token `done'", b"Expected ESAC, got EOF", b"Expected DBRACK_END, got EOF",
 ];
-#[allow(dead_code)]
 pub(super) enum End { Unsupported, Syntax(u32, u32, &'static [u8]), Unexpected(u32, u32, u32, u32) }
-#[allow(dead_code)]
 pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_sp: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, unsupported: bool, redir: bool,
 }
-#[allow(dead_code)]
 impl Front {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
