@@ -218,6 +218,73 @@ impl Search {
         self.stage = Stage::Read;
         Ok(None)
     }
+    #[inline(never)]
+    fn finish(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let f = &self.opts.flags;
+        let matched = self.count > 0;
+        let spans = f.count_matches || if f.count { f.only_matching } else { f.multiline };
+        // Ordinary -o displays occurrences but reports selected rows.
+        // Count modes and passthru keep their full totals under -m.
+        let mut matches = if spans && !f.invert { self.occurrences } else { self.count };
+        if !f.multiline && !f.count && !f.count_matches && !f.passthru {
+            if let Some(max) = f.max_count.filter(|&m| m > 0) { matches = matches.min(max); }
+        }
+        let stats = Stats { searches: 1, files_matched: u64::from(matched),
+            bytes_searched: self.units, matches };
+        if f.json && !f.files {
+            // Only the counters use limited whole-file spans. JSON match
+            // events search each row independently in a matching file.
+            if matched && !f.quiet && f.multiline && !self.json_rows {
+                self.json_rows = true;
+                self.project = Projection::default();
+                self.whole.clear();
+                self.stage = Stage::Begin;
+                return Ok(None);
+            }
+            if matched && !f.quiet && !self.events.poll(ctx, &mut self.out, &self.path, Event::End(stats))? {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            self.json_rows = false;
+            self.hit |= matched;
+        } else {
+            let file = File { opts: &self.opts, path: &self.path, input: &self.input,
+                names: self.many, numbers: self.many || self.stdin };
+            match self.lines.finish(ctx, &mut self.out, &file, self.count, self.occurrences)? {
+                CmdPoll::Done(code) => self.hit |= code == 0,
+                pending => return Ok(Some(pending)),
+            }
+        }
+        self.totals.files_matched += stats.files_matched;
+        self.totals.matches += stats.matches;
+        self.project = Projection::default();
+        self.lines = Lines::default();
+        self.whole.clear();
+        self.first = 0;
+        self.count = 0;
+        self.occurrences = 0;
+        self.stage = self.skip();
+        Ok(None)
+    }
+    #[inline(never)]
+    fn show(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let file = File { opts: &self.opts, path: &self.path, input: &self.input,
+            names: self.many, numbers: self.many || self.stdin };
+        let line = Line { number: self.number, base: self.base,
+            text: self.input.get(self.base..self.end).ok_or(Fail::Input)?,
+            hit: self.selected, spans: &self.spans,
+            rendered: if !self.pieces.is_empty() { &self.pieces }
+                else if self.opts.flags.replace.is_some() && !self.opts.flags.invert && !self.continued {
+                    core::slice::from_ref(&self.rendered)
+                } else { &[] } };
+        match self.lines.poll_line(ctx, &mut self.out, &file, &line)? {
+            CmdPoll::Done(_) => {
+                self.pieces.clear();
+                self.stage = Stage::Project;
+            }
+            pending => return Ok(Some(pending)),
+        }
+        Ok(None)
+    }
 }
 
 impl CmdFrame for Search {
@@ -511,67 +578,10 @@ impl CmdFrame for Search {
                     self.stage = Stage::Project;
                 }
                 Stage::Show => {
-                    let file = File { opts: &self.opts, path: &self.path, input: &self.input,
-                        names: self.many, numbers: self.many || self.stdin };
-                    let line = Line { number: self.number, base: self.base,
-                        text: self.input.get(self.base..self.end).ok_or(Fail::Input)?,
-                        hit: self.selected, spans: &self.spans,
-                        rendered: if !self.pieces.is_empty() { &self.pieces }
-                            else if self.opts.flags.replace.is_some() && !self.opts.flags.invert && !self.continued {
-                                core::slice::from_ref(&self.rendered)
-                            } else { &[] } };
-                    match self.lines.poll_line(ctx, &mut self.out, &file, &line)? {
-                        CmdPoll::Done(_) => {
-                            self.pieces.clear();
-                            self.stage = Stage::Project;
-                        }
-                        pending => return Ok(pending),
-                    }
+                    if let Some(p) = self.show(ctx)? { return Ok(p); }
                 }
                 Stage::Finish => {
-                    let f = &self.opts.flags;
-                    let matched = self.count > 0;
-                    let spans = f.count_matches || if f.count { f.only_matching } else { f.multiline };
-                    // Ordinary -o displays occurrences but reports selected rows.
-                    // Count modes and passthru keep their full totals under -m.
-                    let mut matches = if spans && !f.invert { self.occurrences } else { self.count };
-                    if !f.multiline && !f.count && !f.count_matches && !f.passthru {
-                        if let Some(max) = f.max_count.filter(|&m| m > 0) { matches = matches.min(max); }
-                    }
-                    let stats = Stats { searches: 1, files_matched: u64::from(matched),
-                        bytes_searched: self.units, matches };
-                    if f.json && !f.files {
-                        // Only the counters use limited whole-file spans. JSON match
-                        // events search each row independently in a matching file.
-                        if matched && !f.quiet && f.multiline && !self.json_rows {
-                            self.json_rows = true;
-                            self.project = Projection::default();
-                            self.whole.clear();
-                            self.stage = Stage::Begin;
-                            continue;
-                        }
-                        if matched && !f.quiet && !self.events.poll(ctx, &mut self.out, &self.path, Event::End(stats))? {
-                            return Ok(CmdPoll::Yield);
-                        }
-                        self.json_rows = false;
-                        self.hit |= matched;
-                    } else {
-                        let file = File { opts: &self.opts, path: &self.path, input: &self.input,
-                            names: self.many, numbers: self.many || self.stdin };
-                        match self.lines.finish(ctx, &mut self.out, &file, self.count, self.occurrences)? {
-                            CmdPoll::Done(code) => self.hit |= code == 0,
-                            pending => return Ok(pending),
-                        }
-                    }
-                    self.totals.files_matched += stats.files_matched;
-                    self.totals.matches += stats.matches;
-                    self.project = Projection::default();
-                    self.lines = Lines::default();
-                    self.whole.clear();
-                    self.first = 0;
-                    self.count = 0;
-                    self.occurrences = 0;
-                    self.stage = self.skip();
+                    if let Some(p) = self.finish(ctx)? { return Ok(p); }
                 }
                 Stage::Summary => {
                     let f = &self.opts.flags;
