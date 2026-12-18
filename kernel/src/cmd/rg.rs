@@ -397,6 +397,43 @@ impl Search {
         }
         Ok(None)
     }
+    #[inline(never)]
+    fn inspect(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let f = &self.opts.flags;
+        // Both the NUL prefix and the reported size use UTF-16 units.
+        const PREFIX: u64 = 8192;
+        let sniff = !f.text && !self.binary && self.units < PREFIX;
+        if self.base < self.input.len() && (sniff || f.stats || f.json) {
+            let mut end = self.input.len().min(self.base.saturating_add(BYTE_CHUNK));
+            for _ in 0..3 {
+                if !matches!(self.input.get(end), Some(0x80..=0xbf)) { break; }
+                end -= 1;
+            }
+            let chunk = self.input.get(self.base..end).ok_or(Fail::Input)?;
+            if sniff {
+                if let Some(n) = chunk.iter().position(|&b| b == 0) {
+                    let before = chunk.get(..n).ok_or(Fail::Input)?;
+                    self.binary = self.units + support::utf8::utf16_len(before) < PREFIX;
+                }
+            }
+            self.units += support::utf8::utf16_len(chunk);
+            self.base = end;
+            return Ok(());
+        }
+        self.totals.bytes_searched += self.units;
+        // Quiet text search still accounts for all input after the first hit.
+        if self.binary || (f.quiet && !f.json && self.totals.files_matched != 0) {
+            self.stage = Stage::Walk;
+        } else if f.multiline {
+            self.base = 0;
+            self.end = self.input.len();
+            self.hits = Matches::new(ctx.live_budget());
+            self.stage = Stage::Match;
+        } else {
+            self.stage = Stage::Project;
+        }
+        Ok(())
+    }
 }
 
 impl CmdFrame for Search {
@@ -440,41 +477,7 @@ impl CmdFrame for Search {
                 }
                 Stage::Copy => self.copy(ctx)?,
                 Stage::Inflate => self.inflate(ctx)?,
-                Stage::Inspect => {
-                    let f = &self.opts.flags;
-                    // Both the NUL prefix and the reported size use UTF-16 units.
-                    const PREFIX: u64 = 8192;
-                    let sniff = !f.text && !self.binary && self.units < PREFIX;
-                    if self.base < self.input.len() && (sniff || f.stats || f.json) {
-                        let mut end = self.input.len().min(self.base.saturating_add(BYTE_CHUNK));
-                        for _ in 0..3 {
-                            if !matches!(self.input.get(end), Some(0x80..=0xbf)) { break; }
-                            end -= 1;
-                        }
-                        let chunk = self.input.get(self.base..end).ok_or(Fail::Input)?;
-                        if sniff {
-                            if let Some(n) = chunk.iter().position(|&b| b == 0) {
-                                let before = chunk.get(..n).ok_or(Fail::Input)?;
-                                self.binary = self.units + support::utf8::utf16_len(before) < PREFIX;
-                            }
-                        }
-                        self.units += support::utf8::utf16_len(chunk);
-                        self.base = end;
-                        continue;
-                    }
-                    self.totals.bytes_searched += self.units;
-                    // Quiet text search still accounts for all input after the first hit.
-                    if self.binary || (f.quiet && !f.json && self.totals.files_matched != 0) {
-                        self.stage = Stage::Walk;
-                    } else if f.multiline {
-                        self.base = 0;
-                        self.end = self.input.len();
-                        self.hits = Matches::new(ctx.live_budget());
-                        self.stage = Stage::Match;
-                    } else {
-                        self.stage = Stage::Project;
-                    }
-                }
+                Stage::Inspect => self.inspect(ctx)?,
                 Stage::Compile => {
                     if let Some(p) = self.compile(ctx)? { return Ok(p); }
                 }
