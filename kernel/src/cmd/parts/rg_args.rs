@@ -320,6 +320,32 @@ enum Step {
 const SEPARATOR: u8 = 0;
 const SORT: u8 = 1;
 
+// Switches with a short spelling share one dispatch. Keep long names sorted.
+const SWITCHES: &[(&[u8], u8)] = &[
+    (b"--byte-offset", b'b'),
+    (b"--case-sensitive", b's'),
+    (b"--count", b'c'),
+    (b"--files-with-matches", b'l'),
+    (b"--fixed-strings", b'F'),
+    (b"--follow", b'L'),
+    (b"--ignore-case", b'i'),
+    (b"--invert-match", b'v'),
+    (b"--line-number", b'n'),
+    (b"--line-regexp", b'x'),
+    (b"--multiline", b'U'),
+    (b"--no-filename", b'I'),
+    (b"--no-line-number", b'N'),
+    (b"--null", b'0'),
+    (b"--only-matching", b'o'),
+    (b"--quiet", b'q'),
+    (b"--search-zip", b'z'),
+    (b"--smart-case", b'S'),
+    (b"--text", b'a'),
+    (b"--unrestricted", b'u'),
+    (b"--with-filename", b'H'),
+    (b"--word-regexp", b'w'),
+];
+
 impl Scanner {
     fn argument(&mut self, opts: &mut Options, key: u8, loc: Value, cap: u64) -> Result<(), Fail> {
         let f = &mut opts.flags;
@@ -341,6 +367,7 @@ impl Scanner {
         Ok(())
     }
 
+    #[inline(never)]
     fn step(&mut self, opts: &mut Options, cap: u64) -> Result<Step, Fail> {
         // Exact listing words override even earlier errors and would-be option values.
         if let Some(arg) = opts.args.get(self.preview) {
@@ -379,40 +406,45 @@ impl Scanner {
         let offset = if long { 0 } else { self.offset.max(1) };
         let end = if long { len } else { offset + 1 };
         let opt = arg.get(offset..end).ok_or(Fail::Arguments)?;
+        let opt = if long {
+            SWITCHES.binary_search_by(|(name, _)| name.cmp(&opt)).ok()
+                .and_then(|i| SWITCHES.get(i))
+                .map_or(opt, |(_, key)| core::slice::from_ref(key))
+        } else { opt };
         let f = &mut opts.flags;
         match opt {
-            b"i" | b"--ignore-case" => f.case = Case::Ignore,
-            b"s" | b"--case-sensitive" => f.case = Case::Sensitive,
-            b"S" | b"--smart-case" => f.case = Case::Smart,
-            b"F" | b"--fixed-strings" => f.fixed = true,
-            b"w" | b"--word-regexp" => f.word = true,
-            b"x" | b"--line-regexp" => f.line = true,
-            b"v" | b"--invert-match" => f.invert = true,
-            b"c" | b"--count" => f.count = true,
+            b"i" => f.case = Case::Ignore,
+            b"s" => f.case = Case::Sensitive,
+            b"S" => f.case = Case::Smart,
+            b"F" => f.fixed = true,
+            b"w" => f.word = true,
+            b"x" => f.line = true,
+            b"v" => f.invert = true,
+            b"c" => f.count = true,
             b"--count-matches" => f.count_matches = true,
-            b"l" | b"--files-with-matches" => f.files_with_matches = true,
+            b"l" => f.files_with_matches = true,
             b"--files-without-match" => f.files_without_match = true,
             b"--files" => f.files = true,
-            b"o" | b"--only-matching" => f.only_matching = true,
-            b"q" | b"--quiet" => f.quiet = true,
+            b"o" => f.only_matching = true,
+            b"q" => f.quiet = true,
             b"--stats" => f.stats = true,
-            b"n" | b"--line-number" => f.line_number = Some(true),
-            b"N" | b"--no-line-number" => f.line_number = Some(false),
-            b"I" | b"--no-filename" => f.no_filename = true,
-            b"H" | b"--with-filename" => f.with_filename = true,
-            b"0" | b"--null" => f.null = true,
-            b"b" | b"--byte-offset" => f.byte_offset = true,
+            b"n" => f.line_number = Some(true),
+            b"N" => f.line_number = Some(false),
+            b"I" => f.no_filename = true,
+            b"H" => f.with_filename = true,
+            b"0" => f.null = true,
+            b"b" => f.byte_offset = true,
             b"--column" => f.column = true,
             b"--vimgrep" => f.vimgrep = true,
             b"--json" => f.json = true,
-            b"U" | b"--multiline" => f.multiline = true,
-            b"z" | b"--search-zip" => f.zip = true,
-            b"L" | b"--follow" => f.follow = true,
+            b"U" => f.multiline = true,
+            b"z" => f.zip = true,
+            b"L" => f.follow = true,
             // Each -u advances from the flags already set, including long options.
-            b"u" | b"--unrestricted" if f.hidden => f.text = true,
-            b"u" | b"--unrestricted" if f.no_ignore => f.hidden = true,
-            b"u" | b"--unrestricted" => f.no_ignore = true,
-            b"a" | b"--text" => f.text = true,
+            b"u" if f.hidden => f.text = true,
+            b"u" if f.no_ignore => f.hidden = true,
+            b"u" => f.no_ignore = true,
+            b"a" => f.text = true,
             b"--hidden" => f.hidden = true,
             b"--no-ignore" => f.no_ignore = true,
             b"--heading" => f.heading = true,
@@ -479,6 +511,7 @@ pub enum Scan {
 }
 
 impl Scanner {
+    #[inline(never)]
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options) -> Result<Scan, Fail> {
         let cap = ctx.limits().vals[I_ARRAY_ELEMENTS];
         while !ctx.should_yield() {
@@ -709,6 +742,14 @@ mod tests {
         let bad = String::from("--") + &"x".repeat(8192);
         let err = String::from("rg: unrecognized option '") + &bad + "'\n";
         verify(probe(&[&bad], None, &[])?, 1, b"", err.as_bytes())
+    }
+
+    #[test]
+    fn switch_names_are_strictly_sorted() -> Check {
+        if SWITCHES.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err("long switch lookup requires sorted, unique names");
+        }
+        Ok(())
     }
 
     fn parse(args: &[&str]) -> Result<Options, &'static str> {

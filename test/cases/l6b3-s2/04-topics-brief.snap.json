@@ -1,0 +1,20 @@
+{
+  "case": "l6b3-s2/04-topics-brief",
+  "caseHash": "5fd3ead4d9b539badb446dc59331fc3962f450721eca2d89ec0f6d7c281529c8",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "bash: help: -d: invalid option\n",
+      "stdout": ""
+    }
+  ]
+}

@@ -73,6 +73,7 @@ pub struct Lines {
 impl Lines {
     /// Finish with the totals before -m truncation. Done(0) contributes a hit to R5.
     /// For --files call this directly for each candidate, without opening it.
+    #[inline(never)]
     pub fn finish(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks, file: &File<'_>,
         lines: u64, matches: u64) -> Result<CmdPoll, Fail> {
         if ctx.should_yield() { return Ok(CmdPoll::Yield); }
@@ -302,6 +303,7 @@ impl Lines {
 
     /// Feed lines in order including misses. Done means the caller can advance.
     /// Count and file modes only need finish. The first hit unlocks --passthru.
+    #[inline(never)]
     pub fn poll_line(&mut self, ctx: &mut CmdCtx<'_>, out: &mut KChunks,
         file: &File<'_>, line: &Line<'_>) -> Result<CmdPoll, Fail> {
         if ctx.should_yield() { return Ok(CmdPoll::Yield); }
