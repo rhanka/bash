@@ -1,0 +1,95 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s8/28e-collections",
+  "title": "Mixed arrays and object compound updates",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += .'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += {\"constructor\":1,\"prototype\":2}'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += {x:9}'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += [1,2]'",
+      "stdin": "{\"x\":9}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += {x:9}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += {x:9}'",
+      "stdin": "\"abc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += {x:9}'",
+      "stdin": "123"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += [1,2]'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += null'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += \"hi\"'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '. += [1,2]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x += {\"0\":6}'",
+      "stdin": "{\"x\":[3]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x += [5]'",
+      "stdin": "{\"x\":{\"a\":1}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.x += [5]'",
+      "stdin": "{\"x\":null}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a |= .+2'",
+      "stdin": "{}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += .x'",
+      "stdin": "{\"x\":{\"constructor\":2,\"prototype\":4,\"y\":1},\"a\":{}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.a += .b'",
+      "stdin": "{\"a\":[2],\"b\":{\"z\":1}}"
+    }
+  ]
+}
