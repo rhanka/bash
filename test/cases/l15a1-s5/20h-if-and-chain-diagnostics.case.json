@@ -1,0 +1,109 @@
+{
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s5/20h-if-and-chain-diagnostics",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . 1 end'",
+      "stdin": "true"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . end'",
+      "stdin": "true"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . elif . then 1 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 foo end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 then 2 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 elif . else 2 end'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 elif 2 end'",
+      "stdin": "false"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 elif . 2 else 3 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 elif . then 2 elif 3 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 else 2 elif . then 3 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 else 2 3 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[1<2==true]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(1<2==true)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '{a:1<2==true}'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '.[1<2==true]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if 1<2==true then 1 end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '1<2==true'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '\"\\(1<2==true)\"'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 elif'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'if . then 1 elif . then'",
+      "stdin": "null"
+    }
+  ],
+  "title": "An if section and a chained comparison name the keyword or closer their level wants"
+}

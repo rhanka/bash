@@ -1,0 +1,120 @@
+{
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "id": "l15a1-s6/21b-pipes",
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) | if .==1 then 10 else ((3,4) | if .==3 then 30 else break $x end) end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) | if .==1 then 10 else (1 | break $x) end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) | if .==1 then 10 else (label $a | (3,4) | if .==3 then 30 else break $x end) end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) | if .==1 then . else break $x end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 1,2 | if .==1 then . else break $x end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2,3) | if .==2 then break $x else . end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2,3) | .,break $x'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 0, ((1,2) | if .==2 then break $x else . end),3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) as $i | if $i==2 then break $x else $i end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | [(1,2) | if .==2 then break $x else . end]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | [(1,2) | .,break $x]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | ((1,2,3) | if .==2 then break $x else . end),10'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 1 | 2,break $x,3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 1,2 | 3,break $x,4'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) | 3,break $x,4'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'try ((1,2) | if .==1 then . else break $x end) catch .'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '(1,2) | if .==1 then . else break $x end'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 1, ((1,2) | if .==1 then . else break $x end), 3'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) | if .==2 then break $x else . end | .+10'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) | if .==2 then break $x else . end, 5'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | (1,2) | (., break $x)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'label $x | 0,((1,2) | (., break $x)),4'",
+      "stdin": "null"
+    }
+  ],
+  "title": "Label rollback across pipes and sibling branches"
+}

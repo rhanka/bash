@@ -218,7 +218,7 @@ impl JsonReader {
             match reader.next(doc.values, doc.meter) {
                 Ok(Next::Item(value)) if !self.control => return Ok(Some(value)),
                 Ok(Next::End) => return Ok(Some(Value::Null)),
-                Err(e @ QueryFail::Fail(_)) => return Err(e),
+                Err(e @ (QueryFail::Fail(_) | QueryFail::Raise(..))) => return Err(e),
                 Err(QueryFail::Parse(_)) | Ok(Next::Item(_)) => {}
             }
             self.diagnostic = Some(Diagnostic { close: KBytes::new_in(doc.values.budget()),
@@ -764,7 +764,7 @@ mod tests {
         fn resume(&mut self, ctx: &mut CmdCtx<'_>, reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
             match self.poll(ctx, reply) {
                 Err(QueryFail::Fail(fail)) => Err(fail),
-                Err(QueryFail::Parse(_)) => Ok(CmdPoll::Done(5)),
+                Err(QueryFail::Parse(_) | QueryFail::Raise(..)) => Ok(CmdPoll::Done(5)),
                 Ok(p) => Ok(p),
             }
         }
