@@ -228,6 +228,7 @@ pub(crate) enum RunOut { Done, Yield }
 /// suspend at any checkpoint and resume without replaying side effects.
 #[derive(Clone, Copy)]
 enum Ctrl {
+    Apply(u32),
     Slice { start: u32, idx: u16, count: u16 },
     Rules { ri: u32 },
     Loop { body: u32, cond: u32, step: u32, kind: u8, await_body: bool, iters: u64 },
@@ -1160,6 +1161,26 @@ impl<'a> Ctx<'a> {
         self.set_top(Ctrl::Delete { vid, single, bucket, idx, prev });
         Ok(if idx == u32::MAX && (single || (bucket as usize) + 1 >= self.st.arr_buckets.len()) { Some(Sig::None) } else { None })
     }
+    // The consuming frame remains on the control stack until its operand is ready.
+    fn operand(&mut self, eid: u32) -> ERes<()> {
+        let v = eval_expr(self, eid)?;
+        let r = self.st.vals.try_push(v);
+        self.mem(r)
+    }
+    fn result(&mut self) -> ERes<Val> {
+        self.st.vals.pop().ok_or_else(|| self.set_fail(Fail::Mem(MemError::Overflow)))
+    }
+    fn condition(&mut self) -> ERes<bool> {
+        let v = self.result()?;
+        let hit = is_truthy(self.st, self.prog, v);
+        self.st.drop_val(v);
+        Ok(hit)
+    }
+    fn prepare(&mut self, idx: u32, eid: u32) -> ERes<Option<Sig>> {
+        self.push_ctrl(Ctrl::Apply(idx))?;
+        if eid != u32::MAX { self.operand(eid)?; }
+        Ok(None)
+    }
     /// Dispatches one statement: leaf statements complete immediately with a
     /// signal; compound statements push a control frame and return `None`.
     #[inline(never)]
@@ -1167,24 +1188,16 @@ impl<'a> Ctx<'a> {
         self.work_u(1)?;
         Ok(match self.prog.stmts[idx as usize] {
             Stmt::Nop => Some(Sig::None),
-            Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; let v = eval_expr(self, eid)?; self.st.drop_val(v); Some(Sig::None) }
+            Stmt::Expr(eid) => { self.hit(Cov::ExprStmt as u8)?; return self.prepare(idx, eid); }
             Stmt::Print(ps, pc, tg, ap) => { self.hit(Cov::Print as u8)?; self.run_out(false, ps, pc, tg, ap)?; Some(Sig::None) }
             Stmt::Printf(ps, pc, tg, ap) => { self.hit(Cov::Prtf as u8)?; self.run_out(true, ps, pc, tg, ap)?; Some(Sig::None) }
             Stmt::Block(bs, bc) => { self.hit(Cov::Block as u8)?; self.push_ctrl(Ctrl::Slice { start: bs, idx: 0, count: bc })?; None }
-            Stmt::If(c, t, e) => {
-                self.hit(Cov::If as u8)?;
-                let sel = if self.eval_cond(c)? { t } else { e };
-                if sel == u32::MAX { Some(Sig::None) } else { self.push_ctrl(Ctrl::Slice { start: sel, idx: 0, count: 1 })?; None }
-            }
+            Stmt::If(c, ..) => { self.hit(Cov::If as u8)?; return self.prepare(idx, c); }
             Stmt::While(c, b) => { self.hit(Cov::While as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0, await_body: false, iters: 0 })?; None }
             Stmt::DoWhile(b, c) => { self.hit(Cov::DoWhile as u8)?; self.push_ctrl(Ctrl::Loop { body: b, cond: c, step: u32::MAX, kind: 0x81, await_body: false, iters: 0 })?; None }
-            Stmt::For(fidx, b) => {
+            Stmt::For(fidx, _) => {
                 self.hit(Cov::For as u8)?;
-                let pa = self.prog.print_args.as_slice();
-                let (init, cond, step) = (pa[fidx as usize], pa[fidx as usize + 1], pa[fidx as usize + 2]);
-                if init != u32::MAX { let v = eval_expr(self, init)?; self.st.drop_val(v); }
-                self.push_ctrl(Ctrl::Loop { body: b, cond, step, kind: 2, await_body: false, iters: 0 })?;
-                None
+                return self.prepare(idx, self.prog.print_args[fidx as usize]);
             }
             Stmt::ForIn(var, arr, b) => {
                 self.hit(Cov::ForIn as u8)?;
@@ -1193,11 +1206,32 @@ impl<'a> Ctx<'a> {
                 self.push_ctrl(Ctrl::ForIn { var, arr: self.st.aid(arr), body: b, start, len: 0, pos: 0, phase: 0 })?;
                 None
             }
+            Stmt::Delete(_, e) => { self.hit(Cov::Del as u8)?; return self.prepare(idx, e); }
+            Stmt::Signal(sig, e) => {
+                self.hit(Cov::Break as u8 + sig as u8)?;
+                return self.prepare(idx, e);
+            }
+        })
+    }
+    #[inline(never)]
+    fn apply_stmt(&mut self, idx: u32) -> ERes<Option<Sig>> {
+        Ok(match self.prog.stmts[idx as usize] {
+            Stmt::Expr(_) => { let v = self.result()?; self.st.drop_val(v); Some(Sig::None) }
+            Stmt::If(_, t, e) => {
+                let sel = if self.condition()? { t } else { e };
+                if sel == u32::MAX { Some(Sig::None) } else { self.set_top(Ctrl::Slice { start: sel, idx: 0, count: 1 }); None }
+            }
+            Stmt::For(fidx, body) => {
+                let pa = self.prog.print_args.as_slice();
+                let (init, cond, step) = (pa[fidx as usize], pa[fidx as usize + 1], pa[fidx as usize + 2]);
+                if init != u32::MAX { let v = self.result()?; self.st.drop_val(v); }
+                self.set_top(Ctrl::Loop { body, cond, step, kind: 2, await_body: false, iters: 0 });
+                None
+            }
             Stmt::Delete(vid, idx_e) => {
-                self.hit(Cov::Del as u8)?;
                 let single = idx_e != u32::MAX;
                 if single {
-                    let v = eval_expr(self, idx_e)?;
+                    let v = self.result()?;
                     let (strs, b) = (self.prog.strs.as_slice(), self.budget);
                     let r = val_to_tmp_rec(&mut self.st, strs, b, v); self.st.drop_val(v); self.res(r)?;
                 }
@@ -1206,17 +1240,16 @@ impl<'a> Ctx<'a> {
                     let bkt = if single { State::arr_hash(vid, self.st.tmp_rec.as_slice()) as usize & (self.st.arr_buckets.len() - 1) } else { 0 };
                     (bkt as u32, self.st.arr_buckets[bkt])
                 };
-                self.push_ctrl(Ctrl::Delete { vid, single, bucket, idx: head, prev: u32::MAX })?;
+                self.set_top(Ctrl::Delete { vid, single, bucket, idx: head, prev: u32::MAX });
                 None
             }
             Stmt::Signal(sig, e) => {
-                self.hit(Cov::Break as u8 + sig as u8)?;
                 if matches!(sig, SigKind::Return) {
-                    let v = if e != u32::MAX { eval_expr(self, e)? } else { Val::Uninit };
+                    let v = if e != u32::MAX { self.result()? } else { Val::Uninit };
                     self.st.set_ret(v);
                     return Ok(Some(Sig::Return));
                 }
-                let code = if e != u32::MAX { let v = eval_expr(self, e)?; let n = to_num(&self.st, self.prog, v); self.st.drop_val(v); f64_floor_i32(n) } else { 0 };
+                let code = if e != u32::MAX { let v = self.result()?; let n = to_num(&self.st, self.prog, v); self.st.drop_val(v); f64_floor_i32(n) } else { 0 };
                 Some(match sig {
                     SigKind::Break => Sig::Break, SigKind::Continue => Sig::Continue, SigKind::Return => Sig::Return,
                     SigKind::Next => { self.st.next_rec = true; Sig::Return }
@@ -1224,6 +1257,7 @@ impl<'a> Ctx<'a> {
                     _ => { self.st.exiting = true; self.st.exit_code = code; Sig::Return }
                 })
             }
+            _ => Some(Sig::None),
         })
     }
 
@@ -1259,6 +1293,7 @@ impl<'a> Ctx<'a> {
             let Some(frame) = self.st.ctrl.last().copied() else { return Ok(Some(Sig::None)) };
             if base == 0 && child.is_none() && self.runner.poll_yield() { return Ok(None); }
             let done = match frame {
+                Ctrl::Apply(idx) => self.apply_stmt(idx)?,
                 Ctrl::Slice { .. } => self.step_slice(frame, child)?,
                 Ctrl::Rules { .. } => self.step_rules(frame, child)?,
                 Ctrl::Loop { .. } => self.step_loop(frame, child)?,
