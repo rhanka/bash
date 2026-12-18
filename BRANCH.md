@@ -1,13 +1,14 @@
-# CI: Speed up the merge pipeline
+# CI speedup for shared runners
 
 ## Objective
-Reduce time to a merge verdict for ci/speedup. Preserve all checks, reproducibility
-builds, size and performance judges, replay coverage and failure propagation.
+Reduce the queue waits on the critical path of PR #311. Preserve every gate,
+including unoptimized native stack checks, and both required check names.
 
 ## Scope / Guardrails
 - Lot CI speedup in `tmp/ci-speedup`. Deliver a local bundle from the lane clone.
 - Use the repository hooks and selective staging. No attribution trailers.
-- Use Node and shell, pinned tools, release builds and the shared targets.
+- Use Node and shell, pinned tools, local release builds and the shared targets.
+- Restore Cargo's test profile in CI. Keep timing measurements on a quiet runner.
 - No local benchmark series or full check. No push or PR.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -20,7 +21,7 @@ builds, size and performance judges, replay coverage and failure propagation.
   - `.github/actions/**`
 - **Forbidden Paths (must not change in this branch)**:
   - `kernel/**`, `host/**`, `bench/**`, `test/cases/**`, `test/parity/**`
-  - `size-budget.json`, `tools/size-gate.mjs`, `package.json`, `.githooks/**`
+  - `size-budget.json`, `.track/**`, `tools/size-gate.mjs`, `package.json`, `.githooks/**`
   - `LICENSE`, `Dockerfile*`, `docker-compose*.yml`
 - **Conditional Paths (allowed only with explicit exception)**:
   - `.github/workflows/**`, `Makefile`
@@ -29,9 +30,9 @@ builds, size and performance judges, replay coverage and failure propagation.
 
 ## Feedback Loop
 - **BR01-EX1** covers `.github/workflows/check.yml` and `.github/workflows/bench.yml`.
-  The requested split needs a shared build and explicit dependencies. This changes
-  scheduling and artifact transport. Restore the original workflows and contract
-  assertions together to roll back.
+  Queue delays require independent check and bench jobs. Each builds its own
+  inputs and consumes them locally. Revert the workflow, action and contract
+  changes together to restore the artifact handoff.
 - **BR01-EX2** covers `Makefile` to consume prebuilt data in CI.
   Keep the local build prerequisite. Revert the split recipe with its CI caller.
 
@@ -41,3 +42,6 @@ builds, size and performance judges, replay coverage and failure propagation.
 - [x] Lot 2 — Share artifacts, preserve base judges and require all jobs.
 - [x] Lot 3 — Validate YAML, graph, gates, release output and test coverage.
 - [x] Handoff — Document measurements and remaining runner uncertainty in the lane report.
+- [ ] Lot 4 — Restore native stack coverage, verify G3 inputs and remove retired staging.
+- [ ] Lot 5 — Run checks concurrently on one runner and schedule bench independently.
+- [ ] Lot 6 — Verify coverage, failure handling, workflow syntax and release sizes.
