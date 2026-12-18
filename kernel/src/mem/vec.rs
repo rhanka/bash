@@ -365,3 +365,29 @@ impl<T: Ord> Ord for KVec<T> {
         self.as_slice().cmp(other.as_slice())
     }
 }
+
+#[cfg(test)]
+#[test]
+fn nested_vectors_return_storage_and_handles() -> Result<(), &'static str> {
+    let budget = Budget::root(super::LimitId(42), 1024).map_err(|_| "budget")?;
+    for explicit in [false, true] {
+        let mut outer = KVec::new_in(&budget);
+        let inner = KBytes::with_capacity_in(32, &budget).map_err(|_| "inner")?;
+        outer.try_push(inner).map_err(|_| "outer")?;
+        if budget.ref_count() != 3 || budget.used() <= 32 {
+            return Err("missing storage or handle");
+        }
+        if explicit {
+            outer.release();
+            if budget.ref_count() != 1 || budget.used() != 0 {
+                return Err("release retained a handle or storage");
+            }
+            outer.release();
+        }
+        drop(outer);
+        if budget.ref_count() != 1 || budget.used() != 0 {
+            return Err("drop retained a handle or storage");
+        }
+    }
+    Ok(())
+}
