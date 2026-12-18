@@ -5,6 +5,7 @@ use super::{
     finish_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, FindTraceStats, KBytes, KVec, Outcome,
     VfsAccess, VfsPoll, VfsReply,
 };
+use crate::fiber::BYTE_CHUNK;
 use crate::format::{format_strftime, process_format_escapes, FormatLimitKind};
 use crate::fs::{Code, Kind};
 use crate::glob::{CompiledGlob, GlobError, GlobOptions};
@@ -248,6 +249,15 @@ fn fmt_limit(ctx: &CmdCtx<'_>, what: &[u8]) -> Fail {
         Ok(()) => Fail::CmdLimit { text, limit: "maxStringLength" },
         Err(err) => Fail::Mem(err),
     }
+}
+
+/// The action loop already spends one tick. Large paths and numeric operands also pay
+/// for each additional byte chunk scanned or copied by a single operation.
+fn action_work(ctx: &mut CmdCtx<'_>, bytes: usize) -> Result<(), Fail> {
+    let extra = (bytes.saturating_sub(1) / BYTE_CHUNK) as u64;
+    ctx.charge_work(1 + extra)?;
+    ctx.fiber.burn_ticks(extra);
+    Ok(())
 }
 
 const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
@@ -879,6 +889,7 @@ struct Find {
     meta_mtime: i64,
     has_action: bool,
     act_at: u32,
+    fmt_at: usize,
     stats: FindTraceStats,
     final_stats: FindTraceStats,
 }
@@ -957,6 +968,7 @@ impl Find {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            fmt_at: 0,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         })
@@ -1717,13 +1729,17 @@ impl Find {
             };
             let op = op_of(node);
             if op == OP_PRINTF {
-                self.render(ctx, aux_of(node), display.as_slice())?;
+                let done = self.render(ctx, aux_of(node), display.as_slice())?;
                 self.pending = Some(display);
+                if !done {
+                    continue;
+                }
                 self.stats.results_found = self.stats.results_found.saturating_add(1);
                 self.act_at = self.act_at.saturating_add(1);
                 continue;
             }
             if op == OP_DELETE {
+                action_work(ctx, display.len())?;
                 // A removal counts as a result even when it fails (§5.3), and it leaves its reply
                 // to `del_reply`, which resumes this same phase.
                 self.stats.results_found = self.stats.results_found.saturating_add(1);
@@ -1880,6 +1896,7 @@ impl Find {
     }
 
     fn print(&mut self, ctx: &mut CmdCtx<'_>, display: &[u8], zero: bool) -> Result<(), Fail> {
+        action_work(ctx, display.len())?;
         ctx.stdout(display)?;
         ctx.stdout(if zero { b"\0".as_slice() } else { b"\n".as_slice() })?;
         self.stats.results_found = self.stats.results_found.saturating_add(1);
@@ -1916,37 +1933,36 @@ impl Find {
         }
     }
 
-    /// Renders one `-printf` format (§5.2) for the pending entry: the literal runs go out as
-    /// decoded, and each directive is parsed once by `field_at`.
-    fn render(&self, ctx: &mut CmdCtx<'_>, index: u32, display: &[u8]) -> Result<(), Fail> {
+    /// Advance by one directive or one literal chunk per action tick. The entry, action
+    /// index and result count stay put until the whole format has been written.
+    #[inline(never)]
+    fn render(&mut self, ctx: &mut CmdCtx<'_>, index: u32, display: &[u8]) -> Result<bool, Fail> {
         let Some((fmt, limit)) = self.fmts.get(index as usize) else {
-            return Ok(());
+            return Ok(true);
         };
-        let fmt = fmt.as_slice();
         if let Some(what) = limit {
             return Err(fmt_limit(ctx, what));
         }
-        let mut i = 0usize;
-        let mut lit = 0usize;
-        while i < fmt.len() {
-            if fmt.get(i) != Some(&b'%') {
-                i = i.saturating_add(1);
-                continue;
-            }
-            let Some(f) = field_at(fmt, i) else { break };
-            if lit < i {
-                if let Some(run) = fmt.get(lit..i) {
-                    ctx.stdout(run)?;
-                }
-            }
+        let fmt = fmt.as_slice();
+        let at = self.fmt_at;
+        let tail = fmt.get(at..).unwrap_or_default();
+        let end = if tail.first() == Some(&b'%') {
+            let Some(f) = field_at(fmt, at) else { return Ok(true) };
+            // Charge long digit runs and path scans even when precision suppresses output.
+            let path = if matches!(f.conv, b'p' | b'P' | b'f' | b'h') { display.len() } else { 0 };
+            action_work(ctx, (f.end - at).saturating_add(path))?;
             self.field(ctx, &f, display)?;
-            i = f.end;
-            lit = i;
-        }
-        if let Some(run) = fmt.get(lit..) {
-            ctx.stdout(run)?;
-        }
-        Ok(())
+            f.end
+        } else {
+            let run = tail.get(..BYTE_CHUNK).unwrap_or(tail);
+            let len = run.iter().position(|&b| b == b'%').unwrap_or(run.len());
+            ctx.charge_work(1)?;
+            ctx.stdout(run.get(..len).unwrap_or_default())?;
+            at + len
+        };
+        let done = end == fmt.len();
+        self.fmt_at = if done { 0 } else { end };
+        Ok(done)
     }
 
     /// Writes one parsed directive (§5.2): a conversion takes its padded value from the entry, a
@@ -2616,7 +2632,13 @@ impl Find {
                         return Ok(poll);
                     }
                 }
-                PH_NODE => self.step_node(ctx)?,
+                PH_NODE => {
+                    // An empty expression prints here, including for consecutive file roots.
+                    if ctx.should_yield() {
+                        return Ok(CmdPoll::Yield);
+                    }
+                    self.step_node(ctx)?;
+                }
                 PH_WALK => {
                     if self.stack.is_empty() {
                         self.phase = PH_END;
@@ -2861,6 +2883,7 @@ mod tests {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            fmt_at: 0,
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         };
