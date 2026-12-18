@@ -122,6 +122,15 @@ pub(crate) struct YamlReader {
     start: usize,
 }
 
+fn separated(src: &[u8], token: &[u8]) -> bool {
+    src.strip_prefix(token).is_some_and(|s| s.first().is_none_or(u8::is_ascii_whitespace))
+}
+
+const COMMENT: &[u8] = b"Comments must be separated from other tokens by white space characters";
+const MULTIPLE: &[u8] = b"Source contains multiple documents; please use YAML.parseAllDocuments()";
+const IMPLICIT: &[u8] = b"Implicit map keys need to be followed by map values";
+const ALIGN: &[u8] = b"All mapping items must start at the same column";
+
 impl YamlReader {
     pub(crate) fn new(doc: &Doc<'_>, caps: Caps) -> Self {
         let budget = doc.values.budget();
@@ -143,9 +152,7 @@ impl YamlReader {
         self.phase = Phase::Error(Problem::new(detail, at), width);
     }
 
-    fn depth(&self) -> u64 {
-        self.frames.len() as u64 + u64::from(self.stream.is_some())
-    }
+    fn depth(&self) -> u64 { self.frames.len() as u64 + u64::from(self.stream.is_some()) }
 
     fn open(&mut self, list: bool, flow: bool, doc: &mut Doc<'_>) -> Read<()> {
         doc.meter.depth(self.depth() + 1)?;
@@ -200,27 +207,14 @@ impl YamlReader {
         let flow = self.frames.last().is_some_and(|f| f.flow);
         self.phase = Phase::Gap(if flow { Gap::Comma } else { Gap::After });
     }
-}
 
-fn separated(src: &[u8], token: &[u8]) -> bool {
-    src.strip_prefix(token).is_some_and(|s| s.first().is_none_or(u8::is_ascii_whitespace))
-}
-
-const COMMENT: &[u8] = b"Comments must be separated from other tokens by white space characters";
-const MULTIPLE: &[u8] = b"Source contains multiple documents; please use YAML.parseAllDocuments()";
-const IMPLICIT: &[u8] = b"Implicit map keys need to be followed by map values";
-const ALIGN: &[u8] = b"All mapping items must start at the same column";
-
-impl YamlReader {
     // Consume at most one pending slot or close one frame. Revisit the same
     // source offset on the next tick, including on a many-level dedent.
     fn unwind(&mut self, doc: &mut Doc<'_>) -> Read<()> {
-        if self.frames.last().is_some_and(|f| f.explicit && !f.pending) {
-            self.key(Value::Null, false, doc)
-        } else if self.frames.last().is_some_and(|f| f.pending) {
-            self.attach(Node::new(Value::Null), doc)
-        } else {
-            self.close(doc)
+        match self.frames.last() {
+            Some(f) if f.pending => self.attach(Node::new(Value::Null), doc),
+            Some(f) if f.explicit => self.key(Value::Null, false, doc),
+            _ => self.close(doc),
         }
     }
 
@@ -340,17 +334,13 @@ impl YamlReader {
         self.phase = Phase::Gap(gap);
         None
     }
-}
 
-impl YamlReader {
     fn key(&mut self, value: Value, colon: bool, doc: &mut Doc<'_>) -> Read<()> {
         // A property on the key line belongs to the scalar. An anchor on
         // the preceding line belongs to the collection opened below.
-        if self.anchor >= self.line {
-            if let Some(binding) = self.binding.take() {
-                self.anchors.finish(binding, Node::new(value), doc.meter)?;
-                self.start = self.anchor;
-            }
+        if let Some(binding) = self.binding.take_if(|_| self.anchor >= self.line) {
+            self.anchors.finish(binding, Node::new(value), doc.meter)?;
+            self.start = self.anchor;
         }
         if self.frames.last().is_none_or(|f| !f.flow && f.pending) {
             self.open(false, false, doc)?;
@@ -513,9 +503,7 @@ impl YamlReader {
         self.phase = Phase::Name(alias, units);
         Ok(())
     }
-}
 
-impl YamlReader {
     // Y2 returns a bare Value. In documents with references we need each
     // edge for Y8's expanded weight, so keep the brackets on our own stack
     // and let Y2 decode each scalar. Other documents go straight to Flow.
@@ -648,9 +636,7 @@ impl YamlReader {
         }
         Ok(())
     }
-}
 
-impl YamlReader {
     fn header(&mut self, input: &[u8], end: usize, doc: &mut Doc<'_>) -> Read<()> {
         for _ in 0..BYTE_CHUNK {
             match input.get(self.at) {
@@ -689,20 +675,17 @@ impl YamlReader {
             doc.meter.charge(1)?;
             let mut spent = false;
             let tick = || core::mem::replace(&mut spent, true);
-            match &mut self.phase {
+            match self.phase {
                 Phase::Probe => self.probe(input, doc)?,
-                Phase::Gap(gap) => { let gap = *gap; self.gap(input, gap, doc)?; }
-                Phase::Name(alias, units) => {
-                    let (alias, units) = (*alias, *units);
-                    self.name(input, alias, units, doc)?;
-                }
-                Phase::Alias(alias) => {
+                Phase::Gap(gap) => self.gap(input, gap, doc)?,
+                Phase::Name(alias, units) => self.name(input, alias, units, doc)?,
+                Phase::Alias(ref mut alias) => {
                     if let Some(node) = alias.poll(doc.values, doc.meter, tick)? {
                         self.phase = Phase::Parsed(node);
                     }
                 }
-                Phase::Header(end) => { let end = *end; self.header(input, end, doc)?; }
-                Phase::Block(block) => {
+                Phase::Header(end) => self.header(input, end, doc)?,
+                Phase::Block(ref mut block) => {
                     if let Some((at, bytes, units)) = block.poll(input, doc.meter, tick)? {
                         doc.meter.charge(bytes.len() as u64 * 2)?;
                         let id = doc.values.try_text(bytes, units)?;
@@ -715,26 +698,23 @@ impl YamlReader {
                         self.phase = Phase::Gap(Gap::Line);
                     }
                 }
-                Phase::Tag(space) => { let space = *space; self.tag(input, space, doc); }
+                Phase::Tag(space) => self.tag(input, space, doc),
                 Phase::Delimit => self.delimit(input, doc),
-                Phase::Token(token, end) => {
-                    let src = input.get(..*end).ok_or(MemError::Overflow)?;
+                Phase::Token(ref mut token, end) => {
+                    let src = input.get(..end).ok_or(MemError::Overflow)?;
                     if let Some((value, at)) = token.poll(src, doc, tick)? {
                         self.at = at;
                         self.complete(Node::new(value));
                     }
                 }
-                Phase::KeyText(key) => {
+                Phase::KeyText(ref mut key) => {
                     if let Some(id) = key.poll(input.get(..self.at).ok_or(MemError::Overflow)?, doc)? {
                         self.phase = Phase::Parsed(Node::new(Value::Text(id)));
                     }
                 }
-                Phase::Layout(node, pos, leading) => {
-                    let (node, pos, leading) = (*node, *pos, *leading);
-                    self.layout(node, pos, leading, input, doc)?;
-                }
-                Phase::Parsed(node) => { let node = *node; self.parsed(node, input, doc)?; }
-                Phase::Error(problem, width) => match problem.step(input, doc) {
+                Phase::Layout(node, pos, leading) => self.layout(node, pos, leading, input, doc)?,
+                Phase::Parsed(node) => self.parsed(node, input, doc)?,
+                Phase::Error(ref mut problem, width) => match problem.step(input, doc) {
                     // A tab already counts as content in the excerpt.
                     Err(QueryFail::Parse(mut msg)) if self.tab.is_some() => {
                         let first = msg.as_slice().iter().position(|&b| b == b'\n').ok_or(MemError::Overflow)? + 2;
@@ -745,10 +725,10 @@ impl YamlReader {
                         return Err(QueryFail::Parse(msg));
                     }
                     // Y2 exposes point diagnostics. Extend the underline for a block token.
-                    Err(QueryFail::Parse(mut msg)) if *width > 1 => {
-                        doc.meter.string((msg.len() + *width - 1) as u64)?;
+                    Err(QueryFail::Parse(mut msg)) if width > 1 => {
+                        doc.meter.string((msg.len() + width - 1) as u64)?;
                         msg.pop();
-                        for _ in 1..*width { msg.try_push(b'^')?; }
+                        for _ in 1..width { msg.try_push(b'^')?; }
                         msg.try_push(b'\n')?;
                         return Err(QueryFail::Parse(msg));
                     }
