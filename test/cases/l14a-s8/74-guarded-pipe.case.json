@@ -1,0 +1,12 @@
+{
+  "id": "l14a-s8/74-guarded-pipe",
+  "title": "A pipe in a ternary belongs to its arm unless the entire selection is grouped",
+  "capture": { "coverage": true },
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "steps": [
+    { "script": "awk 'BEGIN { print (1 ? \"kept\" : \"echo wrong > leak\" | getline x),x; print (0 ? \"skip\" : \"echo chosen\" | getline x),x }'" },
+    { "script": "awk 'BEGIN { print (1 ? \"echo left\" | getline v : \"echo right\" | getline v),v; print ((1 ? \"echo grouped\" : \"echo other\") | getline),$0 }'" },
+    { "script": "awk 'BEGIN { n=1 ? \"text\" : 0 ? \"other\" : \"echo no\" | getline x; print n,x }'" }
+  ]
+}
