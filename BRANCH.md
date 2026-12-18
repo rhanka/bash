@@ -1,23 +1,26 @@
-# Feature: L16b S4 checked network redirects
+# Feature: L16b S9 capability-gated curl
 
 ## Objective
-Implement N4 on top of N1–N3. Enforce policy, transformations and shared
-request limits at each hop and return the final response with redirect metadata.
+Register curl for authorized shells and connect the request and output frames
+to the asynchronous fetch driver. Replay the pinned loopback suite.
 
 ## Scope / Guardrails
-- Work in tmp/plan-n4 on feat/l16b-s4. Commit in the local clone via make commit.
-- Use only Node built-ins. Keep the adapter out of shipped entries until N9.
-- English text, no attribution trailers, no Python. Stop at zero core growth.
+- Work in tmp/plan-n9 on feat/l16b-s9. Commit in the local clone via make commit.
+- Use N4, N6, N7 and N8 unchanged. Keep the browser independent of Node.
+- English text, no attribution trailers, no Python. Review at +7800 core gzip bytes.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `host/node/network.js`
-  - `test/l16b-s4.test.mjs`
-  - `test/parity/l16b-s4.test.mjs`
-  - `kernel/tests/l16b-s4.rs`
-  - `test/registry/l16b-s4.json`
-  - `test/cases/l16b-s4/**` (unchanged from origin/spec/remaining)
+  - `kernel/src/cmd/curl.rs`
+  - `host/index.js`
+  - `host/core/facade.js`
+  - `types/index.d.ts`
+  - `test/l16b-s9.test.mjs`
+  - `test/parity/l16b-s9.test.mjs`
+  - `kernel/tests/l16b-s9.rs`
+  - `test/registry/l16b-s9.json`
+  - `test/cases/l16b-s9/**` (unchanged from origin/spec/remaining)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `LICENSE`, `.github/workflows/**`, `.githooks/**`
   - `Dockerfile*`, `docker-compose*.yml`, `size-budget.json`, `spec/**`
@@ -28,10 +31,10 @@ request limits at each hop and return the final response with redirect metadata.
   - Declare BRxx-EXn with rationale, impact and rollback before any exception.
 
 ## Feedback Loop
-- No exceptions requested. Report integration requirements to the conductor.
+- Report integration dependencies and size stops to the conductor.
 
 ## Plan / Todo (lot-based)
-- [x] Confirm N4 scope, prerequisites and WIT response shape.
-- [ ] Validate each redirect, apply scoped overrides and bound the whole request.
-- [ ] Compare 06 and 07 against pinned snapshots and exercise direct failure cases.
+- [x] Confirm N9 scope and locate prerequisites.
+- [ ] Wire grants, Node requests, explicit fetch and curl frames.
+- [ ] Replay recordings 01–15 and test capability isolation.
 - [ ] Verify release tests, build, paired sizes and bundle.
