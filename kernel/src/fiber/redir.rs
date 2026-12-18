@@ -18,6 +18,7 @@ pub(super) struct RedirSetup {
     idx: usize,
     pub(super) policy: RedirPolicy,
     pub(super) fd0_touched: bool,
+    pub(super) fd0_dup: bool,
     pub(super) skip_cmd_hit: bool,
     pub(super) undo: FdUndo,
     pub(super) var_env: OrderedNames<Option<EnvValue>>,
@@ -37,7 +38,7 @@ impl RedirSetup {
     pub(super) fn new(redirs: Span, policy: RedirPolicy, fds: &FdTable, live: &Budget) -> Self {
         let pstd = (policy == RedirPolicy::Persistent).then_some(fds.persistent_std);
         Self {
-            redirs, idx: 0, policy, fd0_touched: false, skip_cmd_hit: false, undo: FdUndo::new_in(live, pstd),
+            redirs, idx: 0, policy, fd0_touched: false, fd0_dup: false, skip_cmd_hit: false, undo: FdUndo::new_in(live, pstd),
             var_env: OrderedNames::new_in(live), var_credit: Credit::new(live), prior_next_var_fd: fds.next_var_fd, var_touched: false, cur_var: None,
             ev: None, opening: None, reading: false, checking: None, operand: None,
         }

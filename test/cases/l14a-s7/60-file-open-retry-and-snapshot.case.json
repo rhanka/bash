@@ -1,0 +1,15 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/b": "x,y\nend" },
+  "id": "l14a-s7/60-file-open-retry-and-snapshot",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (getline v < \"new1\"), v; print \"written\" > \"new1\"; print (getline v < \"new1\"), v }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline v < \"b\"), v; print \"changed\" > \"b\"; print (getline v < \"b\"), v; print (getline v < \"b\"), v }'; cat b"
+    }
+  ],
+  "title": "failed open retried after a write, successful open keeps its original content across writes"
+}

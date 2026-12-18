@@ -872,3 +872,117 @@ fn conditional_rhs_substitutions_and_arith_errors() {
         assert!(calls >= 1, "expected host fs call for {script}");
     }
 }
+
+#[test]
+fn awk_capture_unwind_restores_each_stdin_in_stack_order() -> Result<(), std::string::String> {
+    use std::{format, string::String};
+    use crate::shell::G_REAL_SLEEP;
+
+    // C has its own redirect, B borrows stdin, D reads an explicit descriptor.
+    // S enters a forwarding script. Nested captures start with empty stdin.
+    // Stop at the same host request in every layout, before any caller resumes.
+    for layout in ["C", "SC", "CS", "CC", "SSC", "SCS", "CSS", "CSC", "SCC", "CCS", "CCC", "SCSC",
+                   "B", "SB", "BS", "BC", "CB", "SBC", "BSB", "BB", "D", "DC"] {
+        for reason in ["timeout", "abort", "work", "error", "unwind", "normal"] {
+            let mut cmd = String::from("sleep 5 <<< child");
+            for (i, layer) in layout.bytes().rev().enumerate() {
+                let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                cmd = if layer == b'S' {
+                    format!("sh -c {}", quote(&cmd))
+                } else {
+                    let child = cmd.replace('\\', "\\\\").replace('"', "\\\"");
+                    let phase = if layer == b'C' { "BEGIN" } else { "END" };
+                    let prog = format!("{phase} {{ \"{child}\" | getline x }}");
+                    let redirect = if layer == b'C' { format!(" <<< parked{i}") } else { String::new() };
+                    format!("awk {}{redirect}", quote(&prog))
+                };
+            }
+            let seconds = if reason == "timeout" { 1 } else { 10 };
+            let script = if layout.starts_with('D') {
+                format!("exec 3<<< header; timeout {seconds} {cmd} <&3; echo rc=$?; cat <&3; cat")
+            } else {
+                format!("timeout {seconds} {cmd}; echo rc=$?; cat")
+            };
+            let sh = shell(1, &[], G_REAL_SLEEP, &[]);
+            let mut f = fib(&sh, &script);
+            f.write_stdin(b"prior\n", true).map_err(|e| format!("{e:?}"))?;
+            let epoch = loop {
+                match f.run(1) {
+                    Step::OutOfFuel => continue,
+                    Step::Host { epoch, req: HostReq::Sleep(ms) } if ms == 5000.min(seconds * 1000) => break epoch,
+                    _ => return Err(format!("{layout}/{reason} missed sleep: {script} {}", drain(&mut f, true))),
+                }
+            };
+            if reason == "unwind" {
+                // Inspect the fatal path before finish clears the entire VM and stdin.
+                f.unwind_scopes(1);
+                let mut input = [0; 7];
+                let n = f.stdin.read_at(0, &mut input);
+                if f.vm.io.stdin_lease.is_some() || f.exec_depth != 0 || &input[..n] != b"prior\n" {
+                    return Err(format!("{layout} left a mounted input or lost prior stdin"));
+                }
+                continue;
+            }
+            let result = if reason == "abort" {
+                f.cancel(CancelReason::Aborted)
+            } else {
+                // A shell error handled inside the child would resume the caller.
+                // Deliver a fatal error at the pending host boundary instead.
+                if reason == "error" {
+                    let name = bytes_in(b"MISSING", &f.live).map_err(|e| format!("{e:?}"))?;
+                    f.failed = Some(Fail::Nounset(name));
+                }
+                let work = if reason == "work" { u64::MAX } else { 0 };
+                let mut step = f.resume_charged(epoch, Outcome::Completed, work).map_err(|e| format!("{e:?}"))?;
+                loop {
+                    match step {
+                        Step::OutOfFuel => step = f.run(1),
+                        Step::Done(r) => break r,
+                        Step::Host { .. } => return Err(format!("{layout}/{reason} replayed child")),
+                    }
+                }
+            };
+            let stdout = drain(&mut f, false);
+            let stderr = drain(&mut f, true);
+            let ok = match reason {
+                "normal" => result.status == Status::Completed && result.exit == 0 && stdout == "rc=0\nprior\n" && stderr.is_empty(),
+                "timeout" => result.status == Status::Completed && result.exit == 0 && stdout == "rc=124\nprior\n" && stderr.is_empty(),
+                "abort" => result.status == Status::Aborted && result.exit == 124 && stdout.is_empty(),
+                "work" => result.status == Status::LimitExceeded && result.exit == 126
+                    && result.limit_name.as_deref() == Some("maxWorkUnits") && stdout.is_empty(),
+                _ => result.exit == 1 && stdout.is_empty() && stderr.contains("MISSING: unbound variable"),
+            };
+            if !ok || !f.stdin.is_empty() || f.vm.io.stdin_lease.is_some() || !f.vm.frames.is_empty() {
+                return Err(format!("{layout}/{reason}: {:?} {} {stdout:?} {stderr:?}", result.status, result.exit));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn awk_cancel_accounts_only_the_descriptor_it_opened() -> Result<(), &'static str> {
+    use crate::shell::G_REAL_SLEEP;
+    for (body, consumed) in [
+        ("awk 'END { \"sleep 5\" | getline x }' <&3", 7),
+        ("{ awk 'END { \"sleep 5\" | getline x }'; } <&3", 0),
+        ("awk 'BEGIN { \"sleep 5\" | getline x }' <&3", 0),
+    ] {
+        let sh = shell(1, &[], G_REAL_SLEEP, &[]);
+        let mut f = fib(&sh, &std::format!("exec 3<<< header; {body}"));
+        let mut fd = None;
+        loop {
+            match f.run(1) {
+                Step::OutOfFuel => {
+                    if let Some(FdEntry::Input(file)) = f.fds.get(3) { fd = Some(file.clone()); }
+                }
+                Step::Host { req: HostReq::Sleep(5000), .. } => break,
+                _ => return Err("missing sleep"),
+            }
+        }
+        let fd = fd.ok_or("missing descriptor")?;
+        f.cancel(CancelReason::Aborted);
+        if fd.pos.get() != consumed { return Err(body); }
+    }
+    Ok(())
+}

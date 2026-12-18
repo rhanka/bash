@@ -112,6 +112,12 @@ impl CmdCtx<'_> {
         self.fiber.script_mode = if sh { 2 } else { 1 };
         CmdPoll::Request { argv, stdin: NestedStdin::Forward }
     }
+    /// Nested script with empty input and private stdout/stderr for AWK.
+    pub(crate) fn capture_script(&mut self, source: KBytes) -> CmdPoll {
+        self.fiber.script = Some(source);
+        self.fiber.script_mode = 1;
+        CmdPoll::Request { argv: KVec::new_in(self.live_budget()), stdin: NestedStdin::Empty }
+    }
     pub(crate) fn env_poll(&mut self, env: Env, argv: KVec<KBytes>) -> CmdPoll {
         self.fiber.nested_env = Some(env);
         self.fiber.nested_cmd_hit = true;

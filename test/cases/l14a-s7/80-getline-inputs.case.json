@@ -1,0 +1,169 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "one 1\ntwo 2\nthree 3\n",
+    "/w/b": "B 7\n",
+    "/w/m": "M 8\n",
+    "/w/e": "E 9\n"
+  },
+  "id": "l14a-s7/80-getline-inputs",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline), v, $0, NF, NR, FNR } END { print \"e\", (getline), v, $0, NF, NR, FNR }'",
+      "stdin": "one 1\ntwo 2\nthree 3\n"
+    },
+    {
+      "script": "cat in | awk 'BEGIN { print \"b\", (getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline), v, $0, NF, NR, FNR } END { print \"e\", (getline), v, $0, NF, NR, FNR }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline), v, $0, NF, NR, FNR } END { print \"e\", (getline), v, $0, NF, NR, FNR }' < in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline), v, $0, NF, NR, FNR } END { print \"e\", (getline), v, $0, NF, NR, FNR }' <<< \"one 1\ntwo 2\nthree 3\""
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline), v, $0, NF, NR, FNR } END { print \"e\", (getline), v, $0, NF, NR, FNR }' <<EOF\none 1\ntwo 2\nthree 3\nEOF\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline), v, $0, NF, NR, FNR } END { print \"e\", (getline), v, $0, NF, NR, FNR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v), v, $0, NF, NR, FNR } END { print \"e\", (getline v), v, $0, NF, NR, FNR }'",
+      "stdin": "one 1\ntwo 2\nthree 3\n"
+    },
+    {
+      "script": "cat in | awk 'BEGIN { print \"b\", (getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v), v, $0, NF, NR, FNR } END { print \"e\", (getline v), v, $0, NF, NR, FNR }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v), v, $0, NF, NR, FNR } END { print \"e\", (getline v), v, $0, NF, NR, FNR }' < in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v), v, $0, NF, NR, FNR } END { print \"e\", (getline v), v, $0, NF, NR, FNR }' <<< \"one 1\ntwo 2\nthree 3\""
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v), v, $0, NF, NR, FNR } END { print \"e\", (getline v), v, $0, NF, NR, FNR }' <<EOF\none 1\ntwo 2\nthree 3\nEOF\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v), v, $0, NF, NR, FNR } END { print \"e\", (getline v), v, $0, NF, NR, FNR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2), v, $0, NF, NR, FNR } END { print \"e\", (getline $2), v, $0, NF, NR, FNR }'",
+      "stdin": "one 1\ntwo 2\nthree 3\n"
+    },
+    {
+      "script": "cat in | awk 'BEGIN { print \"b\", (getline $2), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2), v, $0, NF, NR, FNR } END { print \"e\", (getline $2), v, $0, NF, NR, FNR }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2), v, $0, NF, NR, FNR } END { print \"e\", (getline $2), v, $0, NF, NR, FNR }' < in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2), v, $0, NF, NR, FNR } END { print \"e\", (getline $2), v, $0, NF, NR, FNR }' <<< \"one 1\ntwo 2\nthree 3\""
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2), v, $0, NF, NR, FNR } END { print \"e\", (getline $2), v, $0, NF, NR, FNR }' <<EOF\none 1\ntwo 2\nthree 3\nEOF\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2), v, $0, NF, NR, FNR } END { print \"e\", (getline $2), v, $0, NF, NR, FNR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline < \"e\"), v, $0, NF, NR, FNR }'",
+      "stdin": "one 1\ntwo 2\nthree 3\n"
+    },
+    {
+      "script": "cat in | awk 'BEGIN { print \"b\", (getline < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline < \"e\"), v, $0, NF, NR, FNR }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline < \"e\"), v, $0, NF, NR, FNR }' < in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline < \"e\"), v, $0, NF, NR, FNR }' <<< \"one 1\ntwo 2\nthree 3\""
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline < \"e\"), v, $0, NF, NR, FNR }' <<EOF\none 1\ntwo 2\nthree 3\nEOF\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline < \"e\"), v, $0, NF, NR, FNR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline v < \"e\"), v, $0, NF, NR, FNR }'",
+      "stdin": "one 1\ntwo 2\nthree 3\n"
+    },
+    {
+      "script": "cat in | awk 'BEGIN { print \"b\", (getline v < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline v < \"e\"), v, $0, NF, NR, FNR }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline v < \"e\"), v, $0, NF, NR, FNR }' < in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline v < \"e\"), v, $0, NF, NR, FNR }' <<< \"one 1\ntwo 2\nthree 3\""
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline v < \"e\"), v, $0, NF, NR, FNR }' <<EOF\none 1\ntwo 2\nthree 3\nEOF\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline v < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline v < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline v < \"e\"), v, $0, NF, NR, FNR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2 < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2 < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline $2 < \"e\"), v, $0, NF, NR, FNR }'",
+      "stdin": "one 1\ntwo 2\nthree 3\n"
+    },
+    {
+      "script": "cat in | awk 'BEGIN { print \"b\", (getline $2 < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2 < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline $2 < \"e\"), v, $0, NF, NR, FNR }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2 < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2 < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline $2 < \"e\"), v, $0, NF, NR, FNR }' < in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2 < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2 < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline $2 < \"e\"), v, $0, NF, NR, FNR }' <<< \"one 1\ntwo 2\nthree 3\""
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2 < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2 < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline $2 < \"e\"), v, $0, NF, NR, FNR }' <<EOF\none 1\ntwo 2\nthree 3\nEOF\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline $2 < \"b\"), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (getline $2 < \"m\"), v, $0, NF, NR, FNR } END { print \"e\", (getline $2 < \"e\"), v, $0, NF, NR, FNR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline), v, $0, NF, NR, FNR }'",
+      "stdin": "one 1\ntwo 2\nthree 3\n"
+    },
+    {
+      "script": "cat in | awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline), v, $0, NF, NR, FNR }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline), v, $0, NF, NR, FNR }' < in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline), v, $0, NF, NR, FNR }' <<< \"one 1\ntwo 2\nthree 3\""
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline), v, $0, NF, NR, FNR }' <<EOF\none 1\ntwo 2\nthree 3\nEOF\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline), v, $0, NF, NR, FNR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline v), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline v), v, $0, NF, NR, FNR }'",
+      "stdin": "one 1\ntwo 2\nthree 3\n"
+    },
+    {
+      "script": "cat in | awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline v), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline v), v, $0, NF, NR, FNR }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline v), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline v), v, $0, NF, NR, FNR }' < in"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline v), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline v), v, $0, NF, NR, FNR }' <<< \"one 1\ntwo 2\nthree 3\""
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline v), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline v), v, $0, NF, NR, FNR }' <<EOF\none 1\ntwo 2\nthree 3\nEOF\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (\"cat; echo b\" | getline v), v, $0, NF, NR, FNR } { print \"row\",NR,$0; print \"m\", (\"cat; echo m\" | getline v), v, $0, NF, NR, FNR } END { print \"e\", (\"cat; echo e\" | getline v), v, $0, NF, NR, FNR }' in"
+    }
+  ],
+  "title": "Main, file and pipe getline in BEGIN, record rules and END across shell inputs and file operands"
+}
