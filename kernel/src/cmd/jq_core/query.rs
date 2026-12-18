@@ -1289,6 +1289,61 @@ impl<'a> Parser<'a> {
         Ok(None)
     }
 
+    #[inline(never)]
+    fn conditional(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Level, QueryFail> {
+        let (mut cur, mut left, mut pipe, mut acc) = level;
+        match token.kind {
+            // `then` closes the condition of the open `if` and opens its first branch (§5.4).
+            Tok::Then if self.if_top().is_some_and(|f| f.phase == 0) => {
+                let cond = self.section(true, pipe, left, cur, token, values)?;
+                let prior = self.if_top().map_or(NONE, |f| f.base);
+                let branch = self.node(Node::Branch { cond, then: NONE, prior })?;
+                if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                    (slot.base, slot.phase) = (branch, 1);
+                }
+                (cur, left, pipe) = (NONE, NONE, NONE);
+            }
+            // `elif` closes the branch it interrupts and reads one more condition (§5.4).
+            Tok::Elif if self.if_top().is_some_and(|f| f.phase == 1) => {
+                let then = self.section(true, pipe, left, cur, token, values)?;
+                self.patch(then);
+                if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                    (slot.phase, slot.elif) = (0, true);
+                }
+                (cur, left, pipe) = (NONE, NONE, NONE);
+            }
+            // `else` closes the branch it interrupts and keeps its own for `end` (§5.4).
+            Tok::Else if self.if_top().is_some_and(|f| f.phase == 1) => {
+                let then = self.section(true, pipe, left, cur, token, values)?;
+                self.patch(then);
+                if let Some(slot) = self.frames.as_mut_slice().last_mut() {
+                    slot.phase = 2;
+                }
+                (cur, left, pipe) = (NONE, NONE, NONE);
+            }
+            // `end` folds the sections the group collected into one nested `if` (§5.4).
+            Tok::End if self.if_top().is_some_and(|f| f.phase >= 1) => {
+                let done = self.section(true, pipe, left, cur, token, values)?;
+                let Some(frame) = self.if_top() else { return Err(self.error(token, values)) };
+                let alt = if frame.phase == 2 {
+                    done
+                } else {
+                    self.patch(done);
+                    NONE
+                };
+                self.frames.pop();
+                self.floor = frame.floor as usize;
+                self.signs = frame.signs;
+                cur = self.conditionals(frame.base, alt)?;
+                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+            }
+            _ => return Err(self.expected(token, values)),
+        }
+        self.advance(values, meter)?;
+        Ok((cur, left, pipe, acc))
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
         should_yield: &mut dyn FnMut() -> bool) -> Result<Option<Program>, QueryFail> {
@@ -1686,53 +1741,8 @@ impl<'a> Parser<'a> {
                     cur = self.node(Node::Try { body: cur, handler: NONE })?;
                     self.advance(values, meter)?;
                 }
-                // `then` closes the condition of the open `if` and opens its first branch (§5.4).
-                Tok::Then if self.if_top().is_some_and(|f| f.phase == 0) => {
-                    let cond = self.section(ready, pipe, left, cur, token, values)?;
-                    let prior = self.if_top().map_or(NONE, |f| f.base);
-                    let branch = self.node(Node::Branch { cond, then: NONE, prior })?;
-                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
-                        (slot.base, slot.phase) = (branch, 1);
-                    }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                // `elif` closes the branch it interrupts and reads one more condition (§5.4).
-                Tok::Elif if self.if_top().is_some_and(|f| f.phase == 1) => {
-                    let then = self.section(ready, pipe, left, cur, token, values)?;
-                    self.patch(then);
-                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
-                        (slot.phase, slot.elif) = (0, true);
-                    }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                // `else` closes the branch it interrupts and keeps its own for `end` (§5.4).
-                Tok::Else if self.if_top().is_some_and(|f| f.phase == 1) => {
-                    let then = self.section(ready, pipe, left, cur, token, values)?;
-                    self.patch(then);
-                    if let Some(slot) = self.frames.as_mut_slice().last_mut() {
-                        slot.phase = 2;
-                    }
-                    (cur, left, pipe) = (NONE, NONE, NONE);
-                    self.advance(values, meter)?;
-                }
-                // `end` folds the sections the group collected into one nested `if` (§5.4).
-                Tok::End if self.if_top().is_some_and(|f| f.phase >= 1) => {
-                    let done = self.section(ready, pipe, left, cur, token, values)?;
-                    let Some(frame) = self.if_top() else { return Err(self.error(token, values)) };
-                    let alt = if frame.phase == 2 {
-                        done
-                    } else {
-                        self.patch(done);
-                        NONE
-                    };
-                    self.frames.pop();
-                    self.floor = frame.floor as usize;
-                    self.signs = frame.signs;
-                    cur = self.conditionals(frame.base, alt)?;
-                    (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
-                    self.advance(values, meter)?;
+                Tok::Then | Tok::Elif | Tok::Else | Tok::End => {
+                    (cur, left, pipe, acc) = self.conditional(token, (cur, left, pipe, acc), values, meter)?;
                 }
                 // A lone `!` or `&` is an invalid operator (§5.7). Read
                 // what follows so the diagnostic points where the reference points, then refuse it.
