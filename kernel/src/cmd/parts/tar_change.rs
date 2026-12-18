@@ -147,3 +147,97 @@ impl Plan {
         Ok(false)
     }
 }
+
+enum Stage { Scan, Copy, Verify, Done, Failed }
+
+/// Own the two buffers until completion. Cancellation just drops this state.
+/// The frame checks should_yield and charges fuel spent even on errors.
+pub struct Splice {
+    old: KBytes,
+    added: KBytes,
+    plan: Plan,
+    stage: Stage,
+    output: KBytes,
+    range: usize,
+    copied: usize,
+}
+
+impl Splice {
+    /// Pass A18's finished archive as added. Never create a missing target.
+    pub fn new(
+        opts: &Options, old: Option<KBytes>, added: KBytes, limits: Limits,
+    ) -> Result<Self, Error> {
+        let update = match opts.operation {
+            Some(Operation::Update) => true,
+            Some(Operation::Append) => false,
+            _ => return Err(INVALID),
+        };
+        // A compressed change is rejected before any decode or size check.
+        select(opts, old.as_deref(), 0)?;
+        let old = old.ok_or(Error::Missing)?;
+        let budget = added.budget();
+        Ok(Self {
+            plan: Plan::new(budget, limits, update),
+            output: KBytes::new_in(budget), stage: Stage::Scan,
+            old, added, range: 0, copied: 0,
+        })
+    }
+
+    pub fn poll(&mut self, fuel: &mut u64) -> Result<bool, Error> {
+        let allowance = (*fuel).min(64);
+        let mut left = allowance;
+        let result = self.advance(&mut left);
+        *fuel -= allowance - left;
+        if result.is_err() { self.stage = Stage::Failed; }
+        result
+    }
+
+    fn advance(&mut self, fuel: &mut u64) -> Result<bool, Error> {
+        loop {
+            match self.stage {
+                Stage::Done => return Ok(true),
+                Stage::Failed => return Err(INVALID),
+                _ if *fuel == 0 => return Ok(false),
+                Stage::Scan => {
+                    if !self.plan.scan(&self.old, &self.added, fuel)? { return Ok(false); }
+                    self.output.try_reserve_exact(self.plan.bytes)?;
+                    self.stage = Stage::Copy;
+                }
+                Stage::Copy => {
+                    *fuel -= 1;
+                    let retained = self.plan.kept.get(self.range);
+                    let source = if let Some(r) = retained {
+                        self.old.get(r.clone())
+                    } else {
+                        // Include exactly the first pair of zero blocks.
+                        let end = self.plan.added_end.ok_or(INVALID)?;
+                        self.added.get(..end + wire::END.len())
+                    }.ok_or(INVALID)?;
+                    let rest = source.get(self.copied..).ok_or(INVALID)?;
+                    let n = rest.len().min(BYTE_CHUNK);
+                    self.output.try_extend_from_slice(&rest[..n])?;
+                    self.copied += n;
+                    if self.copied != source.len() { continue; }
+                    if retained.is_some() {
+                        self.range += 1;
+                        self.copied = 0;
+                    } else if self.plan.extensions {
+                        self.plan.cursor = self.plan.limits.cursor(self.output.budget());
+                        self.stage = Stage::Verify;
+                    } else {
+                        self.stage = Stage::Done;
+                    }
+                }
+                Stage::Verify => match self.plan.cursor.next(&self.output, fuel)? {
+                    Step::Yield => return Ok(false),
+                    Step::Member(_) => {}
+                    Step::End(_) => self.stage = Stage::Done,
+                },
+            }
+        }
+    }
+
+    pub fn into_output(self) -> Option<KBytes> {
+        matches!(self.stage, Stage::Done).then_some(self.output)
+    }
+}
