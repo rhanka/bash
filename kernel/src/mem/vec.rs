@@ -14,7 +14,6 @@ pub const MIN_GROWTH: usize = 4;
 /// nothing), charges the difference before growing, releases on shrink and on drop. Not `Send`.
 pub struct KVec<T> {
     storage: Storage,
-    len: usize,
     _owns: PhantomData<T>,
 }
 
@@ -22,6 +21,7 @@ pub struct KVec<T> {
 struct Storage {
     ptr: NonNull<u8>,
     cap: usize,
+    len: usize,
     budget: ManuallyDrop<Budget>,
 }
 
@@ -59,8 +59,8 @@ pub(super) fn grow_raw(ptr: *mut u8, cap: usize, new_cap: usize, elem_size: usiz
 impl Storage {
     // Share capacity checks, budget fallback and pointer updates across element types.
     #[inline(never)]
-    fn reserve(&mut self, len: usize, additional: usize, elem: Layout, exact: bool) -> MemResult<()> {
-        let need = len.checked_add(additional).ok_or(MemError::Overflow)?;
+    fn reserve(&mut self, additional: usize, elem: Layout, exact: bool) -> MemResult<()> {
+        let need = self.len.checked_add(additional).ok_or(MemError::Overflow)?;
         if elem.size() == 0 || need <= self.cap {
             return Ok(());
         }
@@ -82,6 +82,29 @@ impl Storage {
         self.cap = cap;
         Ok(())
     }
+
+    #[inline(never)]
+    fn shrink_to_fit(&mut self, elem: Layout) {
+        if elem.size() == 0 || self.cap == self.len {
+            return;
+        }
+        let old_bytes = self.cap * elem.size();
+        let new_bytes = self.len * elem.size();
+        if self.len == 0 {
+            // SAFETY: the block was allocated with exactly this layout.
+            unsafe { dealloc(self.ptr.as_ptr(), Layout::from_size_align_unchecked(old_bytes, elem.align())) };
+            self.ptr = elem.dangling_ptr();
+        } else {
+            // SAFETY: the block was allocated with the old layout; `new_bytes` is non-zero and smaller.
+            let raw = unsafe { realloc(self.ptr.as_ptr(), Layout::from_size_align_unchecked(old_bytes, elem.align()), new_bytes) };
+            match NonNull::new(raw) {
+                Some(p) => self.ptr = p,
+                None => return,
+            }
+        }
+        self.cap = self.len;
+        self.budget.release((old_bytes - new_bytes) as u64);
+    }
 }
 
 impl<T> KVec<T> {
@@ -89,8 +112,8 @@ impl<T> KVec<T> {
 
     /// An empty vector on `budget`. Allocates nothing.
     pub fn new_in(budget: &Budget) -> KVec<T> {
-        let storage = Storage { ptr: NonNull::<T>::dangling().cast(), cap: 0, budget: ManuallyDrop::new(budget.clone()) };
-        KVec { storage, len: 0, _owns: PhantomData }
+        let storage = Storage { ptr: NonNull::<T>::dangling().cast(), cap: 0, len: 0, budget: ManuallyDrop::new(budget.clone()) };
+        KVec { storage, _owns: PhantomData }
     }
 
     fn data(&self) -> *mut T {
@@ -109,40 +132,40 @@ impl<T> KVec<T> {
     /// vector is unchanged on failure.
     #[inline(always)]
     pub fn try_reserve(&mut self, additional: usize) -> MemResult<()> {
-        self.storage.reserve(self.len, additional, Layout::new::<T>(), false)
+        self.storage.reserve(additional, Layout::new::<T>(), false)
     }
 
     /// Makes room for exactly `additional` more elements. Fails like `try_reserve`.
     #[inline(always)]
     pub fn try_reserve_exact(&mut self, additional: usize) -> MemResult<()> {
-        self.storage.reserve(self.len, additional, Layout::new::<T>(), true)
+        self.storage.reserve(additional, Layout::new::<T>(), true)
     }
 
     /// Appends a value. On failure the value is dropped and the vector is unchanged.
     pub fn try_push(&mut self, value: T) -> MemResult<()> {
-        if self.len == self.capacity() {
+        if self.storage.len == self.capacity() {
             self.try_reserve(1)?;
         }
         // SAFETY: `len < capacity`, so the slot is inside the allocation and unoccupied.
-        unsafe { self.data().add(self.len).write(value) };
-        self.len += 1;
+        unsafe { self.data().add(self.storage.len).write(value) };
+        self.storage.len += 1;
         Ok(())
     }
 
     /// Inserts at `index`, shifting the tail. Panics if `index > len`. On failure the value is dropped.
     pub fn try_insert(&mut self, index: usize, value: T) -> MemResult<()> {
-        assert!(index <= self.len, "insertion index out of bounds");
-        if self.len == self.capacity() {
+        assert!(index <= self.storage.len, "insertion index out of bounds");
+        if self.storage.len == self.capacity() {
             self.try_reserve(1)?;
         }
         // SAFETY: `len < capacity` and `index <= len`: shifting `len - index` elements one slot up stays
         // inside the allocation, and the freed slot at `index` is then written.
         unsafe {
             let p = self.data().add(index);
-            ptr::copy(p, p.add(1), self.len - index);
+            ptr::copy(p, p.add(1), self.storage.len - index);
             p.write(value);
         }
-        self.len += 1;
+        self.storage.len += 1;
         Ok(())
     }
 
@@ -154,8 +177,8 @@ impl<T> KVec<T> {
         self.try_reserve(items.len())?;
         // SAFETY: room for `items.len()` more elements was reserved, and `items` cannot alias the
         // vector's spare capacity (it is a shared slice of initialised memory).
-        unsafe { ptr::copy_nonoverlapping(items.as_ptr(), self.data().add(self.len), items.len()) };
-        self.len += items.len();
+        unsafe { ptr::copy_nonoverlapping(items.as_ptr(), self.data().add(self.storage.len), items.len()) };
+        self.storage.len += items.len();
         Ok(())
     }
 
@@ -164,59 +187,59 @@ impl<T> KVec<T> {
     where
         T: Copy,
     {
-        if new_len <= self.len {
+        if new_len <= self.storage.len {
             self.truncate(new_len);
             return Ok(());
         }
-        self.try_reserve(new_len - self.len)?;
-        while self.len < new_len {
+        self.try_reserve(new_len - self.storage.len)?;
+        while self.storage.len < new_len {
             // SAFETY: `len < new_len <= capacity` after the reservation.
-            unsafe { self.data().add(self.len).write(value) };
-            self.len += 1;
+            unsafe { self.data().add(self.storage.len).write(value) };
+            self.storage.len += 1;
         }
         Ok(())
     }
 
     /// Removes and returns the last element.
     pub fn pop(&mut self) -> Option<T> {
-        if self.len == 0 {
+        if self.storage.len == 0 {
             return None;
         }
-        self.len -= 1;
+        self.storage.len -= 1;
         // SAFETY: the element at the old `len - 1` is initialised and no longer counted.
-        Some(unsafe { self.data().add(self.len).read() })
+        Some(unsafe { self.data().add(self.storage.len).read() })
     }
 
     /// Removes the element at `index`, shifting the tail. Panics if out of bounds.
     pub fn remove(&mut self, index: usize) -> T {
-        assert!(index < self.len, "removal index out of bounds");
+        assert!(index < self.storage.len, "removal index out of bounds");
         // SAFETY: `index < len`: the element is initialised; the tail moves down over its slot.
         unsafe {
             let p = self.data().add(index);
             let out = p.read();
-            ptr::copy(p.add(1), p, self.len - index - 1);
-            self.len -= 1;
+            ptr::copy(p.add(1), p, self.storage.len - index - 1);
+            self.storage.len -= 1;
             out
         }
     }
 
     /// Removes the element at `index`, replacing it with the last one. Panics if out of bounds.
     pub fn swap_remove(&mut self, index: usize) -> T {
-        assert!(index < self.len, "removal index out of bounds");
-        let last = self.len - 1;
+        assert!(index < self.storage.len, "removal index out of bounds");
+        let last = self.storage.len - 1;
         self.as_mut_slice().swap(index, last);
-        self.len = last;
+        self.storage.len = last;
         // SAFETY: the element at `last` is initialised and no longer counted (as in `pop`).
         unsafe { self.data().add(last).read() }
     }
 
     /// Shortens to `len` elements, dropping the rest. No effect if `len >= self.len()`.
     pub fn truncate(&mut self, len: usize) {
-        if len >= self.len {
+        if len >= self.storage.len {
             return;
         }
-        let tail = self.len - len;
-        self.len = len;
+        let tail = self.storage.len - len;
+        self.storage.len = len;
         // SAFETY: elements `len..len + tail` are initialised and no longer counted by the vector.
         unsafe { ptr::drop_in_place(ptr::slice_from_raw_parts_mut(self.data().add(len), tail)) };
     }
@@ -228,25 +251,7 @@ impl<T> KVec<T> {
 
     /// Gives back unused capacity. Best effort, never fails.
     pub fn shrink_to_fit(&mut self) {
-        if Self::ZST || self.storage.cap == self.len {
-            return;
-        }
-        let old_bytes = self.storage.cap * size_of::<T>();
-        let new_bytes = self.len * size_of::<T>();
-        if self.len == 0 {
-            // SAFETY: the block was allocated with exactly this layout.
-            unsafe { dealloc(self.storage.ptr.as_ptr(), Layout::from_size_align_unchecked(old_bytes, align_of::<T>())) };
-            self.storage.ptr = NonNull::<T>::dangling().cast();
-        } else {
-            // SAFETY: the block was allocated with the old layout; `new_bytes` is non-zero and smaller.
-            let raw = unsafe { realloc(self.storage.ptr.as_ptr(), Layout::from_size_align_unchecked(old_bytes, align_of::<T>()), new_bytes) };
-            match NonNull::new(raw) {
-                Some(p) => self.storage.ptr = p,
-                None => return,
-            }
-        }
-        self.storage.cap = self.len;
-        self.storage.budget.release((old_bytes - new_bytes) as u64);
+        self.storage.shrink_to_fit(Layout::new::<T>());
     }
 
     /// Free all storage and leave an empty vector on the transfer account for
@@ -257,12 +262,12 @@ impl<T> KVec<T> {
 
     /// Number of elements.
     pub fn len(&self) -> usize {
-        self.len
+        self.storage.len
     }
 
     /// True when there is no element.
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.storage.len == 0
     }
 
     /// Capacity in elements (`usize::MAX` for zero-sized elements).
@@ -277,13 +282,13 @@ impl<T> KVec<T> {
     /// The elements as a slice.
     pub fn as_slice(&self) -> &[T] {
         // SAFETY: `ptr` is non-null and aligned, and the first `len` elements are initialised.
-        unsafe { core::slice::from_raw_parts(self.data(), self.len) }
+        unsafe { core::slice::from_raw_parts(self.data(), self.storage.len) }
     }
 
     /// The elements as a mutable slice.
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         // SAFETY: as `as_slice`, and `&mut self` guarantees exclusive access.
-        unsafe { core::slice::from_raw_parts_mut(self.data(), self.len) }
+        unsafe { core::slice::from_raw_parts_mut(self.data(), self.storage.len) }
     }
 
     /// The budget this vector charges.
