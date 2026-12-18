@@ -249,6 +249,7 @@ impl Job {
             .is_some_and(|a| a.as_slice() == b"--rawfile")
     }
 
+    #[inline(never)]
     fn copy(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
         let Some(source) = self.sources.get(self.index) else {
             if self.binding {
@@ -371,6 +372,7 @@ impl Job {
         Ok(None)
     }
 
+    #[inline(never)]
     fn evaluate(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
         let Some(program) = &self.program else { return Err(MemError::Overflow.into()); };
         let mut work = 0;
@@ -420,6 +422,7 @@ impl Job {
     }
 
     // A lexical binding for each CLI variable lets ordinary patterns shadow its value.
+    #[inline(never)]
     fn bind(&mut self) -> Step {
         let Some(p) = self.program.as_mut() else { return Err(MemError::Overflow.into()); };
         let v = &mut self.values;
