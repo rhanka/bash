@@ -265,3 +265,121 @@ Discard C0's fixed 1 MiB source and work caps.
    shipping. No automatic Q12 exception or limit-profile change. Preserve B's observable
    hard-limit boundaries in production, including the last 1–15 units, using exact
    precharges where conservative reservation would reject legal work.
+
+## 4. Checks on each slice
+
+Each implementation row in §§6–7 is one reviewable change or an explicit series of independent changes.
+The cap is additions **plus** deletions across code, fixtures, tests and documentation.
+Use `git diff --numstat BASE...HEAD`. Maximum 1,000 per PR, 150 per commit. Split on the
+listed seams before work exceeds a cap. Repeat gates on the actual merge base. Each report
+gives SHAs, tool pins, case ids, feature set, module hashes, deltas, CI links and stop reason.
+
+### 4.1 Size and correctness
+
+- **Default.** Build both releases on one runner. Run the base's `tools/size-gate.mjs`
+  with `--base-root BASE --pr-root PR`. Require zero growth in Node gzip-9 per shipped
+  leaf, cold and total, even inside remaining caps. Require no growth in named body sum
+  or any counted rule for the default core. During experiments require byte-identical
+  default loader and JS. Check a second clean CI build for reproducibility.
+- **Candidate.** Compile the named feature twin too. Report the §1 map, all section
+  changes, top 15 functions, bytes per non-test line and a review note above 14 B/line.
+  Apply SZ R1–R13. No new flagged VM function, no new R4 site including tests, no count
+  above the base ceilings. Prefer `Result` and `Option` even in tests. Use a single
+  sorted command registry, packed strings and existing flag parsing. Keep values above
+  16 B by reference or id and stack frames within 2 KiB. Measure release files with
+  all needed imports, literals and tables. Exclude test dispatch and instrumentation.
+- **Equivalence.** Run release tests of changed Rust modules and the affected Node
+  parity suites. Exercise both engines on our cumulative cases at fuel 1, 7, 4,096
+  and unbounded. Compare status, diagnostics, byte streams, env, cwd, VFS diff, host
+  calls and observable trace order. Check tick invariance across slicings within the
+  candidate. Exercise cancellation, stale and duplicate replies, fuel zero, every limit
+  at N−1, N and N+1, huge tokens, empty fields and malformed chunks. Include EVOL D4.
+- **Authority.** Use test cases and black-box snapshots only. Record new behaviours
+  via `node tools/parity-record.mjs --adapter "$ADAPTER" --cases "$CASES" --out "$CASES"`
+  with the pinned 3.6.0 adapter and new case directory. Preserve B's exclusions by id
+  and justification. A new unexplained mismatch blocks progress. Partial studies must
+  reject out-of-stage statements before effects with status 2 and `sh2: unsupported`.
+  Require full parity CI, fuzz and adversarial replay before each default switch.
+
+### 4.2 Speed
+
+The reported startup advantage of about 5× is unverified on L. Preserve SZ §8.3 in
+CI on **every** default build and each runnable replacement on its supported rows.
+Divide the candidate end-to-end median by just-bash 3.6.0 on the same runner. Require
+both ceilings below, plus the base regression check. No timing of a stub, mixed path,
+wrong output or silently skipped workload. Pin the selected engine with a test probe.
+
+| Row | Workload | Ratio at most | Absolute at most |
+|---|---|---:|---:|
+| M1 | Fresh import, constructor and first `echo hi` | 0.21 | 25 ms |
+| M2 | Warm `new Bash()`, repeat with two families once available | 0.54 | 0.20 ms |
+| M3a | Reused shell, `echo hi` | 0.20 | 0.070 ms |
+| M3b | 1,000 loops, F and W separately | 0.20 | 1.5 ms |
+| M5 | Median RSS after first exec less median empty ESM RSS | 0.28 | 10,000,000 B |
+| M4 | `grep -c`, `sed`, `awk`, `sort` on 10,000 lines respectively | 0.18 / 0.11 / 0.13 / 0.43 | 2 / 8 / 8 / 4 ms |
+
+F uses a literal `for` list of 1,000 words with body `true`. W uses `i=0` and a `while`
+loop with `[[ $i != 1000 ]]` and `i=$((i+1))`, from D on the study build. Run both on
+B. Keep M1c at 3 ms and 0.50 × max(reference, 6 ms), browser probes and existing
+workload and linearity checks. Run M4 on the real commands now that they ship.
+
+At L, `bench/workloads.mjs` and `bench/run.mjs` lack the M3b and M5 gates.
+Land the missing judges first. Preserve the pinned M1/M2/M3a method. Interleave
+engines in separate processes on one CI job. Use 30 fresh processes per seed for
+cold and RSS, three seeds, 20 warm-ups and at least 1,000 samples over at least 2 s
+for warm microbenchmarks. Require finite base median and p95. Bound median increase
+by max(10% of base, floor) using `bench/speed-gate.mjs` floors of 0.5 ms, 0.02 ms
+for sub-ms metrics and 1,000,000 B for memory. Require reference in [0.60, 1.25]
+times its runner record. Freeze missing records on CI before enforcement. Missing
+required rows block release. Retry void runs up to three times per SZ §8.3. Pin any
+existing breach to its first reading plus the floor and close it before switching.
+
+For the study add SZ-BC §§5.6–5.7 and 6.3 exactly, including equal export counts,
+I/O and host requests, rotated rounds and median of three CI jobs. Gate V1–V2 on
+kernel-only M3a and M3b ≤1.00× current on the same commit. Require V3 slopes L1–L4
+≤1.10, V4 grep ≤1.05, V5 start, construction and RSS ≤1.00 on matched pruning,
+V6 heap and uncharged gap controls, and V9 end-to-end. Repeat on the complete
+replacement at switch. A preliminary stop and an open row confer no release pass.
+
+## 5. Paying back parity raises
+
+At L the 65 distinct entries in `size-budget.json` are all consumed. Count each once.
+
+```sh
+node - <<'NODE'
+const b = require('./size-budget.json')
+console.log(b.raise.length,b.raiseHistory.length,new Set(b.raiseHistory).size,
+  b.raise.every((r,i)=>r.decision===b.raiseHistory[i]))
+for(const {id,cap} of b.nodes){
+  const rows=b.raise.filter(r=>r.node===id)
+  const amount=rows.reduce((n,r)=>n+r.bytes,0)
+  if(rows.length) console.log(id,rows.length,cap,amount,cap-amount,rows.at(-1))
+}
+NODE
+```
+
+| Leaf | Entries | Raised B | Unused cap B | Cap less raises B | Further measured cut needed B |
+|---|---:|---:|---:|---:|---:|
+| Core | 41 | 376,576 | 28,578 | 421,847 | 347,998 |
+| Eager | 23 | 7,168 | 6,423 | 22,477 | 745 |
+| Lazy | 1 | 256 | 269 | 9,530 | 0 |
+
+1. Freeze this ledger again at B with every decision, leaf, bytes, cap `C0` and
+   measured gzip `G0`. Reconcile ids against `raiseHistory`. Preserve both arrays.
+   The proposed repayment target subtracts all consumed raises including those
+   before the final parity wave. It does not reconstruct a historical file size.
+2. Lower unused caps to reproducible CI values first. Then ratchet each smaller
+   leaf in the saving PR, even where the judge only reports a missed ratchet.
+   For total raises `H` retire `min(H, C0 − current cap)`, newest entry first on
+   that leaf, carrying any partial balance by id. At L the first core entry to
+   retire is `01MA3E3TAY29TG4HZV9PKA8V20` (256 B). Publish `G0 − current gzip`
+   separately. Releasing headroom saves zero file bytes.
+3. Recompute `js-graph = eager + lazy`, `p-cold = eager + core` and
+   `p-total = js-graph + core + families + reserve`. Count no parent credit.
+   After exactly 384,000 B of cap repayment at L those three caps would be
+   32,007, 444,324 and 533,354 B. Keep raw identities, family allowances and
+   reserve intact. Never transfer debt between leaves or reuse a consumed id.
+4. No planned raise. A real exception requires a new base owner decision for
+   that node and exact bytes, measured growth and matching cap, `raise` and
+   `raiseHistory` updates together under `checkRaise`. Add the liability to
+   the ledger. Any new base requires remeasurement before resuming.

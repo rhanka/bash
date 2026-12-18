@@ -34,6 +34,8 @@
 - [x] **Lot 2 — Execution contract**
   - [x] Specify the VM, resource limits, compatibility boundaries and falsifiable feasibility tests.
 - [ ] **Lot 3 — Migration and exit gates**
-  - [ ] Define ordered slices, differential cases, byte and speed gates, repayments and rollback.
+  - [x] Define differential cases, per-slice byte and speed gates and repayment of recorded raises.
+  - [ ] Order feasibility checks and the shell migration up to removal of the old interpreter.
+  - [ ] Plan evaluator trials, residual cuts and rollback.
 - [ ] **Lot 4 — Final validation**
   - [ ] Recheck build, gzip, R4, document arithmetic, scope, attribution, commit sizes and bundle ref. Record results in `tmp/REPORT.md`.
