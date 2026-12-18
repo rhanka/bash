@@ -565,6 +565,10 @@ fn query_bytes(src: &[u8], filter: &[u8], style: Style) -> Result<Vec<u8>, Query
 
 #[test]
 fn recorded_query_cases_replay() -> T {
+    let s6 = concat!(env!("CARGO_MANIFEST_DIR"), "/../test/cases/l15a1-s6");
+    for case in ["19a-bindings", "21-labels"] {
+        replay_query(s6, case)?;
+    }
     for case in [
         "06-grammar-and-error-offsets",
         "07-dot-fields-and-bases",

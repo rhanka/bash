@@ -49,8 +49,11 @@ pub(crate) struct Eval {
     pairs: KVec<(Value, Value)>,
     order: KVec<TextId>,
     other: KVec<TextId>,
-    // Computed keys see the outer scope until every part of a pattern succeeds.
+    // Populated by the caller when argument and environment roots are available.
+    pub(crate) args: Option<ObjectId>,
+    pub(crate) env: Option<ObjectId>,
     locals: KVec<(TextId, Value)>,
+    // Computed keys see the outer scope until every part of a pattern succeeds.
     staged: KVec<(TextId, Value)>,
 }
 
@@ -282,6 +285,8 @@ impl Eval {
             pairs: KVec::new_in(budget),
             order: KVec::new_in(budget),
             other: KVec::new_in(budget),
+            args: None,
+            env: None,
             locals: KVec::new_in(budget),
             staged: KVec::new_in(budget),
         }
@@ -1341,6 +1346,29 @@ impl Eval {
             meter.iteration()?;
             meter.charge(1)?;
             match node {
+                Node::Variable(name) if matches!(values.text(name), b"$ARGS" | b"$ENV") => {
+                    let args = values.text(name) == b"$ARGS";
+                    let slot = if args { &mut self.args } else { &mut self.env };
+                    let id = match *slot {
+                        Some(id) => id,
+                        None => {
+                            let id = values.try_object()?;
+                            if args {
+                                meter.member(true, 0)?;
+                                let positional = values.try_text(b"positional", 10)?;
+                                let array = values.try_array()?;
+                                values.try_set(id, positional, Value::Array(array))?;
+                                meter.member(true, 1)?;
+                                let named = values.try_text(b"named", 5)?;
+                                let map = values.try_object()?;
+                                values.try_set(id, named, Value::Object(map))?;
+                            }
+                            *slot = Some(id);
+                            id
+                        }
+                    };
+                    self.emit(Value::Object(id))?;
+                }
                 Node::Variable(name) => {
                     let at = self.locals.len().checked_sub(self.current.i.saturating_add(1));
                     match at.and_then(|i| self.locals.as_slice().get(i)).copied() {
