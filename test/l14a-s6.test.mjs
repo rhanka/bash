@@ -277,7 +277,7 @@ test("S6 deleting and reusing array slots preserves other keys through rehash", 
   assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "0 v1022 0\n", ""]);
 });
 
-test("S6 returning a local array costs work proportional to its own entries", async () => {
+test("S6 local array operations and returns share the scalar control work budget", async () => {
   // Under this shared budget a scan of even the empty buckets per call would
   // cost over 600,000 units. Include the scalar control and a cleared table.
   const p = probed({ maxWorkUnits: 300000 });
@@ -285,6 +285,7 @@ test("S6 returning a local array costs work proportional to its own entries", as
     "x=i; y=i+1; return y",
     "x[1]=i; x[2]=i+1; return x[2]",
     "x[1]=i; delete x; x[2]=i+1; return x[2]",
+    "x[1]=i; for(k in x) y=x[k]; return y+1",
   ]) {
     const r = await p.bash.exec(`awk '
       function key(i, x,y,k) { ${body} }
@@ -298,4 +299,26 @@ test("S6 returning a local array costs work proportional to its own entries", as
       }'`);
     assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "1125750 4999\n500500\n", ""], body);
   }
+});
+
+test("S6 local snapshots keep numeric and insertion order across deletion and nested calls", async () => {
+  const p = probed({}, {}, true);
+  const r = await p.bash.exec(`awk '
+    function fill(a, tmp, i) {
+      for(i=0;i<130;i++) { a["k" i]=i; a[129-i]=i; tmp[i]=i }
+      delete a["k1"]; a["k1"]=1; a["k2"]=2
+    }
+    function visit(a, k) {
+      fill(a)
+      for(k in a) {
+        print k
+        if (k == 0) { delete a; fill(other) }
+      }
+      print (0 in a)
+    }
+    BEGIN { visit(); visit() }'`);
+  const keys = Array.from({ length: 130 }, (_, i) => i);
+  const order = [...keys, ...keys.filter(i => i !== 1).map(i => "k" + i), "k1", 0].join("\n") + "\n";
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, order.repeat(2), ""]);
+  assert.ok(p.yields > 100);
 });

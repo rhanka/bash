@@ -217,7 +217,7 @@ enum Task {
 }
 
 #[derive(Clone, Copy)]
-struct ArrEnt { aid: u32, key: u32, seq: u32, next: u32, prev: u32, older: u32, newer: u32, val: Val }
+struct ArrEnt { aid: u32, key: u32, next: u32, prev: u32, older: u32, newer: u32, val: Val }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
@@ -267,7 +267,6 @@ pub(crate) struct State {
     for_in_keys: KVec<u32>,
     free_head: u32,
     arr_live: u32,
-    arr_seq: u32,
     arr_total: u64,
     rec0: KBytes,
     fields: KVec<u64>,
@@ -288,7 +287,7 @@ pub(crate) struct State {
     pub(crate) blk_ix: usize,
     // In-progress snapshot scratch (collect/sort phases of one for-in). Idle
     // while any for-in body runs, so a nested for-in may reuse it safely.
-    snap_scan: u32, snap_gap: u32, snap_si: u32, snap_sj: u32, snap_sv: u64, snap_on: bool,
+    snap_gap: u32, snap_si: u32, snap_sj: u32, snap_sv: u64, snap_on: bool,
     print_vals: KVec<Val>,
     str_pool: KVec<KBytes>,
     str_rc: KVec<u32>,
@@ -410,13 +409,13 @@ impl State {
         Self {
             budget: budget.clone(), vars: KVec::new_in(budget),
             ents: KVec::new_in(budget), arr_buckets: KVec::new_in(budget),
-            for_in_keys: KVec::new_in(budget), free_head: u32::MAX, arr_live: 0, arr_seq: 0, arr_total: 0,
+            for_in_keys: KVec::new_in(budget), free_head: u32::MAX, arr_live: 0, arr_total: 0,
             rec0: KBytes::new_in(budget), fields: KVec::new_in(budget),
             lit_re: KVec::new_in(budget), lit_re_idx: KVec::new_in(budget), dyn_re: KVec::new_in(budget),
             dyn_pat: KBytes::new_in(budget), dyn_set: false, fs_re: KVec::new_in(budget),
             fs_pat: KBytes::new_in(budget), fs_set: false, range_on: KBytes::new_in(budget),
             vals: KVec::new_in(budget), tasks: KVec::new_in(budget), ctrl: KVec::new_in(budget), child: None, mid_record: false, blk_ix: 0,
-            snap_scan: 0, snap_gap: 0, snap_si: 0, snap_sj: 0, snap_sv: 0, snap_on: false,
+            snap_gap: 0, snap_si: 0, snap_sj: 0, snap_sv: 0, snap_on: false,
             print_vals: KVec::new_in(budget),
             str_pool: KVec::new_in(budget), str_rc: KVec::new_in(budget), str_free: KVec::new_in(budget),
             tmp_spans: KVec::new_in(budget), tmp_rec: KBytes::new_in(budget), tmp_a: KBytes::new_in(budget),
@@ -474,7 +473,7 @@ impl State {
         self.ctrl.clear(); self.child = None; self.mid_record = false; self.blk_ix = 0;
         self.next_rec = false; self.next_file = false; self.exiting = false; self.exit_code = 0; self.loop_sig = Sig::None;
         self.vars.clear(); self.ents.clear(); self.arr_buckets.clear(); self.for_in_keys.clear();
-        self.free_head = u32::MAX; self.arr_live = 0; self.arr_seq = 0; self.arr_total = 0;
+        self.free_head = u32::MAX; self.arr_live = 0; self.arr_total = 0;
         self.lit_re_idx.clear(); self.range_on.clear(); self.str_free.clear();
         self.alias.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.arr_heads.clear();
         for t in self.targets.as_mut_slice() { t.clear(); }
@@ -723,8 +722,7 @@ impl State {
         if (self.arr_live as usize) * 2 >= self.arr_buckets.len() { self.arr_rehash((self.arr_buckets.len() * 2).max(32))?; }
         let kept = self.retain_val(val)?;
         let kid = match self.alloc_slot(key) { Ok(k) => k, Err(e) => { self.drop_val(kept); return Err(e); } };
-        let seq = self.arr_seq; self.arr_seq = seq.checked_add(1).ok_or(Fail::Mem(MemError::Overflow))?;
-        let ent = ArrEnt { aid, key: kid, seq, next: u32::MAX, prev: u32::MAX, older: u32::MAX, newer: u32::MAX, val: kept };
+        let ent = ArrEnt { aid, key: kid, next: u32::MAX, prev: u32::MAX, older: u32::MAX, newer: u32::MAX, val: kept };
         let idx = if self.free_head != u32::MAX {
             let i = self.free_head; self.free_head = self.ents[i as usize].next; self.ents[i as usize] = ent; i
         } else {
@@ -1072,8 +1070,8 @@ impl<'a> Ctx<'a> {
         Ok(None)
     }
     /// Incremental `for-in` snapshot and traversal. Phases: 0 collect canonical
-    /// keys, 1 sort, 2 emit, 3 collect remaining keys, 4 sort, 5 emit,
-    /// 6 iterate, 7 await body. Every phase charges work before its chunk and
+    /// keys, 1 sort, 2 emit, 3 collect text keys newest first, 4 emit in reverse,
+    /// 5 iterate, 6 await body. Every phase charges work before its chunk and
     /// the pump may suspend between chunks, so no phase runs unbounded.
     #[inline(never)]
     fn step_for_in(&mut self, frame: Ctrl, child: Option<Sig>) -> ERes<Option<Sig>> {
@@ -1083,31 +1081,29 @@ impl<'a> Ctx<'a> {
         };
         match phase {
             0 | 3 => {
-                let want_num = phase == 0;
-                let scan = self.snap_scan as usize;
-                let total = self.st.ents.len();
-                let end = (scan + 64).min(total);
-                if scan < end { self.work_u(1)?; }
-                let mut ix = scan;
-                while ix < end {
-                    let e = self.st.ents[ix]; ix += 1;
-                    if e.aid != arr { continue; }
+                let mut ix = pos;
+                if ix != u32::MAX { self.work_u(1)?; }
+                for _ in 0..64 {
+                    if ix == u32::MAX { break; }
+                    let e = self.st.ents[ix as usize];
+                    ix = e.older;
                     let canon = State::canonical_u32(self.st.str_pool[e.key as usize].as_slice());
-                    if canon.is_some() != want_num { continue; }
-                    let packed = (u64::from(canon.unwrap_or(e.seq)) << 32) | u64::from(e.key);
+                    if canon.is_some() != (phase == 0) { continue; }
+                    let packed = pack_u64(canon.unwrap_or_default(), e.key);
                     let r = self.st.tmp_spans.try_push(packed); self.mem(r)?;
                 }
-                self.snap_scan = end as u32;
-                if end >= total {
+                if ix != u32::MAX {
+                    set(self, phase, len, ix);
+                } else if phase == 3 {
+                    set(self, 4, len, 0);
+                } else {
                     let g = (self.st.tmp_spans.len() / 2) as u32;
                     self.snap_gap = g; self.snap_si = g; self.snap_sj = 0; self.snap_sv = 0; self.snap_on = false;
-                    set(self, phase + 1, len, 0);
-                } else {
-                    set(self, phase, len, pos);
+                    set(self, 1, len, 0);
                 }
                 Ok(None)
             }
-            1 | 4 => {
+            1 => {
                 self.work_u(1)?;
                 let (mut gap, mut si, mut sj, mut sv, mut on) = (self.snap_gap, self.snap_si, self.snap_sj, self.snap_sv, self.snap_on);
                 let a = self.st.tmp_spans.as_mut_slice();
@@ -1131,30 +1127,30 @@ impl<'a> Ctx<'a> {
                 if gap == 0 { set(self, phase + 1, len, 0); } else { set(self, phase, len, pos); }
                 Ok(None)
             }
-            2 | 5 => {
+            2 | 4 => {
                 let total = self.st.tmp_spans.len();
                 let end = (pos as usize + 64).min(total);
                 if (pos as usize) < end { self.work_u(1)?; }
                 let mut ix = pos as usize;
                 while ix < end {
-                    let kid = self.st.tmp_spans[ix] as u32; ix += 1;
+                    let kid = self.st.tmp_spans[if phase == 2 { ix } else { total - 1 - ix }] as u32; ix += 1;
                     let r = self.st.for_in_keys.try_push(kid); self.mem(r)?;
                     self.st.str_rc[kid as usize] += 1;
                 }
                 if ix >= total {
                     if phase == 2 {
-                        self.st.tmp_spans.clear(); self.snap_scan = 0;
-                        set(self, 3, len, 0);
+                        self.st.tmp_spans.clear();
+                        set(self, 3, len, self.st.arr_heads[arr as usize]);
                     } else {
                         let new_len = (self.st.for_in_keys.len() - start as usize) as u32;
-                        set(self, 6, new_len, 0);
+                        set(self, 5, new_len, 0);
                     }
                 } else {
                     set(self, phase, len, ix as u32);
                 }
                 Ok(None)
             }
-            6 => {
+            5 => {
                 if pos >= len {
                     self.st.pop_for_in(start as usize, len as usize);
                     return Ok(Some(Sig::None));
@@ -1166,7 +1162,7 @@ impl<'a> Ctx<'a> {
                 if var > VAR_FILENAME as u32 {
                     let r = self.st.write_var(self.prog, var as usize, Val::Str(kid)); self.res(r)?;
                 }
-                set(self, 7, len, pos);
+                set(self, 6, len, pos);
                 self.loop_body(body)?;
                 Ok(None)
             }
@@ -1177,7 +1173,7 @@ impl<'a> Ctx<'a> {
                     Sig::Return => done(self, Sig::Return),
                     _ => {
                         if self.stop_loop() { done(self, Sig::None) }
-                        else { set(self, 6, len, pos + 1); Ok(None) }
+                        else { set(self, 5, len, pos + 1); Ok(None) }
                     }
                 }
             }
@@ -1246,9 +1242,10 @@ impl<'a> Ctx<'a> {
             }
             Stmt::ForIn(var, arr, b) => {
                 self.hit(Cov::ForIn as u8)?;
-                self.st.tmp_spans.clear(); self.snap_scan = 0;
+                self.st.tmp_spans.clear();
+                let arr = self.st.aid(arr);
                 let start = self.st.for_in_keys.len() as u32;
-                self.push_ctrl(Ctrl::ForIn { var, arr: self.st.aid(arr), body: b, start, len: 0, pos: 0, phase: 0 })?;
+                self.push_ctrl(Ctrl::ForIn { var, arr, body: b, start, len: 0, pos: self.st.arr_heads[arr as usize], phase: 0 })?;
                 None
             }
             Stmt::Delete(_, e) => { self.hit(Cov::Del as u8)?; return self.prepare(idx, e); }
