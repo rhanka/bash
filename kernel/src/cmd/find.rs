@@ -12,7 +12,6 @@ use crate::limits::{self, I_CALL_DEPTH, I_STRING_LENGTH, I_TRAVERSAL_DEPTH, I_TR
 use crate::mem::{Budget, MemError};
 use crate::util::bytes_in;
 use core::cmp::Ordering;
-use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -789,9 +788,8 @@ struct Queue {
     hole: usize,
 }
 
-/// The buffers one `find` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
-/// `Find::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds only
-/// scalars of its own and releases these by hand.
+/// Buffers must also drop when abort or timeout unwinds a parked
+/// find frame without calling CmdFrame::release on the active command.
 struct Owned {
     prog: KVec<u32>,
     globs: KVec<CompiledGlob>,
@@ -827,10 +825,9 @@ struct Owned {
     root_res: KBytes,
 }
 
-/// The resumable `find` walk. Field access reaches `Owned` through `Deref`, so the frame owns no
-/// buffer of its own and costs no drop glue (rule R10).
+/// The resumable find walk and its saved action state.
 struct Find {
-    owned: ManuallyDrop<Owned>,
+    owned: Owned,
     probe_tag: u8,
     pending_tag: u32,
     maxdepth: u32,
@@ -891,7 +888,7 @@ impl Find {
     fn new(ctx: &CmdCtx<'_>) -> Result<Self, Fail> {
         let b = ctx.live_budget();
         Ok(Self {
-            owned: ManuallyDrop::new(Owned {
+            owned: Owned {
                 prog: KVec::new_in(b),
                 globs: KVec::new_in(b),
                 roots: KVec::new_in(b),
@@ -924,7 +921,7 @@ impl Find {
                 root_raw: KBytes::new_in(b),
                 root_disp: KBytes::new_in(b),
                 root_res: KBytes::new_in(b),
-            }),
+            },
             probe_tag: 0,
             pending_tag: 0,
             // The walk tag encodes depth in 16 bits, so the effective bound never exceeds it.
@@ -968,46 +965,6 @@ impl Find {
             stats: FindTraceStats::default(),
             final_stats: FindTraceStats::default(),
         })
-    }
-
-    /// Hands every buffer back to its budget, handle included: `Done` ends the walk, and so does
-    /// an error or a cancellation. The frame itself owns nothing that needs dropping (rule R10),
-    /// so no destructor runs this; each container also drops its cloned live-budget handle, which
-    /// `clear` alone would leave pinned on the fibre's budget tree.
-    fn release(&mut self) {
-        let owned = &mut *self.owned;
-        owned.prog.release();
-        owned.globs.release();
-        owned.roots.release();
-        owned.stack.release();
-        owned.stack_tags.release();
-        owned.stack_meta.release();
-        owned.levels.release();
-        owned.entries.release();
-        owned.list.release();
-        owned.eval_work.release();
-        owned.eval_vals.release();
-        owned.eval_actions.release();
-        owned.drain.release();
-        owned.queues.release();
-        owned.argv.release();
-        owned.args.release();
-        owned.samples.release();
-        owned.paths.release();
-        owned.fmts.release();
-        owned.glob_pats.release();
-        owned.regexes.release();
-        owned.sizes.release();
-        owned.mtimes.release();
-        owned.newers.release();
-        owned.newer_times.release();
-        owned.spans.release();
-        owned.alts.release();
-        owned.pending = None;
-        owned.root_raw.release();
-        owned.root_disp.release();
-        owned.root_res.release();
-        owned.probe = None;
     }
 
     /// Scans the expression of §5.1 into `prog` and `globs`; `Ok(true)` is a written diagnostic.
@@ -1763,7 +1720,7 @@ impl Find {
     #[inline(never)]
     fn copy_arg(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         ctx.charge_work(1)?;
-        let owned = &mut *self.owned;
+        let owned = &mut self.owned;
         let word = owned.args.get(self.cmd_from).ok_or(Fail::Arguments)?.as_slice();
         if word == b"+" {
             let queue = owned.queues.get_mut(self.queue).ok_or(Fail::Arguments)?;
@@ -1840,7 +1797,7 @@ impl Find {
             ctx.charge_work(1)?;
             if op_of(node) == OP_PLUS {
                 self.queue = aux_of(node) as usize;
-                let owned = &mut *self.owned;
+                let owned = &mut self.owned;
                 let q = owned.queues.get_mut(self.queue).ok_or(Fail::Arguments)?;
                 // Case 45: independent alternatives can reach the second
                 // queue first. Record each queue once, on first use.
@@ -1977,7 +1934,7 @@ impl Find {
                                 // The display and the pattern set are disjoint fields of the
                                 // owned bag, so the search reads one while the engine
                                 // state of the other is taken mutably.
-                                let owned = &mut *self.owned;
+                                let owned = &mut self.owned;
                                 let subject = owned.pending.as_ref().map_or(b"".as_slice(), |d| d.as_slice());
                                 match owned.regexes.as_mut_slice().get_mut(index as usize) {
                                     Some(re) if index != NO_GLOB => regex_hit(ctx, re, subject)?,
@@ -2088,6 +2045,7 @@ impl Find {
 
     /// Renders one `-printf` format (§5.2) for the pending entry: the literal runs go out as
     /// decoded, and each directive is parsed once by `field_at`.
+    #[inline(never)]
     fn render(&self, ctx: &mut CmdCtx<'_>, index: u32, display: &[u8]) -> Result<(), Fail> {
         let Some(fmt) = self.fmts.get(index as usize) else {
             return Ok(());
@@ -2239,7 +2197,7 @@ impl Find {
     fn root_ready(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.count_node(ctx, 0)?;
         if self.defer {
-            let owned = &mut *self.owned;
+            let owned = &mut self.owned;
             owned.paths.try_push(bytes_in(owned.root_disp.as_slice(), ctx.live_budget())?)?;
             owned.paths.try_push(bytes_in(owned.root_res.as_slice(), ctx.live_budget())?)?;
             owned.eval_actions.try_push(ROOT)?;
@@ -2386,7 +2344,7 @@ impl Find {
                 continue;
             }
             ctx.charge_work(1)?;
-            let owned = &mut *self.owned;
+            let owned = &mut self.owned;
             if sort_step(owned.entries.as_mut_slice(), &mut self.sort) {
                 self.sorting = false;
                 self.phase = PH_NODE;
@@ -2731,29 +2689,16 @@ impl CmdFrame for Find {
             }
         }
         let poll = self.drive(ctx, outcome);
-        match &poll {
-            Ok(CmdPoll::Request { argv, .. }) => {
-                // Script dispatch requires command lookup for explicit paths.
-                // Keep bare names on ordinary nested lookup (case 47).
-                ctx.fiber.nested_cmd_hit = argv.first().is_some_and(|w| w.contains(&b'/'));
-            }
-            Ok(CmdPoll::Done(_)) => self.release(),
-            Err(_) => self.release(),
-            Ok(_) => {}
+        if let Ok(CmdPoll::Request { argv, .. }) = &poll {
+            // Use command lookup for an explicit script path (case 44).
+            ctx.fiber.nested_cmd_hit = argv.first().is_some_and(|w| w.contains(&b'/'));
         }
         poll
-    }
-
-    /// A cancelled or dropped fibre never resumes this frame again, so the hook frees the owned
-    /// bag, including the access in flight, before the fibre discards it.
-    fn release(&mut self) {
-        Find::release(self);
     }
 }
 
 impl Find {
-    /// The phase machine of one `find` run; `resume` wraps it to release the buffers on every
-    /// terminal path.
+    /// The phase machine of one find run.
     #[inline(never)]
     fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
@@ -3066,7 +3011,6 @@ mod tests {
     #[test]
     fn find_release_returns_every_live_budget_handle() -> Res {
         use super::{Find, FindTraceStats, KBytes, KVec, Owned};
-        use core::mem::ManuallyDrop;
         crate::mem::testing::reset(CEIL);
         let live = Budget::root(LimitId(99), 1 << 30).map_err(|e| msg("live", e))?;
         let base = live.used();
@@ -3105,7 +3049,7 @@ mod tests {
             root_res: KBytes::new_in(b),
         };
         let mut frame = Find {
-            owned: ManuallyDrop::new(bag(&live)),
+            owned: bag(&live),
             probe_tag: 0,
             pending_tag: 0,
             maxdepth: 0,
@@ -3156,12 +3100,9 @@ mod tests {
         if live.used() <= base {
             return Err(format!("nothing held: {} base {base}", live.used()));
         }
-        frame.release();
-        eq(live.used(), base, "release returns every live charge")?;
-        for h in [frame.prog.budget(), frame.roots.budget(), frame.entries.budget(), frame.root_raw.budget()] {
-            eq(h.limit(), LimitId::HEADROOM, "handle back on the transfer account")?;
-        }
-        Ok(())
+        frame.paths.try_push(bytes_in(b"queued", &live).map_err(|e| msg("path", e))?).map_err(|e| msg("paths", e))?;
+        drop(frame);
+        eq(live.used(), base, "unwinding releases every live charge")
     }
 
     #[test]
