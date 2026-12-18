@@ -175,6 +175,7 @@ fn takes_value(key: u8) -> bool {
     matches!(key, b'f' | b'C' | b'T' | b'X' | STRIP | EXCLUDE)
 }
 
+#[inline(never)]
 fn long(name: &[u8]) -> Option<u8> {
     Some(match name {
         b"create" => b'c',
@@ -310,6 +311,7 @@ impl Parser {
 
     /// Pass the same argument vector (without argv[0]) on each poll.
     /// Move whole words out and compact attached values in bounded pieces.
+    #[inline(never)]
     pub fn poll(&mut self, args: &mut [KBytes], out: &mut Options, fuel: &mut u64)
         -> Result<Parsed, Error>
     {
@@ -464,6 +466,7 @@ impl List {
         out.value(if self.exclude { EXCLUDE } else { 0 }, word)
     }
 
+    #[inline(never)]
     pub fn poll(&mut self, input: &crate::mem::KChunks, out: &mut Options, fuel: &mut u64)
         -> Result<bool, Error>
     {
@@ -515,6 +518,7 @@ pub struct Selection {
 impl Selection {
     /// Start with a fresh cursor per member. None means yield. A18 applies
     /// exclusions only, A20 also applies the requested names and directories.
+    #[inline(never)]
     pub fn poll(&mut self, opts: &Options, name: &[u8], fuel: &mut u64) -> Option<bool> {
         let trimmed = name.strip_suffix(b"/").unwrap_or(name);
         while *fuel != 0 {

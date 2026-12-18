@@ -78,6 +78,7 @@ impl Archive {
 
     /// Charge a PAX header as a separate record. Preflight the padded file
     /// before emitting any header or starting the data read.
+    #[inline(never)]
     fn begin(&mut self, h: &Header) -> Result<(), Error> {
         let left = self.body_cap.saturating_sub(self.bytes.len() as u64);
         let payload = wire::next_offset(0, h.size, self.entry_cap, left)? as u64;
@@ -295,6 +296,7 @@ impl Create {
         })
     }
 
+    #[inline(never)]
     fn advance(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<(), Error> {
         let b = ctx.live_budget();
         self.name = if let Some(parent) = self.stack.last_mut() {
@@ -328,6 +330,7 @@ impl Create {
         Ok(())
     }
 
+    #[inline(never)]
     fn header(&mut self, ctx: &mut CmdCtx<'_>, st: Stat, verbose: bool) -> Result<(), Error> {
         reject_device(&self.path)?;
         let dir = st.kind == Kind::Dir;
@@ -416,6 +419,7 @@ impl Create {
         Ok(())
     }
 
+    #[inline(never)]
     fn drive(
         &mut self, ctx: &mut CmdCtx<'_>, opts: &mut Options, mut outcome: Option<Outcome<'_>>,
     ) -> Result<Option<CmdPoll>, Error> {

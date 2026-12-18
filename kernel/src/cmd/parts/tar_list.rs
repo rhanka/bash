@@ -166,6 +166,7 @@ pub struct Reader {
 impl Reader {
     pub fn new(cursor: Cursor) -> Self { Self { cursor, pending: None } }
 
+    #[inline(never)]
     pub fn next(&mut self, source: &[u8], opts: &Options, fuel: &mut u64) -> Result<Step, Error> {
         while *fuel != 0 {
             if let Some((member, mut selection)) = self.pending.take() {
@@ -193,6 +194,7 @@ impl Reader {
 impl Member {
     /// Produce a single bounded stdout line. Pass the remaining output cap.
     /// A13 checks should_yield and charges a work unit before each line.
+    #[inline(never)]
     pub fn listing(&self, verbose: bool, remaining: u64) -> Result<KBytes, Error> {
         use crate::cmd::support::{fmt_u64, mode_fmt::mode_string};
         use crate::format::{format_strftime, FormatLimitKind};

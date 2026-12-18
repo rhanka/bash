@@ -204,6 +204,7 @@ pub struct Splice {
 impl Splice {
     /// Pass A18's finished archive as added. Never create a missing target.
     /// Update takes the source names once A18 has finished walking them.
+    #[inline(never)]
     pub fn new(
         opts: &mut Options, old: Option<KBytes>, added: KBytes, limits: Limits,
     ) -> Result<Self, Error> {
@@ -224,6 +225,7 @@ impl Splice {
         })
     }
 
+    #[inline(never)]
     pub fn poll(&mut self, fuel: &mut u64) -> Result<bool, Error> {
         let allowance = (*fuel).min(64);
         let mut left = allowance;

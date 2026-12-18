@@ -93,6 +93,7 @@ impl From<deflate::Error> for Error {
 }
 
 impl Codec {
+    #[inline(never)]
     fn step(&mut self, ctx: &mut CmdCtx<'_>, input: &[u8]) -> Result<bool, Error> {
         // The caller has already paid for the first tick. Account for the
         // rest before propagating a codec failure or exposing any output.
@@ -113,6 +114,7 @@ impl Codec {
         result
     }
 
+    #[inline(never)]
     fn finish(self) -> Option<KBytes> {
         match self {
             Self::Gzip(enc) => enc.into_output(),
@@ -172,6 +174,7 @@ impl CmdFrame for Tar {
     }
 }
 
+#[inline(never)]
 fn argument_error(ctx: &mut CmdCtx<'_>, words: &[KBytes], err: args::Error) -> Result<CmdPoll, Error> {
     match err {
         args::Error::Unknown(i) => {
@@ -193,6 +196,7 @@ fn argument_error(ctx: &mut CmdCtx<'_>, words: &[KBytes], err: args::Error) -> R
 }
 
 impl Tar {
+    #[inline(never)]
     fn convert(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Error> {
         let b = ctx.live_budget();
         let codec = match (self.opts.compression, self.opts.writing()) {
@@ -218,6 +222,47 @@ impl Tar {
 
     fn path(&self) -> &[u8] {
         self.opts.archive.as_deref().unwrap_or_default()
+    }
+
+    #[inline(never)]
+    fn load(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Error> {
+        let Stage::Load(access) = &mut self.stage else { return Err(INVALID); };
+        let mut buf = [0; BYTE_CHUNK];
+        let bytes;
+        let (part, end) = if let Some(read) = access {
+            match read.poll(ctx, outcome)? {
+                VfsPoll::Pending(p) => return Ok(Some(p)),
+                VfsPoll::Ready(r) => {
+                    let VfsReply::Chunk(b, end) = r? else { return Err(INVALID); };
+                    bytes = b;
+                    (bytes.as_slice(), end)
+                }
+            }
+        } else {
+            let n = ctx.stdin().read_at(self.data.len() as u64, &mut buf);
+            (buf.get(..n).ok_or(INVALID)?, n < BYTE_CHUNK)
+        };
+        if self.data.is_empty() {
+            self.opts.compression = change::select(&self.opts, Some(part), self.compressed)?;
+        }
+        let plain = self.opts.compression == Compression::Plain;
+        let len = (self.data.len() as u64).saturating_add(part.len() as u64);
+        if len > if plain { self.caps.archive } else { self.compressed } {
+            return Err(limit(if plain { SIZE } else { COMPRESSED }));
+        }
+        self.data.try_extend_from_slice(part)?;
+        if !end { return Ok(None); }
+        if self.opts.operation == Some(Operation::Extract) {
+            self.extract = Some(Extract::new(ctx, if plain { 0 } else { len })?);
+        }
+        if !plain { self.convert(ctx)?; return Ok(None); }
+        self.stage = if self.opts.writing() {
+            let c = self.caps;
+            let index = (self.opts.operation == Some(Operation::Update))
+                .then(|| Cursor::new(ctx.live_budget(), c.archive, c.entry, c.entries));
+            Stage::Create(Create::new(ctx)?, index)
+        } else { Stage::Lists(Lists::default()) };
+        Ok(None)
     }
 
     fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Error> {
@@ -253,43 +298,8 @@ impl Tar {
                     }
                     Err(e) => return argument_error(ctx, words, e),
                 },
-                Stage::Load(access) => {
-                    let mut buf = [0; BYTE_CHUNK];
-                    let bytes;
-                    let (part, end) = if let Some(read) = access {
-                        match read.poll(ctx, outcome.take())? {
-                            VfsPoll::Pending(p) => return Ok(p),
-                            VfsPoll::Ready(r) => {
-                                let VfsReply::Chunk(b, end) = r? else { return Err(INVALID); };
-                                bytes = b;
-                                (bytes.as_slice(), end)
-                            }
-                        }
-                    } else {
-                        let n = ctx.stdin().read_at(self.data.len() as u64, &mut buf);
-                        (buf.get(..n).ok_or(INVALID)?, n < BYTE_CHUNK)
-                    };
-                    if self.data.is_empty() {
-                        self.opts.compression = change::select(&self.opts, Some(part), self.compressed)?;
-                    }
-                    let plain = self.opts.compression == Compression::Plain;
-                    let len = (self.data.len() as u64).saturating_add(part.len() as u64);
-                    if len > if plain { self.caps.archive } else { self.compressed } {
-                        return Err(limit(if plain { SIZE } else { COMPRESSED }));
-                    }
-                    self.data.try_extend_from_slice(part)?;
-                    if !end { continue; }
-                    if self.opts.operation == Some(Operation::Extract) {
-                        self.extract = Some(Extract::new(ctx, if plain { 0 } else { len })?);
-                    }
-                    if !plain { self.convert(ctx)?; continue; }
-                    self.stage = if self.opts.writing() {
-                        let c = self.caps;
-                        let index = (self.opts.operation == Some(Operation::Update))
-                            .then(|| Cursor::new(ctx.live_budget(), c.archive, c.entry, c.entries));
-                        Stage::Create(Create::new(ctx)?, index)
-                    }
-                        else { Stage::Lists(Lists::default()) };
+                Stage::Load(..) => {
+                    if let Some(p) = self.load(ctx, outcome.take())? { return Ok(p); }
                 }
                 Stage::Create(create, index) => {
                     if let Some(cursor) = index {

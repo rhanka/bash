@@ -199,6 +199,7 @@ const BLOCK: usize = 16 * BYTE_CHUNK;
 impl Target {
     /// A8 supplies the same member slice on resume and selects mode and
     /// mtime according to -p and -m. Only Yield permits another poll.
+    #[inline(never)]
     pub(crate) fn poll(
         &mut self, ctx: &mut CmdCtx<'_>, data: &[u8], mode: Option<u32>, mtime_ms: Option<i64>,
     ) -> Result<Progress, Error> {
