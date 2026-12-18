@@ -28,8 +28,17 @@ under the existing R6 and R10 ceilings and reducing cold shell startup time.
 ## Feedback Loop
 No exceptions declared.
 
+The incoming PR also failed both executable help checks. The registry count
+dropped when curl lacked its network grant. An explicit command filter now
+controls the listing independently of capability checks.
+
+The base size gate passes with R1 at 49, R4 at 3,593, R6 at 20 and R10 at 262.
+The shipped core fell from 916,561 to 877,160 bytes with gzip level 9.
+The local M1 median fell from 19.217 ms to 18.435 ms, or 0.160 times the
+reference median. The hosted run remains to be confirmed.
+
 ## Plan / Todo (lot-based)
-- [ ] Lot 0 — Measure the original PR and identify oversized bodies and drop glue.
-- [ ] Lot 1 — Share cleanup paths and split large functions without changing behavior.
-- [ ] Lot 2 — Reduce cold startup and compare the M1 workload.
-- [ ] Lot 3 — Verify both kernel test configurations, release build, size rules and Node suites.
+- [x] Lot 0 — Measure the original PR and identify oversized bodies and drop glue.
+- [x] Lot 1 — Share cleanup paths and split large functions without changing behavior.
+- [x] Lot 2 — Reduce cold startup and compare the M1 workload.
+- [x] Lot 3 — Verify both kernel test configurations, release build, size rules and Node suites.
