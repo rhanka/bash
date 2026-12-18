@@ -1,0 +1,86 @@
+{
+  "case": "l6b3-s3/91-alias-help",
+  "caseHash": "8c704f3483890e2ad3fb123414121e71d7a2b5308d70d466a52fdc11e2a2ecb8",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias - define or display aliases\n\nUsage: alias [name[=value] ...]\n\nOptions:\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "alias: x: not found\n",
+      "stdout": "alias - define or display aliases\n\nUsage: alias [name[=value] ...]\n\nOptions:\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias - define or display aliases\n\nUsage: alias [name[=value] ...]\n\nOptions:\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias - define or display aliases\n\nUsage: alias [name[=value] ...]\n\nOptions:\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias - define or display aliases\n\nUsage: alias [name[=value] ...]\n\nOptions:\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias - define or display aliases\n\nUsage: alias [name[=value] ...]\n\nOptions:\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "alias: -h: not found\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_--help": "word"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias --help='word'\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASH_ALIAS_x": "--help"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alias x='--help'\n"
+    }
+  ]
+}
