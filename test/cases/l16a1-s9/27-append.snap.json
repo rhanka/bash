@@ -1,0 +1,43 @@
+{
+  "case": "l16a1-s9/27-append",
+  "caseHash": "b84246fa9aea5b6dab8c85bf82e287f39c8bb7b86ea21ca51060b10f8c4f918f",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\nd/a\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d/a\nx\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "XX"
+    },
+    {
+      "env": {
+        "?": "2"
+      },
+      "exitCode": 2,
+      "stderr": "tar: new: Cannot open: No such file or directory\ntar: new: Cannot open: No such file or directory\n",
+      "stdout": ""
+    }
+  ]
+}
