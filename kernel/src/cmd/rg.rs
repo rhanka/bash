@@ -102,6 +102,7 @@ impl Search {
 
     // -o substitutes only explicit captures. The line replacement callback's
     // extra offset and input arguments do not exist in this mode.
+    #[inline(never)]
     fn part(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
         let index = self.pieces.len();
         if index == self.spans.len() {
@@ -162,6 +163,330 @@ impl Search {
         self.stage = Stage::Inflate;
         Ok(())
     }
+
+    #[inline(never)]
+    fn read(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        let io = self.io.as_mut().ok_or(Fail::Input)?;
+        match io.poll(ctx, outcome)? {
+            VfsPoll::Pending(p) => return Ok(Some(p)),
+            VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => self.chunks = data,
+            VfsPoll::Ready(Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
+            VfsPoll::Ready(Err(Code::TooLarge)) => return Err(Fail::Input),
+            _ if self.request == self.opts.patterns.len() => {
+                self.io = None;
+                self.stage = Stage::Walk;
+                return Ok(None);
+            }
+            _ => {
+                let Some(&Pattern::File(loc)) = self.opts.patterns.get(self.request)
+                    else { return Err(Fail::Arguments); };
+                support::write_stderr_parts(ctx,
+                    &[b"rg: ", self.opts.value(loc), b": No such file or directory\n"])?;
+                return Ok(Some(CmdPoll::Done(2)));
+            }
+        }
+        self.io = None;
+        self.stage = Stage::Copy;
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn walk(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        // Look ahead once. A missing second root leaves one explicit file unprefixed.
+        let next = if self.many && self.saved.is_some() {
+            Next::File(self.saved.take().ok_or(Fail::Input)?)
+        } else { self.walk.poll(ctx, &self.opts, outcome)? };
+        let file = match next {
+            Next::Pending(p) => return Ok(Some(p)),
+            Next::End => match self.saved.take() {
+                Some(file) => file,
+                None => { self.stage = Stage::Summary; return Ok(None); }
+            },
+            Next::File(file) if self.opts.flags.files => {
+                self.path = file.display;
+                self.stage = Stage::Finish;
+                return Ok(None);
+            }
+            Next::File(file) if self.many => file,
+            Next::File(file) => {
+                self.many = !file.explicit || self.saved.is_some();
+                let Some(first) = self.saved.replace(file) else { return Ok(None); };
+                first
+            }
+        };
+        self.input.clear();
+        self.path = file.display;
+        self.io = Some(VfsAccess::read_all_metered(ctx, &file.read, self.remaining)?);
+        self.stage = Stage::Read;
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn finish(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let f = &self.opts.flags;
+        let matched = self.count > 0;
+        let spans = f.count_matches || if f.count { f.only_matching } else { f.multiline };
+        // Ordinary -o displays occurrences but reports selected rows.
+        // Count modes and passthru keep their full totals under -m.
+        let mut matches = if spans && !f.invert { self.occurrences } else { self.count };
+        if !f.multiline && !f.count && !f.count_matches && !f.passthru {
+            if let Some(max) = f.max_count.filter(|&m| m > 0) { matches = matches.min(max); }
+        }
+        let stats = Stats { searches: 1, files_matched: u64::from(matched),
+            bytes_searched: self.units, matches };
+        if f.json && !f.files {
+            // Only the counters use limited whole-file spans. JSON match
+            // events search each row independently in a matching file.
+            if matched && !f.quiet && f.multiline && !self.json_rows {
+                self.json_rows = true;
+                self.project = Projection::default();
+                self.whole.clear();
+                self.stage = Stage::Begin;
+                return Ok(None);
+            }
+            if matched && !f.quiet && !self.events.poll(ctx, &mut self.out, &self.path, Event::End(stats))? {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            self.json_rows = false;
+            self.hit |= matched;
+        } else {
+            let file = File { opts: &self.opts, path: &self.path, input: &self.input,
+                names: self.many, numbers: self.many || self.stdin };
+            match self.lines.finish(ctx, &mut self.out, &file, self.count, self.occurrences)? {
+                CmdPoll::Done(code) => self.hit |= code == 0,
+                pending => return Ok(Some(pending)),
+            }
+        }
+        self.totals.files_matched += stats.files_matched;
+        self.totals.matches += stats.matches;
+        self.project = Projection::default();
+        self.lines = Lines::default();
+        self.whole.clear();
+        self.first = 0;
+        self.count = 0;
+        self.occurrences = 0;
+        self.stage = self.skip();
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn show(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let file = File { opts: &self.opts, path: &self.path, input: &self.input,
+            names: self.many, numbers: self.many || self.stdin };
+        let line = Line { number: self.number, base: self.base,
+            text: self.input.get(self.base..self.end).ok_or(Fail::Input)?,
+            hit: self.selected, spans: &self.spans,
+            rendered: if !self.pieces.is_empty() { &self.pieces }
+                else if self.opts.flags.replace.is_some() && !self.opts.flags.invert && !self.continued {
+                    core::slice::from_ref(&self.rendered)
+                } else { &[] } };
+        match self.lines.poll_line(ctx, &mut self.out, &file, &line)? {
+            CmdPoll::Done(_) => {
+                self.pieces.clear();
+                self.stage = Stage::Project;
+            }
+            pending => return Ok(Some(pending)),
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn copy(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let mut buf = [0; BYTE_CHUNK];
+        let n = self.chunks.read_at(0, &mut buf);
+        self.remaining = self.remaining.checked_sub(n as u64).ok_or(Fail::Input)?;
+        let bytes = buf.get(..n).ok_or(Fail::Input)?;
+        self.input.try_extend_from_slice(bytes)?;
+        self.chunks.drain_front(n, |_| {});
+        if self.chunks.is_empty() {
+            self.units = 0;
+            self.base = 0;
+            if self.request < self.opts.patterns.len() { self.stage = Stage::Compile; }
+            else {
+                self.binary = false;
+                self.totals.searches += 1;
+                if self.opts.flags.zip && self.path.ends_with(b".gz") && self.input.starts_with(&[31, 139]) {
+                    self.gzip(ctx)?;
+                } else { self.stage = Stage::Inspect; }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn inflate(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let decoder = self.decoder.as_mut().ok_or(Fail::Input)?;
+        let mut fuel = 32;
+        let result = decoder.poll(&self.input, &mut fuel);
+        ctx.charge_work(32 - fuel)?;
+        match result {
+            Ok(false) => return Ok(()),
+            Err(Error::Memory(e)) => return Err(e.into()),
+            Err(Error::OutputLimit) => return Err(MemError::Limit(limits::id_of_index(self.bound)).into()),
+            Err(_) => {
+                self.decoder = None;
+                self.stage = self.skip();
+            }
+            Ok(true) => {
+                self.input = self.decoder.take().and_then(Decoder::into_output).ok_or(Fail::Input)?;
+                self.expanded += self.input.len() as u64;
+                self.stage = Stage::Inspect;
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn pattern(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.scan = PatternScan::default();
+        match self.opts.patterns.get(self.request) {
+            None => {
+                self.stdin = self.opts.roots().is_empty() && !ctx.stdin().is_empty();
+                let f = &mut self.opts.flags;
+                if f.only_matching {
+                    f.line_number.get_or_insert(self.stdin);
+                    // -U -c and -U -v select rows even with -o.
+                    if f.multiline { f.only_matching = !f.count && !f.invert; }
+                }
+                if !self.stdin {
+                    self.stage = Stage::Walk;
+                    return Ok(());
+                }
+                f.no_filename = true;
+                f.null = false;
+                f.text = true;
+                f.stats = false;
+                f.json = false;
+                self.path.try_extend_from_slice(b"(standard input)")?;
+            }
+            Some(Pattern::Text(_)) => {
+                self.stage = Stage::Compile;
+                return Ok(());
+            }
+            Some(&Pattern::File(loc)) => {
+                let path = self.opts.value(loc);
+                if path != b"-" {
+                    if path.len() > 4096 { return Err(Fail::Work); }
+                    self.io = Some(VfsAccess::read_all_metered(ctx, path, self.remaining)?);
+                    self.stage = Stage::Read;
+                    return Ok(());
+                }
+            }
+        }
+        // Both implicit input and -f - consume the remaining stdin chunks.
+        self.chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(self.input.budget()));
+        self.stage = Stage::Copy;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compile(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let pat = self.opts.patterns.get(self.request).ok_or(Fail::Arguments)?;
+        let data = match *pat {
+            Pattern::Text(loc) => self.opts.value(loc),
+            Pattern::File(_) => self.input.as_slice(),
+        };
+        let file = matches!(pat, Pattern::File(_));
+        match self.scan.poll(ctx, data, file, self.opts.flags.case)? {
+            rg_args::Next::Yield => return Ok(Some(CmdPoll::Yield)),
+            rg_args::Next::Pattern { bytes, .. } => {
+                // R2 compiles one operand synchronously. Bound that unit by L8a's program cap.
+                if bytes.len() > crate::regex::MAX_PROGRAM_INSTS { return Err(Fail::Work); }
+                if !self.matcher.push(ctx, bytes)? {
+                    support::write_stderr_parts(ctx, &[b"rg: invalid regex: ", bytes, b"\n"])?;
+                    return Ok(Some(CmdPoll::Done(2)));
+                }
+            }
+            rg_args::Next::End => {
+                self.input.clear();
+                self.request += 1;
+                self.stage = Stage::Pattern;
+            }
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn inspect(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let f = &self.opts.flags;
+        // Both the NUL prefix and the reported size use UTF-16 units.
+        const PREFIX: u64 = 8192;
+        let sniff = !f.text && !self.binary && self.units < PREFIX;
+        if self.base < self.input.len() && (sniff || f.stats || f.json) {
+            let mut end = self.input.len().min(self.base.saturating_add(BYTE_CHUNK));
+            for _ in 0..3 {
+                if !matches!(self.input.get(end), Some(0x80..=0xbf)) { break; }
+                end -= 1;
+            }
+            let chunk = self.input.get(self.base..end).ok_or(Fail::Input)?;
+            if sniff {
+                if let Some(n) = chunk.iter().position(|&b| b == 0) {
+                    let before = chunk.get(..n).ok_or(Fail::Input)?;
+                    self.binary = self.units + support::utf8::utf16_len(before) < PREFIX;
+                }
+            }
+            self.units += support::utf8::utf16_len(chunk);
+            self.base = end;
+            return Ok(());
+        }
+        self.totals.bytes_searched += self.units;
+        // Quiet text search still accounts for all input after the first hit.
+        if self.binary || (f.quiet && !f.json && self.totals.files_matched != 0) {
+            self.stage = Stage::Walk;
+        } else if f.multiline {
+            self.base = 0;
+            self.end = self.input.len();
+            self.hits = Matches::new(ctx.live_budget());
+            self.stage = Stage::Match;
+        } else {
+            self.stage = Stage::Project;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn select(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let f = &self.opts.flags;
+        if self.spans.len() < self.row_len {
+            let s = self.whole.get(self.first).ok_or(Fail::Input)?;
+            self.spans.try_push(Span {
+                start: s.start.checked_sub(self.base).ok_or(Fail::Input)?,
+                end: s.end.checked_sub(self.base).ok_or(Fail::Input)?,
+            })?;
+            self.first += 1;
+            return Ok(());
+        }
+        self.selected = None;
+        self.rendered.clear();
+        self.stage = if f.json { Stage::Project } else { Stage::Show };
+        if (self.continued || !self.spans.is_empty()) != f.invert
+            && !(f.multiline && f.invert && f.count_matches) {
+            self.count += 1;
+            self.occurrences += self.spans.len() as u64;
+            self.selected = Some(if f.multiline { 1 } else { self.count });
+            if f.json {
+                if !f.quiet && !f.multiline {
+                    self.stage = if self.count == 1 { Stage::Begin } else { Stage::Json };
+                }
+                return Ok(());
+            }
+            if f.replace.is_some() && !f.invert && !f.quiet && !f.count && !f.count_matches {
+                self.replace = Replacement::default();
+                if f.only_matching && !f.passthru {
+                    self.staged = self.out.len();
+                    self.stage = Stage::Parts;
+                } else if self.continued {
+                    return Ok(());
+                } else if f.multiline {
+                    self.hits = Matches::new(ctx.live_budget());
+                    self.stage = Stage::Rematch;
+                } else {
+                    self.stage = Stage::Replace;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CmdFrame for Search {
@@ -199,193 +524,18 @@ impl CmdFrame for Search {
                         self.stage = Stage::Flush;
                     }
                 },
-                Stage::Pattern => {
-                    self.scan = PatternScan::default();
-                    match self.opts.patterns.get(self.request) {
-                        None => {
-                            self.stdin = self.opts.roots().is_empty() && !ctx.stdin().is_empty();
-                            let f = &mut self.opts.flags;
-                            if f.only_matching {
-                                f.line_number.get_or_insert(self.stdin);
-                                // -U -c and -U -v select rows even with -o.
-                                if f.multiline { f.only_matching = !f.count && !f.invert; }
-                            }
-                            if !self.stdin {
-                                self.stage = Stage::Walk;
-                                continue;
-                            }
-                            f.no_filename = true;
-                            f.null = false;
-                            f.text = true;
-                            f.stats = false;
-                            f.json = false;
-                            self.path.try_extend_from_slice(b"(standard input)")?;
-                            self.chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(self.input.budget()));
-                            self.stage = Stage::Copy;
-                        }
-                        Some(Pattern::Text(_)) => self.stage = Stage::Compile,
-                        Some(&Pattern::File(loc)) => {
-                            let path = self.opts.value(loc);
-                            if path == b"-" {
-                                self.chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(self.input.budget()));
-                                self.stage = Stage::Copy;
-                                continue;
-                            }
-                            if path.len() > 4096 { return Err(Fail::Work); }
-                            self.io = Some(VfsAccess::read_all_metered(ctx, path, self.remaining)?);
-                            self.stage = Stage::Read;
-                        }
-                    }
-                }
+                Stage::Pattern => self.pattern(ctx)?,
                 Stage::Read => {
-                    let io = self.io.as_mut().ok_or(Fail::Input)?;
-                    match io.poll(ctx, outcome.take())? {
-                        VfsPoll::Pending(p) => return Ok(p),
-                        VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => self.chunks = data,
-                        VfsPoll::Ready(Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
-                        VfsPoll::Ready(Err(Code::TooLarge)) => return Err(Fail::Input),
-                        _ if self.request == self.opts.patterns.len() => {
-                            self.io = None;
-                            self.stage = Stage::Walk;
-                            continue;
-                        }
-                        _ => {
-                            let Some(&Pattern::File(loc)) = self.opts.patterns.get(self.request)
-                                else { return Err(Fail::Arguments); };
-                            support::write_stderr_parts(ctx,
-                                &[b"rg: ", self.opts.value(loc), b": No such file or directory\n"])?;
-                            return Ok(CmdPoll::Done(2));
-                        }
-                    }
-                    self.io = None;
-                    self.stage = Stage::Copy;
+                    if let Some(p) = self.read(ctx, outcome.take())? { return Ok(p); }
                 }
-                Stage::Copy => {
-                    let mut buf = [0; BYTE_CHUNK];
-                    let n = self.chunks.read_at(0, &mut buf);
-                    self.remaining = self.remaining.checked_sub(n as u64).ok_or(Fail::Input)?;
-                    let bytes = buf.get(..n).ok_or(Fail::Input)?;
-                    self.input.try_extend_from_slice(bytes)?;
-                    self.chunks.drain_front(n, |_| {});
-                    if self.chunks.is_empty() {
-                        self.units = 0;
-                        self.base = 0;
-                        if self.request < self.opts.patterns.len() { self.stage = Stage::Compile; }
-                        else {
-                            self.binary = false;
-                            self.totals.searches += 1;
-                            if self.opts.flags.zip && self.path.ends_with(b".gz") && self.input.starts_with(&[31, 139]) {
-                                self.gzip(ctx)?;
-                            } else { self.stage = Stage::Inspect; }
-                        }
-                    }
-                }
-                Stage::Inflate => {
-                    let decoder = self.decoder.as_mut().ok_or(Fail::Input)?;
-                    let mut fuel = 32;
-                    let result = decoder.poll(&self.input, &mut fuel);
-                    ctx.charge_work(32 - fuel)?;
-                    match result {
-                        Ok(false) => continue,
-                        Err(Error::Memory(e)) => return Err(e.into()),
-                        Err(Error::OutputLimit) => return Err(MemError::Limit(limits::id_of_index(self.bound)).into()),
-                        Err(_) => {
-                            self.decoder = None;
-                            self.stage = self.skip();
-                        }
-                        Ok(true) => {
-                            self.input = self.decoder.take().and_then(Decoder::into_output).ok_or(Fail::Input)?;
-                            self.expanded += self.input.len() as u64;
-                            self.stage = Stage::Inspect;
-                        }
-                    }
-                }
-                Stage::Inspect => {
-                    let f = &self.opts.flags;
-                    // Both the NUL prefix and the reported size use UTF-16 units.
-                    const PREFIX: u64 = 8192;
-                    let sniff = !f.text && !self.binary && self.units < PREFIX;
-                    if self.base < self.input.len() && (sniff || f.stats || f.json) {
-                        let mut end = self.input.len().min(self.base.saturating_add(BYTE_CHUNK));
-                        for _ in 0..3 {
-                            if !matches!(self.input.get(end), Some(0x80..=0xbf)) { break; }
-                            end -= 1;
-                        }
-                        let chunk = self.input.get(self.base..end).ok_or(Fail::Input)?;
-                        if sniff {
-                            if let Some(n) = chunk.iter().position(|&b| b == 0) {
-                                let before = chunk.get(..n).ok_or(Fail::Input)?;
-                                self.binary = self.units + support::utf8::utf16_len(before) < PREFIX;
-                            }
-                        }
-                        self.units += support::utf8::utf16_len(chunk);
-                        self.base = end;
-                        continue;
-                    }
-                    self.totals.bytes_searched += self.units;
-                    // Quiet text search still accounts for all input after the first hit.
-                    if self.binary || (f.quiet && !f.json && self.totals.files_matched != 0) {
-                        self.stage = Stage::Walk;
-                    } else if f.multiline {
-                        self.base = 0;
-                        self.end = self.input.len();
-                        self.hits = Matches::new(ctx.live_budget());
-                        self.stage = Stage::Match;
-                    } else {
-                        self.stage = Stage::Project;
-                    }
-                }
+                Stage::Copy => self.copy(ctx)?,
+                Stage::Inflate => self.inflate(ctx)?,
+                Stage::Inspect => self.inspect(ctx)?,
                 Stage::Compile => {
-                    let pat = self.opts.patterns.get(self.request).ok_or(Fail::Arguments)?;
-                    let data = match *pat {
-                        Pattern::Text(loc) => self.opts.value(loc),
-                        Pattern::File(_) => self.input.as_slice(),
-                    };
-                    let file = matches!(pat, Pattern::File(_));
-                    match self.scan.poll(ctx, data, file, self.opts.flags.case)? {
-                        rg_args::Next::Yield => return Ok(CmdPoll::Yield),
-                        rg_args::Next::Pattern { bytes, .. } => {
-                            // R2 compiles one operand synchronously. Bound that unit by L8a's program cap.
-                            if bytes.len() > crate::regex::MAX_PROGRAM_INSTS { return Err(Fail::Work); }
-                            if !self.matcher.push(ctx, bytes)? {
-                                support::write_stderr_parts(ctx, &[b"rg: invalid regex: ", bytes, b"\n"])?;
-                                return Ok(CmdPoll::Done(2));
-                            }
-                        }
-                        rg_args::Next::End => {
-                            self.input.clear();
-                            self.request += 1;
-                            self.stage = Stage::Pattern;
-                        }
-                    }
+                    if let Some(p) = self.compile(ctx)? { return Ok(p); }
                 }
                 Stage::Walk => {
-                    // Look ahead once. A missing second root leaves one explicit file unprefixed.
-                    let next = if self.many && self.saved.is_some() {
-                        Next::File(self.saved.take().ok_or(Fail::Input)?)
-                    } else { self.walk.poll(ctx, &self.opts, outcome.take())? };
-                    let file = match next {
-                        Next::Pending(p) => return Ok(p),
-                        Next::End => match self.saved.take() {
-                            Some(file) => file,
-                            None => { self.stage = Stage::Summary; continue; }
-                        },
-                        Next::File(file) if self.opts.flags.files => {
-                            self.path = file.display;
-                            self.stage = Stage::Finish;
-                            continue;
-                        }
-                        Next::File(file) if self.many => file,
-                        Next::File(file) => {
-                            self.many = !file.explicit || self.saved.is_some();
-                            let Some(first) = self.saved.replace(file) else { continue; };
-                            first
-                        }
-                    };
-                    self.input.clear();
-                    self.path = file.display;
-                    self.io = Some(VfsAccess::read_all_metered(ctx, &file.read, self.remaining)?);
-                    self.stage = Stage::Read;
+                    if let Some(p) = self.walk(ctx, outcome.take())? { return Ok(p); }
                 }
                 Stage::Project => match self.project.poll(ctx, &self.input, &self.whole)? {
                     rg_events::Next::Yield => return Ok(CmdPoll::Yield),
@@ -406,10 +556,11 @@ impl CmdFrame for Search {
                         }
                     }
                 },
-                Stage::Match => {
+                Stage::Match | Stage::Rematch => {
+                    // Multiline selection spans the file, but replacement is applied to each row.
                     let text = self.input.get(self.base..self.end).ok_or(Fail::Input)?;
                     if !self.hits.poll(ctx, &mut self.matcher, text)? { return Ok(CmdPoll::Yield); }
-                    self.stage = Stage::Map;
+                    self.stage = if matches!(self.stage, Stage::Rematch) { Stage::Replace } else { Stage::Map };
                 }
                 Stage::Map => {
                     // The matcher keeps captures. Only the spans cross into the two sinks.
@@ -426,53 +577,7 @@ impl CmdFrame for Search {
                         self.stage = if multi { Stage::Project } else { Stage::Select };
                     }
                 }
-                Stage::Select => {
-                    let f = &self.opts.flags;
-                    if self.spans.len() < self.row_len {
-                        let s = self.whole.get(self.first).ok_or(Fail::Input)?;
-                        self.spans.try_push(Span {
-                            start: s.start.checked_sub(self.base).ok_or(Fail::Input)?,
-                            end: s.end.checked_sub(self.base).ok_or(Fail::Input)?,
-                        })?;
-                        self.first += 1;
-                        continue;
-                    }
-                    self.selected = None;
-                    self.rendered.clear();
-                    self.stage = if f.json { Stage::Project } else { Stage::Show };
-                    if (self.continued || !self.spans.is_empty()) != f.invert
-                        && !(f.multiline && f.invert && f.count_matches) {
-                        self.count += 1;
-                        self.occurrences += self.spans.len() as u64;
-                        self.selected = Some(if f.multiline { 1 } else { self.count });
-                        if f.json {
-                            if !f.quiet && !f.multiline {
-                                self.stage = if self.count == 1 { Stage::Begin } else { Stage::Json };
-                            }
-                            continue;
-                        }
-                        if f.replace.is_some() && !f.invert && !f.quiet && !f.count && !f.count_matches {
-                            self.replace = Replacement::default();
-                            if f.only_matching && !f.passthru {
-                                self.staged = self.out.len();
-                                self.stage = Stage::Parts;
-                            } else if self.continued {
-                                continue;
-                            } else if f.multiline {
-                                self.hits = Matches::new(ctx.live_budget());
-                                self.stage = Stage::Rematch;
-                            } else {
-                                self.stage = Stage::Replace;
-                            }
-                        }
-                    }
-                }
-                Stage::Rematch => {
-                    // Multiline selection spans the file, but replacement is applied to each row.
-                    let text = self.input.get(self.base..self.end).ok_or(Fail::Input)?;
-                    if !self.hits.poll(ctx, &mut self.matcher, text)? { return Ok(CmdPoll::Yield); }
-                    self.stage = Stage::Replace;
-                }
+                Stage::Select => self.select(ctx)?,
                 Stage::Parts => self.part(ctx)?,
                 Stage::Replace => {
                     let text = self.input.get(self.base..self.end).ok_or(Fail::Input)?;
@@ -500,67 +605,10 @@ impl CmdFrame for Search {
                     self.stage = Stage::Project;
                 }
                 Stage::Show => {
-                    let file = File { opts: &self.opts, path: &self.path, input: &self.input,
-                        names: self.many, numbers: self.many || self.stdin };
-                    let line = Line { number: self.number, base: self.base,
-                        text: self.input.get(self.base..self.end).ok_or(Fail::Input)?,
-                        hit: self.selected, spans: &self.spans,
-                        rendered: if !self.pieces.is_empty() { &self.pieces }
-                            else if self.opts.flags.replace.is_some() && !self.opts.flags.invert && !self.continued {
-                                core::slice::from_ref(&self.rendered)
-                            } else { &[] } };
-                    match self.lines.poll_line(ctx, &mut self.out, &file, &line)? {
-                        CmdPoll::Done(_) => {
-                            self.pieces.clear();
-                            self.stage = Stage::Project;
-                        }
-                        pending => return Ok(pending),
-                    }
+                    if let Some(p) = self.show(ctx)? { return Ok(p); }
                 }
                 Stage::Finish => {
-                    let f = &self.opts.flags;
-                    let matched = self.count > 0;
-                    let spans = f.count_matches || if f.count { f.only_matching } else { f.multiline };
-                    // Ordinary -o displays occurrences but reports selected rows.
-                    // Count modes and passthru keep their full totals under -m.
-                    let mut matches = if spans && !f.invert { self.occurrences } else { self.count };
-                    if !f.multiline && !f.count && !f.count_matches && !f.passthru {
-                        if let Some(max) = f.max_count.filter(|&m| m > 0) { matches = matches.min(max); }
-                    }
-                    let stats = Stats { searches: 1, files_matched: u64::from(matched),
-                        bytes_searched: self.units, matches };
-                    if f.json && !f.files {
-                        // Only the counters use limited whole-file spans. JSON match
-                        // events search each row independently in a matching file.
-                        if matched && !f.quiet && f.multiline && !self.json_rows {
-                            self.json_rows = true;
-                            self.project = Projection::default();
-                            self.whole.clear();
-                            self.stage = Stage::Begin;
-                            continue;
-                        }
-                        if matched && !f.quiet && !self.events.poll(ctx, &mut self.out, &self.path, Event::End(stats))? {
-                            return Ok(CmdPoll::Yield);
-                        }
-                        self.json_rows = false;
-                        self.hit |= matched;
-                    } else {
-                        let file = File { opts: &self.opts, path: &self.path, input: &self.input,
-                            names: self.many, numbers: self.many || self.stdin };
-                        match self.lines.finish(ctx, &mut self.out, &file, self.count, self.occurrences)? {
-                            CmdPoll::Done(code) => self.hit |= code == 0,
-                            pending => return Ok(pending),
-                        }
-                    }
-                    self.totals.files_matched += stats.files_matched;
-                    self.totals.matches += stats.matches;
-                    self.project = Projection::default();
-                    self.lines = Lines::default();
-                    self.whole.clear();
-                    self.first = 0;
-                    self.count = 0;
-                    self.occurrences = 0;
-                    self.stage = self.skip();
+                    if let Some(p) = self.finish(ctx)? { return Ok(p); }
                 }
                 Stage::Summary => {
                     let f = &self.opts.flags;
