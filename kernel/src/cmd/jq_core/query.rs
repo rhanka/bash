@@ -30,8 +30,7 @@ pub(crate) enum Node {
     Neg { base: u32 },
     /// Two operand streams, one value per pair (§5.3).
     Binary { op: Op, left: u32, right: u32 },
-    /// The call of `name` on `arg`, or without an argument when `arg` is `NONE` (§5.5).
-    Call { name: TextId, arg: u32 },
+    Call { name: TextId, args: Args },
     /// `not`, the negation of the truth of its input: a bare term that takes no argument (§5.4).
     Not,
     Label { name: TextId, body: u32 },
@@ -99,6 +98,15 @@ pub(crate) struct Entry {
     pub(crate) link: u32,
 }
 
+/// Indices into the entry arena. Actual arguments run forwards in source order.
+#[derive(Clone, Copy)]
+pub(crate) struct Args {
+    pub first: u32,
+    pub len: u32,
+}
+
+const NO_ARGS: Args = Args { first: NONE, len: 0 };
+
 /// A parsed filter: the node arena, the object entries and the root, node 0 being the implicit input.
 pub(crate) struct Program {
     pub(crate) nodes: KVec<Node>,
@@ -162,16 +170,17 @@ enum Tok {
     Break,
     As,
     PatternAlt,
+    Semi,
 }
 
 impl Tok {
     fn name(self) -> &'static [u8] {
-        const NAMES: [&[u8]; 44] = [
+        const NAMES: [&[u8]; 45] = [
             b"EOF", b"DOT", b"RECURSE", b"LPAREN", b"RPAREN", b"LBRACKET", b"RBRACKET", b"LBRACE",
             b"RBRACE", b"COLON", b"COMMA", b"PIPE", b"NUMBER", b"STRING", b"IDENT", b"MINUS", b"PLUS",
             b"STAR", b"SLASH", b"PERCENT", b"EQ", b"NE", b"LT", b"LE", b"GT", b"GE", b"ALT", b"OP",
             b"AND", b"OR", b"NOT", b"IF", b"THEN", b"ELIF", b"ELSE", b"END",
-            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT",
+            b"TRY", b"CATCH", b"QUESTION", b"INTERP", b"LABEL", b"BREAK", b"AS", b"DESTRUCT_ALT", b"SEMICOLON",
         ];
         NAMES.get(self as usize).copied().unwrap_or(b"EOF")
     }
@@ -353,6 +362,7 @@ impl<'a> Lexer<'a> {
             b'{' => Tok::Brace,
             b'}' => Tok::BraceEnd,
             b':' => Tok::Colon,
+            b';' => Tok::Semi,
             b',' => Tok::Comma,
             b'|' => Tok::Pipe,
             b'-' => Tok::Neg,
@@ -572,6 +582,7 @@ struct Frame {
     /// `elif` tells the condition an `elif` opened, whose missing keyword is worded differently (§5.4).
     phase: u8,
     elif: bool,
+    args: Args,
 }
 
 /// The parser state: one token of lookahead, the arena, the frame stack, the pending operators of the
@@ -721,19 +732,27 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Whether the node a `(` follows is a call that still waits for its one argument (§5.5).
     fn call_waiting(&self, cur: u32) -> bool {
-        matches!(self.nodes.as_slice().get(cur as usize), Some(Node::Call { arg: NONE, .. }))
+        matches!(self.nodes.as_slice().get(cur as usize), Some(Node::Call { args, .. }) if args.len == 0)
     }
 
-    /// Fills in the one argument of a call and hands the call back as the group's value (§5.5).
-    fn argument(&mut self, call: u32, arg: u32) -> u32 {
-        if let Some(node) = self.nodes.as_mut_slice().get_mut(call as usize) {
-            if let Node::Call { arg: slot, .. } = node {
-                *slot = arg;
-            }
+    // Keep the tail in the open frame so a nested call can interleave its own entries.
+    fn argument(&mut self, mut f: Frame, arg: u32, meter: &mut Meter) -> Result<(), QueryFail> {
+        meter.charge(1)?;
+        f.args.len = f.args.len.saturating_add(1);
+        meter.over(f.args.len.into(), meter.caps.elements, b"query result element", false, "maxQueryElements")?;
+        let index = self.entry(NONE, arg, NONE)?;
+        if let Some(tail) = self.entries.as_mut_slice().get_mut(f.start as usize) {
+            tail.link = index;
+        } else {
+            f.args.first = index;
         }
-        call
+        f.start = index;
+        if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+        if let Some(Node::Call { args, .. }) = self.nodes.as_mut_slice().get_mut(f.base as usize) {
+            *args = f.args;
+        }
+        Ok(())
     }
 
     /// The node an index frame closes with: iteration, one index, or a slice whose omitted bound is a
@@ -859,7 +878,7 @@ impl<'a> Parser<'a> {
     /// One group frame: the level it interrupts is saved to be restored on close (§5.3).
     fn frame(open: Tok, base: u32, start: u32, level: (u32, u32, u32)) -> Frame {
         let (left, pipe, acc) = level;
-        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, phase: 0, elif: false }
+        Frame { open, base, start, left, pipe, acc, colon: false, signs: 0, floor: 0, phase: 0, elif: false, args: NO_ARGS }
     }
 
     /// Whether the innermost frame is an object entry that still wants its key (§5.4).
@@ -919,7 +938,7 @@ impl<'a> Parser<'a> {
         match self.ident_word(values) {
             Some(value) => self.node(Node::Literal(value)),
             // Any other word is a call: the library resolves it, or the evaluation reports the name.
-            None => self.node(Node::Call { name: token.text, arg: NONE }),
+            None => self.node(Node::Call { name: token.text, args: NO_ARGS }),
         }
     }
 
@@ -1145,7 +1164,7 @@ impl<'a> Parser<'a> {
             // Bindings and labels own a full expression up to the enclosing delimiter.
             if ready && self.top().is_some_and(|f| matches!(f.open, Tok::Label | Tok::As))
                 && matches!(token.kind, Tok::Eof | Tok::Close | Tok::BracketEnd | Tok::BraceEnd
-                    | Tok::Colon | Tok::Then | Tok::Elif | Tok::Else | Tok::End | Tok::Catch)
+                    | Tok::Semi | Tok::Colon | Tok::Then | Tok::Elif | Tok::Else | Tok::End | Tok::Catch)
             {
                 let (frame, inner) = self.pop(values, cur)?;
                 let body = self.fold(pipe, left, inner)?;
@@ -1322,7 +1341,7 @@ impl<'a> Parser<'a> {
                         if left == NONE
                             && pipe == NONE
                             && self.ops.len() == self.floor
-                            && self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE) =>
+                            && self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE && f.args.len == 0) =>
                     {
                         let Some(frame) = self.frames.pop() else { return Err(self.error(token, values)) };
                         self.floor = frame.floor as usize;
@@ -1403,20 +1422,28 @@ impl<'a> Parser<'a> {
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }
-                // A `(` after a call opens its one argument instead of a plain group (§5.5).
+                Tok::Semi if self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE) => {
+                    if let Some(frame) = self.top() {
+                        let done = self.reduce(0, cur)?;
+                        let arg = self.fold(pipe, left, done)?;
+                        self.argument(frame, arg, meter)?;
+                    }
+                    (cur, left, pipe) = (NONE, NONE, NONE);
+                    self.advance(values, meter)?;
+                }
                 Tok::Open if self.call_waiting(cur) => {
                     self.push(Self::frame(Tok::Open, cur, NONE, (left, pipe, acc)), meter)?;
                     (cur, left, pipe) = (NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }
                 Tok::Close if self.top().is_some_and(|f| f.open == Tok::Open) => {
-                    let (frame, done) = self.pop(values, cur)?;
+                    let done = self.reduce(0, cur)?;
                     let folded = self.fold(pipe, left, done)?;
-                    cur = if frame.base == NONE {
-                        folded
-                    } else {
-                        self.argument(frame.base, folded)
-                    };
+                    if let Some(frame) = self.top().filter(|f| f.base != NONE) {
+                        self.argument(frame, folded, meter)?;
+                    }
+                    let (frame, _) = self.pop(values, folded)?;
+                    cur = if frame.base == NONE { folded } else { frame.base };
                     (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
                     self.advance(values, meter)?;
                 }

@@ -715,6 +715,40 @@ impl Eval {
         self.spawn(right, input)
     }
 
+    // A builtin may request a filter on any input via spawn, then inspect its
+    // whole stream or first result on the next turn. Keep node IDs for replay.
+    fn resume_builtin(&mut self, name: TextId, args: super::query::Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let input = self.current.input;
+        let first = prog.entries.as_slice().get(args.first as usize).map(|e| e.value);
+        match values.text(name) {
+            b"empty" => self.phase(DONE),
+            b"env" => {
+                let id = match self.env {
+                    Some(id) => id,
+                    None => { let id = values.try_object()?; self.env = Some(id); id }
+                };
+                self.emit(Value::Object(id))?;
+            }
+            b"select" | b"error" if self.current.phase == 0 && first.is_some() => {
+                if let Some(node) = first { self.spawn(node, input)? }
+            }
+            b"error" => {
+                if first.is_none() { return Err(self.raise(values, input, meter)?) }
+                let Some(value) = self.last(0) else { return Err(self.raise_empty()) };
+                return Err(self.raise(values, value, meter)?);
+            }
+            b"select" => match self.last(self.current.i) {
+                _ if first.is_none() => self.emit(input)?,
+                Some(value) if truthy(value) => self.emit(input)?,
+                Some(_) => self.current.i = self.current.i.saturating_add(1),
+                None => self.phase(DONE),
+            },
+            _ => return Err(self.unknown(name, values)),
+        }
+        Ok(())
+    }
+
     /// `Unknown function: <name>` (§5.5): a call the library does not carry.
     fn unknown(&self, name: TextId, values: &Values) -> QueryFail {
         let budget = values.budget().clone();
@@ -1652,26 +1686,7 @@ impl Eval {
                         }
                     }
                 }
-                // Core `empty` ignores its argument and answers nothing (§5.5).
-                Node::Call { name, .. } if values.text(name) == b"empty" => self.phase(DONE),
-                // `error` raises its argument, or the input without one; every other name is a call
-                // the library does not carry (§5.5).
-                Node::Call { name, arg } => {
-                    if values.text(name) != b"error" {
-                        return Err(self.unknown(name, values));
-                    }
-                    if arg == NONE {
-                        return Err(self.raise(values, input, meter)?);
-                    }
-                    if phase == 0 {
-                        self.spawn(arg, input)?;
-                        continue;
-                    }
-                    // A call with no argument result raises null without a diagnostic detail, which is
-                    // what `error(empty)` means (§5.5).
-                    let Some(value) = self.get(0, 0) else { return Err(self.raise_empty()) };
-                    return Err(self.raise(values, value, meter)?);
-                }
+                Node::Call { name, args } => self.resume_builtin(name, args, prog, values, meter)?,
                 // `not` negates the truth of its input (§5.4).
                 Node::Not => self.emit(Value::Bool(!truthy(input)))?,
                 // One branch per condition result, and a group without `else` answers the input for a
