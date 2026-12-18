@@ -43,6 +43,9 @@ pipe input, including nested script capture and separate per-command cursors.
   stays unchanged. Revert the pipe parser and capture commits together to roll back.
 
 ## Plan / Todo (lot-based)
+- [ ] Merge current S6 and reconcile its call, redirect and range continuations with S7.
+- [ ] Preserve mounted input across BEGIN captures and test all getline forms in each phase.
+- [ ] Restore left-to-right concatenation and check its precedence and coverage order.
 - [x] Merge the reviewed S6 changes and main, keeping the main budget. S6 already includes
       main. The baseline core gzip is 776,234 bytes on S6 and 770,115 on main.
 - [x] Recheck the original cursor cases and record 73–79 against just-bash 3.6.0.
