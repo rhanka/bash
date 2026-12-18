@@ -36,7 +36,7 @@ impl Field {
                     self.part = None;
                     return Ok(false);
                 }
-                Value::Null => b"",
+                Value::Missing | Value::Null => b"",
                 Value::Bool(true) => b"true",
                 Value::Bool(false) => b"false",
                 Value::Text(id) => doc.values.text(id),
@@ -224,6 +224,7 @@ impl CsvWriter {
             if should_yield() { break; }
             doc.meter.charge(1)?;
             let row = match self.root {
+                Value::Missing => None,
                 Value::Array(id) => doc.values.array(id).get(self.row).copied(),
                 v => (self.row == 0).then_some(v),
             };
