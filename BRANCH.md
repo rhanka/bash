@@ -57,13 +57,26 @@ pipe input, including nested script capture and separate per-command cursors.
   group and script inputs retain their offsets. Preserve the distinction through redirection
   setup, forwarding and restoration. A timeout reads an explicit descriptor once and lends
   the buffered contents to the timed command. Preserve the group cursor when a command
-  reads directly through the same descriptor. Shell read advances both offsets. Revert the descriptor and AWK changes together to roll back.
+  reads directly through the same descriptor. Shell read advances both offsets.
+  Revert the descriptor and AWK changes together to roll back.
 - **BR14a-EX4**. Scope the directory protection in `kernel/src/cmd/mod.rs` to AWK redirects.
   Keep main's existing write semantics for time and uniq. Revert both sides of the write mode
   change together to restore the shared S6 behavior.
 
 ## Plan / Todo (lot-based)
-- [ ] Merge current S6 and main. Preserve the S7 scope and one S6 recursion exclusion.
-- [ ] Return borrowed input on every suspension and exit. Consume explicit descriptor reads.
-- [ ] Replay timeout, abort, error, normal completion and single-unit fuel cases.
-- [ ] Check the full parity suite, both release kernel configurations, build and size.
+- [x] Merge current S6 and main. Preserve the S7 scope and one S6 recursion exclusion.
+- [x] Return borrowed input on every suspension and exit. Consume explicit descriptor reads.
+- [x] Replay timeout, abort, error, normal completion and single-unit fuel cases.
+- [x] Check the full parity suite, both release kernel configurations, build and size.
+
+## Validation
+
+- All 33 S7 snapshots were confirmed. The 31 replay cases passed at default fuel and
+  fuel 1, including the 48 new steps. Cases 63 and 63b retain their direct limit tests.
+- The complete parity suite passed 2,221 tests with 278 existing skips. All 39 direct L14a
+  tests passed. Both release kernel suites passed (1,526 and 1,572, one ignored each).
+- The final core measured 891,108 bytes with gzip -9, up 3,327 over S6 and 9,048 over main.
+  The size judge measured 890,462 bytes. R1 was 49, R6 was 20, R10 was 264 and R4 stayed at 3,593.
+- Two exploratory mixed redirects differ when persistent fd 0 competes with a file or
+  pipeline feeding a group. The kernel selects the group input and the oracle selects
+  persistent fd 0 for AWK. The S7 exclusions are unchanged.
