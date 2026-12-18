@@ -780,6 +780,60 @@ function shortName(index) {
   return chars[index % n] + (index < n ? "" : shortName(Math.floor(index / n) - 1));
 }
 
+// Pool repeated keys and plain string values after oxc has assigned local names.
+// Bracket access retains the original property (including the method receiver).
+// Use only identifiers absent throughout the module, including nested scopes.
+export function poolStrings(src) {
+  const segments = splitCode(src);
+  const taken = new Set(src.match(/[A-Za-z_$][\w$]*/g));
+  const uses = new Map();
+  function reference(key, saved) {
+    if (!uses.has(key)) uses.set(key, { saving: -key.length - 6 });
+    const record = uses.get(key);
+    record.saving += saved;
+    return record.name;
+  }
+
+  function render() {
+    return segments.map(({ code, text }, i) => {
+      if (code) {
+        // Exclude spread, private fields, import.meta and direct global lookups.
+        return text.replace(/(?<!\.)\.([A-Za-z_$][\w$]{3,})/g, (match, key, offset) => {
+          const before = text.slice(0, offset);
+          if (/\b(?:globalThis|global|window|self|process|import)\??$/.test(before)) return match;
+          const optional = before.endsWith("?");
+          const name = reference(key, match.length - (optional ? 5 : 4));
+          return name ? (optional ? "." : "") + "[" + name + "]" : match;
+        });
+      }
+      // Only unescaped, untagged values. Keep import specifiers literal for G2.
+      if (!/^`[\w :/-]+`$/.test(text)) return text;
+      const before = segments[i - 1]?.text ?? "";
+      const keyword = /(?<![.\w$])(?:case|return|throw)$/.test(before);
+      if (!keyword && !/[=(,:\[?!&|]$/.test(before)) return text;
+      if (/\bimport\($/.test(before)) return text;
+      const name = reference(text.slice(1, -1), text.length - (keyword ? 3 : 2));
+      return name ? (keyword ? " " : "") + name : text;
+    }).join("");
+  }
+
+  render();
+  const declarations = [];
+  let index = 0;
+  for (const [key, record] of uses) {
+    // Leave marginal wins inline to limit dictionary overhead after gzip.
+    if (record.saving <= 8) continue;
+    let name;
+    do name = shortName(index++); while (taken.has(name) || /^(do|if|in)$/.test(name));
+    if (name.length > 2) break;
+    record.name = name;
+    declarations.push(name + "=" + JSON.stringify(key));
+  }
+  if (!declarations.length) return src;
+  const packed = "const " + declarations.join(",") + ";" + render();
+  return packed.length < src.length ? packed : src;
+}
+
 let minifyImpl = null;
 async function minifyFile(name, code) {
   if (!minifyImpl) {
@@ -1121,7 +1175,7 @@ export async function bundlePackage({
     relPathsByOut.get(outShared) ?? [],
   );
   mkdirSync(dirname(outShared), { recursive: true });
-  writeFileSync(outShared, minifiedShared);
+  writeFileSync(outShared, poolStrings(minifiedShared));
   for (const [entry, out] of [[indexEntry, outIndex], [browserEntry, outBrowser], [loadEntry, outLoad], ...extraEntries]) {
     const entryCode = rewritten.get(entry).code;
     mkdirSync(dirname(out), { recursive: true });
@@ -1133,7 +1187,7 @@ export async function bundlePackage({
       await minifyFile(relative(root, out), flatCode),
       relPathsByOut.get(out) ?? [],
     );
-    writeFileSync(out, minified);
+    writeFileSync(out, poolStrings(minified));
   }
   return { shared: outShared, modules: ordered.length + nodePrivate.length + lazyChunks.length + extraEntries.length };
 }
