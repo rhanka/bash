@@ -43,17 +43,18 @@ pipe input, including nested script capture and separate per-command cursors.
   stays unchanged. Revert the pipe parser and capture commits together to roll back.
 
 ## Plan / Todo (lot-based)
-- [ ] Merge current S6 and reconcile its call, redirect and range continuations with S7.
-- [ ] Preserve mounted input across BEGIN captures and test all getline forms in each phase.
-- [ ] Restore left-to-right concatenation and check its precedence and coverage order.
-- [x] Merge the reviewed S6 changes and main, keeping the main budget. S6 already includes
-      main. The baseline core gzip is 776,234 bytes on S6 and 770,115 on main.
-- [x] Recheck the original cursor cases and record 73–79 against just-bash 3.6.0.
-      Nineteen cases match, including all seven new cases. Existing limits in 63 and 63b
-      retain their S-L14a-1/3/4 exceptions and direct tests.
-- [x] Preserve argument evaluation, formatted redirects, function bindings and range state
-      across pending reads. Share the input and descriptor caps with pipe captures.
-- [x] Validate release builds, kernel suites with and without test commands, direct tests,
-      parity and size rules. Core gzip is 780,058 bytes, up 3,824 from S6 and 9,943 from
-      main. The original S7 estimate of +1,450 bytes is exceeded. R1 is 48, R6 is 21,
-      R10 is 233 and R4 is unchanged at 3,593. See `tmp/REPORT-fix.md`.
+- [x] Merge current S6 and reconcile its call, redirect and range continuations with S7.
+- [x] Preserve mounted input across BEGIN captures and test all getline forms in each phase.
+- [x] Restore left-to-right concatenation and check its precedence and coverage order.
+- [x] Recheck all 29 S7 snapshots against just-bash 3.6.0. Cases 80–87 add 72 steps,
+      including a matrix of eight getline forms and six input sources. All 27 applicable
+      cases match. Existing exceptions for 63 and 63b retain their direct limit tests.
+- [x] Check suspended function calls, both range endpoints, field assignment order,
+      nested captures and shared shell input with the S6 evaluator.
+- [x] Validate the release build, direct tests and parity. Core gzip is 778,674 bytes,
+      down 1,384 from the reviewed S7 tip. It is up 2,865 from S6 (775,809) and 8,559
+      from main (770,115). The S7 estimate of +1,450 bytes is exceeded by 1,415 with
+      pipe capture included under BR14a-EX1. See `tmp/REPORT-fix.md`.
+- [x] Verify both release kernel suites. The default suite passed 1,466 and the
+      test-commands suite passed 1,512 with one ignored in each. R1 is 48, R6 is 21,
+      R10 is 233 and R4 remains at 3,593.
