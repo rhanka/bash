@@ -3,6 +3,7 @@
 // share one body: the generator yields a promise to await, or a tick to give the event loop a turn.
 import { concat, decodeKernelText, decodeUtf8, latin1FromBytes, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
 import { AsyncCapabilityError, KernelPoisonedError } from "./errors.js";
+import { serveFetch } from "./serve-fetch.js";
 import { fsState } from "./fs.js";
 import { resolvePath } from "./paths.js";
 import { stringLimit } from "./limits.js";
@@ -435,6 +436,11 @@ function* serve(x, pc) {
       }
       const { ext } = yield { promise: loadExt() };
       return yield* ext.serveCustom(x, pc.epoch, req.val);
+    }
+    case "fetch": {
+      if (!Object.hasOwn(B, "fetchHandler") || typeof B.fetchHandler !== "function") return { outcome: { tag: "denied" } };
+      const { ext } = yield { promise: loadExt() };
+      return yield* serveFetch(x, pc, ext, CHUNK, cancelReason);
     }
     case "sleep": {
       if (!B.sleep) return { outcome: { tag: "denied" } };
