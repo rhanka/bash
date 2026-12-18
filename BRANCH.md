@@ -21,6 +21,7 @@ and replay the recorded L15b-1 cases with terminal limit checks.
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `kernel/src/cmd/parts/y_yaml.rs` for the poll split and document boundaries
   - `kernel/src/cmd/parts/y_emit.rs` for the R6 function size limit
+  - `test/parity/fix-297b.test.mjs` for optional yq format coverage
   - `harness/parity/replay.mjs`, `host/core/bytes.js`, `test/bytes-decode.test.mjs`
 - **Exception process**:
   - Record BR15b-EXn with rationale, impact and rollback before applying any exception.
@@ -43,6 +44,9 @@ and replay the recorded L15b-1 cases with terminal limit checks.
 - BR15b-EX4 — After the jq merge, 22 functions exceed 6,000 bytes. Keep the
   YAML payload step separate from its caller to meet R6 without changing output
   or fuel accounting. Remove the inlining attribute to roll back.
+- BR15b-EX5 — The mixed adapter regression also runs when only YAML and JSON
+  are linked. Check unavailable writer calls explicitly while native tests
+  compare all outputs. Full shell parity resumes as each dispatcher lands.
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Merge Y5 and main and identify paired size baselines.
