@@ -35,15 +35,19 @@ request path and §5.4 sampling, pruning and trace order. Cover cases 44–49.
 
 ## Plan / Todo (lot-based)
 - [x] Merge S9 round two and retain the S10 scope for PR #313.
-- [ ] B1. Check the last failing action across deletes, children and pruning.
+- [x] B1. Check the last failing action across deletes, children and pruning.
 - [x] Confirm the S9 base, merge main and declare scope.
 - [x] Record S10 cases and run strict replay.
 - [x] Implement semicolon execution, then plus queues in first-use order (45, step 3).
 - [x] Verify release tests, direct limits, WASM build, size rules and commit scope.
 
 ## Review
-- All nine S10 snapshots pass without exclusions. The 501-path queue runs once.
+- All ten S10 snapshots pass without exclusions. The 501-path queue runs once.
+- B1 follows the last failure in execution order. All 1,792 status probes
+  match, including trace and file changes. Section 5.3 needs a wording update.
+- Both release suites passed (1,467 and 1,513). The full build and 123 Node
+  tests passed. R1 47, R4 3,593, R6 21 and R10 231 are within the ceilings.
 - Explicit paths use the existing command lookup mode. Its extra command
   coverage hit needs a separate VM decision.
-- The final gzip core is 777,227 B, up 2,764 B on S9 and 7,462 B on main.
+- The final gzip core is 777,653 B, up 2,868 B on S9 and 7,538 B on main.
   The 768 B review threshold is exceeded. No budget change requested in code.
