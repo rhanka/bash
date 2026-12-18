@@ -55,6 +55,7 @@ pub(crate) struct Eval {
     locals: KVec<(TextId, Value)>,
     // Computed keys see the outer scope until every part of a pattern succeeds.
     staged: KVec<(TextId, Value)>,
+    key_arrays: KVec<(ArrayId, usize)>,
 }
 
 /// `BASE[INDEX]` on a value (§5.4): own keys, truncation towards zero, and null for everything the
@@ -289,6 +290,7 @@ impl Eval {
             env: None,
             locals: KVec::new_in(budget),
             staged: KVec::new_in(budget),
+            key_arrays: KVec::new_in(budget),
         }
     }
 
@@ -1245,8 +1247,9 @@ impl Eval {
                 return self.spawn(entry.key, input);
             }
             let Some(key) = self.last(0) else { self.phase(DONE); return Ok(()) };
+            let Some(id) = self.pattern_key(key, values, meter)? else { return Ok(()) };
             self.cut(0);
-            Value::Text(self.pattern_key(key, values, meter)?)
+            Value::Text(id)
         } else {
             Value::Num(at as f64)
         };
@@ -1254,12 +1257,61 @@ impl Eval {
         self.spawn(entry.value, get(values, input, key))
     }
 
-    fn pattern_key(&mut self, key: Value, values: &mut Values, meter: &mut Meter) -> Result<TextId, QueryFail> {
-        if let Value::Text(id) = key { return Ok(id) }
-        let bytes = self.compact(values, key, meter)?;
-        let units = u32::try_from(count_units(bytes.as_slice())).unwrap_or(u32::MAX);
-        meter.string(u64::from(units))?;
-        Ok(values.try_text(bytes.as_slice(), units)?)
+    // The first computed result supplies the property name. Array conversion joins its
+    // members with commas at each level, with null members contributing empty strings.
+    fn pattern_key(&mut self, key: Value, values: &mut Values, meter: &mut Meter) -> Result<Option<TextId>, QueryFail> {
+        if self.current.phase == 1 {
+            if let Value::Text(id) = key { return Ok(Some(id)) }
+            self.text.clear();
+            self.key_arrays.clear();
+            self.current.j = 0;
+            self.current.cur = key;
+            self.phase(3);
+        }
+        if self.current.phase == 4 {
+            let Some((array, at)) = self.key_arrays.as_mut_slice().last_mut() else {
+                let units = u32::try_from(self.current.j).unwrap_or(u32::MAX);
+                meter.charge(self.text.len() as u64)?;
+                return Ok(Some(values.try_text(self.text.as_slice(), units)?));
+            };
+            let Some(item) = values.array(*array).get(*at) else {
+                self.key_arrays.pop();
+                return Ok(None);
+            };
+            if *at > 0 {
+                self.current.j = self.current.j.saturating_add(1);
+                meter.string(self.current.j as u64)?;
+                self.text.try_push(b',')?;
+            }
+            *at = at.saturating_add(1);
+            self.current.cur = *item;
+            self.phase(3);
+        }
+        match self.current.cur {
+            Value::Object(_) => return Err(build(values.budget(), |p| p.bytes(b"Cannot convert object to primitive value"))),
+            Value::Array(id) => {
+                meter.depth(self.key_arrays.len() as u64 + 1)?;
+                self.key_arrays.try_push((id, 0))?;
+            }
+            Value::Null if !self.key_arrays.as_slice().is_empty() => {}
+            Value::Text(id) => {
+                self.current.j = self.current.j.saturating_add(values.units(id));
+                meter.string(self.current.j as u64)?;
+                meter.charge(values.text(id).len() as u64)?;
+                self.append(values.text(id))?;
+            }
+            value => {
+                let bytes = match value {
+                    Value::Num(n) => self.number_text(values, n, meter)?,
+                    _ => self.compact(values, value, meter)?,
+                };
+                self.current.j = self.current.j.saturating_add(bytes.len());
+                meter.string(self.current.j as u64)?;
+                self.text.try_extend_from_slice(bytes.as_slice())?;
+            }
+        }
+        self.phase(4);
+        Ok(None)
     }
 
     fn check_slot(&self, len: usize, meter: &Meter) -> Result<(), QueryFail> {
