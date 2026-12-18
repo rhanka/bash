@@ -1,0 +1,136 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f3": "a1\na2\na3\n",
+    "/w/f5": "h\nr2\nr1\nr3\n",
+    "/w/f6": "b\na\nEND\nx\ny\n"
+  },
+  "id": "l14a-s7/93-stdin-readers",
+  "steps": [
+    {
+      "script": "exec 3< f3; { read a | cat; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { x=$(read a); echo \"x=$x\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { ( read a ); read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a <&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a 0<&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a < /dev/stdin; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { reader() { read a; }; reader; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { for i in 1; do read a; done; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { awk 'BEGIN { getline x; print x }' | cat; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { x=$(awk 'BEGIN { getline x; print x }'); echo \"x=$x\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { ( awk 'BEGIN { getline x; print x }' ); read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { awk 'BEGIN { getline x; print x }' <&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { awk 'BEGIN { getline x; print x }' 0<&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { awk 'BEGIN { getline x; print x }' < /dev/stdin; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { reader() { awk 'BEGIN { getline x; print x }'; }; reader; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { for i in 1; do awk 'BEGIN { getline x; print x }'; done; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { mapfile -t -n 1 a | cat; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { x=$(mapfile -t -n 1 a); echo \"x=$x\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { ( mapfile -t -n 1 a ); read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { mapfile -t -n 1 a <&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { mapfile -t -n 1 a 0<&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { mapfile -t -n 1 a < /dev/stdin; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { reader() { mapfile -t -n 1 a; }; reader; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { for i in 1; do mapfile -t -n 1 a; done; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { head -n 1 | cat; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { x=$(head -n 1); echo \"x=$x\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { ( head -n 1 ); read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { head -n 1 <&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { head -n 1 0<&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { head -n 1 < /dev/stdin; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { reader() { head -n 1; }; reader; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { for i in 1; do head -n 1; done; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { awk 'NR==1 { getline x; print x; exit }' | cat; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { x=$(awk 'NR==1 { getline x; print x; exit }'); echo \"x=$x\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { ( awk 'NR==1 { getline x; print x; exit }' ); read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { awk 'NR==1 { getline x; print x; exit }' <&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { awk 'NR==1 { getline x; print x; exit }' 0<&0; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { awk 'NR==1 { getline x; print x; exit }' < /dev/stdin; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { reader() { awk 'NR==1 { getline x; print x; exit }'; }; reader; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { for i in 1; do awk 'NR==1 { getline x; print x; exit }'; done; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    }
+  ],
+  "title": "Compare read, getline, mapfile and head in eight inherited and redirected contexts"
+}

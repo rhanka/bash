@@ -1,0 +1,15 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/a": " a  02\tZ\nb:3\n" },
+  "id": "l14a-s7/62-independent-cursors",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (getline v < \"a\"), v } { print \"main\", NR, $0; print (getline w < \"a\"), w } END { print \"end\", NR, FNR }' a"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline v < \"a\"), v }'"
+    }
+  ],
+  "title": "independent main and file cursors at the same path, END counters, cursor reset between execs"
+}

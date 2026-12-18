@@ -1,0 +1,14 @@
+{
+  "capture": { "coverage": true },
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/b": "x,y\nend" },
+  "id": "l14a-s7/71-getline-coverage",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { arr[1]=9; x = (getline v < \"b\"); print x, v; y = (getline); print y; $0 = \"p q\"; n = getline $2; print n, $0, NF; if ((getline w < \"b\") > 0) print w; print (1 + 2 * 3), (\"a\" \"b\"), (1 in arr), (x ? \"t\" : \"f\"), -x, !x, ++x, x++ } { print NR, $1, $2 } END { print \"end\", (getline v < \"b\") }'",
+      "stdin": "m1\nm2\n"
+    }
+  ],
+  "title": "ordered expression coverage for main and file getline forms with nested tuple, index and guarded arms"
+}

@@ -1,0 +1,18 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": {
+    "/w/a": " a  02\tZ\nb:3\n",
+    "/w/b": "x,y\nend"
+  },
+  "id": "l14a-s7/56-main-getline-var",
+  "steps": [
+    {
+      "script": "awk '{ r = (getline v); print \"r\", r, v, NR, FNR, $0, NF }' a b"
+    },
+    {
+      "script": "awk '{ print \"rec\", NR, $0; while ((getline v) > 0) print \"got\", v, NR, FNR } END { print \"end\", NR, FNR }' a b"
+    }
+  ],
+  "title": "getline var keeps fields and FNR, increments NR, EOF does not advance to the next file"
+}

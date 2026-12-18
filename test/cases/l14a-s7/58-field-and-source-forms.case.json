@@ -1,0 +1,58 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/ab": "joined\n",
+    "/w/b": "x,y\nend"
+  },
+  "id": "l14a-s7/58-field-and-source-forms",
+  "steps": [
+    {
+      "script": "awk '{ n = getline $2; print n, $0, $2, NR, NF }'",
+      "stdin": "p q\nr s\n"
+    },
+    {
+      "script": "awk 'BEGIN { $2 = \"old x\"; print (getline $1 < \"b\"); print $0, $1, $2 }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline arr[1] < \"b\") }'"
+    },
+    {
+      "script": "awk 'BEGIN { f = \"a\"; print (getline v < (f \"b\")), v }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline v < \"b\" \"x\"), v }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline v < \"b\"), v }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"k\" $1 < \"b\") }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline $0) }'",
+      "stdin": "z\n"
+    },
+    {
+      "script": "awk 'BEGIN { n = getline $1 + 2; print n }'",
+      "stdin": "p q\n"
+    },
+    {
+      "script": "awk '{ getline $2; print $0 }'",
+      "stdin": "p q\nr s\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"k\" $1 ~ \"x\"), (\"k\" $1 == \"\") }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"k\" $1 && 0), (\"k\" $1 || 0), (\"k\" $1 ? \"y\" : \"n\") }'"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0; print (\"k\" $1 in x) }'"
+    }
+  ],
+  "title": "field destination on main input and with <, array destination rejected, grouped source concatenation"
+}

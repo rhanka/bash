@@ -165,16 +165,16 @@ pub(super) struct AliasCovRec {
 }
 
 pub(super) struct Vm {
+    #[cfg(feature = "bc2")]
+    pub(super) bc: bc2::Machine,
     pub(super) frames: KVec<Frame>,
-    /// The program whose AST ids the running frames hold.
     pub(super) cur: Option<KRc<Program>>,
-    /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
+    /// A frame switched `cur`, so the frame loop must re-enter.
     switched: bool,
     pub(super) stream_limit: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
-    /// Completion specs in registration order (L6b-1 S6): flat alternating
-    /// name and rendered-suffix blobs (see `complete.rs`).
+    /// Completion names and suffixes alternate in registration order (see `complete.rs`).
     pub(super) comps: KVec<KBytes>,
     /// The rendered `complete -D` default suffix; empty bytes means none.
     pub(super) comp_default: KBytes,
@@ -185,8 +185,7 @@ pub(super) struct Vm {
     pub(super) source_tail: KVec<KBytes>,
     /// Names whose alias expansion is currently running (§4.4 active set).
     pub(super) alias_active: KVec<KBytes>,
-    /// Per-expansion coverage records, bound to the spliced program and its target
-    /// simple so nested execution cannot consume another expansion's state (B2/B8).
+    /// Scope each coverage record to its spliced program and target simple (B2/B8).
     pub(super) alias_cov_stack: KVec<AliasCovRec>,
     pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
@@ -219,9 +218,8 @@ pub(super) struct Vm {
     pub(super) opt: opts::OptState,
     /// The parent scopes of the nested commands in flight, restored innermost first (§3.2).
     nested_state: KVec<ShellState>,
-    /// `true` while a nested command word's host resolve is in flight (§3.1).
+    /// Pending nested resolution and the reply for its parked search (§3.1).
     pub(super) nested_resolve: bool,
-    /// That resolve's outcome, waiting for the parked search to consume it.
     pub(super) nested_cache: Option<(KBytes, ResolveOutcome)>,
     /// Outermost expired `timeout` owner frame index awaiting unwind.
     pub(super) timeout_owner: Option<usize>,
@@ -230,6 +228,8 @@ pub(super) struct Vm {
 impl Vm {
     pub fn new(live: &Budget) -> Self {
         Self {
+            #[cfg(feature = "bc2")]
+            bc: bc2::Machine::new(live),
             frames: KVec::new_in(live),
             cur: None,
             switched: false,
@@ -504,6 +504,9 @@ struct ShellState {
     nested_env: Option<Env>,
     /// The wrapper's stdin buffer, held when the nested scope gets an empty stream (§3.1).
     nested_stdin: Option<KChunks>,
+    /// A capture isolates both the mounted buffer and its eventual position update.
+    nested_lease: Option<fdio::StdinLease>,
+    saved_cursor: Option<u64>,
     /// The nested command-word search, resumed across slices (§3.1).
     nested_search: PathSearch,
     /// Script-level VM fields saved by `bash`/`sh` entry (`script_reset == true`).
@@ -553,11 +556,12 @@ pub(super) enum NestedTimeout {
     // Byte alignment keeps the wrapping deadline from widening the frame stack.
     Active([u8; 8]),
     Flush(i32),
+    Capture,
 }
 
 impl NestedTimeout {
     fn captures(self, phase: u8) -> bool {
-        matches!(self, Self::Flush(_)) || (matches!(self, Self::Active(_)) && nested_has_scope(phase))
+        matches!(self, Self::Flush(_)) || (matches!(self, Self::Active(_) | Self::Capture) && nested_has_scope(phase))
     }
 }
 
@@ -680,7 +684,7 @@ impl Fiber {
         self.vm.frames.try_push(Frame::Loop { until, cond, body, phase, iter, last_body_exit, in_cond })?;
         Ok(())
     }
-
+    #[cfg(not(feature = "bc2"))]
     pub(super) fn start_vm(&mut self, root: Span) -> Result<(), Fail> {
         if !root.is_empty() {
             self.vm.frames.try_push(Frame::StmtList {
@@ -693,8 +697,8 @@ impl Fiber {
         Ok(())
     }
 
-    /// Runs frames against `Vm.cur`, re-entering whenever a frame switches the program, so no
-    /// borrowed `&Program` outlives a frame boundary (§4.3).
+    /// Re-enter on program switches so no borrow crosses a frame boundary (§4.3).
+    #[cfg(not(feature = "bc2"))]
     pub(super) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
         loop {
             let program = self.vm.cur.clone().expect("ready fiber has a program");
@@ -1686,7 +1690,7 @@ impl Fiber {
         Ok(())
     }
 
-    fn update_status(&mut self) -> Result<(), Fail> {
+    pub(super) fn update_status(&mut self) -> Result<(), Fail> {
         if self.last_exit == 0 { return Ok(self.env.set(b"?", b"0", false)?); }
         self.update_status_nonzero()
     }
@@ -1729,7 +1733,9 @@ impl Fiber {
     /// `SubshellEnd` frame (shared by both subshell scheduling sites).
     fn push_subshell_end(&mut self, parent_in_loop: bool) -> Result<(), Fail> {
         let env = self.env.try_clone()?;
-        let state = self.save_state()?;
+        let mut state = self.save_state()?;
+        // Parentheses isolate the group cursor but share the descriptor position.
+        state.saved_cursor = self.fds.group_cursor().map(|p| p.get());
         self.charge_work(self.comp_cost())?;
         let mut comps = KVec::new_in(&self.live);
         let mut comp_default = KBytes::new_in(&self.live);
@@ -1777,6 +1783,8 @@ impl Fiber {
             cells: self.frame_cells(),
             nested_env: None,
             nested_stdin: None,
+            nested_lease: None,
+            saved_cursor: None,
             nested_search: PathSearch::default(),
             script_reset: false,
             call_depth: 0,
@@ -1835,10 +1843,14 @@ impl Fiber {
         self.vm.functions = s.functions;
         self.vm.alias_active = s.alias_active;
         self.fds = s.fds;
+        self.fds.restore_cursor(s.saved_cursor);
         self.traps = s.traps;
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
         if s.script_reset {
+            if s.nested_lease.is_some() {
+                self.vm.io.stdin_lease = s.nested_lease;
+            }
             self.vm.call_depth = s.call_depth;
             self.vm.source_depth = s.source_depth;
             self.vm.source_frames = s.source_frames;
@@ -4055,7 +4067,12 @@ impl Fiber {
         // child scope below: no saved scope exists yet to carry it on `nested_state`.
         if script != 0 {
             let name = if argv.is_empty() { KBytes::new_in(&self.live) } else { argv.remove(0) };
-            self.park_nested_inner(None, argv, name, NestedStdin::Forward, script, false, NestedTimeout::None)?;
+            let (frame, mode) = if stdin == NestedStdin::Empty {
+                (frame.or_else(|| self.active.take()), NestedTimeout::Capture)
+            } else {
+                (None, NestedTimeout::None)
+            };
+            self.park_nested_inner(frame, argv, name, stdin, script, false, mode)?;
             if self.script.is_some() { self.script_mode = script; }
             Ok(())
         } else {
@@ -4080,9 +4097,10 @@ impl Fiber {
         cmd_hit: bool,
         timeout: NestedTimeout,
     ) -> Result<(), Fail> {
-        // Settle the wrapper's lease here: the nested scope continues the same stream from the
-        // position the wrapper reached, so neither side releases it twice.
-        if self.vm.io.stdin_lease.is_some() {
+        // A forwarding child continues at the wrapper's offset. A capture gets
+        // empty stdin, so park the intact lease with the caller's script state.
+        let timed_input = matches!(timeout, NestedTimeout::Active(_)) && self.fds.stdin_descriptor();
+        if !timed_input && !matches!(timeout, NestedTimeout::Capture) && self.vm.io.stdin_lease.is_some() {
             self.unmount_stdin();
         }
         let io = self.vm.io.park();
@@ -4111,6 +4129,18 @@ impl Fiber {
             }
         }
         Err(Fail::Unsupported("nested: boundary lost"))
+    }
+
+    /// Cancellation and early limits discard the VM without unwinding scopes.
+    /// Return the active input, then each parked caller's input, innermost first.
+    pub(super) fn release_parked_stdin(&mut self) {
+        self.unmount_stdin();
+        for saved in self.vm.nested_state.iter_mut().rev() {
+            if let Some(held) = saved.nested_stdin.take() { self.stdin = held; }
+            if let Some(lease) = saved.nested_lease.take() {
+                self.stdin = lease.release(self.stdin.len());
+            }
+        }
     }
 
     /// Restores the wrapper on normal return or fatal unwind.
@@ -4249,6 +4279,10 @@ impl Fiber {
         );
         self.vm.nested_state.try_reserve(1)?;
         let mut fresh_fds = FdTable::new_in(&self.live);
+        let saved_cursor = if self.fds.grouped() {
+            fresh_fds.input = StdinMode::Local;
+            self.fds.group_cursor().map(|p| p.get())
+        } else { None };
         fresh_fds.std[0] = s0;
         fresh_fds.std[1] = s1;
         fresh_fds.std[2] = s2;
@@ -4268,6 +4302,8 @@ impl Fiber {
             cells: self.frame_cells(),
             nested_env: None,
             nested_stdin: None,
+            nested_lease: self.vm.io.stdin_lease.take(),
+            saved_cursor,
             nested_search: PathSearch::default(),
             script_reset: true,
             call_depth: core::mem::take(&mut self.vm.call_depth),
@@ -4287,6 +4323,16 @@ impl Fiber {
         self.sync_bashopts()?;
         self.last_exit = 0;
         Ok(prior)
+    }
+
+    #[inline(never)]
+    fn capture_nested_output(&mut self) -> Result<(), Fail> {
+        let out_idx = self.vm.pipes.len();
+        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+        self.fds.std[1] = FdEntry::Pipe(out_idx);
+        self.fds.std[2] = FdEntry::Pipe(out_idx + 1);
+        Ok(())
     }
 
     /// One nested-command slice (§3.1): enter the child scope, look the command word up, run it and
@@ -4346,6 +4392,7 @@ impl Fiber {
                             self.charge_work(1 + (arg.len() / BYTE_CHUNK) as u64)?;
                         }
                     }
+                    if timed || matches!(timeout, NestedTimeout::Capture) { self.vm.pipes.try_reserve(2)?; }
                     if script != 0 {
                         self.script_mode = 0;
                         let Some(src) = self.script.take() else {
@@ -4360,7 +4407,12 @@ impl Fiber {
                             return Err(Fail::SourceBytes(cap));
                         }
                         let args = core::mem::replace(&mut argv, KVec::new_in(&self.live));
-                        env = Some(self.enter_nested_script(&name, args)?);
+                        env = Some(self.enter_nested_script(if empty { b"bash" } else { &name }, args)?);
+                        if empty {
+                            stdin = Some(core::mem::replace(&mut self.stdin, KChunks::new_in(&self.live)));
+                            self.fds.std[0] = FdEntry::Stdin;
+                            self.capture_nested_output()?;
+                        }
                         self.park_marker(frame, argv, name, search, env, stdin, io, empty, depth, cmd_hit, script, N_DISPATCH, timeout)?;
                         self.parse_and_enter_kind(src, b"syntax error", None, None, u8::MAX, 0)?;
                         return Ok(None);
@@ -4375,7 +4427,6 @@ impl Fiber {
                             self.hit_coverage_id(builtins::cov_id(builtins::ID_COMMAND))?;
                         }
                     }
-                    if timed { self.vm.pipes.try_reserve(2)?; }
                     self.vm.nested_state.try_reserve(1)?;
                     let saved = self.save_state()?;
                     self.vm.nested_state.try_push(saved)?;
@@ -4386,11 +4437,14 @@ impl Fiber {
                         self.fds.std[0] = FdEntry::Stdin;
                     }
                     if timed {
-                        let out_idx = self.vm.pipes.len();
-                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-                        self.fds.std[1] = FdEntry::Pipe(out_idx);
-                        self.fds.std[2] = FdEntry::Pipe(out_idx + 1);
+                        self.capture_nested_output()?;
+                        // Timeout reads an explicit descriptor even if its child never
+                        // reads. Lend the mounted bytes and save only the prior stdin.
+                        if let Some(lease) = self.vm.io.stdin_lease.take() {
+                            stdin = Some(lease.release(0));
+                            self.fds.std[0] = FdEntry::Stdin;
+                            self.fds.input = StdinMode::Stream;
+                        }
                     }
                     if argv.is_empty() {
                         self.last_exit = 0;
@@ -4501,6 +4555,12 @@ impl Fiber {
                         _ => self.last_exit,
                     };
                     self.restore_nested(depth, env, stdin, io);
+                    if matches!(timeout, NestedTimeout::Capture) {
+                        self.vm.pipes.pop();
+                        let mut stdout = self.vm.pipes.pop().ok_or(Fail::Unsupported("nested: missing output"))?;
+                        let caller = frame.ok_or(Fail::Unsupported("nested: missing caller"))?;
+                        return self.step_command(caller, Some(Outcome::Captured(&mut stdout)));
+                    }
                     if timeout.captures(phase) {
                         if let Some(step) = self.flush_timeout_pipes()? {
                             let io = self.vm.io.park();

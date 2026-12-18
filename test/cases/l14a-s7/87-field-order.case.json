@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "one 1\ntwo 2\nthree 3\n",
+    "/w/b": "B 7\n",
+    "/w/m": "M 8\n",
+    "/w/e": "E 9\n"
+  },
+  "id": "l14a-s7/87-field-order",
+  "steps": [
+    {
+      "script": "awk 'function col( v){ print \"column\"; getline v < \"m\"; return 1 } function rhs( v){ print \"value\"; \"echo new\" | getline v; return v } NR==1 { $(col())=rhs(); print $0 }' in"
+    },
+    {
+      "script": "awk '{ $((getline v < \"b\")+1)=(getline x < \"e\") \":\" x; print $0 }' in"
+    }
+  ],
+  "title": "An assignment evaluates the right side before a field index that can suspend"
+}
