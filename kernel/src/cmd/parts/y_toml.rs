@@ -200,6 +200,7 @@ enum Mode {
     Bare(usize),
     Separator,
     Walk(Table, usize),
+    Rhs(Table, TextId),
     Token(Option<(ObjectId, TextId)>),
     End,
 }
@@ -307,8 +308,7 @@ impl TomlReader {
                     return self.bad(self.start, REDEFINED, doc);
                 }
                 doc.meter.member(false, doc.values.object_len(table.id))?;
-                self.scanner = Scanner::new(self.pos, table.depth, doc.values.budget());
-                self.mode = Mode::Token(Some((table.id, key)));
+                self.mode = Mode::Rhs(table, key);
                 return Ok(());
             }
             (0, false) => Kind::Dotted,
@@ -337,10 +337,22 @@ impl TomlReader {
         match self.scanner.poll(src, doc, || core::mem::replace(&mut spent, true))? {
             Scan::Yield => {}
             Scan::Invalid(at, reason) => {
-                if reason == b"invalid value" && at == src.len() {
-                    let rest = src.get(self.pos..).ok_or(MemError::Overflow)?;
-                    if matches!(rest.first(), Some(b'"' | b'\'')) {
-                        return self.bad(self.pos, b"unfinished string", doc);
+                if reason == b"invalid value" {
+                    let first = src.get(self.pos);
+                    if matches!(first, Some(b'"' | b'\'')) {
+                        if at == src.len() { return self.bad(self.pos, b"unfinished string", doc); }
+                        if src.get(at).is_some_and(u8::is_ascii_control) {
+                            return self.bad(at, b"control characters are not allowed in strings", doc);
+                        }
+                    }
+                    if at == src.len() {
+                        match (first, src.last()) {
+                            (Some(b'['), Some(b'[' | b',')) =>
+                                return self.bad(self.pos, b"unfinished array", doc),
+                            (Some(b'{'), Some(b'{' | b',')) =>
+                                return self.bad(self.pos, b"unfinished table", doc),
+                            _ => {}
+                        }
                     }
                 }
                 return self.bad(at, reason, doc);
@@ -419,6 +431,15 @@ impl TomlReader {
                     }
                     Mode::Key | Mode::Bare(_) | Mode::Separator => self.name(src, doc)?,
                     Mode::Walk(table, index) => self.walk(table, index, doc)?,
+                    Mode::Rhs(table, key) => {
+                        // Preserve the opening delimiter's position for incomplete tokens.
+                        if matches!(src.get(self.pos), Some(b' ' | b'\t')) {
+                            self.pos += 1;
+                        } else {
+                            self.scanner = Scanner::new(self.pos, table.depth, doc.values.budget());
+                            self.mode = Mode::Token(Some((table.id, key)));
+                        }
+                    }
                     Mode::Token(target) => {
                         self.token(src, target, doc)?;
                         break;
@@ -596,6 +617,27 @@ mod tests {
                     }
                 }
                 if !completed { return Err("stalled"); }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn document_error_positions() -> Test {
+        run(|doc| {
+            for (src, detail) in [
+                (b"  x = 'no\n".as_slice(), b"unfinished string\n\n1:  x = 'no\n        ^\n".as_slice()),
+                (b"x = [1,", b"unfinished array\n\n1:  x = [1,\n        ^\n"),
+                (b"x = {y=1,", b"unfinished table\n\n1:  x = {y=1,\n        ^\n"),
+                (b"a=1\n#\n#\n#\n#\n#\n#\n#\na=2\nb=1",
+                    b"trying to redefine an already defined table or value\n\n8 :  #\n9 :  a=2\n     ^\n10:  b=1\n"),
+                ("\n\n\"λ😀\" = bad\n".as_bytes(),
+                    "invalid value\n\n1:  \"λ😀\" = bad\n            ^\n".as_bytes()),
+            ] {
+                if !matches!(read(src, doc), Err(QueryFail::Parse(d))
+                    if d.as_slice().strip_prefix(b"Invalid TOML document: ") == Some(detail)) {
+                    return Err("wrong excerpt or caret");
+                }
             }
             Ok(())
         })
