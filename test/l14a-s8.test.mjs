@@ -207,3 +207,32 @@ test("S8 repeated captures, cached EOF and local return values release their sto
   for (let i = 0; i < 5; i++) await run();
   assert.ok(stats.used() <= before + 4096n);
 });
+
+test("S8 68b a late child read cannot resume a cancelled capture", { timeout: 5000 }, async () => {
+  const abort = new AbortController();
+  const started = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  let calls = 0;
+  const { bash } = probe({ files: {
+    "/read": `awk '{ print $0 }' /lazy`,
+    "/lazy": () => {
+      if (++calls > 1) return "fresh\n";
+      started.resolve();
+      return late.promise;
+    },
+  } }, true);
+  const run = bash.exec(`awk '{ print ("sh /read; echo bad > /after" | getline v),v }' <<< parked; cat`,
+    { signal: abort.signal, stdin: "prior\n" });
+  await Promise.race([started.promise, run.then(() => assert.fail("child did not request lazy input"))]);
+  abort.abort();
+  try {
+    check(await run, "", 124, "bash: execution aborted\n");
+  } finally {
+    late.resolve("stale\n");
+  }
+  await new Promise(setImmediate);
+  assert.equal(await bash.fs.exists("/after"), false);
+  const next = await bash.exec(`awk '{ print ("sh /read" | getline v),v,$0 }' <<< next; cat`, { stdin: "outer\n" });
+  check(next, "1 fresh next\nouter\n");
+  assert.equal(calls, 2);
+});
