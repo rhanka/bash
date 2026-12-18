@@ -1,0 +1,50 @@
+{
+  "case": "l16a1-s8/24-extract",
+  "caseHash": "fa57faa8bffb6a7601ea46110d71b4d9d9ec6e59a00d98d33ec5cab3b6b16097",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/out": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/out/a": {
+      "content": {
+        "base64": "QQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/out/b.txt": {
+      "content": {
+        "base64": "YmV0YQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/out/n": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/out/n/i": {
+      "content": {
+        "base64": "SQ=="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "a\nb.txt\nn\nn/i\n",
+      "stdout": ""
+    }
+  ]
+}

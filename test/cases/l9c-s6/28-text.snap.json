@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/28-text",
+  "caseHash": "3d4d0d72b93e3bb72206ccf86a845e2f5cf0842d69c69a4552fa8737657314bb",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bom: HTML document\ncapital: ASCII text\ncode.js: JavaScript source, with CRLF line terminators\ncontent.html: HTML document\ncontent.js: JavaScript script, ASCII text executable\ncr: ASCII text, with CR line terminators\ndoctype: HTML document\nfold: HTML document\nhtml: HTML document\nlower: ASCII text\nmagic.md: PDF document\nmixed: ASCII text, with CRLF line terminators\nprefix: ASCII text\nspace: HTML document\nt.BASH: Bourne-Again shell script, with CRLF line terminators\nt.CSS: CSS stylesheet, with CR line terminators\nt.CSV: CSV text, with CR line terminators\nt.HTM: HTML document, with CRLF line terminators\nt.HTML: HTML document, with CRLF line terminators\nt.Html: HTML document, with CR line terminators\nt.JS: JavaScript source, with CR line terminators\nt.JSON: JSON data\nt.Json: JSON data\nt.MD: Markdown document, with CRLF line terminators\nt.RS: Rust source, with CRLF line terminators\nt.SH: Bourne-Again shell script, with CR line terminators\nt.SVG: SVG image\nt.TS: TypeScript source, with CRLF line terminators\nt.XML: XML document\nt.YAML: YAML data, with CR line terminators\nt.YML: YAML data, with CRLF line terminators\ntrailing: ASCII text, with CR line terminators\nxml: XML document\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bom: text/html\ncapital: text/plain\ncode.js: text/javascript\ncontent.html: text/html\ncontent.js: text/javascript\ncr: text/plain\ndoctype: text/html\nfold: text/html\nhtml: text/html\nlower: text/plain\nmagic.md: application/pdf\nmixed: text/plain\nprefix: text/plain\nspace: text/html\nt.BASH: text/x-shellscript\nt.CSS: text/css\nt.CSV: text/csv\nt.HTM: text/html\nt.HTML: text/html\nt.Html: text/html\nt.JS: text/javascript\nt.JSON: application/json\nt.Json: application/json\nt.MD: text/markdown\nt.RS: text/x-rust\nt.SH: text/x-shellscript\nt.SVG: image/svg+xml\nt.TS: text/typescript\nt.XML: application/xml\nt.YAML: text/yaml\nt.YML: text/yaml\ntrailing: text/plain\nxml: application/xml\n"
+    }
+  ]
+}

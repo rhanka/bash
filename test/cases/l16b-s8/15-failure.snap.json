@@ -1,0 +1,20 @@
+{
+  "case": "l16b-s8/15-failure",
+  "caseHash": "c4967f2a8f5239831768f30a3fa83b08bc999e5187565b25af215bfa3d7445c3",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "curl: (1) fetch failed\n",
+      "stdout": ""
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"id":"l6b3-s2/92-help-filter","title":"Explicit help with a restricted registry","env":{"TZ":"UTC"},"engine":{"commands":["help","echo"]},"steps":[{"replaceEnv":true,"script":"/bin/help"}]}
