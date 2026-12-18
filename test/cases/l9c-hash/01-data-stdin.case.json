@@ -1,0 +1,42 @@
+{
+  "id": "l9c-hash/01-data-stdin",
+  "title": "standard input and the dash operand",
+  "steps": [
+    {
+      "script": "md5sum",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "sha1sum",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "sha256sum",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "md5sum -",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "md5sum - -",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "md5sum",
+      "stdin": {
+        "base64": "AAECAwQ="
+      }
+    },
+    {
+      "script": "sha256sum",
+      "stdin": {
+        "base64": "AAECAwQ="
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "id": "l9c-hash/10-check-unreadable",
+  "title": "a named file that cannot be read is a failed line",
+  "files": {
+    "/a.txt": "abc\n",
+    "/d/f": "x\n",
+    "/ck-nope.txt": "0bee89b07a248e27c83fc3d5951213c1  /nope\n",
+    "/ck-dir.txt": "401b30e3b8b5d629635a5c613cdb7919  /d\n",
+    "/ck-mixed.txt": "0bee89b07a248e27c83fc3d5951213c1  /a.txt\n0bee89b07a248e27c83fc3d5951213c1  /nope\n"
+  },
+  "steps": [
+    {
+      "script": "md5sum -c /ck-nope.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-dir.txt",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /ck-mixed.txt",
+      "stdin": ""
+    },
+    {
+      "script": "sha1sum -c /ck-nope.txt",
+      "stdin": ""
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "case": "l9c-s6/38-documents",
+  "caseHash": "9d47e927b69eada31d92327ce92f3c2fca0d51478140c7978ef386e4d849c047",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ar: ASCII text\narX: Unix ar archive\narj: ARJ data\narrow: Apache Arrow\narrowX: ASCII text\navro: AVRO data\nblend: Blender\ncab: Microsoft Cabinet archive\ncab2: Microsoft Cabinet archive\ncompress: Z data\ncrx: CRX data\ndeb: Debian binary package\ndmg: Apple disk image\nglb: GL Transmission Format (binary)\nics: iCalendar data\nlz4: LZ4 data\nlzip: lzip compressed data\nnes: NES data\nole: CFB data\npack: Z data\nparquet: Apache Parquet\npcap: pcap capture file\npcapb: pcap capture file\npgp: PGP data\nrpm: RPM package\nrtf: RTF data\nstl: Stereolithography CAD\nvcard: vCard data\nwebvtt: VTT data\nwebvttX: ASCII text\nzst: Zstandard compressed data\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ar: text/plain\narX: application/x-unix-archive\narj: application/x-arj\narrow: application/vnd.apache.arrow.file\narrowX: text/plain\navro: application/avro\nblend: application/x-blender\ncab: application/vnd.ms-cab-compressed\ncab2: application/vnd.ms-cab-compressed\ncompress: application/x-compress\ncrx: application/x-google-chrome-extension\ndeb: application/x-deb\ndmg: application/x-apple-diskimage\nglb: model/gltf-binary\nics: text/calendar\nlz4: application/x-lz4\nlzip: application/x-lzip\nnes: application/x-nintendo-nes-rom\nole: application/x-cfb\npack: application/x-compress\nparquet: application/vnd.apache.parquet\npcap: application/vnd.tcpdump.pcap\npcapb: application/vnd.tcpdump.pcap\npgp: application/pgp-encrypted\nrpm: application/x-rpm\nrtf: application/rtf\nstl: model/stl\nvcard: text/vcard\nwebvtt: text/vtt\nwebvttX: text/plain\nzst: application/zstd\n"
+    }
+  ]
+}
