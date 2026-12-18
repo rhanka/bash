@@ -73,3 +73,44 @@ test("inherited transport options cannot grant network access", () => {
   assert.equal(bashState(b).config().grants.network, false);
   assert.equal(b.execSync("echo ok").stdout, "ok\n");
 });
+
+test("package filters curl discovery, both stubs and execution together", async () => {
+  const { Bash: Shell, getCommandNames, getNetworkCommandNames } = await import("@sentropic/bash");
+  assert.ok(!getCommandNames().includes("curl"));
+  assert.deepEqual(getNetworkCommandNames(), ["curl"]);
+  const calls = [];
+  const fetch = async (target, options) => {
+    calls.push([target, options]);
+    return { status: 200, statusText: "OK", headers: {}, url: target, body: "done" };
+  };
+  for (const options of [{ commands: ["curl"] }, { commands: [], fetch }]) {
+    const shell = new Shell(options);
+    assert.deepEqual(shell.getCommandNames(), []);
+    assert.equal((await shell.exec("command -v curl")).exitCode, 1);
+    assert.equal((await shell.exec("curl " + url)).exitCode, 127);
+    for (const dir of ["/bin", "/usr/bin"]) assert.equal(await shell.fs.exists(dir + "/curl"), false);
+  }
+  assert.equal(calls.length, 0);
+  const shell = new Shell({ commands: ["curl"], fetch, network: {}, files: { "/data": req.body } });
+  assert.deepEqual(shell.getCommandNames(), ["curl"]);
+  for (const dir of ["/bin", "/usr/bin"]) assert.equal(await shell.fs.exists(dir + "/curl"), true);
+  const result = await shell.exec("curl -X PATCH --data-binary @data -H 'X-Demo: A' --max-redirs 3 " + url);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout, "done");
+  assert.equal(calls.length, 1);
+  const [[target, options]] = calls;
+  assert.equal(target, url);
+  assert.equal(options.method, "PATCH");
+  assert.deepEqual(options.body, req.body);
+  assert.equal(options.headers["X-Demo"], "A");
+  assert.equal(options.maxRedirects, 3);
+  assert.ok(options.signal instanceof AbortSignal);
+});
+
+test("packaged Node policy validates synchronously and denies unlisted URLs", async () => {
+  const { Bash: Shell } = await import("@sentropic/bash");
+  assert.throws(() => new Shell({ network: { allowedUrlPrefixes: ["no scheme"] } }), TypeError);
+  const shell = new Shell({ network: {} });
+  assert.throws(() => shell.execSync(":"), { name: "AsyncCapabilityError" });
+  assert.equal((await shell.exec("curl " + url)).exitCode, 7);
+});
