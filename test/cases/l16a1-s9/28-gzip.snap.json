@@ -1,0 +1,43 @@
+{
+  "case": "l16a1-s9/28-gzip",
+  "caseHash": "d0cf512b4fda34dc287ed793444d01e39ea6434eedf6c04d8e8254fb576a9c9a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n",
+      "stdout": "d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "X"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "tar: Cannot append/update compressed archives - decompress first\n",
+      "stdout": "d/\nd/a\nd/b.txt\nd/n/\nd/n/i\n"
+    }
+  ]
+}
