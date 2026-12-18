@@ -182,6 +182,8 @@ struct Parser<'a> {
     ops: u64,
     depth: u64,
     rec: u16,
+    /// Set once a `cmd | getline` ends without `?`: no enclosing operator may extend it.
+    pipe_end: bool,
     prog: &'a mut Program,
     work: &'a mut dyn FnMut(u64) -> Res<()>,
     fail: &'a mut Fail,
@@ -508,6 +510,7 @@ impl<'a> Parser<'a> {
         self.rec += 1;
         let res = self.parse_expr_inner(min_bp, in_print);
         self.rec -= 1;
+        if min_bp == 0 { self.pipe_end = false; }
         res
     }
     /// The `$` operand: one bounded primary continuation, charged to the depth
@@ -551,6 +554,7 @@ impl<'a> Parser<'a> {
     fn parse_infix(&mut self, mut lhs: u32, min_bp: u8, in_print: bool) -> PRes<u32> {
         use lex::Kind::*;
         loop {
+            if self.pipe_end { break; }
             if matches!(self.cur.kind, Inc | Dec) {
                 if 25 < min_bp { break; }
                 let Some(lv) = self.lvalue(lhs) else {
@@ -568,7 +572,10 @@ impl<'a> Parser<'a> {
                 if !self.cur.is(Getline) {
                     return self.static_diag(b"awk: Expected 'getline' after '|' in expression context");
                 }
-                return self.parse_getline(Some(lhs));
+                lhs = self.parse_getline(Some(lhs))?;
+                // Only a ternary may select on the result (oracle, review B1).
+                self.pipe_end = !self.cur.is(Question);
+                continue;
             }
             if self.cur.is(In) {
                 if 9 < min_bp { break; }
@@ -585,6 +592,7 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 self.skip_newlines()?;
                 let t = self.parse_expr(1, in_print)?;
+                self.pipe_end = false;
                 self.need(Colon)?;
                 self.skip_newlines()?;
                 let e = self.parse_expr(3, in_print)?;
@@ -766,7 +774,7 @@ pub(crate) fn parse_program(src: &[u8], budget: &Budget, caps: &Caps, prog: &mut
     let cur = lex.next_token(&mut cur_text).map_err(Fail::Mem)?;
     prog.var_count = BUILTIN_VARS.len() as u32;
     let mut fail = Fail::Output;
-    let mut p = Parser { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, prog, work, fail: &mut fail };
+    let mut p = Parser { lex, src, budget, caps, cur, cur_text, tokens: 0, ops: 0, depth: 0, rec: 0, pipe_end: false, prog, work, fail: &mut fail };
     let r = p.program();
     if r.is_err() { return Err(fail); }
     Ok(())
