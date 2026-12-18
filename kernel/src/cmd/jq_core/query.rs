@@ -833,6 +833,9 @@ impl<'a> Parser<'a> {
         let Some(frame) = self.top().filter(|frame| frame.open != Tok::Interp) else {
             return self.error(token, values);
         };
+        if frame.open == Tok::Open && frame.phase == 1 {
+            return self.diagnostic(values, b"Expected ')' after computed key", true);
+        }
         let (symbol, note): (&[u8], &[u8]) = if frame.open == Tok::If && frame.phase == 0 {
             (b"then", if frame.elif { b" after elif" } else { b"" })
         } else {
@@ -1030,7 +1033,38 @@ impl<'a> Parser<'a> {
             return self.node(Node::Pattern { object, first, len });
         }
         if object && f.phase == PATTERN {
-            return Err(self.diagnostic(values, b"Expected field name in object pattern", false));
+            if self.cur.kind == Tok::Open {
+                if let Some(slot) = self.frames.as_mut_slice().last_mut() { slot.phase = COMPUTED }
+                let mut expr = Self::frame(Tok::Open, NONE, NONE, (NONE, NONE, NONE));
+                expr.phase = 1;
+                self.push(expr, meter)?;
+                self.advance(values, meter)?;
+                return Ok(NONE);
+            }
+            if self.cur.kind != Tok::Ident {
+                return Err(self.diagnostic(values, b"Expected field name in object pattern", false));
+            }
+            let id = self.cur.text;
+            let word = values.text(id);
+            let sigil = word.starts_with(b"$");
+            let mut other = KVec::new_in(values.budget());
+            meter.charge(word.len() as u64)?;
+            if !sigil { other.try_push(b'$')? }
+            other.try_extend_from_slice(word.strip_prefix(b"$").unwrap_or(word))?;
+            let units = u32::try_from(other.len()).unwrap_or(u32::MAX);
+            meter.string(u64::from(units))?;
+            let other = values.try_text(other.as_slice(), units)?;
+            let (key, name) = if sigil { (other, id) } else { (id, other) };
+            f.base = self.node(Node::Literal(Value::Text(key)))?;
+            self.advance(values, meter)?;
+            f.phase = FIELD;
+            if self.cur.kind != Tok::Colon {
+                if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+                return self.node(Node::Capture { name, nested: NONE });
+            }
+            // A sigilled field captures itself as well as the pattern following its colon.
+            if sigil { f.acc = name.0 }
+            self.advance(values, meter)?;
         }
         if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
         if matches!(self.cur.kind, Tok::Bracket | Tok::Brace) {
