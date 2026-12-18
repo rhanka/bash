@@ -79,6 +79,7 @@ jobs:
       - uses: ./.github/actions/tools
       - uses: ./.github/actions/rust
         with:
+          shard: ${{ strategy.job-index }}
           targets: tmp/*-target
       - run: nice -n 19 node tools/run-tests.mjs node ${{ matrix.shard }}
 

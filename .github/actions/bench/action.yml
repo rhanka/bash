@@ -47,6 +47,7 @@ runs:
       if: always()
       with:
         name: sz-0b-baseline
+        overwrite: true
         path: |
           tmp/bench-results/
           tmp/bench-self/
