@@ -204,7 +204,6 @@ impl Walk {
         Ok(())
     }
 
-    // Keep the traversal stages out of the poll loop and the search frame (R6).
     #[inline(never)]
     fn root(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<bool, Fail> {
         let raw = match opts.roots().get(self.root) {
