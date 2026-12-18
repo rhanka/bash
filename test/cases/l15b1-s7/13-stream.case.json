@@ -1,0 +1,1 @@
+{"id":"l15b1-s7/13-stream","title":"13 stream","env":{"TZ":"UTC"},"files":{"/f":"---\nx: 1\n---\nx: 2\n","/a":"x: ok"},"steps":[{"replaceEnv":true,"script":"yq -s -o json -c . f"},{"replaceEnv":true,"script":"yq -e '.x' a"},{"replaceEnv":true,"script":"yq -r -o json .x a"},{"replaceEnv":true,"script":"yq -i '.x = 1' a"}]}
