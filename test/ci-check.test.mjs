@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
 
-// The first child waits for the last one to start. A serial driver times out.
+// Each batch needs three concurrent children. No suite may start until
+// all three build checks finish, including when one of them fails.
 function exercise(fail) {
   const cwd = scratch("ci-driver");
   writeFileSync(join(cwd, "nice"), `#!/bin/bash
@@ -13,20 +14,29 @@ function exercise(fail) {
     [[ $1 == -n && $2 == 19 ]]
     shift 2
     echo "$*"
+    if [[ $2 == tools/run-tests.mjs ]]; then
+      [[ -e size.done && -e rust.done && -e gates.done ]] || exit 42
+      batch=suites
+    else
+      batch=builds
+    fi
+    touch "$batch.$$"
+    for ((i=0; i<200; i++)); do
+      children=("$batch".*)
+      (( \${#children[@]} == 3 )) && break
+      sleep 0.01
+    done
+    (( \${#children[@]} == 3 ))
     case "$*" in
       "make size-prebuilt")
-        for ((i=0; i<200; i++)); do
-          [[ -e rust-started ]] && break
-          sleep 0.01
-        done
-        [[ -e rust-started ]]
+        touch size.done
         if [[ $FAIL == yes ]]; then exit 23; fi ;;
+      "node tools/check.mjs --gates") touch gates.done ;;
+      "node tools/check.mjs --rust")
+        echo "rust finished" >&2
+        touch rust.done ;;
       "node tools/run-tests.mjs node 2/2")
         if [[ $FAIL == yes ]]; then kill -TERM "$$"; fi ;;
-      "node tools/check.mjs --rust")
-        touch rust-started
-        sleep 0.05
-        echo "rust finished" >&2 ;;
     esac
   `, { mode: 0o755 });
   const result = spawnSync("bash", [join(repoRoot, "tools", "ci-check.sh")], {
@@ -49,7 +59,7 @@ function exercise(fail) {
   return result.stdout;
 }
 
-test("parallel checks keep separate logs and pass when every command succeeds", () => {
+test("build checks finish before the two Node shards and parity run in parallel", () => {
   assert.doesNotMatch(exercise("no"), /::error::/);
 });
 

@@ -35,7 +35,7 @@ jobs:
       - name: Select the G-0 bootstrap flag when the base predates the size budget
         run: |
           if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi
-      - name: Run tests, size checks and reproducibility gates in parallel
+      - name: Run size, reproducibility and Rust checks, then Node suites
         run: bash tools/ci-check.sh
 
   # Queue immediately and keep timing samples isolated from the test load.

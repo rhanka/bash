@@ -32,8 +32,8 @@ export function runTests(root = repoRoot, suite, shard) {
     console.error("run-tests: empty test selection under test/");
     return 1;
   }
-  // The two shards and parity already run side by side with Cargo and G3.
-  // Keep one worker per suite on the shared runner and Node's default locally.
+  // After the build checks, the two shards and parity share four CPUs.
+  // Use one worker per suite in CI and Node's default locally.
   const args = suite ? ["--test-concurrency=1"] : [];
   console.log("run-tests:", suite ?? "all", shard ?? "", files.length, "files", ...args);
   return spawnSync("node", ["--test", ...args, ...files], { cwd: root, stdio: "inherit" }).status ?? 1;
