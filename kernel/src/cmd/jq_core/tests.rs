@@ -1327,3 +1327,19 @@ fn update_depth() -> T {
     let result = query_limited(b"null", filter.as_bytes(), Caps { iterations: 10_001, ..exact });
     ok(matches!(result, Ok(v) if v == b"3\n"), "right-associated updates")
 }
+
+#[test]
+fn update_append_bounds() -> T {
+    let text = "a".repeat(crate::fiber::BYTE_CHUNK - 1) + "😀";
+    let filter = String::from("{s:[\"") + &text + "\"],i:0} | .s[.i] += .s[0] | .s[0] == \""
+        + &text + &text + "\"";
+    check_continuations(filter.as_bytes(), &[Value::Bool(true)])?;
+    let filter = b"try (. += . | 1) catch 2";
+    for (input, name) in [(&b"[1,2]"[..], "maxArrayElements"), (b"\"xy\"", "maxStringLength")] {
+        let exact = query_limited(input, filter, caps(&[(name, 4)]));
+        ok(matches!(exact, Ok(v) if v == b"1\n"), name)?;
+        let over = query_limited(input, filter, caps(&[(name, 3)]));
+        ok(matches!(over, Err(QueryFail::Fail(Fail::CmdLimit { limit, .. })) if limit == name), name)?;
+    }
+    Ok(())
+}

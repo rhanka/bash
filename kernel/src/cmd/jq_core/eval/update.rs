@@ -18,7 +18,7 @@ impl Step {
         Self { key, source: Value::Null, output: Value::Null, pos: 0, end: 0, index: 0, slot: None }
     }
 
-    fn open(&mut self, source: Value, root: bool, values: &mut Values, meter: &Meter)
+    fn open(&mut self, source: Value, root: bool, append: Value, values: &mut Values, meter: &Meter)
         -> Result<bool, QueryFail> {
         *self = Self::new(self.key);
         self.source = source;
@@ -46,11 +46,17 @@ impl Step {
             self.index = at as u64;
             len = len.max(self.index.saturating_add(1));
         }
-        meter.over(len, meter.caps.array, b"query array index", false, "maxArrayElements")?;
-        meter.over(meter.elements.saturating_add(len), meter.caps.elements,
+        // Both lengths are known before an array append. Merges charge new
+        // keys individually since the second object may overwrite any key.
+        let size = match (source, append) {
+            (Value::Array(_), Value::Array(b)) => len.saturating_add(values.array(b).len() as u64),
+            _ => len,
+        };
+        meter.over(size, meter.caps.array, b"query array index", false, "maxArrayElements")?;
+        meter.over(meter.elements.saturating_add(size), meter.caps.elements,
             b"query result element", false, "maxQueryElements")?;
         self.end = len;
-        self.output = if matches!(source, Value::Object(_)) {
+        self.output = if matches!(source, Value::Object(_)) || matches!(append, Value::Object(_)) {
             Value::Object(values.try_object()?)
         } else {
             Value::Array(values.try_array()?)
@@ -173,7 +179,7 @@ impl Eval {
                 let root = at == self.current.path.len();
                 let step = self.current.path.as_mut_slice().get_mut(at - 1)
                     .ok_or(crate::mem::MemError::Overflow)?;
-                if step.open(cur, root, values, meter)? {
+                if step.open(cur, root, Value::Null, values, meter)? {
                     self.current.i = at - 1;
                     self.phase(COPY);
                 } else {
@@ -232,10 +238,7 @@ impl Eval {
             (Update::Compound(Op::Add), Value::Array(_) | Value::Object(_),
                 Value::Array(_) | Value::Object(_)) => {
                 let mut copy = Step::new(None);
-                copy.open(old, false, values, meter)?;
-                if matches!((old, rhs), (Value::Array(_), Value::Object(_))) {
-                    copy.output = Value::Object(values.try_object()?);
-                }
+                copy.open(old, false, rhs, values, meter)?;
                 self.current.path.try_push(copy)?;
                 self.phase(ADD_LEFT);
                 rhs
@@ -287,7 +290,7 @@ impl Eval {
         let bytes = values.text(id);
         let start = self.current.j;
         if start < bytes.len() {
-            let mut end = start.saturating_add(crate::fiber::BYTE_CHUNK as usize).min(bytes.len());
+            let mut end = start.saturating_add(crate::fiber::BYTE_CHUNK).min(bytes.len());
             while end > start && bytes.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
                 end -= 1;
             }
