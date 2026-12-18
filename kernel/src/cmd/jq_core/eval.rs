@@ -4,7 +4,7 @@
 use super::json::build;
 use super::query::{Node, Op, Program, NONE};
 use super::render::{Style, Writer};
-use super::value::{scalar, ArrayId, ObjectId, TextId, Value, Values};
+use super::value::{scalar, text_cmp, ArrayId, ObjectId, TextId, Value, Values};
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
@@ -109,6 +109,11 @@ fn comparable(value: Value) -> Value {
         Value::Num(num) if !num.is_finite() => Value::Null,
         other => other,
     }
+}
+
+/// The jq truth of a value: only `null` and `false` are falsey (§5.4).
+fn truthy(value: Value) -> bool {
+    !matches!(value, Value::Null | Value::Bool(false))
 }
 
 /// The jq kind name a diagnostic spells.
@@ -659,6 +664,83 @@ impl Eval {
         Ok(())
     }
 
+    /// `and` and `or` (§5.4): the left results are answered one by one, and the right side runs on the
+    /// input of the node for every left result that does not settle the answer.
+    fn logic(&mut self, op: Op, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
+        let settled = matches!(op, Op::Or);
+        if self.current.j != 0 {
+            self.current.j = 0;
+            if let Some(list) = self.current.lists.pop() {
+                for value in list.as_slice() {
+                    meter.iteration()?;
+                    self.acc(Value::Bool(truthy(*value)))?;
+                }
+            }
+        }
+        let at = self.current.i;
+        self.current.i = at.saturating_add(1);
+        let Some(left) = self.get(0, at) else {
+            self.phase(DONE);
+            return Ok(());
+        };
+        if truthy(left) == settled {
+            self.acc(Value::Bool(settled))?;
+            return Ok(());
+        }
+        self.current.j = 1;
+        self.phase(1);
+        self.spawn(right, input)
+    }
+
+    /// `Unknown function: <name>` (§5.5): a call the library does not carry.
+    fn unknown(&self, name: TextId, values: &Values) -> QueryFail {
+        let budget = values.budget().clone();
+        build(&budget, |p| {
+            p.bytes(b"Unknown function: ")?;
+            p.bytes(values.text(name))
+        })
+    }
+
+    /// The failure a raised value reports: the text its diagnostic spells, which is a text's own bytes
+    /// and the compact form of anything else, plus the value a `catch` will receive (§5.5).
+    fn raise(&mut self, values: &mut Values, value: Value, meter: &mut Meter) -> Result<QueryFail, QueryFail> {
+        let text = match value {
+            Value::Text(id) => {
+                let mut out = KVec::new_in(values.budget());
+                out.try_extend_from_slice(values.text(id))?;
+                out
+            }
+            other => self.compact(values, other, meter)?,
+        };
+        Ok(QueryFail::Raise(text, value))
+    }
+
+    /// The failure an empty argument stream raises: a null payload and no diagnostic detail (§5.5).
+    fn raise_empty(&self) -> QueryFail {
+        QueryFail::Raise(KVec::new_in(&self.budget), Value::Null)
+    }
+
+    /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
+    /// none; the left results it discards are never answered.
+    fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
+        let mut any = false;
+        for at in 0..self.len(0) {
+            let Some(value) = self.get(0, at) else { break };
+            if truthy(value) {
+                meter.iteration()?;
+                any = true;
+                self.acc(value)?;
+            }
+        }
+        self.cut(0);
+        if any {
+            self.phase(DONE);
+            return Ok(());
+        }
+        self.phase(1);
+        self.spawn(right, input)
+    }
+
     /// One operator applied to one pair of values (§5.4).
     fn arith(
         &mut self,
@@ -674,7 +756,44 @@ impl Eval {
             Op::Mul => self.mul(values, left, right, meter),
             Op::Div => self.div(values, left, right, meter),
             Op::Rem => self.rem(values, left, right, meter),
+            // Equality is the compact JSON equality of §5.4, which the metered comparison already is.
+            Op::Eq => Ok(Value::Bool(self.equal(values, left, right, meter)?)),
+            Op::Ne => Ok(Value::Bool(!self.equal(values, left, right, meter)?)),
+            // `and`, `or` and `//` answer their own streams and never pair two values (§5.4).
+            Op::And | Op::Or | Op::Alt => Ok(Value::Bool(false)),
+            Op::Lt | Op::Le | Op::Gt | Op::Ge => Ok(Value::Bool(self.ordinal(values, left, right, op, meter)?)),
         }
+    }
+
+    /// One ordered comparison of §5.4: numbers compare by the sign of their difference, so a NaN gap
+    /// (two infinities of one sign, or a NaN operand) has no order and answers false, texts compare by
+    /// UTF-16 unit, and every other pair acts as equal.
+    fn ordinal(
+        &mut self,
+        values: &Values,
+        left: Value,
+        right: Value,
+        op: Op,
+        meter: &mut Meter,
+    ) -> Result<bool, QueryFail> {
+        let order = match (left, right) {
+            (Value::Num(a), Value::Num(b)) => Some((a - b).partial_cmp(&0.0)),
+            (Value::Text(a), Value::Text(b)) => {
+                let (x, y) = (values.text(a), values.text(b));
+                meter.charge(x.len() as u64 + y.len() as u64)?;
+                Some(Some(text_cmp(x, y)))
+            }
+            _ => None,
+        };
+        let Some(order) = order else { return Ok(matches!(op, Op::Le | Op::Ge)) };
+        let Some(order) = order else { return Ok(false) };
+        Ok(match op {
+            Op::Lt => order.is_lt(),
+            Op::Le => order.is_le(),
+            Op::Gt => order.is_gt(),
+            Op::Ge => order.is_ge(),
+            _ => false,
+        })
     }
 
     /// `+`: null is the identity, numbers add, texts and arrays concatenate, objects merge one level.
@@ -1098,6 +1217,45 @@ impl Eval {
         self.stack.clear();
         self.current = Frame::new(root, input, &self.budget);
         loop {
+            // A failure runs the nearest `try` of the frame stack, and any other one ends the run.
+            match self.advance(prog, values, meter) {
+                Ok(results) => return Ok(results),
+                Err(fail) => self.recover(prog, fail, values)?,
+            }
+        }
+    }
+
+    /// Hands a caught failure to the nearest `try`, whose handler then reads the value it carries, and
+    /// lets every other failure through to the caller (§5.5).
+    fn recover(&mut self, prog: &Program, fail: QueryFail, values: &mut Values) -> Result<(), QueryFail> {
+        let payload = match fail {
+            // A diagnostic caught here surfaces as its message, the way a raised text does (§5.5).
+            QueryFail::Parse(ref text) => {
+                let units = u32::try_from(count_units(text.as_slice())).unwrap_or(u32::MAX);
+                Value::Text(values.try_text(text.as_slice(), units)?)
+            }
+            QueryFail::Raise(_, value) => value,
+            QueryFail::Fail(_) => return Err(fail),
+        };
+        while let Some(frame) = self.stack.pop() {
+            let node = prog.nodes.as_slice().get(frame.node as usize).copied();
+            let Some(Node::Try { handler, .. }) = node else { continue };
+            self.current = frame;
+            self.current.lists.clear();
+            self.current.acc.clear();
+            (self.current.i, self.current.j) = (0, 0);
+            self.current.node = handler;
+            self.current.input = payload;
+            self.current.phase = if handler == NONE { DONE } else { 0 };
+            return Ok(());
+        }
+        Err(fail)
+    }
+
+    /// The machine itself: the current frame, the child streams it waits for, and the results of a
+    /// completed root, with no `try` in sight (§5.4).
+    fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<KVec<Value>, QueryFail> {
+        loop {
             let (node, phase, input) = (self.current.node, self.current.phase, self.current.input);
             if phase == DONE {
                 let mut done = Frame::new(0, Value::Null, &self.budget);
@@ -1179,13 +1337,84 @@ impl Eval {
                         self.spawn(left, input)?;
                         continue;
                     }
-                    if phase == 1 {
-                        self.spawn(right, input)?;
+                    match op {
+                        // `//` keeps the truthy left results, so the right side runs only without one.
+                        Op::Alt => {
+                            if phase == 1 {
+                                self.alternative(input, right, meter)?;
+                                continue;
+                            }
+                            self.absorb()?;
+                            self.phase(DONE);
+                        }
+                        // `and` and `or` short-circuit each left result and answer booleans (§5.4).
+                        Op::And | Op::Or => self.logic(op, input, right, meter)?,
+                        _ => {
+                            if phase == 1 {
+                                self.spawn(right, input)?;
+                                continue;
+                            }
+                            self.binary(op, values, meter)?;
+                            self.phase(DONE);
+                        }
+                    }
+                }
+                // Core `empty` ignores its argument and answers nothing (§5.5).
+                Node::Call { name, .. } if values.text(name) == b"empty" => self.phase(DONE),
+                // `error` raises its argument, or the input without one; every other name is a call
+                // the library does not carry (§5.5).
+                Node::Call { name, arg } => {
+                    if values.text(name) != b"error" {
+                        return Err(self.unknown(name, values));
+                    }
+                    if arg == NONE {
+                        return Err(self.raise(values, input, meter)?);
+                    }
+                    if phase == 0 {
+                        self.spawn(arg, input)?;
                         continue;
                     }
-                    self.binary(op, values, meter)?;
+                    // A call with no argument result raises null without a diagnostic detail, which is
+                    // what `error(empty)` means (§5.5).
+                    let Some(value) = self.get(0, 0) else { return Err(self.raise_empty()) };
+                    return Err(self.raise(values, value, meter)?);
+                }
+                // `not` negates the truth of its input (§5.4).
+                Node::Not => self.emit(Value::Bool(!truthy(input)))?,
+                // One branch per condition result, and a group without `else` answers the input for a
+                // falsey condition, so `if empty …` answers nothing at all (§5.4).
+                Node::If { cond, then, alt } => {
+                    if phase == 0 {
+                        self.spawn(cond, input)?;
+                        continue;
+                    }
+                    if phase == 2 {
+                        self.absorb()?;
+                        self.phase(1);
+                    }
+                    let at = self.current.i;
+                    let Some(value) = self.get(0, at) else { self.phase(DONE); continue };
+                    self.current.i = at.saturating_add(1);
+                    let branch = if truthy(value) { then } else { alt };
+                    if branch == NONE {
+                        self.acc(input)?;
+                        continue;
+                    }
+                    self.cut(1);
+                    self.spawn(branch, input)?;
+                }
+                // A `try` answers its body's stream; a failure unwinds to it and runs its handler, so
+                // reaching this frame with a phase means the body completed (§5.5).
+                Node::Try { body, .. } => {
+                    if phase == 0 {
+                        self.spawn(body, input)?;
+                        continue;
+                    }
+                    self.absorb()?;
                     self.phase(DONE);
                 }
+                // A section the parser folded into an `if`; the root never names one (§5.4).
+                Node::Branch { .. } => self.phase(DONE),
                 Node::Iterate { base } => {
                     if phase == 0 {
                         self.spawn(base, input)?;
