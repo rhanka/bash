@@ -1,0 +1,54 @@
+{
+  "id": "l9a2-s9/43-find-format-cap-delete-errors",
+  "title": "find -printf width and precision cap, root remove errors and repeated delete actions",
+  "tags": [
+    "s9",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/a.txt": "abc",
+    "/work/d/x": "x"
+  },
+  "steps": [
+    {
+      "script": "find . -printf '%10485770p\\n'; echo rc=$?"
+    },
+    {
+      "script": "find . -printf '%.10485770p\\n'; echo rc=$?"
+    },
+    {
+      "script": "find . -printf 'x%10485770p'; echo rc=$?"
+    },
+    {
+      "script": "find . -name zzz -printf '%10485770p'; echo rc=$?"
+    },
+    {
+      "script": "find /work -maxdepth 0 -delete; echo rc=$?"
+    },
+    {
+      "script": "find / -maxdepth 0 -delete; echo rc=$?"
+    },
+    {
+      "script": "find . -maxdepth 0 -delete; echo rc=$?"
+    },
+    {
+      "script": "find d -name x -delete -o -delete; echo rc=$?; find ."
+    },
+    {
+      "script": "find d -delete; echo rc=$?"
+    },
+    {
+      "script": "mkdir -p e; touch e/f; find e -mindepth 1 -delete; echo rc=$?; find e"
+    },
+    {
+      "script": "touch e/g; find e -delete -printf '%10485770p'; echo rc=$?"
+    },
+    {
+      "script": "find .; echo rc=$?"
+    }
+  ]
+}
