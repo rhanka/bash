@@ -1,8 +1,8 @@
 # Feature — L15a-1 S10 jq command
 
 ## Objective
-Carry S9 path grouping and its regression tests into the factored jq parser.
-L15a-1 S10b on feat/l15a1-s10b.
+Share jq JSON diagnostics with the Y adapters after the decoder size changes.
+L15a-1 S10c on feat/l15a1-s10c.
 
 ## Scope / Guardrails
 - Work in tmp/plan-j10 and commit in its local clone with make commit and the message hook.
@@ -15,6 +15,7 @@ L15a-1 S10b on feat/l15a1-s10b.
   - `BRANCH.md`, `kernel/src/cmd/jq.rs`, all jq production code under `kernel/src/cmd/jq_core/**`
   - `test/registry/jq.json`, `test/cases/l15a1-s10/**`
   - `test/parity/l15a1-s10.test.mjs`, `test/l15a1-s10.test.mjs`
+  - `kernel/src/cmd/parts/{y_csv_out,y_flow,y_format,y_io,y_toml_out,y_xml,y_xml_out}.rs` for JSON diagnostics
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`
   - `Dockerfile*`, `docker-compose*.yml`, `spec/**`, `size-budget.json`
@@ -25,6 +26,8 @@ L15a-1 S10b on feat/l15a1-s10b.
   - Record BR15a-EXn below with rationale, impact and rollback before any exception.
 
 ## Feedback Loop
+BR15a-EX2 covers the seven Y adapters above. Use the shared diagnostic functions to
+keep both library configurations compilable. Roll back with the decoder change.
 Keep the main budget and existing recordings. Report registration size to the conductor.
 
 ## Plan / Todo (lot-based)

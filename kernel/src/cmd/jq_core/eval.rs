@@ -1,7 +1,7 @@
 //! Query evaluation (L15a-1 §5.4): one continuation stack over the node arena. A selector materialises
 //! the child streams it needs in its own frame, so no filter or value depth reaches the Rust stack and
 //! every result stays a value ID of the one pool.
-use super::json::build;
+use super::json::message;
 use super::query::{Node, Op, Program, NONE};
 use super::render::{Style, Writer};
 use super::value::{scalar, text_cmp, ArrayId, ObjectId, TextId, Value, Values};
@@ -440,13 +440,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Cannot index ")?;
-            p.bytes(kind(base))?;
-            p.bytes(b" with string ")?;
-            p.bytes(shown.as_slice())
-        })
+        message(values.budget(), &[b"Cannot index ", kind(base), b" with string ", shown.as_slice()])
     }
 
     /// `BASE[START:END]` on arrays and text (§5.4): unit offsets, clamping and the scalar failure.
@@ -510,14 +504,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Cannot slice ")?;
-            p.bytes(kind(base))?;
-            p.bytes(b" (")?;
-            p.bytes(shown.as_slice())?;
-            p.bytes(b")")
-        })
+        message(values.budget(), &[b"Cannot slice ", kind(base), b" (", shown.as_slice(), b")"])
     }
 
     /// `string ("a") cannot be negated` (§5.4): a sign refuses a string operand and no other kind.
@@ -526,12 +513,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        build(values.budget(), |p| {
-            p.bytes(kind(value))?;
-            p.bytes(b" (")?;
-            p.bytes(shown.as_slice())?;
-            p.bytes(b") cannot be negated")
-        })
+        message(values.budget(), &[kind(value), b" (", shown.as_slice(), b") cannot be negated"])
     }
 
     /// The compact rendering of a value, through the one writer, into a diagnostic part.
@@ -631,14 +613,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Cannot use ")?;
-            p.bytes(kind(key))?;
-            p.bytes(b" (")?;
-            p.bytes(shown.as_slice())?;
-            p.bytes(b") as object key")
-        })
+        message(values.budget(), &[b"Cannot use ", kind(key), b" (", shown.as_slice(), b") as object key"])
     }
 
     /// One interpolation contribution: raw string content or compact JSON for the other kinds (§5.3).
@@ -885,11 +860,7 @@ impl Eval {
 
     /// `Unknown function: <name>` (§5.5): a call the library does not carry.
     fn unknown(&self, name: TextId, values: &Values) -> QueryFail {
-        let budget = values.budget().clone();
-        build(&budget, |p| {
-            p.bytes(b"Unknown function: ")?;
-            p.bytes(values.text(name))
-        })
+        message(values.budget(), &[b"Unknown function: ", values.text(name)])
     }
 
     /// The failure a raised value reports: the text its diagnostic spells, which is a text's own bytes
@@ -1155,16 +1126,10 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        build(values.budget(), |p| {
-            p.bytes(kind(left))?;
-            p.bytes(b" (")?;
-            p.bytes(a.as_slice())?;
-            p.bytes(b") and ")?;
-            p.bytes(kind(right))?;
-            p.bytes(b" (")?;
-            p.bytes(b.as_slice())?;
-            p.bytes(b") cannot be subtracted")
-        })
+        message(values.budget(), &[
+            kind(left), b" (", a.as_slice(), b") and ", kind(right), b" (", b.as_slice(),
+            b") cannot be subtracted",
+        ])
     }
 
     /// `*`: numbers multiply, text repeats by a truncated count, objects merge all the way down.
@@ -1291,10 +1256,7 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        build(values.budget(), |p| {
-            p.bytes(b"invalid string repetition count: ")?;
-            p.bytes(shown.as_slice())
-        })
+        message(values.budget(), &[b"invalid string repetition count: ", shown.as_slice()])
     }
 
     /// `number (1) and number (0) cannot be divided [ (remainder)] because the divisor is zero` (§5.4).
@@ -1307,17 +1269,10 @@ impl Eval {
             Ok(bytes) => bytes,
             Err(fail) => return fail,
         };
-        build(values.budget(), |p| {
-            p.bytes(b"number (")?;
-            p.bytes(a.as_slice())?;
-            p.bytes(b") and number (")?;
-            p.bytes(b.as_slice())?;
-            p.bytes(b") cannot be divided")?;
-            if remainder {
-                p.bytes(b" (remainder)")?;
-            }
-            p.bytes(b" because the divisor is zero")
-        })
+        message(values.budget(), &[
+            b"number (", a.as_slice(), b") and number (", b.as_slice(), b") cannot be divided",
+            if remainder { b" (remainder)" } else { b"" }, b" because the divisor is zero",
+        ])
     }
 
     /// A number as a diagnostic spells it: the compact rendering, or the name a nonfinite one takes.
@@ -1471,7 +1426,7 @@ impl Eval {
             self.phase(3);
         }
         match self.current.cur {
-            Value::Object(_) => return Err(build(values.budget(), |p| p.bytes(b"Cannot convert object to primitive value"))),
+            Value::Object(_) => return Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
             Value::Array(id) => {
                 meter.depth(self.key_arrays.len() as u64 + 1)?;
                 self.key_arrays.try_push((id, 0))?;
@@ -1913,6 +1868,50 @@ impl Eval {
         Ok(())
     }
 
+    #[inline(never)]
+    fn reserved_object(&mut self, name: TextId, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let args = values.text(name) == b"$ARGS";
+        let slot = if args { &mut self.args } else { &mut self.env };
+        let id = match *slot {
+            Some(id) => id,
+            None => {
+                let id = values.try_object()?;
+                if args {
+                    meter.member(true, 0)?;
+                    let positional = values.try_text(b"positional", 10)?;
+                    let array = values.try_array()?;
+                    values.try_set(id, positional, Value::Array(array))?;
+                    meter.member(true, 1)?;
+                    let named = values.try_text(b"named", 5)?;
+                    let map = values.try_object()?;
+                    values.try_set(id, named, Value::Object(map))?;
+                }
+                *slot = Some(id);
+                id
+            }
+        };
+        self.emit(Value::Object(id))
+    }
+
+    #[inline(never)]
+    fn resume_array(&mut self, inner: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 && inner != NONE {
+            return self.spawn(inner, input);
+        }
+        let out = values.try_array()?;
+        let mut at = 0;
+        while at < self.last_len() {
+            let Some(value) = self.last(at) else { break };
+            meter.member(true, at)?;
+            values.try_push(out, value)?;
+            at += 1;
+        }
+        self.emit(Value::Array(out))?;
+        Ok(())
+    }
+
     /// The machine itself: the current frame, the child streams it waits for, and the results of a
     /// completed root, with no `try` in sight (§5.4).
     #[inline(never)]
@@ -1933,29 +1932,7 @@ impl Eval {
             meter.iteration()?;
             meter.charge(1)?;
             match node {
-                Node::Variable(name) if matches!(values.text(name), b"$ARGS" | b"$ENV") => {
-                    let args = values.text(name) == b"$ARGS";
-                    let slot = if args { &mut self.args } else { &mut self.env };
-                    let id = match *slot {
-                        Some(id) => id,
-                        None => {
-                            let id = values.try_object()?;
-                            if args {
-                                meter.member(true, 0)?;
-                                let positional = values.try_text(b"positional", 10)?;
-                                let array = values.try_array()?;
-                                values.try_set(id, positional, Value::Array(array))?;
-                                meter.member(true, 1)?;
-                                let named = values.try_text(b"named", 5)?;
-                                let map = values.try_object()?;
-                                values.try_set(id, named, Value::Object(map))?;
-                            }
-                            *slot = Some(id);
-                            id
-                        }
-                    };
-                    self.emit(Value::Object(id))?;
-                }
+                Node::Variable(name) if matches!(values.text(name), b"$ARGS" | b"$ENV") => self.reserved_object(name, values, meter)?,
                 Node::Variable(name) => {
                     let at = self.locals.len().checked_sub(self.current.i.saturating_add(1));
                     match at.and_then(|i| self.locals.as_slice().get(i)).copied() {
@@ -2075,10 +2052,7 @@ impl Eval {
                 Node::Break(name) => {
                     meter.string((values.units(name) as u64).saturating_add(6))?;
                     meter.charge(values.text(name).len() as u64)?;
-                    return Err(build(values.budget(), |p| {
-                        p.bytes(b"break ")?;
-                        p.bytes(values.text(name))
-                    }));
+                    return Err(message(values.budget(), &[b"break ", values.text(name)]));
                 }
                 Node::Label { body, .. } => {
                     if phase == 0 {
@@ -2113,21 +2087,7 @@ impl Eval {
                 Node::Branch { .. } => self.phase(DONE),
                 Node::Iterate { base } => self.resume_iterate(base, values, meter)?,
                 Node::Index { base, index } => self.resume_index(base, index, values)?,
-                Node::Array { inner } => {
-                    if phase == 0 && inner != NONE {
-                        self.spawn(inner, input)?;
-                        continue;
-                    }
-                    let out = values.try_array()?;
-                    let mut at = 0;
-                    while at < self.last_len() {
-                        let Some(value) = self.last(at) else { break };
-                        meter.member(true, at)?;
-                        values.try_push(out, value)?;
-                        at += 1;
-                    }
-                    self.emit(Value::Array(out))?;
-                }
+                Node::Array { inner } => self.resume_array(inner, values, meter)?,
                 Node::Object { first, len } => self.resume_object(first, len, prog, values, meter)?,
                 Node::Join { inner } => self.resume_join(inner, values, meter)?,
                 Node::Cat { left, right } => self.resume_cat(left, right, values, meter)?,

@@ -120,7 +120,7 @@ fn unrecognized(doc: &mut Doc<'_>) -> QueryFail {
         .and_then(|_| doc.meter.string(detail.len() as u64)) {
         return e;
     }
-    json::build(doc.values.budget(), |p| p.bytes(detail))
+    json::message(doc.values.budget(), &[detail])
 }
 
 enum Phase {

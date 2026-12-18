@@ -3,7 +3,7 @@ use super::*;
 use crate::mem::MemError::Overflow;
 
 fn diagnostic(values: &Values, detail: &[u8]) -> QueryFail {
-    build(values.budget(), |p| p.bytes(detail))
+    message(values.budget(), &[detail])
 }
 
 // String paths iterate Unicode scalars, including paired UTF-16 units.
