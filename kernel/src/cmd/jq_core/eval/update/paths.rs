@@ -327,7 +327,9 @@ impl Eval {
                     self.current.j = base as usize;
                 }
                 Some(Node::Identity) if pending > self.current.mark => self.phase(ACCESS),
-                _ => return self.emit(input),
+                // An unsupported tail leaves its input intact. A prior pipe head
+                // still writes that value back through its own terminal key.
+                _ => self.phase(REBUILD),
             },
             ACCESS | DYNAMIC => {
                 let key = if self.current.phase == DYNAMIC {
