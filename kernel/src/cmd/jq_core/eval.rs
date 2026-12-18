@@ -1913,6 +1913,50 @@ impl Eval {
         Ok(())
     }
 
+    #[inline(never)]
+    fn reserved_object(&mut self, name: TextId, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let args = values.text(name) == b"$ARGS";
+        let slot = if args { &mut self.args } else { &mut self.env };
+        let id = match *slot {
+            Some(id) => id,
+            None => {
+                let id = values.try_object()?;
+                if args {
+                    meter.member(true, 0)?;
+                    let positional = values.try_text(b"positional", 10)?;
+                    let array = values.try_array()?;
+                    values.try_set(id, positional, Value::Array(array))?;
+                    meter.member(true, 1)?;
+                    let named = values.try_text(b"named", 5)?;
+                    let map = values.try_object()?;
+                    values.try_set(id, named, Value::Object(map))?;
+                }
+                *slot = Some(id);
+                id
+            }
+        };
+        self.emit(Value::Object(id))
+    }
+
+    #[inline(never)]
+    fn resume_array(&mut self, inner: u32, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let phase = self.current.phase;
+        let input = self.current.input;
+        if phase == 0 && inner != NONE {
+            return self.spawn(inner, input);
+        }
+        let out = values.try_array()?;
+        let mut at = 0;
+        while at < self.last_len() {
+            let Some(value) = self.last(at) else { break };
+            meter.member(true, at)?;
+            values.try_push(out, value)?;
+            at += 1;
+        }
+        self.emit(Value::Array(out))?;
+        Ok(())
+    }
+
     /// The machine itself: the current frame, the child streams it waits for, and the results of a
     /// completed root, with no `try` in sight (§5.4).
     #[inline(never)]
@@ -1933,29 +1977,7 @@ impl Eval {
             meter.iteration()?;
             meter.charge(1)?;
             match node {
-                Node::Variable(name) if matches!(values.text(name), b"$ARGS" | b"$ENV") => {
-                    let args = values.text(name) == b"$ARGS";
-                    let slot = if args { &mut self.args } else { &mut self.env };
-                    let id = match *slot {
-                        Some(id) => id,
-                        None => {
-                            let id = values.try_object()?;
-                            if args {
-                                meter.member(true, 0)?;
-                                let positional = values.try_text(b"positional", 10)?;
-                                let array = values.try_array()?;
-                                values.try_set(id, positional, Value::Array(array))?;
-                                meter.member(true, 1)?;
-                                let named = values.try_text(b"named", 5)?;
-                                let map = values.try_object()?;
-                                values.try_set(id, named, Value::Object(map))?;
-                            }
-                            *slot = Some(id);
-                            id
-                        }
-                    };
-                    self.emit(Value::Object(id))?;
-                }
+                Node::Variable(name) if matches!(values.text(name), b"$ARGS" | b"$ENV") => self.reserved_object(name, values, meter)?,
                 Node::Variable(name) => {
                     let at = self.locals.len().checked_sub(self.current.i.saturating_add(1));
                     match at.and_then(|i| self.locals.as_slice().get(i)).copied() {
@@ -2113,21 +2135,7 @@ impl Eval {
                 Node::Branch { .. } => self.phase(DONE),
                 Node::Iterate { base } => self.resume_iterate(base, values, meter)?,
                 Node::Index { base, index } => self.resume_index(base, index, values)?,
-                Node::Array { inner } => {
-                    if phase == 0 && inner != NONE {
-                        self.spawn(inner, input)?;
-                        continue;
-                    }
-                    let out = values.try_array()?;
-                    let mut at = 0;
-                    while at < self.last_len() {
-                        let Some(value) = self.last(at) else { break };
-                        meter.member(true, at)?;
-                        values.try_push(out, value)?;
-                        at += 1;
-                    }
-                    self.emit(Value::Array(out))?;
-                }
+                Node::Array { inner } => self.resume_array(inner, values, meter)?,
                 Node::Object { first, len } => self.resume_object(first, len, prog, values, meter)?,
                 Node::Join { inner } => self.resume_join(inner, values, meter)?,
                 Node::Cat { left, right } => self.resume_cat(left, right, values, meter)?,
