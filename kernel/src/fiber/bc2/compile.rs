@@ -3,6 +3,7 @@
 use super::*;
 use syntax::{SimpleCmd, Span, WordId};
 
+#[allow(dead_code)]
 fn simple(ast: &Ast, index: usize) -> Option<&SimpleCmd> {
     let id = ast.stmt_lists.get(ast.root.range())?.get(index)?;
     let stmt = ast.stmts.get(id.0 as usize)?;
@@ -15,6 +16,7 @@ fn simple(ast: &Ast, index: usize) -> Option<&SimpleCmd> {
     (simple.assigns.is_empty() && simple.redirs.is_empty()).then_some(simple)
 }
 
+#[allow(dead_code)]
 fn literal(ast: &Ast, id: WordId) -> Option<(u8, Span)> {
     let word = ast.words.get(id.0 as usize)?;
     let [part] = ast.parts.get(word.parts.range())? else { return None };
@@ -29,55 +31,51 @@ impl Fiber {
     // One input word or one instruction checked per turn. No command can
     // observe a partial list, even when rejection comes at the last word.
     #[inline(never)]
-    pub(super) fn prepare_chunk(&mut self, ast: &Ast) -> Result<Option<Step>, Fail> {
+    pub(super) fn prepare_chunk(&mut self) -> Result<Option<Step>, Fail> {
         while self.vm.bc.chunk.is_none() {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             self.charge_work(1)?;
             let m = &mut self.vm.bc;
             if let Some(check) = m.checking.as_mut() {
-                if check.step(&[])? {
-                    let done = m.checking.take().ok_or(code::Fault::Invalid)?;
-                    m.chunk = Some(done.finish()?);
-                }
-            } else if m.next == ast.root.len() {
-                let mut code = m.writing.take().ok_or(code::Fault::Invalid)?;
-                code.emit(RETURN, &[EXIT])?;
-                m.checking = Some(Check::begin(code, ROOT, ast.bytes.len())?);
-            } else {
-                let Some(cmd) = simple(ast, m.next) else { return Ok(Some(self.unsupported())) };
-                let args = ast.word_lists.get(cmd.args.range()).ok_or(code::Fault::Invalid)?;
-                let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
-                if m.word > args.len() {
-                    code.emit(INVOKE, &[0, u32::try_from(m.word).map_err(|_| Fail::Arguments)?])?;
-                    m.word = 0;
-                    m.next = m.next.checked_add(1).ok_or(code::Fault::Invalid)?;
-                    continue;
-                }
-                let id = if m.word == 0 { cmd.name } else { args.get(m.word - 1).copied() };
-                let Some((op, span)) = id.and_then(|id| literal(ast, id))
-                    else { return Ok(Some(self.unsupported())) };
-                let text = ast.bytes.get(span.range()).ok_or(code::Fault::Invalid)?;
-                if op == LIT && text.iter().any(|b| matches!(b, b'*' | b'?' | b'[')) {
-                    return Ok(Some(self.unsupported()));
-                }
-                if m.word == 0 {
-                    let name = text;
-                    if name == b"echo" && !self.shell.is_custom(name) {
-                        let first = args.first().and_then(|id| literal(ast, *id))
-                            .and_then(|(_, s)| ast.bytes.get(s.range()));
-                        // Stage B admits option processing. A leading dash stays
-                        // outside this literal-only command adapter until then.
-                        if first.is_some_and(|arg| arg.starts_with(b"-")) {
-                            return Ok(Some(self.unsupported()));
-                        }
+                if check.step(&[])? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }
+                continue;
+            }
+            match m.front.stage {
+                0 => if m.front.step_scan(&m.source)? {
+                    if m.front.blank { self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step())); }
+                    let fast = self.raw_script || (m.front.ascii && !m.front.has_nl && m.source.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
+                    let units = m.front.units;
+                    if !fast { m.front.begin_norm(); } else if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); } else { m.front.stage = 2; }
+                },
+                1 => if m.front.step_norm(&m.source)? {
+                    m.source = core::mem::replace(&mut m.front.norm, KBytes::new_in(&self.live));
+                    let units = m.front.units;
+                    if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); }
+                    m.front.stage = 2;
+                },
+                2 => if let Some(tok) = m.front.pending.take() {
+                    let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
+                    if let Some(end) = m.front.step_tok(tok, &m.source, &self.shell, code)? {
+                        return Ok(Some(match end {
+                            End::Unsupported => self.unsupported(),
+                            End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg]),
+                            End::Unexpected(l, c, s, e) => {
+                                let raw = self.vm.bc.source.get(s as usize..e as usize).unwrap_or(b"?");
+                                let mut buf = [0u8; 8]; let len = raw.len().min(buf.len());
+                                for (d, &b) in buf.iter_mut().zip(raw.iter()) { *d = b; }
+                                self.bc_syntax(l, c, &[b"syntax error near unexpected token `", buf.get(..len).unwrap_or(b"?"), b"'"])
+                            }
+                        }));
                     }
-                    if !matches!(name, b"echo" | b"cat") && !self.shell.is_custom(name) {
-                        return Ok(Some(self.unsupported()));
+                    if m.front.stage == 3 { m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.source.len())?); }
+                } else {
+                    match m.front.lex.step(&m.source) {
+                        Ok(tok) => m.front.pending = tok,
+                        Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                        Err(lex::LexErr::Syntax { line, col, msg }) => return Ok(Some(self.bc_syntax(line, col, &[msg]))),
                     }
-                }
-                code.emit(op, &[span.start, span.end])?;
-                code.emit(END_WORD, &[])?;
-                m.word = m.word.checked_add(1).ok_or(Fail::Arguments)?;
+                },
+                _ => return Err(code::Fault::Invalid.into()),
             }
         }
         Ok(None)

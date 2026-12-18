@@ -6,16 +6,16 @@ use syntax::{Command, WordPart};
 mod code;
 mod compile;
 mod dispatch;
-#[allow(dead_code)]
 mod lex;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 // One bounded input block until the incremental front end replaces Ast::parse.
+#[allow(dead_code)]
 pub(super) const WINDOW: usize = 256;
 
 pub(super) struct Machine {
-    next: usize,
-    word: usize,
+    pub(super) source: KBytes,
+    pub(super) front: compile::Front,
     run: dispatch::Run,
     end: u64,
     fs_len: usize,
@@ -27,15 +27,30 @@ pub(super) struct Machine {
 impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
-            run: dispatch::Run::new(live), end: 0, fs_len: 0, next: 0, word: 0,
+            source: KBytes::new_in(live), front: compile::Front::new(live),
+            run: dispatch::Run::new(live), end: 0, fs_len: 0,
             writing: Some(Emitter::new(live)), checking: None, chunk: None,
         }
     }
 }
 
 impl Fiber {
+    pub(super) fn bc_prepare(&mut self, source: KBytes) -> Option<Step> {
+        let cap = self.shell.lim.vals[I_SOURCE_BYTES];
+        if let Some((units, bytes)) = self.overflow {
+            if units > cap || bytes > cap { return Some(self.finish_prepare_err(0, cap, None)); }
+            if let Some(fail) = self.take_failure() { return Some(self.end_fail(fail)); }
+            return Some(self.finish_prepare_err(1, units, None));
+        }
+        if source.len() as u64 > cap { return Some(self.finish_prepare_err(0, cap, None)); }
+        if let Some(fail) = self.take_failure() { return Some(self.end_fail(fail)); }
+        self.vm.bc.source = source;
+        None
+    }
+
     // Until incremental lexing, admit only one bounded parse block. Count
     // punctuation separately so an operator run cannot hide extra tokens.
+    #[allow(dead_code)]
     pub(super) fn small_unit(&self, source: &[u8]) -> bool {
         if source.len() > WINDOW || self.args.len() > 8 { return false; }
         let mut bytes = source.len();
@@ -113,7 +128,6 @@ impl Fiber {
         self.finish_msg(2, Status::Completed, None, true, &[b"sh2: unsupported\n"]);
         self.done_step()
     }
-    #[allow(dead_code)]
     pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Step {
         let mut t = Diagnostic::new();
         t.push(b"bash: ");

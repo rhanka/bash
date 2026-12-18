@@ -81,9 +81,7 @@ impl Fiber {
 impl Fiber {
     #[inline(never)]
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
-        let program = self.vm.cur.clone().ok_or(Invalid)?;
-        let ast = &program.ast;
-        if let Some(step) = self.prepare_chunk(ast)? { return Ok(Some(step)); }
+        if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
         loop {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
@@ -107,11 +105,11 @@ impl Fiber {
                         self.work.cmds.set(count);
                         self.hit_coverage("bash:cmd:SimpleCommand")?;
                     } else { self.hit_coverage("bash:expansion:word_glob")?; }
-                    let r = &mut self.vm.bc.run;
-                    let span = ast.bytes.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
-                    let len = r.field.len().checked_add(span.len()).ok_or(Fail::StringLength)?;
+                    let m = &mut self.vm.bc;
+                    let span = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
+                    let len = m.run.field.len().checked_add(span.len()).ok_or(Fail::StringLength)?;
                     if len as u64 > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
-                    r.field.try_extend_from_slice(span)?;
+                    m.run.field.try_extend_from_slice(span)?;
                 }
                 END_WORD => {
                     let word = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
