@@ -744,20 +744,8 @@ impl<'a> Parser<'a> {
         self.top().filter(|f| f.open == Tok::If)
     }
 
-    /// The value one `if` section produced: its level folds its operators, then its comma and pipe
-    /// chains, and a keyword that arrives before any value refuses the section (§5.4).
-    fn section(
-        &mut self,
-        ready: bool,
-        pipe: u32,
-        left: u32,
-        cur: u32,
-        token: Token,
-        values: &Values,
-    ) -> Result<u32, QueryFail> {
-        if !ready {
-            return Err(self.error(token, values));
-        }
+    /// The suffix dispatcher calls this only with a completed conditional section.
+    fn section(&mut self, pipe: u32, left: u32, cur: u32) -> Result<u32, QueryFail> {
         let folded = self.reduce(0, cur)?;
         self.fold(pipe, left, folded)
     }
@@ -1272,7 +1260,7 @@ impl<'a> Parser<'a> {
         match token.kind {
             // `then` closes the condition of the open `if` and opens its first branch (§5.4).
             Tok::Then if self.if_top().is_some_and(|f| f.phase == 0) => {
-                let cond = self.section(true, pipe, left, cur, token, values)?;
+                let cond = self.section(pipe, left, cur)?;
                 let prior = self.if_top().map_or(NONE, |f| f.base);
                 let branch = self.node(Node::Branch { cond, then: NONE, prior })?;
                 if let Some(slot) = self.frames.as_mut_slice().last_mut() {
@@ -1282,7 +1270,7 @@ impl<'a> Parser<'a> {
             }
             // `elif` closes the branch it interrupts and reads one more condition (§5.4).
             Tok::Elif if self.if_top().is_some_and(|f| f.phase == 1) => {
-                let then = self.section(true, pipe, left, cur, token, values)?;
+                let then = self.section(pipe, left, cur)?;
                 self.patch(then);
                 if let Some(slot) = self.frames.as_mut_slice().last_mut() {
                     (slot.phase, slot.elif) = (0, true);
@@ -1291,7 +1279,7 @@ impl<'a> Parser<'a> {
             }
             // `else` closes the branch it interrupts and keeps its own for `end` (§5.4).
             Tok::Else if self.if_top().is_some_and(|f| f.phase == 1) => {
-                let then = self.section(true, pipe, left, cur, token, values)?;
+                let then = self.section(pipe, left, cur)?;
                 self.patch(then);
                 if let Some(slot) = self.frames.as_mut_slice().last_mut() {
                     slot.phase = 2;
@@ -1300,7 +1288,7 @@ impl<'a> Parser<'a> {
             }
             // `end` folds the sections the group collected into one nested `if` (§5.4).
             Tok::End if self.if_top().is_some_and(|f| f.phase >= 1) => {
-                let done = self.section(true, pipe, left, cur, token, values)?;
+                let done = self.section(pipe, left, cur)?;
                 let Some(frame) = self.if_top().copied() else { return Err(self.error(token, values)) };
                 let alt = if frame.phase == 2 {
                     done
@@ -1582,7 +1570,7 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn close_scope(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
         -> Result<Level, QueryFail> {
-        let (mut cur, mut left, mut pipe, mut acc) = level;
+        let (cur, left, pipe, _) = level;
         if self.top().is_some_and(|f| f.open == Tok::Def && f.phase == 3) {
             if token.kind != Tok::Semi {
                 return Err(self.diagnostic(values, b"Expected ';' after function body", true));
@@ -1592,21 +1580,19 @@ impl<'a> Parser<'a> {
             if let Some(f) = self.frames.as_mut_slice().last_mut() {
                 (f.start, f.phase) = (body, 4);
             }
-            (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
             self.advance(values, meter)?;
-            return Ok((cur, left, pipe, acc));
+            return Ok((NONE, NONE, NONE, NONE));
         }
         let (frame, inner) = self.pop(values, cur)?;
         let body = self.fold(pipe, left, inner)?;
-        cur = self.node(if frame.open == Tok::Def {
+        let cur = self.node(if frame.open == Tok::Def {
             Node::Def { name: TextId(frame.base), params: frame.args, body: frame.start, rest: body }
         } else if frame.open == Tok::Label {
             Node::Label { name: TextId(frame.base), body }
         } else {
             Node::Bind { source: frame.base, pattern: frame.start, body, fold: None }
         })?;
-        (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
-        Ok((cur, left, pipe, acc))
+        Ok((cur, frame.left, frame.pipe, frame.acc))
     }
 
     // After a complete term, reduce tighter operators first. Only one comparison is allowed.
