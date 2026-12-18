@@ -1,0 +1,83 @@
+{
+  "case": "l9a2-s10/46-batches",
+  "caseHash": "da2cbfaee1ecaa219a9d9af62bf03080b52d993095a29e8ae9616509bc88d9d4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer",
+        "i": "501"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "501:big/f0:big/f99\n"
+    }
+  ],
+  "trace": [
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 502,
+        "evalTimeMs": null,
+        "nodeCount": 502,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "big",
+        "resultsFound": 501
+      },
+      "name": "searchPath"
+    }
+  ]
+}

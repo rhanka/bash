@@ -1,0 +1,544 @@
+{
+  "case": "l9a2-s10/47-syntax",
+  "caseHash": "6edfac5c8ff1b4663a5c882405ccfb8e471102cda331457551f9f6d9c3b5f529",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 1,
+      "stderr": "find: missing argument to `-exec'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 1,
+      "stderr": "find: missing argument to `-exec'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 1,
+      "stderr": "find: missing argument to `-exec'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 1,
+      "stderr": "find: missing argument to `-exec'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 1,
+      "stderr": "find: invalid argument `+' to `-exec'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 1,
+      "stderr": "find: invalid argument `+' to `-exec'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 1,
+      "stderr": "find: invalid argument `+' to `-exec'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 1,
+      "stderr": "find: invalid argument `+' to `-exec'\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "6",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 6,
+      "stderr": "find: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 5,
+      "stderr": "find: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "3",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 3,
+      "stderr": "find: missing: No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "127",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 127,
+      "stderr": "bash: missing_cmd: command not found\n",
+      "stdout": "a\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "child dir/c.txt\nchild dir/sub/z\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a\n"
+    }
+  ],
+  "trace": [
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 0,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 4,
+        "evalTimeMs": null,
+        "nodeCount": 4,
+        "otherTimeMs": null,
+        "readdirCalls": 2,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "dir",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "a",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    }
+  ]
+}

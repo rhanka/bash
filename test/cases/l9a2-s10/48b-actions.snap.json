@@ -1,0 +1,101 @@
+{
+  "case": "l9a2-s10/48b-actions",
+  "caseHash": "b44413418655e15f1e8570c6b897acda4550d591019a2e33ff05269bf2dedc97",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/work/d/leaf": {
+      "content": {
+        "base64": "enp6"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/work/log": {
+      "content": {
+        "base64": "c3luYwpxdWV1ZWQK"
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "sync\n1\nqueued\nd/leaf\n"
+    }
+  ],
+  "trace": [
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 2,
+        "batchTimeMs": null,
+        "earlyPrunes": 1,
+        "evalCalls": 5,
+        "evalTimeMs": null,
+        "nodeCount": 3,
+        "otherTimeMs": null,
+        "readdirCalls": 1,
+        "readdirTimeMs": null,
+        "statCalls": 3,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "d",
+        "resultsFound": 3
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 0,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "d/leaf",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    }
+  ]
+}

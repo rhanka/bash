@@ -1,0 +1,33 @@
+{
+  "id": "l9a2-s10/46-batches",
+  "title": "One invocation across a 501-file traversal frontier",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4"
+  },
+  "capture": {
+    "trace": true,
+    "fs": false
+  },
+  "steps": [
+    {
+      "script": "mkdir big; i=0; while [ $i -lt 501 ]; do printf x > big/f$i; i=$((i+1)); done"
+    },
+    {
+      "script": "find big -type f -exec sh -c 'echo \"$#:$1:${501}\"' _ '{}' +"
+    }
+  ]
+}
