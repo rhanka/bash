@@ -319,7 +319,7 @@ impl Frame {
                     else if self.op_ix < o.args.len() { self.phase = Phase::Open; }
                     else {
                         if ctx.stdin().len() > self.rem_input { return Err(self.input_limit(&b)); }
-                        self.borrowed = !ctx.fiber.fds.stdin_descriptor;
+                        self.borrowed = !ctx.fiber.fds.stdin_descriptor();
                         let cur = replace(ctx.stdin(), KChunks::new_in(&b));
                         self.op_ix += 1;
                         self.rem_input -= cur.len(); o.st.set_main_source(cur); self.phase = Phase::Records;

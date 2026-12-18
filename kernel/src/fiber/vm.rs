@@ -506,6 +506,7 @@ struct ShellState {
     nested_stdin: Option<KChunks>,
     /// A capture isolates both the mounted buffer and its eventual position update.
     nested_lease: Option<fdio::StdinLease>,
+    saved_cursor: Option<u64>,
     /// The nested command-word search, resumed across slices (§3.1).
     nested_search: PathSearch,
     /// Script-level VM fields saved by `bash`/`sh` entry (`script_reset == true`).
@@ -1732,7 +1733,9 @@ impl Fiber {
     /// `SubshellEnd` frame (shared by both subshell scheduling sites).
     fn push_subshell_end(&mut self, parent_in_loop: bool) -> Result<(), Fail> {
         let env = self.env.try_clone()?;
-        let state = self.save_state()?;
+        let mut state = self.save_state()?;
+        // Parentheses isolate the group cursor but share the descriptor position.
+        state.saved_cursor = self.fds.group_cursor().map(|p| p.get());
         self.charge_work(self.comp_cost())?;
         let mut comps = KVec::new_in(&self.live);
         let mut comp_default = KBytes::new_in(&self.live);
@@ -1781,6 +1784,7 @@ impl Fiber {
             nested_env: None,
             nested_stdin: None,
             nested_lease: None,
+            saved_cursor: None,
             nested_search: PathSearch::default(),
             script_reset: false,
             call_depth: 0,
@@ -1839,6 +1843,7 @@ impl Fiber {
         self.vm.functions = s.functions;
         self.vm.alias_active = s.alias_active;
         self.fds = s.fds;
+        self.fds.restore_cursor(s.saved_cursor);
         self.traps = s.traps;
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
@@ -4094,7 +4099,7 @@ impl Fiber {
     ) -> Result<(), Fail> {
         // A forwarding child continues at the wrapper's offset. A capture gets
         // empty stdin, so park the intact lease with the caller's script state.
-        let timed_input = matches!(timeout, NestedTimeout::Active(_)) && self.fds.stdin_descriptor;
+        let timed_input = matches!(timeout, NestedTimeout::Active(_)) && self.fds.stdin_descriptor();
         if !timed_input && !matches!(timeout, NestedTimeout::Capture) && self.vm.io.stdin_lease.is_some() {
             self.unmount_stdin();
         }
@@ -4274,6 +4279,10 @@ impl Fiber {
         );
         self.vm.nested_state.try_reserve(1)?;
         let mut fresh_fds = FdTable::new_in(&self.live);
+        let saved_cursor = if self.fds.grouped() {
+            fresh_fds.input = StdinMode::Local;
+            self.fds.group_cursor().map(|p| p.get())
+        } else { None };
         fresh_fds.std[0] = s0;
         fresh_fds.std[1] = s1;
         fresh_fds.std[2] = s2;
@@ -4294,6 +4303,7 @@ impl Fiber {
             nested_env: None,
             nested_stdin: None,
             nested_lease: self.vm.io.stdin_lease.take(),
+            saved_cursor,
             nested_search: PathSearch::default(),
             script_reset: true,
             call_depth: core::mem::take(&mut self.vm.call_depth),
@@ -4433,8 +4443,7 @@ impl Fiber {
                         if let Some(lease) = self.vm.io.stdin_lease.take() {
                             stdin = Some(lease.release(0));
                             self.fds.std[0] = FdEntry::Stdin;
-                            self.fds.stdin_descriptor = false;
-                            self.fds.dup_offset = None;
+                            self.fds.input = StdinMode::Stream;
                         }
                     }
                     if argv.is_empty() {
