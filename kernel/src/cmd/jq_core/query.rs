@@ -1381,6 +1381,81 @@ impl<'a> Parser<'a> {
         Ok((cur, left, pipe, acc))
     }
 
+    #[inline(never)]
+    fn prefix(&mut self, token: Token, level: Level, values: &mut Values, meter: &mut Meter)
+        -> Result<Level, QueryFail> {
+        let (mut cur, mut left, mut pipe, mut acc) = level;
+        match token.kind {
+            Tok::Dot => {
+                self.advance_field(values, meter)?;
+                cur = match self.name_after(self.cur) {
+                    Some(name) => {
+                        self.advance(values, meter)?;
+                        self.node(Node::Field { base: 0, name })?
+                    }
+                    None => 0,
+                };
+                return Ok((cur, left, pipe, acc));
+            }
+            Tok::Reduce | Tok::Foreach | Tok::Def | Tok::Break | Tok::Label => {
+                (cur, left, pipe, acc) = self.declaration(token, (cur, left, pipe, acc), values, meter)?;
+            }
+            Tok::Recurse => cur = self.node(Node::Recurse)?,
+            Tok::Number => cur = self.literal(token.num)?,
+            Tok::Text => {
+                let chunk = self.node(Node::Literal(Value::Text(token.text)))?;
+                acc = self.cat(acc, chunk)?;
+                if token.more {
+                    let frame = Self::frame(Tok::Interp, NONE, NONE, (left, pipe, acc));
+                    self.push(frame, meter)?;
+                    (left, pipe, acc) = (NONE, NONE, NONE);
+                } else {
+                    cur = acc;
+                    acc = NONE;
+                }
+            }
+            Tok::Ident => cur = self.name_term(token, values)?,
+            // `not` is a bare term of the language, not a call: it takes no argument (§5.3).
+            Tok::Not => cur = self.node(Node::Not)?,
+            Tok::Try | Tok::If | Tok::Open | Tok::Bracket | Tok::Brace => {
+                self.push(Self::frame(token.kind, NONE, NONE, (left, pipe, acc)), meter)?;
+                (left, pipe, acc) = (NONE, NONE, NONE);
+                if token.kind == Tok::Brace {
+                    self.advance_name(values, meter)?;
+                    return Ok((cur, left, pipe, acc));
+                }
+            }
+            // `f()` is a call the argument list leaves empty, unlike the empty group `()` that
+            // a plain parenthesis opens (§5.5).
+            Tok::Close
+                if left == NONE && pipe == NONE
+                    && self.ops.len() == self.floor
+                    && self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE && f.args.len == 0) =>
+            {
+                let Some(frame) = self.frames.pop() else { return Err(self.error(token, values)) };
+                self.floor = frame.floor as usize;
+                self.signs = frame.signs;
+                cur = frame.base;
+                (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
+            }
+            // A sign belongs to the term that follows it, so it is read before that term (§5.4);
+            // the body and handler of a `try` start with a term, which a sign is not (§5.5).
+            Tok::Neg => {
+                if self.try_top().is_some() {
+                    return Err(self.error(token, values));
+                }
+                self.advance(values, meter)?;
+                if !self.cur.kind.starts_term() { return Err(self.error(self.cur, values)) }
+                self.signs = self.signs.saturating_add(1);
+                return Ok((cur, left, pipe, acc));
+            }
+            _ if !token.kind.starts_term() => return Err(self.error(token, values)),
+            _ => {}
+        }
+        self.advance(values, meter)?;
+        Ok((cur, left, pipe, acc))
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     pub(crate) fn poll(&mut self, values: &mut Values, meter: &mut Meter,
         should_yield: &mut dyn FnMut() -> bool) -> Result<Option<Program>, QueryFail> {
@@ -1570,79 +1645,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if !ready {
-                match token.kind {
-                    Tok::Dot => {
-                        self.advance_field(values, meter)?;
-                        cur = match self.name_after(self.cur) {
-                            Some(name) => {
-                                self.advance(values, meter)?;
-                                self.node(Node::Field { base: 0, name })?
-                            }
-                            None => 0,
-                        };
-                        continue;
-                    }
-                    Tok::Reduce | Tok::Foreach | Tok::Def | Tok::Break | Tok::Label => {
-                        (cur, left, pipe, acc) = self.declaration(token, (cur, left, pipe, acc), values, meter)?;
-                    }
-                    Tok::Recurse => cur = self.node(Node::Recurse)?,
-                    Tok::Number => cur = self.literal(token.num)?,
-                    Tok::Text => {
-                        let chunk = self.node(Node::Literal(Value::Text(token.text)))?;
-                        acc = self.cat(acc, chunk)?;
-                        if token.more {
-                            let frame = Self::frame(Tok::Interp, NONE, NONE, (left, pipe, acc));
-                            self.push(frame, meter)?;
-                            (left, pipe, acc) = (NONE, NONE, NONE);
-                        } else {
-                            cur = acc;
-                            acc = NONE;
-                        }
-                        self.advance(values, meter)?;
-                        continue;
-                    }
-                    Tok::Ident => cur = self.name_term(token, values)?,
-                    // `not` is a bare term of the language, not a call: it takes no argument (§5.3).
-                    Tok::Not => cur = self.node(Node::Not)?,
-                    Tok::Try | Tok::If | Tok::Open | Tok::Bracket | Tok::Brace => {
-                        self.push(Self::frame(token.kind, NONE, NONE, (left, pipe, acc)), meter)?;
-                        (left, pipe, acc) = (NONE, NONE, NONE);
-                        if token.kind == Tok::Brace {
-                            self.advance_name(values, meter)?;
-                            continue;
-                        }
-                    }
-                    // `f()` is a call the argument list leaves empty, unlike the empty group `()` that
-                    // a plain parenthesis opens (§5.5).
-                    Tok::Close
-                        if left == NONE
-                            && pipe == NONE
-                            && self.ops.len() == self.floor
-                            && self.top().is_some_and(|f| f.open == Tok::Open && f.base != NONE && f.args.len == 0) =>
-                    {
-                        let Some(frame) = self.frames.pop() else { return Err(self.error(token, values)) };
-                        self.floor = frame.floor as usize;
-                        self.signs = frame.signs;
-                        cur = frame.base;
-                        (left, pipe, acc) = (frame.left, frame.pipe, frame.acc);
-                        self.advance(values, meter)?;
-                        continue;
-                    }
-                    // A sign belongs to the term that follows it, so it is read before that term (§5.4);
-                    // the body and handler of a `try` start with a term, which a sign is not (§5.5).
-                    Tok::Neg => {
-                        if self.try_top().is_some() {
-                            return Err(self.error(token, values));
-                        }
-                        self.advance(values, meter)?;
-                        if !self.cur.kind.starts_term() { return Err(self.error(self.cur, values)) }
-                        self.signs = self.signs.saturating_add(1);
-                        continue;
-                    }
-                    _ if !token.kind.starts_term() => return Err(self.error(token, values)),
-                    _ => {}
-                }
-                self.advance(values, meter)?;
+                (cur, left, pipe, acc) = self.prefix(token, (cur, left, pipe, acc), values, meter)?;
                 continue;
             }
             match token.kind {
