@@ -1,0 +1,92 @@
+{
+  "case": "l16d-s5/09-roots",
+  "caseHash": "c236207a69969f32739d053a702cb7bee3c4bf78fb752870e5a58d9faf91c34c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js:1:foo food\na.js:2:FOO\na.js:4:foo\nsub/t.js:1:Foo\nsub/t.js:2:foo\nwords:1:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js:1:foo food\na.js:2:FOO\na.js:4:foo\nsub/t.js:1:Foo\nsub/t.js:2:foo\nwords:1:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "sub/t.js:1:Foo\nsub/t.js:2:foo\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "foo food\nFOO\nfoo\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a\u0000foo\n"
+    },
+    {
+      "env": {
+        "?": "1"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1:foo\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.js:1:foo food\na.js:2:FOO\na.js:4:foo\nsub/t.js:1:Foo\nsub/t.js:2:foo\n"
+    }
+  ]
+}
