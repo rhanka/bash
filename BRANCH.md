@@ -1,19 +1,24 @@
-# SZ-BC2 S1a — Validate private shell chunks
+# SZ-BC2 S1b — Dispatch and suspend verified instructions
 
 ## Objective
-Encode checked instructions, patch branches and validate every chunk before use. Cover truncated operands, invalid joins, domains and return targets.
+Execute validated calls via the shared command services. Check work overflow, slicing, cancellation and cleanup across native and host suspension.
 
 ## Scope / Guardrails
-- Stack `feat/szbc2-s1a` on `feat/szbc2-s0` in `tmp/szbc2-s`. Commit in the local clone.
+- Stack `feat/szbc2-s1b` on `feat/szbc2-s1a` in `tmp/szbc2-s`. Commit in the local clone.
 - Keep the default release byte-identical. Select the candidate only at compile time.
 - Use at most 850 changed lines in this slice and 150 per commit. Use only Rust, Node and shell.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `kernel/src/fiber.rs`
+  - `kernel/src/cmd/mod.rs`
+  - `kernel/src/fiber/vm.rs`
   - `kernel/src/fiber/bc2.rs`
-  - `kernel/src/fiber/bc2/code.rs`
-  - `kernel/src/fiber/bc2/code/tests.rs`
+  - `kernel/src/fiber/bc2/compile.rs`
+  - `kernel/src/fiber/bc2/dispatch.rs`
+  - `kernel/src/fiber/bc2/tests.rs`
+  - `test/szbc2.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
