@@ -608,6 +608,7 @@ fn recorded_query_cases_replay() -> T {
         "20g-error-empty-detail",
         "20h-if-and-chain-diagnostics",
         "20i-negated-if-term",
+        "20j-signed-calls",
     ] {
         replay_query(S5, case)?;
     }
