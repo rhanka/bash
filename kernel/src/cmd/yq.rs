@@ -75,13 +75,25 @@ fn json_out(writer: &mut JsonWriter, root: Value, doc: &mut Doc<'_>, out: &mut K
 }
 
 #[inline(never)]
-fn evaluate(run: &mut Run, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>) -> Result<Option<Phase>, QueryFail> {
+fn evaluate(run: &mut Run, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>,
+    _out: &mut KChunks) -> Result<Option<Phase>, QueryFail> {
     Ok(Some(match run.poll(doc, || ctx.should_yield())? {
         None => return Ok(None),
         Some(Next::End) => Phase::Publish,
         Some(Next::Item(v)) => match doc.options.output {
             Format::Yaml => Phase::EmitYaml(YamlWriter::new(v, doc)),
             Format::Json => Phase::EmitJson(v, JsonWriter::new(v, doc)),
+            #[cfg(y_xt)]
+            f @ (Format::Xml | Format::Toml) => {
+                super::parts::y_xt::write(f, v, doc, _out)?;
+                Phase::Evaluate
+            }
+            #[cfg(y_ic)]
+            f @ (Format::Ini | Format::Csv) => {
+                super::parts::y_ic::write(f, v, doc, _out)?;
+                Phase::Evaluate
+            }
+            #[cfg(not(all(y_ic, y_xt)))]
             _ => return Err(doc.unsupported()),
         },
     }))
@@ -138,6 +150,17 @@ impl Job {
                     (None, _) => single(Value::Null, &mut doc)?,
                     (_, Format::Yaml) => Phase::DecodeYaml(YamlReader::new(&doc, caps)),
                     (_, Format::Json) => Phase::DecodeJson(JsonReader::default()),
+                    #[cfg(y_xt)]
+                    (Some(src), f @ (Format::Xml | Format::Toml)) => {
+                        let value = super::parts::y_xt::read(f, src, &mut doc)?;
+                        single(value, &mut doc)?
+                    }
+                    #[cfg(y_ic)]
+                    (Some(src), f @ (Format::Ini | Format::Csv)) => {
+                        let value = super::parts::y_ic::read(f, src, &mut doc)?;
+                        single(value, &mut doc)?
+                    }
+                    #[cfg(not(all(y_ic, y_xt)))]
                     _ => return Err(doc.unsupported()),
                 }
             }
@@ -160,7 +183,7 @@ impl Job {
             }
             Phase::Evaluate => {
                 let run = self.run.as_mut().ok_or(Fail::Input)?;
-                let Some(next) = evaluate(run, &mut doc, ctx)? else { return Ok(Some(CmdPoll::Yield)) };
+                let Some(next) = evaluate(run, &mut doc, ctx, &mut self.staged)? else { return Ok(Some(CmdPoll::Yield)) };
                 next
             }
             Phase::EmitYaml(writer) => {
