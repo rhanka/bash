@@ -197,3 +197,13 @@ test("tar distinguishes codec failures from invalid decoded tar records", async 
     assert.equal(create.stderr, read.stderr.replace("tar: ", "tar: error creating archive: "));
   }
 });
+
+test("tar creates missing -C parents only on a confined write", async () => {
+  const bash = shell({ "/x": "X" });
+  ok(await bash.exec("tar -cf t x; tar -xf t -C new/out; cat new/out/x"), "X");
+  ok(await bash.exec("ln -s new link"));
+  assert.equal((await bash.exec("tar -xf t -C link/nested")).exitCode, 2);
+  assert.equal(await bash.fs.exists("/new/nested"), false);
+  const missing = await bash.exec("tar -xf absent -C new/out");
+  assert.equal(missing.stderr, "tar: absent: Cannot open: No such file or directory\n");
+});

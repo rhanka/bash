@@ -136,7 +136,7 @@ fn local_stat(vfs: &Vfs, path: &[u8]) -> Result<Option<Stat>, Error> {
 impl Target {
     /// Called afresh immediately before each mutation. Lstat follows
     /// ancestors, so inspect them in order, starting above the -C root.
-    /// Missing parents below that root may be created by the write itself.
+    /// The first write may create missing parents, including the -C root.
     fn check(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Error> {
         let root = local_stat(ctx.vfs(), b"/")?.ok_or(Code::NotFound)?;
         if root.kind != Kind::Dir { return Err(Code::NotDirectory.into()); }
@@ -156,7 +156,7 @@ impl Target {
             ctx.fiber.burn_ticks(work);
             let prefix = path.get(..end).ok_or(Code::Invalid)?;
             let Some(s) = local_stat(ctx.vfs(), prefix)? else {
-                if end <= self.root_len || self.inode.is_some() {
+                if self.inode.is_some() {
                     return Err(Code::NotFound.into());
                 }
                 missing = true;

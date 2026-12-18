@@ -161,7 +161,10 @@ impl CmdFrame for Tar {
             Err(Error::Limit(e)) => return Err(e),
             Err(Error::Usage(s)) => write_stderr_parts(ctx, &[s.as_bytes()])?,
             Err(Error::Source(Code::NotFound)) => {
-                write_stderr_parts(ctx, &[b"tar: ", self.path(), change::MISSING.as_bytes()])?;
+                let path = if matches!(self.stage, Stage::Read(..)) {
+                    self.opts.directory.as_deref().unwrap_or(b".")
+                } else { self.path() };
+                write_stderr_parts(ctx, &[b"tar: ", path, change::MISSING.as_bytes()])?;
             }
             Err(Error::Source(code)) => write_stderr_parts(ctx, &[b"tar: ", code.name().as_bytes(), b"\n"])?,
         }
