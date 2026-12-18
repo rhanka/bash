@@ -174,6 +174,8 @@ impl Plan {
             match self.cursor.next(source, fuel)? {
                 Step::Yield => break,
                 Step::Member(m) => self.include(m.record.start, m)?,
+                // Ignore complete blocks after the end pair, never a partial block.
+                Step::End(_) if !source.len().is_multiple_of(wire::BLOCK) => return Err(INVALID),
                 Step::End(n) if self.added_end.is_none() => {
                     self.added_end = Some(n);
                     self.cursor = self.limits.cursor(self.kept.budget());
@@ -574,6 +576,27 @@ mod tests {
                 archive(&b, &[(b"a", b"1"), (long, b"2"), (b"b", b"3"), (long, b"4")])?
             };
             if result.ok() != Some(want) { return Err("pax splice"); }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn splice_only_discards_block_aligned_trailers() -> Check {
+        let b = budget()?;
+        for flag in ["-rf", "-uf"] {
+            for tail in [b"garbage".as_slice(), &[0xab; wire::BLOCK], &wire::END] {
+                let mut opts = options(&b, flag.as_bytes(), b"t")?;
+                let mut old = archive(&b, &[(b"x", b"X")])?;
+                old.try_extend_from_slice(tail).map_err(|_| "trailer")?;
+                let added = archive(&b, &[(b"y", b"Y")])?;
+                let state = Splice::new(&mut opts, Some(old), added, CAPS).map_err(|_| "open")?;
+                let result = run(state);
+                if tail == b"garbage" {
+                    if result.err() != Some(INVALID) { return Err("partial block"); }
+                } else if result.ok() != Some(archive(&b, &[(b"x", b"X"), (b"y", b"Y")])?) {
+                    return Err("aligned trailer");
+                }
+            }
         }
         Ok(())
     }
