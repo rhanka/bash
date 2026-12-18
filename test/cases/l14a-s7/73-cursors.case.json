@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": "A 1\nB 2\nC 3\n",
+    "/w/b": "D 4\nE 5\n",
+    "/w/path": "out\n",
+    "/w/empty": ""
+  },
+  "id": "l14a-s7/73-cursors",
+  "steps": [
+    {
+      "script": "awk '{print FILENAME,NR,FNR,$0,(getline x),x,NR,FNR,$0,(getline y < \"b\"),y,NR,FNR} END {print (getline),NR,FNR,$0}' a b"
+    },
+    {
+      "script": "awk '{print $1,(getline),$1,$0,NF,NR,FNR} END {print \"end\",NR,FNR}' a b"
+    },
+    {
+      "script": "awk 'BEGIN {v=\"keep\";print (getline v < \"missing\"),v,ERRNO,(getline v < \"empty\"),v;print (getline < \"a\"),$0,(getline < \"missing\"),$0,(getline < \"empty\"),$0}'"
+    },
+    {
+      "script": "awk '{print (getline NR),NR,FNR,$0}' a"
+    },
+    {
+      "script": "awk '{exit} END {print (getline x),x,NR,FNR,$0}' a"
+    },
+    {
+      "script": "awk '{nextfile} END {print (getline x),x,NR,FNR,$0}' a b"
+    }
+  ],
+  "title": "Main and file reads preserve distinct counters, fields and EOF state"
+}

@@ -1,0 +1,36 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "one 1\ntwo 2\nthree 3\n",
+    "/w/b": "B 7\n",
+    "/w/m": "M 8\n",
+    "/w/e": "E 9\n"
+  },
+  "id": "l14a-s7/81-capture-lease",
+  "steps": [
+    {
+      "script": "cat in | awk 'function header(  v) { \"echo host\" | getline v; return v } BEGIN { h=header() } { print h,$0,(getline x),x,NR }'"
+    },
+    {
+      "script": "awk 'BEGIN { \"cat < b\" | getline a; \"cat; echo ok\" | getline z } { print a,z,$0 }' < in",
+      "stdin": "prior\n"
+    },
+    {
+      "script": "while read l; do echo \"$l\" | awk 'BEGIN { \"echo h\" | getline h } { print h,$0 }'; done < in"
+    },
+    {
+      "script": "printf \"l1\\nl2\\n\" | awk 'BEGIN { \"echo h\" | getline h; n=0 } { print h,++n,$0 } END { print \"n=\" n }'"
+    },
+    {
+      "script": "awk 'BEGIN { \"echo h\" | getline h; \"echo z\" | getline; print h,$0 } { print NR,$0 }' <<< \"input\""
+    },
+    {
+      "script": "awk 'BEGIN { \"false\" | getline x } { print NR,$0 }' < in"
+    }
+  ],
+  "title": "Nested captures preserve mounted input and isolate child redirections"
+}

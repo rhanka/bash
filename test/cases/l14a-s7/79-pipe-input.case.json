@@ -1,0 +1,44 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": "A 1\nB 2\nC 3\n",
+    "/w/b": "D 4\nE 5\n",
+    "/w/path": "out\n",
+    "/w/empty": ""
+  },
+  "id": "l14a-s7/79-pipe-input",
+  "steps": [
+    {
+      "script": "awk 'BEGIN {c=\"cat\"; print (c | getline v),v} {print NR,$0}' a"
+    },
+    {
+      "script": "awk 'BEGIN { c=\"echo a; echo; echo b\"; while((c | getline x)>0) print \"[\" x \"]\" }'"
+    },
+    {
+      "script": "awk 'BEGIN { c=\"echo a; echo; echo b\"; print (c | getline x),x }'"
+    },
+    {
+      "script": "awk 'BEGIN {print \"file\" > \"echo text\"; print (getline x < \"echo text\"),x,(\"echo text\" | getline y),y}'"
+    },
+    {
+      "script": "awk 'BEGIN { c=\"echo ok\"; r = c | getline x; print r,x }'"
+    },
+    {
+      "script": "awk 'BEGIN {c=\"echo done\"; c | getline; print $0,NF,NR,FNR}'"
+    },
+    {
+      "script": "awk 'BEGIN {print \"echo works\" | getline v; print v}'"
+    },
+    {
+      "script": "awk 'BEGIN { \"echo test\" | getline $1; print $0 }'"
+    },
+    {
+      "script": "awk 'BEGIN {c=\"echo ok\"; print (c | getline v > 0),v}'"
+    }
+  ],
+  "title": "Child input isolation, line framing and per-invocation pipe cursors"
+}

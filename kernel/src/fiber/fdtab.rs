@@ -9,6 +9,8 @@ pub(crate) struct OpenFile {
     pub path: KBytes,
     pub buf: RefCell<KChunks>,
     pub pos: Cell<u64>,
+    /// The current <&N body shares this cursor across stage and substitution tables.
+    pub group_pos: Cell<u64>,
     pub append: bool,
     pub host_mount: bool,
     pub explicit_offset: Cell<bool>,
@@ -21,7 +23,7 @@ impl OpenFile {
         path: KBytes, buf: KChunks, append: bool, host_mount: bool, explicit_offset: bool, device: bool, live: &Budget,
     ) -> Result<KRc<Self>, Fail> {
         KRc::try_new_in(Self {
-            path, buf: RefCell::new(buf), pos: Cell::new(0),
+            path, buf: RefCell::new(buf), pos: Cell::new(0), group_pos: Cell::new(0),
             append, host_mount, explicit_offset: Cell::new(explicit_offset), device,
         }, live).map_err(|(_, e)| e.into())
     }
@@ -64,13 +66,14 @@ impl FdEntry {
 pub(crate) struct FdUndo {
     prior: KVec<(u32, bool, Option<FdEntry>)>,
     prior_persistent_std: Option<u8>,
+    pub(super) prior_stdin: Option<(StdinMode, Option<u64>)>,
     /// Pre-reserved undo slot count for every `(fd >= 3, Some(_))` recorded in `prior`.
     saved_user: usize,
 }
 
 impl FdUndo {
     pub(crate) fn new_in(live: &Budget, persistent_std: Option<u8>) -> Self {
-        Self { prior: KVec::new_in(live), prior_persistent_std: persistent_std, saved_user: 0 }
+        Self { prior: KVec::new_in(live), prior_persistent_std: persistent_std, prior_stdin: None, saved_user: 0 }
     }
     pub(crate) fn is_empty(&self) -> bool { self.prior.is_empty() }
     fn has(&self, fd: u32) -> bool { self.prior.iter().any(|&(n, _, _)| n == fd) }
@@ -79,11 +82,23 @@ impl FdUndo {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StdinMode {
+    Stream,
+    Descriptor,
+    /// Simple command with a user fd redirect, possibly a function call.
+    Dup,
+    Group,
+    /// A function redirect advances only its local cursor.
+    Local,
+}
+
 pub(crate) struct FdTable {
     pub std: [FdEntry; 3],
     pub user: KVec<(u32, FdEntry)>,
     pub next_var_fd: u32,
     pub persistent_std: u8,
+    pub(super) input: StdinMode,
     undo_slots: usize,
 }
 
@@ -91,8 +106,20 @@ impl FdTable {
     pub(crate) fn new_in(live: &Budget) -> Self {
         Self {
             std: [FdEntry::Stdin, FdEntry::Stdout, FdEntry::Stderr],
-            user: KVec::new_in(live), next_var_fd: 10, persistent_std: 0, undo_slots: 0,
+            user: KVec::new_in(live), next_var_fd: 10, persistent_std: 0, input: StdinMode::Stream, undo_slots: 0,
         }
+    }
+    pub(crate) fn stdin_descriptor(&self) -> bool {
+        matches!(self.input, StdinMode::Descriptor | StdinMode::Dup)
+    }
+    pub(super) fn grouped(&self) -> bool {
+        matches!(self.input, StdinMode::Group | StdinMode::Local)
+    }
+    pub(super) fn group_cursor(&self) -> Option<&Cell<u64>> {
+        if let FdEntry::Input(f) = &self.std[0] { Some(&f.group_pos) } else { None }
+    }
+    pub(super) fn restore_cursor(&self, pos: Option<u64>) {
+        if let (Some(at), Some(cursor)) = (pos, self.group_cursor()) { cursor.set(at); }
     }
     pub(crate) fn get(&self, fd: u32) -> Option<&FdEntry> {
         if fd < 3 { Some(&self.std[fd as usize]) }
@@ -218,6 +245,10 @@ impl FdTable {
     #[inline(never)]
     pub(crate) fn restore(&mut self, mut undo: FdUndo) {
         self.undo_slots = self.undo_slots.saturating_sub(undo.saved_user);
+        if let Some((input, pos)) = undo.prior_stdin {
+            self.input = input;
+            self.restore_cursor(pos);
+        }
         if let Some(bits) = undo.prior_persistent_std { self.persistent_std = bits; }
         while let Some((fd, _, prev)) = undo.prior.pop() {
             if fd < 3 {
@@ -252,6 +283,6 @@ impl FdTable {
     pub(crate) fn try_clone_in(&self, live: &Budget) -> MemResult<Self> {
         let mut user = KVec::with_capacity_in(self.user.len() + self.undo_slots, live)?;
         for (fd, entry) in self.user.iter() { user.try_push((*fd, entry.clone()))?; }
-        Ok(Self { std: self.std.clone(), user, next_var_fd: self.next_var_fd, persistent_std: self.persistent_std, undo_slots: self.undo_slots })
+        Ok(Self { std: self.std.clone(), user, next_var_fd: self.next_var_fd, persistent_std: self.persistent_std, input: self.input, undo_slots: self.undo_slots })
     }
 }

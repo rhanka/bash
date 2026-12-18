@@ -41,7 +41,7 @@ mod vm;
 mod words;
 mod xform;
 use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
-use fdtab::{FdEntry, FdTable};
+use fdtab::{FdEntry, FdTable, StdinMode};
 use trap::Traps;
 pub(crate) use expand::BYTE_CHUNK;
 pub(crate) fn utf16_len(bytes: &[u8]) -> u64 { syntax::utf16_len(bytes) }
@@ -213,6 +213,7 @@ pub enum Outcome<'a> {
     Fs(&'a dyn BatchList<'a, BatchResult<'a>>),
     Data(&'a [u8]),
     CommandExit(i32),
+    Captured(&'a mut KChunks),
     FetchReply(&'a FetchResponse<'a>),
     FetchError(&'a NetError<'a>),
     // The original __fetch probe consumes only the status or code.
@@ -2207,7 +2208,9 @@ impl Fiber {
             self.fd_sweep();
         }
         self.host_unwait();
-        if !early {
+        if early {
+            self.release_parked_stdin();
+        } else {
             self.unwind_scopes(exit);
         }
         let initial_env = !early && status == Status::Completed && self.vm.report_initial_env;

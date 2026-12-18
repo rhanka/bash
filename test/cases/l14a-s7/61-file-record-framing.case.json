@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": {
+    "/w/b": "x,y\nend",
+    "/w/bin1": { "base64": "77u/Yf8KYg==" },
+    "/w/crlf": "a\r\nb\r\n",
+    "/w/nl": "a\n\n\n"
+  },
+  "id": "l14a-s7/61-file-record-framing",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { while ((getline v < \"crlf\") > 0) print \"[\" v \"]\" }'"
+    },
+    {
+      "script": "awk 'BEGIN { RS = \"x\"; while ((getline v < \"b\") > 0) print \"[\" v \"]\" }'"
+    },
+    {
+      "script": "awk 'BEGIN { while ((getline v < \"bin1\") > 0) print \"[\" v \"]\" }'"
+    },
+    {
+      "script": "awk 'BEGIN { n=0; while ((getline v < \"nl\") > 0) { n++; print n, \"[\" v \"]\" } }'"
+    }
+  ],
+  "title": "LF, CRLF, BOM, invalid UTF-8, interior blanks and trailing fragment in file getline; RS ignored"
+}

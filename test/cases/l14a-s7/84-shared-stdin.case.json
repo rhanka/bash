@@ -1,0 +1,33 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "one 1\ntwo 2\nthree 3\n",
+    "/w/b": "B 7\n",
+    "/w/m": "M 8\n",
+    "/w/e": "E 9\n"
+  },
+  "id": "l14a-s7/84-shared-stdin",
+  "steps": [
+    {
+      "script": "while read l; do awk 'BEGIN { \"echo h\" | getline h } NR == 1 { print h,$0; exit }'; done < in"
+    },
+    {
+      "script": "cat in | { awk 'BEGIN { \"echo h\" | getline h } { print h,$0; exit }'; cat; }"
+    },
+    {
+      "script": "{ awk '{print NR,$0,(getline x),x}'; cat; } < in"
+    },
+    {
+      "script": "{ awk 'BEGIN { \"cat\" | getline x } { print $0 }'; cat; }",
+      "stdin": "a\nb\n"
+    },
+    {
+      "script": "{ awk 'BEGIN { \"echo h\" | getline h } { print h,$0 }' b; cat; } < in"
+    }
+  ],
+  "title": "A main cursor reads from the current shell offset without changing the next command’s view"
+}
