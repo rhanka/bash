@@ -52,4 +52,4 @@ and replay the recorded L15b-1 cases with terminal limit checks.
 - [x] Lot 0 — Merge Y5 and main and identify paired size baselines.
 - [x] Lot 1 — Register the frame and replay the recorded inputs.
 - [x] Lot 2 — Check release library tests, WASM, parity, limits, registry and size rules.
-- [ ] Lot 3 — Merge the J10 vector change, fix strict replay and check the full Node suite.
+- [x] Lot 3 — Merge the J10 vector change, fix strict replay and check the full Node suite.
