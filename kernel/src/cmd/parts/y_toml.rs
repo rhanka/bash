@@ -328,3 +328,114 @@ impl TomlReader {
         Ok(())
     }
 }
+
+impl TomlReader {
+    fn token(&mut self, src: &[u8], target: Option<(ObjectId, TextId)>, doc: &mut Doc<'_>)
+        -> Result<()> {
+        // Limit X3 to one batch, even when the outer caller has unlimited fuel.
+        let mut spent = false;
+        match self.scanner.poll(src, doc, || core::mem::replace(&mut spent, true))? {
+            Scan::Yield => {}
+            Scan::Invalid(at, reason) => {
+                if reason == b"invalid value" && at == src.len() {
+                    let rest = src.get(self.pos..).ok_or(MemError::Overflow)?;
+                    if matches!(rest.first(), Some(b'"' | b'\'')) {
+                        return self.bad(self.pos, b"unfinished string", doc);
+                    }
+                }
+                return self.bad(at, reason, doc);
+            }
+            Scan::Ready(value, end) => {
+                self.pos = end;
+                if let Some((table, key)) = target {
+                    doc.values.try_set(table, key, value)?;
+                    self.mode = Mode::End;
+                } else if let Value::Text(key) = value {
+                    self.key(key, doc)?;
+                } else {
+                    return self.bad(end, b"illegal character in key", doc);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn layout(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<Option<Value>> {
+        let rest = src.get(self.pos..).ok_or(MemError::Overflow)?;
+        let Some(&b) = rest.first() else {
+            return Ok(Some(Value::Object(self.root.ok_or(MemError::Overflow)?.id)));
+        };
+        match b {
+            b'\n' => {
+                self.mode = Mode::Start;
+                self.pos += 1;
+            }
+            b'#' => {
+                self.mode = Mode::Comment;
+                self.pos += 1;
+            }
+            b' ' | b'\t' => self.pos += 1,
+            b'\r' if rest.starts_with(b"\r\n") => self.pos += 1,
+            _ if matches!(self.mode, Mode::Comment) => self.pos += 1,
+            _ if matches!(self.mode, Mode::End) => self.bad(self.pos,
+                b"each key-value declaration must be followed by an end-of-line", doc)?,
+            _ => {
+                self.header = if rest.starts_with(b"[[") { 2 } else { usize::from(b == b'[') };
+                self.pos += self.header;
+                self.start = self.pos;
+                self.path.clear();
+                self.mode = Mode::Key;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Supply the same input and Doc on resume. Dropping the reader cancels
+    /// parsing without publishing a partial root.
+    pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
+        mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>> {
+        for _ in 0..32 {
+            if should_yield() { break; }
+            doc.meter.charge(1)?;
+            for _ in 0..16 {
+                let end = input.len().checked_sub(self.right).ok_or(MemError::Overflow)?;
+                let src = input.get(self.left..end).ok_or(MemError::Overflow)?;
+                if let Some(error) = &mut self.error {
+                    error.step(src, doc)?;
+                    continue;
+                }
+                match self.mode {
+                    Mode::Trim => {
+                        if src.is_empty() { return Ok(Some(Value::Null)); }
+                        if src.first().is_some_and(u8::is_ascii_whitespace) { self.left += 1; }
+                        else if src.starts_with(b"\xef\xbb\xbf") { self.left += 3; }
+                        else if src.last().is_some_and(u8::is_ascii_whitespace) { self.right += 1; }
+                        else {
+                            doc.meter.depth(1)?;
+                            self.root = Some(Table { id: doc.values.try_object()?, depth: 1 });
+                            self.section = self.root;
+                            self.mode = Mode::Start;
+                        }
+                    }
+                    Mode::Key | Mode::Bare(_) | Mode::Separator => self.name(src, doc)?,
+                    Mode::Walk(table, index) => self.walk(table, index, doc)?,
+                    Mode::Token(target) => {
+                        self.token(src, target, doc)?;
+                        break;
+                    }
+                    Mode::Start | Mode::Comment | Mode::End => {
+                        if let Some(root) = self.layout(src, doc)? { return Ok(Some(root)); }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(crate) fn read(input: &[u8], doc: &mut Doc<'_>) -> Result<Value> {
+    let mut reader = TomlReader::new(doc.values.budget());
+    loop {
+        if let Some(root) = reader.poll(input, doc, || false)? { return Ok(root); }
+    }
+}
