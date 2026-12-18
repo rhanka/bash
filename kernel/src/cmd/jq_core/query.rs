@@ -546,6 +546,11 @@ struct Pending {
     left: u32,
 }
 
+// Parser phases shared by the binding header and nested pattern frames.
+const PATTERN: u8 = 10;
+const COMPUTED: u8 = 11;
+const FIELD: u8 = 12;
+
 /// One open group of the parser: the value the enclosing level had accumulated (its comma chain, its
 /// pipe chain and the string it is building), and, for an index, the base node, the start bound a `:`
 /// introduced, and whether it did; for an object, the entry it is collecting; for any of them, the
@@ -976,6 +981,70 @@ impl<'a> Parser<'a> {
         Ok(self.cur.text)
     }
 
+    // Advance one pattern frame. Containers share the object builder's entry arena.
+    fn pattern(&mut self, mut f: Frame, mut cur: u32, values: &mut Values, meter: &mut Meter) -> Result<u32, QueryFail> {
+        meter.charge(1)?;
+        let object = f.open == Tok::Brace;
+        let close = if object { Tok::BraceEnd } else { Tok::BracketEnd };
+        if f.phase == COMPUTED {
+            if self.cur.kind != Tok::Colon {
+                return Err(self.diagnostic(values, b"Expected ':' after computed key", true));
+            }
+            (f.base, f.phase) = (cur, FIELD);
+            self.advance(values, meter)?;
+            cur = NONE;
+        }
+        if f.open == Tok::As && cur != NONE {
+            f.start = if f.start == NONE { cur } else { self.node(Node::Choice { left: f.start, right: cur })? };
+            match self.cur.kind {
+                Tok::PatternAlt => {}
+                Tok::Pipe => f.phase = 0,
+                _ => return Err(self.diagnostic(values, b"Expected '|' after variable binding", true)),
+            }
+            if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+            self.advance(values, meter)?;
+            return Ok(NONE);
+        }
+        if cur != NONE {
+            if f.acc != NONE {
+                cur = self.node(Node::Capture { name: TextId(f.acc), nested: cur })?;
+            }
+            f.start = self.entry(f.base, cur, f.start)?;
+            if self.cur.kind == Tok::Comma {
+                (f.base, f.acc, f.phase) = (NONE, NONE, PATTERN);
+                if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+                if object { self.advance_name(values, meter)? } else { self.advance(values, meter)? }
+                return Ok(NONE);
+            }
+            if self.cur.kind != close {
+                let msg: &[u8] = if object { b"Expected '}' after object pattern" } else { b"Expected ']' after array pattern" };
+                return Err(self.diagnostic(values, msg, true));
+            }
+        }
+        if f.open != Tok::As && self.cur.kind == close && (cur != NONE || f.phase == PATTERN) {
+            let (first, len) = self.block(f.start)?;
+            self.frames.pop();
+            self.floor = f.floor as usize;
+            self.signs = f.signs;
+            self.advance(values, meter)?;
+            return self.node(Node::Pattern { object, first, len });
+        }
+        if object && f.phase == PATTERN {
+            return Err(self.diagnostic(values, b"Expected field name in object pattern", false));
+        }
+        if let Some(slot) = self.frames.as_mut_slice().last_mut() { *slot = f }
+        if matches!(self.cur.kind, Tok::Bracket | Tok::Brace) {
+            let mut level = Self::frame(self.cur.kind, NONE, NONE, (NONE, NONE, NONE));
+            level.phase = PATTERN;
+            self.push(level, meter)?;
+            if level.open == Tok::Brace { self.advance_name(values, meter)? } else { self.advance(values, meter)? }
+            return Ok(NONE);
+        }
+        let name = self.variable(values, b"Expected variable name in pattern", b"Variable name must start with $")?;
+        self.advance(values, meter)?;
+        self.node(Node::Capture { name, nested: NONE })
+    }
+
     /// Parses the whole filter: one arena, one root, no Rust recursion on group depth.
     fn program(mut self, values: &mut Values, meter: &mut Meter) -> Result<Program, QueryFail> {
         self.cur = self.lex.next(values, meter)?;
@@ -985,6 +1054,10 @@ impl<'a> Parser<'a> {
             // that EOF from the real one, which resumes nothing.
             let end = self.cur.end;
             let token = if end { Token { kind: Tok::Eof, ..self.cur } } else { self.cur };
+            if let Some(frame) = self.top().filter(|f| f.phase >= PATTERN) {
+                cur = self.pattern(frame, cur, values, meter)?;
+                continue;
+            }
             let ready = cur != NONE;
             // A `try` group has no closing keyword and takes one prefix term for its body and one for
             // its handler, so the level around it takes over at the first token that cannot extend
@@ -1219,14 +1292,9 @@ impl<'a> Parser<'a> {
             match token.kind {
                 Tok::As => {
                     let source = self.reduce(0, cur)?;
-                    self.advance(values, meter)?;
-                    let name = self.variable(values, b"Expected variable name in pattern", b"Variable name must start with $")?;
-                    let pattern = self.node(Node::Capture { name, nested: NONE })?;
-                    self.advance(values, meter)?;
-                    if self.cur.kind != Tok::Pipe {
-                        return Err(self.diagnostic(values, b"Expected '|' after variable binding", true));
-                    }
-                    self.push(Self::frame(Tok::As, source, pattern, (left, pipe, acc)), meter)?;
+                    let mut frame = Self::frame(Tok::As, source, NONE, (left, pipe, acc));
+                    frame.phase = PATTERN;
+                    self.push(frame, meter)?;
                     (cur, left, pipe, acc) = (NONE, NONE, NONE, NONE);
                     self.advance(values, meter)?;
                 }
