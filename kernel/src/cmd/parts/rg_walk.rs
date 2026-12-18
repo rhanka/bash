@@ -204,6 +204,8 @@ impl Walk {
         Ok(())
     }
 
+    // Keep the traversal stages out of the poll loop and the search frame (R6).
+    #[inline(never)]
     fn root(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<bool, Fail> {
         let raw = match opts.roots().get(self.root) {
             Some(&loc) => opts.value(loc),
@@ -228,6 +230,7 @@ impl Walk {
         Ok(true)
     }
 
+    #[inline(never)]
     fn child(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options) -> Result<(), Fail> {
         let dir = self.stack.last_mut().ok_or(Fail::Work)?;
         if !dir.children.order()? { return Ok(()); }
@@ -278,6 +281,7 @@ impl Walk {
     // scan_dir starts inclusively. A NUL after a complete key moves past
     // that key without skipping siblings that share a prefix. Skip whole
     // descendant ranges by advancing past the child slash (ASCII 47).
+    #[inline(never)]
     fn local(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, key: KBytes) -> Result<(), Fail> {
         let dir = self.stack.last().ok_or(Fail::Work)?;
         let path = dir.path.read.as_slice();
@@ -327,6 +331,7 @@ impl Walk {
         Ok(())
     }
 
+    #[inline(never)]
     fn load(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let (base, pending) = match self.stack.last_mut() {
             Some(dir) => {
@@ -351,6 +356,7 @@ impl Walk {
         Ok(())
     }
 
+    #[inline(never)]
     fn line(&mut self, ctx: &mut CmdCtx<'_>, data: KChunks, pos: u64) -> Result<(), Fail> {
         if pos >= data.len() {
             self.stage = Stage::Load;
@@ -383,6 +389,7 @@ impl Walk {
         Ok(())
     }
 
+    #[inline(never)]
     fn reply(&mut self, ctx: &CmdCtx<'_>, req: Request, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match (req, reply) {
             (_, Err(Code::NoSpace)) => return Err(MemError::Ceiling.into()),
@@ -440,6 +447,7 @@ impl Walk {
         Ok(())
     }
 
+    #[inline(never)]
     fn scope(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, mut end: usize, info: Option<Stat>) -> Result<(), Fail> {
         if end == 0 {
             let path = self.current.as_ref().ok_or(Fail::Work)?;
@@ -470,6 +478,7 @@ impl Walk {
         Ok(())
     }
 
+    #[inline(never)]
     fn filter(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, index: usize,
               cursor: Option<Cursor>, info: Option<Stat>) -> Result<(), Fail> {
         let path = self.current.as_ref().ok_or(Fail::Work)?;
@@ -501,6 +510,7 @@ impl Walk {
 
     /// Pass back the outcome of Pending(Host). Keep the same parsed options
     /// until End. A File transfers both byte strings to the consumer.
+    #[inline(never)]
     pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, opts: &Options, mut outcome: Option<Outcome<'_>>)
         -> Result<Next, Fail>
     {
