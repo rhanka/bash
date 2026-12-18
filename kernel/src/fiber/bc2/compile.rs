@@ -1,5 +1,6 @@
-//! Incremental preflight, syntax verification and literal command lowering.
+//! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
+use code::{Patch, ITER, JNZ, JUMP, JZ, MARK, M_FOR, M_IF, M_POP, M_SAVE, M_STMT, M_TOP, QUOTED, QVAR, SET, STATUS, VAR};
 
 impl Fiber {
     // One input word or one instruction checked per turn. No command can
@@ -66,6 +67,33 @@ pub(super) struct Front {
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_sp: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, unsupported: bool, redir: bool,
+    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>,
+    depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
+}
+// One open compound: pending false branch, end patch base, loop head and for header.
+#[derive(Default)]
+struct Open { site: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool }
+// A word scan in progress: cursor, pending run, quote state and destination.
+#[derive(Clone, Copy)]
+struct Scan { at: usize, end: usize, run: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32) }
+const K_ARG: u8 = 0;
+const K_ASG: u8 = 1;
+const K_LIST: u8 = 2;
+
+fn plain(name: &[u8]) -> bool {
+    name.len() <= 128 && (syntax::identifier(name) || matches!(name, b"?" | b"#" | b"@" | b"*")
+        || (!name.is_empty() && name.iter().all(u8::is_ascii_digit)))
+}
+
+// Name offsets after the dollar sign and the bytes consumed, for plain parameters only.
+fn param(rest: &[u8]) -> Option<(usize, usize, usize)> {
+    let first = *rest.first()?;
+    if first == b'{' {
+        let close = rest.iter().take(130).position(|&c| c == b'}')?;
+        return plain(rest.get(1..close)?).then_some((1, close, close + 1));
+    }
+    let n = if syntax::ident_start(first) { rest.iter().take(129).take_while(|&&c| syntax::ident_byte(c)).count() } else { 1 };
+    plain(rest.get(..n)?).then_some((0, n, n))
 }
 impl Front {
     pub(super) fn new(live: &Budget) -> Self {
@@ -73,6 +101,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_sp: true, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, unsupported: false, redir: false,
+            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -123,11 +152,106 @@ impl Front {
     }
     fn push_frame(&mut self, k: u8, l: u32, c: u32) -> Result<Option<End>, Fail> {
         if self.frames.len() >= syntax::DEPTH_CAP as usize { return Ok(Some(End::Syntax(l, c, b"Maximum parser nesting depth exceeded (200)"))); }
-        self.frames.try_push(k)?; Ok(None)
+        self.frames.try_push(k)?; self.opens.try_push(Open::default())?; Ok(None)
+    }
+    fn pop_frame(&mut self) -> Result<Open, Fail> {
+        self.frames.pop();
+        self.count += 1;
+        (self.closed, self.had_cmd, self.stmt) = (true, true, true);
+        Ok(self.opens.pop().ok_or(code::Fault::Invalid)?)
     }
     fn flush_cmd(&mut self, code: &mut Emitter) -> Result<(), Fail> {
-        if !self.unsupported && self.word > 0 { code.emit(INVOKE, &[0, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
-        (self.word, self.echo_cmd) = (0, false); Ok(())
+        if self.word > 0 || self.asg {
+            (self.count, self.stmt) = (self.count + 1, true);
+            if !self.unsupported {
+                if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
+                else { code.emit(STATUS, &[0])?; }
+                if let Some(site) = self.sc.take() { code.patch(site, code.pc()?)?; }
+            }
+        }
+        (self.word, self.echo_cmd, self.asg) = (0, false, false); Ok(())
+    }
+    fn end_stmt(&mut self, code: &mut Emitter) -> Result<(), Fail> {
+        self.flush_cmd(code)?;
+        if self.stmt && self.frames.is_empty() && !self.unsupported { code.emit(MARK, &[M_STMT])?; }
+        self.stmt &= !self.frames.is_empty();
+        Ok(())
+    }
+    fn fin(&mut self, kind: u8, name: (u32, u32), code: &mut Emitter) -> Result<(), Fail> {
+        if self.unsupported { if kind == K_ARG { self.word += 1; } return Ok(()); }
+        code.emit(END_WORD, &[])?;
+        match kind {
+            K_ASG => code.emit(SET, &[name.0, name.1])?,
+            K_LIST => self.depth = self.depth.checked_add(1).ok_or(Fail::Arguments)?,
+            _ => self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?,
+        }
+        Ok(())
+    }
+    // Plain and single-quoted words emit one span. Others scan one block per poll.
+    fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &[u8], code: &mut Emitter) -> Result<(), Fail> {
+        use lex::{W_QUOTED, W_SPECIAL, W_VAR};
+        let (start, end, flags) = w;
+        if self.unsupported { return self.fin(kind, name, code); }
+        if flags & W_SPECIAL == 0 {
+            if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
+            return self.fin(kind, name, code);
+        }
+        if flags & W_VAR != 0 && kind != K_ASG { code.emit(LIT, &[start, start])?; }
+        self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, q: 0, dqe: false, kind, name });
+        if !self.scan_word(src, code)? { self.pending = Some(tok); }
+        Ok(())
+    }
+    // Splits a word into literal, quoted and parameter pieces. Returns true at its end.
+    fn scan_word(&mut self, src: &[u8], code: &mut Emitter) -> Result<bool, Fail> {
+        let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
+        let emit = |code: &mut Emitter, op: u8, a: usize, b: usize| code.emit(op, &[a as u32, b as u32]);
+        let mut rem = lex::SCAN_STEP;
+        while rem > 0 && s.at < s.end {
+            rem -= 1;
+            let b = *src.get(s.at).ok_or(code::Fault::Invalid)?;
+            let quoted = s.q == 1;
+            if s.q == 2 {
+                if b == b'\'' { emit(code, QUOTED, s.run, s.at)?; (s.q, s.run) = (0, s.at + 1); }
+                s.at += 1;
+                continue;
+            }
+            if !matches!(b, b'"' | b'\\' | b'$' | b'`') && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
+                s.at += 1;
+                continue;
+            }
+            if s.run < s.at { emit(code, if quoted { QUOTED } else { LIT }, s.run, s.at)?; s.dqe |= quoted; }
+            let rest = src.get(s.at + 1..s.end).unwrap_or(b"");
+            let mut len = 1;
+            match (b, rest.first().copied()) {
+                (b'\'', _) => s.q = 2,
+                (b'"', _) => {
+                    if quoted && !s.dqe { emit(code, QUOTED, s.at, s.at)?; }
+                    (s.q, s.dqe) = (s.q ^ 1, false);
+                }
+                (b'\\', Some(b'\n')) => len = 2,
+                (b'\\', Some(c)) if !quoted || matches!(c, b'$' | b'`' | b'"' | b'\\') => {
+                    let w = match c { 0xF0.. => 4, 0xE0.. => 3, 0xC0.. => 2, _ => 1 }.min(rest.len());
+                    emit(code, QUOTED, s.at + 1, s.at + 1 + w)?;
+                    (s.dqe, len) = (s.dqe | quoted, 1 + w);
+                }
+                (b'\\', Some(_)) => { s.run = s.at; s.at += 1; continue; }
+                (b'$', _) => match param(rest) {
+                    Some((a, e, used)) if !matches!(rest.get(a..e), Some(b"@" | b"*")) || (quoted && (s.kind != K_ASG || rest.get(a..e) == Some(b"*"))) => {
+                        emit(code, if quoted || s.kind == K_ASG { QVAR } else { VAR }, s.at + 1 + a, s.at + 1 + e)?;
+                        (s.dqe, len) = (s.dqe | quoted, 1 + used);
+                    }
+                    _ if quoted && rest.first() == Some(&b'"') => { s.run = s.at; s.at += 1; continue; }
+                    _ => self.unsupported = true,
+                },
+                _ => self.unsupported = true,
+            }
+            if self.unsupported { return self.fin(s.kind, s.name, code).map(|_| true); }
+            s.at += len;
+            s.run = s.at;
+        }
+        if s.at < s.end { self.scan = Some(s); return Ok(false); }
+        if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
+        self.fin(s.kind, s.name, code).map(|_| true)
     }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_DSEMI, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_DASH, W_EQ, W_QUOTED, W_SPECIAL};
