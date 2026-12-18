@@ -1,0 +1,64 @@
+{
+  "id": "l9c-hash/18-check-file-decoding",
+  "title": "Replace malformed UTF-8 before matching separators and looking up checked names",
+  "files": {
+    "/a.txt": "abc\n",
+    "/a\ufffd.txt": "abc\n",
+    "/a\ufffd\ufffd.txt": "abc\n",
+    "/a\ufffd\ufffd\ufffd.txt": "abc\n",
+    "/sep": {
+      "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzGgL2EudHh0Cg=="
+    },
+    "/name": {
+      "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9h/y50eHQK"
+    },
+    "/truncated": {
+      "base64": "77u/MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEJKi9h4oAudHh0CgojIGNvbW1lbnQKMGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgL2Hwn5IudHh0"
+    },
+    "/overlong": {
+      "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9hwK8udHh0Cg=="
+    },
+    "/surrogate": {
+      "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzEgIC9h7aCALnR4dAo="
+    },
+    "/later": {
+      "base64": "MGJlZTg5YjA3YTI0OGUyN2M4M2ZjM2Q1OTUxMjEzYzHCoC9hLnR4dAowYmVlODliMDdhMjQ4ZTI3YzgzZmMzZDU5NTEyMTNjMSAvbWlzc2luZ+KA"
+    },
+    "/sha1": {
+      "base64": "MDNjZmQ3NDM2NjFmMDc5NzVmYTJmMTIyMGM1MTk0Y2JhZmY0ODQ1MSAqL2GALnR4dA=="
+    },
+    "/sha256": {
+      "base64": "ZWRlYWFmZjNmMTc3NGFkMjg4ODY3Mzc3MGM2ZDY0MDk3ZTM5MWJjMzYyZDdkNmZiMzQ5ODJkZGYwZWZkMThjYiAgL2H/LnR4dA=="
+    }
+  },
+  "steps": [
+    {
+      "script": "md5sum -c /sep",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /name",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /truncated /overlong /surrogate",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /later",
+      "stdin": ""
+    },
+    {
+      "script": "sha1sum -c /sha1",
+      "stdin": ""
+    },
+    {
+      "script": "sha256sum -c /sha256",
+      "stdin": ""
+    },
+    {
+      "script": "md5sum -c /name /missing",
+      "stdin": ""
+    }
+  ]
+}
