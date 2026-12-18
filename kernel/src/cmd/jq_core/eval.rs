@@ -401,6 +401,7 @@ impl Eval {
     }
 
     /// `.[]`: the elements of an array in order, the values of an object by key order (§5.4).
+    #[inline(never)]
     fn members(&mut self, base: Value, values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         match base {
             Value::Array(id) => {
@@ -714,6 +715,7 @@ impl Eval {
 
     /// `and` and `or` (§5.4): the left results are answered one by one, and the right side runs on the
     /// input of the node for every left result that does not settle the answer.
+    #[inline(never)]
     fn logic(&mut self, op: Op, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
         let settled = matches!(op, Op::Or);
         if self.current.j != 0 {
@@ -911,6 +913,7 @@ impl Eval {
 
     /// `//` (§5.4): every truthy left result, or the right side run once on the input when there is
     /// none; the left results it discards are never answered.
+    #[inline(never)]
     fn alternative(&mut self, input: Value, right: u32, meter: &mut Meter) -> Result<(), QueryFail> {
         let mut any = false;
         for at in 0..self.len(0) {
@@ -1626,6 +1629,7 @@ impl Eval {
 
     /// Hands a caught failure to the nearest `try`, whose handler then reads the value it carries, and
     /// lets every other failure through to the caller (§5.5).
+    #[inline(never)]
     fn recover(&mut self, prog: &Program, fail: QueryFail, values: &mut Values) -> Result<(), QueryFail> {
         // Only the failing break instruction can target a label. Raised text has no target.
         let target = match prog.nodes.as_slice().get(self.current.node as usize) {
@@ -1645,6 +1649,7 @@ impl Eval {
         Ok(())
     }
 
+    #[inline(never)]
     fn unwind_one(&mut self, prog: &Program) -> Result<(), QueryFail> {
         // A failed body can leave many memoized arguments in its call frame.
         if let Some(frame) = self.stack.as_mut_slice().last_mut() {
@@ -1910,6 +1915,7 @@ impl Eval {
 
     /// The machine itself: the current frame, the child streams it waits for, and the results of a
     /// completed root, with no `try` in sight (§5.4).
+    #[inline(never)]
     fn advance(&mut self, prog: &Program, values: &mut Values, meter: &mut Meter,
         should_yield: &mut dyn FnMut() -> bool) -> Result<Option<KVec<Value>>, QueryFail> {
         loop {
