@@ -32,8 +32,13 @@ deferred writes through the sandbox VFS, and the `maxFileDescriptors` output-tar
 - **Conditional Paths (declared `BR14a6-EXn` exceptions below)**:
   - `kernel/src/cmd/mod.rs`
   - `kernel/src/limits.rs`
+  - `DIVERGENCES.md` and `test/parity/exclusions.json` (BR14a6-EX3)
 
 ## Feedback Loop
+- `BR14a6-EX3` (`DIVERGENCES.md`, `test/parity/exclusions.json`): record the missing
+  post-halt `?` environment entry for case 47d under S-L14a-3. Only this case needs
+  a separate replay that checks every field. Remove both rows and the special
+  assertion if typed halts ever publish the same environment as the oracle.
 - `BR14a6-EX1` (`kernel/src/cmd/mod.rs`): the shared `VfsAccess::write_all` truncating write stops
   passing an explicit offset, so a whole command write follows the redirection path rules and
   refuses to replace a directory (S-L14a-5). Affected callers: `sed`, `tee`, `time`, `uniq`,
