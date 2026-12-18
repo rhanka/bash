@@ -35,6 +35,13 @@ request path and §5.4 sampling, pruning and trace order. Cover cases 44–49.
 
 ## Plan / Todo (lot-based)
 - [x] Confirm the S9 base, merge main and declare scope.
-- [ ] Record S10 cases and run strict replay.
-- [ ] Implement semicolon execution, then plus queues in expression order.
-- [ ] Verify release tests, direct limits, WASM build, size rules and bundle.
+- [x] Record S10 cases and run strict replay.
+- [x] Implement semicolon execution, then plus queues in first-use order (45, step 3).
+- [x] Verify release tests, direct limits, WASM build, size rules and commit scope.
+
+## Review
+- All nine S10 snapshots pass without exclusions. The 501-path queue runs once.
+- Explicit paths use the existing command lookup mode. Its extra command
+  coverage hit needs a separate VM decision.
+- The final gzip core is 777,227 B, up 2,764 B on S9 and 7,462 B on main.
+  The 768 B review threshold is exceeded. No budget change requested in code.
