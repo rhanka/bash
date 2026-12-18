@@ -34,6 +34,8 @@ impl Check {
 
     pub(crate) fn failed(&self) -> bool { self.verify.fails != 0 }
 
+    // Keep verification separate from the data path in HashFrame::drive (R6).
+    #[inline(never)]
     pub(crate) fn run(
         &mut self,
         ctx: &mut CmdCtx<'_>,
