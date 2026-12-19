@@ -210,3 +210,5 @@ mod s4b_tests;
 mod s4b2_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod s4b3_tests;
