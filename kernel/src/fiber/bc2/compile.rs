@@ -88,7 +88,7 @@ pub(super) struct Front {
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, expect_lp_eof: bool,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
-    child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8,
+    child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
 }
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
@@ -97,15 +97,16 @@ struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, sim
 // One open compound: pending false branch, end patch base, loop head, for header and outer pipe.
 #[derive(Default)]
 struct Open { site: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState }
-// A word scan in progress: cursor, pending run, quote state, $/continuation bits and destination.
+// A word scan in progress: cursor, pending run, ANSI-C end/state, quote mode and destination.
 #[derive(Clone, Copy)]
-struct Scan { at: usize, end: usize, run: usize, q: u8, dqe: bool, var_nl: u8, kind: u8, name: (u32, u32) }
+struct Scan { at: usize, end: usize, run: usize, ansic_end: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32), ansi: quote::AnsiRun }
 const K_ARG: u8 = 0;
 const K_ASG: u8 = 1;
 const K_LIST: u8 = 2;
 // Operands of `[[ a == b ]]`: neither splits nor globs. A pattern admits no unquoted name.
 const K_COND: u8 = 3;
 const K_PAT: u8 = 4;
+const K_CMD: u8 = 5;
 
 // Line and pipeline status variables are not maintained by this engine yet.
 fn plain(name: &[u8]) -> bool {
@@ -150,7 +151,7 @@ impl Front {
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, expect_lp_eof: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
-            child: None, capture: false, nest: 0, csite: None, cond: 0,
+            child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
         }
     }
@@ -287,48 +288,85 @@ impl Front {
         self.stmt &= !self.frames.is_empty();
         Ok(None)
     }
-    fn fin(&mut self, kind: u8, name: (u32, u32), code: &mut Emitter) -> Result<(), Fail> {
+    fn check_cmd(&mut self, text: &[u8], shell: &Shell) -> bool {
+        let custom = shell.is_custom(text);
+        self.set_st = u8::from(text == b"set");
+        let bad_builtin = !custom && Fiber::bc_is_builtin(text)
+            && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit");
+        let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
+        !(text.contains(&b'/') || bad_builtin || bad_nested)
+    }
+    fn fin(&mut self, kind: u8, name: (u32, u32), shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        if kind == K_CMD {
+            let cmd = core::mem::replace(&mut self.cmd_buf, KBytes::new_in(self.frames.budget()));
+            if !self.check_cmd(&cmd, shell) { return Ok(Some(End::Unsupported)); }
+        }
         code.emit(END_WORD, &[])?;
         match kind {
             K_ASG => code.emit(SET, &[name.0, name.1])?,
             K_LIST => self.depth = self.depth.checked_add(1).ok_or(Fail::Arguments)?,
             _ => self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?,
         }
-        Ok(())
+        Ok(None)
     }
     // Plain and single-quoted words emit one span. Others scan one block per poll.
-    fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &mut Pool, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{W_QUOTED, W_SPECIAL, W_VAR};
         let (start, end, flags) = w;
+        if kind == K_CMD { self.cmd_buf.clear(); }
         if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.slice(start as usize, end as usize) == Some(b"[")) {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
-            self.fin(kind, name, code)?;
-            return Ok(None);
+            return self.fin(kind, name, shell, code);
         }
         if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST) { code.emit(LIT, &[start, start])?; }
-        self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, q: 0, dqe: false, var_nl: 0, kind, name });
-        match self.scan_word(src, code)? {
+        self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: 0, dqe: false, kind, name, ansi: quote::AnsiRun::default() });
+        match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
             Ok(true) => Ok(None),
             Err(e) => Ok(Some(e)),
         }
     }
     // Splits a word into literal, quoted and parameter pieces. Returns Ok(true) at its end.
-    fn scan_word(&mut self, src: &mut Pool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
+    fn scan_word(&mut self, src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         let emit = |code: &mut Emitter, op: u8, a: usize, b: usize| code.emit(op, &[a as u32, b as u32]);
         let mut rem = lex::SCAN_STEP;
         while rem > 0 && s.at < s.end {
             rem -= 1;
+            if s.q == 4 {
+                let b = src.byte(s.ansic_end).ok_or(code::Fault::Invalid)?;
+                if b == b'\\' && s.ansic_end + 1 < s.end { s.ansic_end += 2; }
+                else if b == b'\'' { (s.q, s.run) = (3, src.extra.len()); }
+                else { s.ansic_end += 1; }
+                continue;
+            }
+            if s.q == 3 {
+                let before = src.extra.len();
+                if s.at < s.ansic_end {
+                    let mut tmp = [0u8; 6];
+                    let n = (s.ansic_end - s.at).min(tmp.len());
+                    let sl = src.slice(s.at, s.at + n).ok_or(code::Fault::Invalid)?;
+                    for (d, &x) in tmp.iter_mut().zip(sl.iter()) { *d = x; }
+                    s.at += quote::decode_ansic_step(tmp.get(..n).unwrap_or(b""), &mut s.ansi, &mut src.extra)?;
+                } else {
+                    s.ansi.flush(&mut src.extra)?;
+                    emit(code, QUOTED, src.src_len + s.run, src.len())?;
+                    (s.q, s.at, s.run) = (0, (s.ansic_end + 1).min(s.end), (s.ansic_end + 1).min(s.end));
+                }
+                if s.kind == K_CMD && src.extra.len() > before { self.cmd_buf.try_extend_from_slice(src.extra.get(before..).unwrap_or(b""))?; }
+                continue;
+            }
             let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
             let quoted = s.q == 1;
             let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST);
             if s.q == 2 {
                 if b == b'\'' { emit(code, QUOTED, s.run, s.at)?; (s.q, s.run) = (0, s.at + 1); }
+                else if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
                 s.at += 1;
                 continue;
             }
             if !matches!(b, b'"' | b'\\' | b'$' | b'`') && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
+                if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
                 s.at += 1;
                 continue;
             }
@@ -341,20 +379,26 @@ impl Front {
                     if quoted && !s.dqe { emit(code, QUOTED, s.at, s.at)?; }
                     (s.q, s.dqe) = (s.q ^ 1, false);
                 }
-                (b'\\', Some(b'\n')) => {
-                    s.var_nl |= 2;
-                    if s.var_nl == 3 { return Ok(Err(End::Unsupported)); }
-                    len = 2;
+                (b'\\', None) => {
+                    emit(code, QUOTED, s.at, s.at + 1)?;
+                    if s.kind == K_CMD { self.cmd_buf.try_push(b'\\')?; }
+                    s.dqe |= quoted;
                 }
                 (b'\\', Some(c)) if !quoted || matches!(c, b'$' | b'`' | b'"' | b'\\') => {
                     let w = quote::utf8_len(rest);
                     emit(code, QUOTED, s.at + 1, s.at + 1 + w)?;
+                    if s.kind == K_CMD { self.cmd_buf.try_extend_from_slice(rest.get(..w).unwrap_or(b""))?; }
                     (s.dqe, len) = (s.dqe | quoted, 1 + w);
                 }
-                (b'\\', Some(_)) => { s.run = s.at; s.at += 1; continue; }
+                (b'\\', Some(_)) => { if s.kind == K_CMD { self.cmd_buf.try_push(b'\\')?; } s.run = s.at; s.at += 1; continue; }
                 (b'$', _) => {
-                    s.var_nl |= 1;
-                    if s.var_nl == 3 { return Ok(Err(End::Unsupported)); }
+                    if !quoted && rest.first() == Some(&b'\'') { (s.q, s.at, s.ansic_end) = (4, s.at + 2, s.at + 2); continue; }
+                    if !quoted && rest.first() == Some(&b'"') { s.at += 1; s.run = s.at; continue; }
+                    if rest.first().is_none_or(|&c| !lex::is_var_start(c)) {
+                        if s.kind == K_CMD { self.cmd_buf.try_push(b'$')?; }
+                        s.run = s.at; s.at += 1; continue;
+                    }
+                    if s.kind == K_CMD { return Ok(Err(End::Unsupported)); }
                     if rest.first() == Some(&b'(') {
                         match arith(rest) {
                             // Value errors in a list or a condition are reported with another context.
@@ -388,7 +432,6 @@ impl Front {
                             emit(code, if split { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
                             (s.dqe, len) = (s.dqe | quoted, 1 + used);
                         }
-                        _ if quoted && rest.first() == Some(&b'"') => { s.run = s.at; s.at += 1; continue; }
                         _ => return Ok(Err(End::Unsupported)),
                     }
                 }
@@ -399,7 +442,7 @@ impl Front {
         }
         if s.at < s.end { self.scan = Some(s); return Ok(Ok(false)); }
         if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
-        self.fin(s.kind, s.name, code)?;
+        if let Some(end) = self.fin(s.kind, s.name, shell, code)? { return Ok(Err(end)); }
         Ok(Ok(true))
     }
     fn close_ends(&mut self, base: usize, code: &mut Emitter) -> Result<(), Fail> {
@@ -548,7 +591,7 @@ impl Front {
             });
         }
         if self.scan.is_some() {
-            return match self.scan_word(src, code)? {
+            return match self.scan_word(src, shell, code)? {
                 Ok(false) => { self.pending = Some(tok); Ok(None) }
                 Ok(true) => Ok(None),
                 Err(e) => Ok(Some(e)),
@@ -571,7 +614,7 @@ impl Front {
                 c => {
                     if bare && (text == b"]]" || (c == 1 && (text == b"!" || (text.len() == 2 && text.first() == Some(&b'-'))))) { return Ok(Some(End::Unsupported)); }
                     self.cond += 1;
-                    return self.word(tok, (start, end, flags), if c == 1 { K_COND } else { K_PAT }, (0, 0), src, code);
+                    return self.word(tok, (start, end, flags), if c == 1 { K_COND } else { K_PAT }, (0, 0), src, shell, code);
                 }
             }
             self.cond += 1;
@@ -645,7 +688,7 @@ impl Front {
                         self.fst = 2; self.opens.last_mut().ok_or(code::Fault::Invalid)?.name = (start, end); return Ok(None);
                     }
                     2 => { if !bare || text != b"in" { return Ok(Some(End::Unsupported)); } self.fst = 3; return Ok(None); }
-                    3 => return self.word(tok, (start, end, flags), K_LIST, (0, 0), src, code),
+                    3 => return self.word(tok, (start, end, flags), K_LIST, (0, 0), src, shell, code),
                     4 => if !bare || text != b"do" { return Ok(Some(End::Unsupported)); }
                     _ => {}
                 }
@@ -661,17 +704,14 @@ impl Front {
                     if !syntax::identifier(name) || matches!(name, b"LINENO" | b"PIPESTATUS") { return Ok(Some(End::Unsupported)); }
                     code.emit(QUOTED, &[eq + 1, eq + 1])?;
                     self.asg = true;
-                    return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, code);
+                    return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, shell, code);
                 }
                 if self.word == 0 {
-                    let custom = shell.is_custom(text);
-                    self.set_st = u8::from(text == b"set");
-                    let bad_builtin = !custom && Fiber::bc_is_builtin(text)
-                        && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit");
-                    let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
-                    if self.asg || (flags & W_SPECIAL != 0 && text != b"[") || text.contains(&b'/') || bad_builtin || bad_nested {
-                        return Ok(Some(End::Unsupported));
+                    if self.asg { return Ok(Some(End::Unsupported)); }
+                    if flags & W_SPECIAL != 0 && text != b"[" {
+                        return self.word(tok, (start, end, flags), K_CMD, (0, 0), src, shell, code);
                     }
+                    if !self.check_cmd(text, shell) { return Ok(Some(End::Unsupported)); }
                 } else if self.set_st != 0 {
                     if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
                     self.set_st = match self.set_st {
@@ -683,7 +723,7 @@ impl Front {
                         _ => return Ok(Some(End::Unsupported)),
                     };
                 }
-                return self.word(tok, (start, end, flags), K_ARG, (0, 0), src, code);
+                return self.word(tok, (start, end, flags), K_ARG, (0, 0), src, shell, code);
             }
         }
         Ok(None)
