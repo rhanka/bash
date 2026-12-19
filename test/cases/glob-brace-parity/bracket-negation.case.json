@@ -1,0 +1,18 @@
+{
+  "id": "glob-brace-parity/bracket-negation",
+  "steps": [
+    {
+      "script": "touch ab ac; echo a? a[^b] a[!b]"
+    },
+    {
+      "script": "touch ab ac; echo a[!b] a[^b] a[!b]; echo a[!b]* a[^b]*"
+    },
+    {
+      "script": "touch ab ac; x='a[!b]'; echo $x a[\\!b] \"a[!b]\" a[b!]"
+    },
+    {
+      "script": "touch ab ac; echo a? a?; echo a* ab"
+    }
+  ],
+  "title": "pathname bracket negation and repeated glob words"
+}
