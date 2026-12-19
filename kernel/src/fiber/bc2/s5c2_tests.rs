@@ -23,3 +23,18 @@ fn s5c2_file_shorthand_and_limits_agree_across_fuels() -> Result<(), &'static st
     }
     Ok(())
 }
+
+#[test]
+fn s5c2_review_rows_agree_across_fuels() -> Result<(), &'static str> {
+    // The shorthand counts as a substitution level; a subshell body is not arithmetic.
+    agree(b"echo hi > f; echo pre; echo $(< f)", &[("maxSubstitutionDepth", 0)], 126, b"pre\n")?;
+    agree(b"echo hi > f; echo pre; echo $(echo $(< f))", &[("maxSubstitutionDepth", 1)], 126, b"pre\n")?;
+    agree(b"echo <((true)); cat <((echo hi))", &[], 0, b"/dev/fd/63\nhi\n")?;
+    // Shorthand forms that are not modelled and words joined to a process substitution are rejected.
+    for script in [b"echo pre; echo \"[$(< \"f\")]\"".as_slice(), b"echo pre; echo $(0< f)", b"echo pre; echo $(< f;)",
+        b"echo pre; echo `< f`", b"echo pre; echo $(< f\n)", b"echo pre; echo $(< a!b)", b"echo pre; cat <(< f)",
+        b"echo pre; echo \"a\"<(true)", b"echo pre; echo x=<(true)", b"echo pre; echo a<(true)", b"echo pre; echo a>(true)"] {
+        agree(script, &[], 2, b"")?;
+    }
+    Ok(())
+}
