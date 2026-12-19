@@ -46,7 +46,7 @@ pub(super) struct Run {
     values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
     marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
-    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool, esc: u32,
+    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool, esc: u32, extra: usize,
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
@@ -56,7 +56,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, esc: 0, parent: None, cap: None, subst: false, abort: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
     }
 }
@@ -330,7 +330,9 @@ impl Fiber {
         let r = &mut self.vm.bc.run;
         if op == M_COND || op == M_ARITH {
             self.bc_count(if op == M_COND { "bash:cmd:ConditionalCommand" } else { "bash:cmd:ArithmeticCommand" })?;
-            (self.vm.bc.run.started, self.vm.bc.run.cond) = (true, true);
+            let r = &mut self.vm.bc.run;
+            // An arithmetic command body is no expanded word: no string length cap.
+            (r.started, r.cond, r.esc) = (true, true, if op == M_ARITH { op } else { 0 });
             return Ok(());
         }
         // A pattern escapes its quoted pieces, a literal regex all of them.
@@ -502,10 +504,11 @@ impl Fiber {
             } else {
                 m.run.present |= matches!(i.op, QUOTED | QVAR);
                 // UTF-16 units never exceed bytes: count them only past the byte limit.
-                let lim = self.shell.lim.vals[I_STRING_LENGTH];
-                if m.run.field.len().saturating_add(len) as u64 > lim {
+                // Escapes added to pattern and regex pieces are not counted.
+                let (lim, ex) = (self.shell.lim.vals[I_STRING_LENGTH], m.run.extra);
+                if m.run.esc != M_ARITH && m.run.field.len().saturating_sub(ex).saturating_add(len) as u64 > lim {
                     let piece = match &m.run.held { Some(v) => v.as_slice(), None => m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)? };
-                    if syntax::utf16_len(&m.run.field).saturating_add(syntax::utf16_len(piece)) > lim { return Err(Fail::StringLength); }
+                    if syntax::utf16_len(&m.run.field).saturating_sub(ex as u64).saturating_add(syntax::utf16_len(piece)) > lim { return Err(Fail::StringLength); }
                 }
             }
         }
@@ -516,12 +519,14 @@ impl Fiber {
         let end = off.saturating_add(BYTE_CHUNK).min(src.len());
         let part = src.get(off..end).ok_or(Invalid)?;
         let out = if r.split { &mut r.segs.last_mut().ok_or(Invalid)?.bytes } else { &mut r.field };
+        let n = out.len() + part.len();
         match r.esc {
             // The shared pattern and regex word escapes.
             M_PAT if matches!(i.op, QUOTED | QVAR) => push_escaped(out, part, b"*?[]\\()|!^-@+")?,
             M_RELIT => push_escaped(out, part, b"\\^$.*+?()[]{}|")?,
             _ => out.try_extend_from_slice(part)?,
         }
+        if !r.split { r.extra += out.len().saturating_sub(n); }
         r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
         if end < src.len() { r.off = end; return Ok(true); }
         (r.off, r.held) = (0, None);
@@ -599,7 +604,7 @@ impl Fiber {
             r.values.try_push(word)?;
         }
         let r = &mut self.vm.bc.run;
-        (r.present, r.open, r.esc) = (false, false, 0);
+        (r.present, r.open, r.esc, r.extra) = (false, false, 0, 0);
         // A list still expanding obeys the argument element limit at each field.
         if r.loops.last().is_some_and(|l| l.kind == M_FOR && l.iter == 0 && r.values.len().saturating_sub(l.at) as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS]) {
             return Err(Fail::Arguments);
