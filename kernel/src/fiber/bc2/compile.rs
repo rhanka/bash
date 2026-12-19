@@ -814,8 +814,16 @@ impl Front {
         if let Some((mode_fd, op_end)) = self.expect_redir.take() {
             return match tok {
                 Tok::Word { start, end, flags, .. } => {
-                    if (noclobber && (mode_fd >> 4) == 0)
-                        || static_redir_bad(src, (start, end, flags), shell, cwd, self.frames.budget())?
+                    let mode = mode_fd >> 4;
+                    // A here-doc target is its body, located by the lexer with the delimiter.
+                    let (start, end, flags) = if mode < 4 { (start, end, flags) } else {
+                        let (s, e) = self.lex.body;
+                        let cap = crate::limits::index_of("maxHeredocSize").map_or(0, |i| shell.lim.vals[i]);
+                        if u64::from(e - s) > cap { return Ok(Some(End::Unsupported)); }
+                        (s, e, if flags & W_QUOTED != 0 { W_QUOTED } else { W_SPECIAL })
+                    };
+                    if (noclobber && mode == 0)
+                        || (mode < 3 && static_redir_bad(src, (start, end, flags), shell, cwd, self.frames.budget())?)
                     { return Ok(Some(End::Unsupported)); }
                     self.redirs.try_push((mode_fd, op_end, start, end, flags))?; self.has_redir = true; Ok(None)
                 }
@@ -869,8 +877,13 @@ impl Front {
                 if kind == OP_REDIR {
                     if header || self.closed { return Ok(Some(End::Unsupported)); }
                     if !self.had_cmd { self.begin_stage(code)?; self.had_cmd = true; }
-                    let (mode, def) = match op { Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0), _ => return Err(code::Fault::Invalid.into()) };
-                    self.expect_redir = Some(((mode << 4) | self.redir_fd.take().unwrap_or(def), end));
+                    let (mode, def) = match op {
+                        Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0),
+                        Some(b"<<<") => (3, 0), Some(b"<<") => (4, 0), Some(b"<<-") => (5, 0),
+                        _ => return Err(code::Fault::Invalid.into()),
+                    };
+                    // The empty piece opening a target follows a `<`, which marks it a redirect word.
+                    self.expect_redir = Some(((mode << 4) | self.redir_fd.take().unwrap_or(def), end - u32::from(mode == 5)));
                     return Ok(None);
                 }
                 self.closed = false;

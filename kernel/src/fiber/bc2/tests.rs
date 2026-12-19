@@ -295,8 +295,8 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
 #[test]
 fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Test {
     let cases: &[&[u8]] = &[
-        b"f() { echo a; }; f", b"foo() { echo a; }; foo", b"cat <<EOF\n it's\nEOF",
-        b"echo a\ncat <<EOF\n'\nEOF", b"echo `x", b"echo $(echo", b"echo $((1",
+        b"f() { echo a; }; f", b"foo() { echo a; }; foo", b"cat <<EOF; echo\n it's\nEOF",
+        b"echo a\ncat <<EOF\n'", b"echo `x", b"echo $(echo", b"echo $((1",
         b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
         b"]] && $x\n time time \tdo", b"foo=(a b)",
         b"for i in a; echo hi; do echo $i; done", b"for i; do echo $i; done",
