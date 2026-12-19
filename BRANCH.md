@@ -43,5 +43,6 @@ Slice S4a of SZ-BC2 §6.2. Every construct not modeled returns `sh2: unsupported
 ## Plan / Todo (lot-based)
 - [x] Add `bc2/quote.rs`, `Pool` in `bc2.rs`, and quoting/continuation support in `bc2/lex.rs`, `bc2/compile.rs`, and `bc2/dispatch.rs`.
 - [x] Add Rust bounded-slice unit tests, `test/cases/szbc2/quoting.{case,snap}.json`, and `test/szbc2-s4a.test.mjs` differential + fuzz suite.
-- [x] Merge `origin/feat/szbc2-s2b` (retaining base STEP work accounting and fuel-invariance tests) and resolve review-333-r1 (B1–B4).
+- [x] Merge `origin/feat/szbc2-s2b` (keeping the base work accounting, fuel-invariance and long-call parity tests) and resolve review-333-r1 (B1–B4).
+- [x] Re-merge `origin/feat/szbc2-s2b` at its review-330-r3 tip (run-to-completion `s_last` accounting) and resolve review-333-r2 B1: no slice-owned accounting, long valid runs complete, no mid-run `sh2: unsupported`.
 - [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
