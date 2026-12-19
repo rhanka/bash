@@ -786,8 +786,10 @@ impl Front {
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
         // A backquote span keeps its quotes and skips the closing one; a split capture is a variable piece.
+        // A process capture span is its parenthesis alone, never an arithmetic `((...))`.
+        let p = src.byte(s.at) == Some(b'<');
         let (a, at) = if src.byte(s.at) == Some(b'`') { (s.run, s.at + 1) } else { (s.at + 1, at) };
-        code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) && src.byte(s.at) != Some(b'<') { VAR } else { QVAR }, &[a as u32, at as u32])?;
+        code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) && !p { VAR } else { QVAR }, &[a as u32, if p { a + 1 } else { at } as u32])?;
         (s.at, s.run) = (at, at);
         self.scan = Some(s);
         Ok(None)
