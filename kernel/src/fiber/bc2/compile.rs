@@ -87,7 +87,7 @@ const EOF_MSGS: [&[u8]; 6] = [
 pub(super) enum End { Unsupported, Syntax(u32, u32, &'static [u8]), Unexpected(u32, u32, u32, u32) }
 pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
-    line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes,
+    line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
@@ -95,6 +95,34 @@ pub(super) struct Front {
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
+}
+// Normalizer here-docs: source delimiter spans with tab stripping, the head, a body line in progress
+// with its deferred tabs, matched delimiter bytes and mismatch, verbatim operand bytes, a line begun outside quotes.
+struct NormHd { q: KVec<(u32, u32, bool)>, head: usize, line: bool, tabs: usize, k: usize, dead: bool, skip: usize, out: bool }
+impl NormHd {
+    // A body line is copied verbatim; a closing line keeps only its delimiter. Matching bytes wait, so nothing is undone.
+    fn byte(&mut self, src: &[u8], b: Option<u8>, out: &mut KBytes) -> Result<bool, MemError> {
+        let Some(&(s, e, strip)) = self.q.get(self.head) else { self.line = false; return Ok(true) };
+        let d = src.get(s as usize..e as usize).unwrap_or(b"");
+        let Some(b) = b else {
+            let closed = !self.dead && self.k == d.len();
+            if !self.dead && !closed { for _ in 0..self.tabs { out.try_push(b'\t')?; } }
+            if !self.dead { out.try_extend_from_slice(d.get(..self.k).unwrap_or(b""))?; }
+            self.head += usize::from(closed);
+            (self.line, self.tabs, self.k, self.dead) = (false, 0, 0, false);
+            return Ok(true);
+        };
+        if self.dead { out.try_push(b)?; }
+        else if strip && self.k == 0 && b == b'\t' { self.tabs += 1; }
+        else if d.get(self.k) == Some(&b) { self.k += 1; }
+        else {
+            for _ in 0..self.tabs { out.try_push(b'\t')?; }
+            out.try_extend_from_slice(d.get(..self.k).unwrap_or(b""))?;
+            out.try_push(b)?;
+            self.dead = true;
+        }
+        Ok(self.tabs <= lex::SCAN_STEP)
+    }
 }
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
@@ -114,6 +142,9 @@ const K_CMD: u8 = 4;
 const K_REDIR: u8 = 5;
 const K_PAT: u8 = 6;
 const K_RE: u8 = 7;
+// An unquoted here-doc body (quoted from its start, `"` literal) and a here-string word.
+const K_BODY: u8 = 8;
+const K_HERE: u8 = 9;
 // Binary condition operators in shared table order; a single `=` compares as `==`.
 const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-le", b"-gt", b"-ge", b"=~", b"="];
 
@@ -176,7 +207,8 @@ impl Front {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
-            norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
+            norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
+            nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
@@ -216,6 +248,17 @@ impl Front {
         let before = self.norm.len();
         let mut i = 0;
         while i < chunk.len() {
+            if self.nh.line || self.nh.skip > 0 {
+                let Some(&b) = chunk.get(i) else { break; };
+                i += 1;
+                if self.nh.skip > 0 { self.nh.skip -= 1; self.norm.try_push(b)?; continue; }
+                if !self.nh.byte(src, (b != b'\n').then_some(b), &mut self.norm)? { self.norm_hd = true; return Ok(true); }
+                if b == b'\n' {
+                    self.norm.try_push(b)?;
+                    (self.line_start, self.nh.out, self.nh.line) = (self.norm_q == 0, self.norm_q == 0, self.nh.head < self.nh.q.len());
+                }
+                continue;
+            }
             if self.line_start && self.norm_q == 0 {
                 let valid = chunk.get(i..).unwrap_or(b"").utf8_chunks().next().map_or("", |c| c.valid());
                 i += valid.len() - valid.trim_start_matches(|c| c != '\n' && syntax::space(c)).len();
@@ -228,7 +271,10 @@ impl Front {
                 && (self.norm.is_empty() || preceding_space(&self.norm));
             self.norm.try_push(b)?; i += 1;
             // A newline inside quotes continues the word: the next line keeps its blanks.
-            if b == b'\n' { (self.line_start, self.norm_cmt, self.norm_esc, self.norm_lt) = (self.norm_q == 0, false, false, false); }
+            if b == b'\n' {
+                (self.line_start, self.norm_cmt, self.norm_esc, self.norm_lt) = (self.norm_q == 0, false, false, false);
+                (self.nh.out, self.nh.line) = (self.norm_q == 0, self.nh.head < self.nh.q.len());
+            }
             else {
                 self.line_start = false;
                 if self.norm_cmt { continue; }
@@ -240,13 +286,30 @@ impl Front {
                     match (self.norm_q, b) {
                         (b'\'', b'\'') | (b'"', b'"') => self.norm_q = 0, (b'\'', _) => {}
                         (_, b'\\') => self.norm_esc = true, (0, b'\'' | b'"') => self.norm_q = b,
-                        (0, b'<') if was_lt => { self.norm_hd = true; return Ok(true); }
+                        // A delimiter is read on the source; its operand bytes are copied verbatim.
+                        (0, b'<') if was_lt => {
+                            let at = end - chunk.len() + i;
+                            let strip = src.get(at) == Some(&b'-');
+                            let mut j = at + usize::from(strip);
+                            while matches!(src.get(j), Some(b' ' | b'\t')) { j += 1; }
+                            let q = src.get(j).copied().filter(|b| matches!(b, b'\'' | b'"'));
+                            j += usize::from(q.is_some());
+                            let s0 = j;
+                            while src.get(j).is_some_and(|&b| syntax::ident_byte(b) || b == b'-') && j - s0 <= lex::SCAN_STEP { j += 1; }
+                            if !self.nh.out || j - s0 > lex::SCAN_STEP { self.norm_hd = true; return Ok(true); }
+                            if j > s0 && q.is_none_or(|q| src.get(j) == Some(&q)) {
+                                self.nh.q.try_push((s0 as u32, j as u32, strip))?;
+                                j += usize::from(q.is_some());
+                            }
+                            self.nh.skip = j - at;
+                        }
                         (0, b'<') => self.norm_lt = true,
                         _ => {}
                     }
                 }
             }
         }
+        if self.at == src.len() && self.nh.line { self.nh.byte(src, None, &mut self.norm)?; }
         self.units += syntax::utf16_len(self.norm.get(before..).unwrap_or(b""));
         Ok(self.at == src.len())
     }
@@ -364,7 +427,7 @@ impl Front {
         code.emit(END_WORD, &[])?;
         match kind {
             K_ASG => code.emit(SET, &[name.0, name.1])?,
-            K_REDIR => code.emit(REDIRECT, &[name.0, self.depth.checked_add(self.word as u32).ok_or(Fail::Arguments)?])?,
+            K_REDIR | K_HERE | K_BODY => code.emit(REDIRECT, &[name.0, self.depth.checked_add(self.word as u32).ok_or(Fail::Arguments)?])?,
             K_LIST => self.depth = self.depth.checked_add(1).ok_or(Fail::Arguments)?,
             _ => self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?,
         }
@@ -380,7 +443,7 @@ impl Front {
             return self.fin(kind, name, shell, code);
         }
         if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST) { code.emit(LIT, &[start, start])?; }
-        self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: 0, dqe: false, kind, name, ansi: quote::AnsiRun::default() });
+        self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: u8::from(kind == K_BODY), dqe: false, kind, name, ansi: quote::AnsiRun::default() });
         match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
             Ok(true) => Ok(None),
@@ -429,7 +492,7 @@ impl Front {
             }
             // A pattern or regex keeps its unquoted operators and a final dollar sign.
             let lit = s.kind >= K_PAT && !quoted && (matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end));
-            if lit || !matches!(b, b'"' | b'\\' | b'$' | b'`') && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
+            if lit || !(matches!(b, b'\\' | b'$' | b'`') || (b == b'"' && s.kind != K_BODY)) && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
                 if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
                 s.at += 1;
                 continue;
@@ -448,7 +511,8 @@ impl Front {
                     if s.kind == K_CMD { self.cmd_buf.try_push(b'\\')?; }
                     s.dqe |= quoted;
                 }
-                (b'\\', Some(c)) if !quoted || matches!(c, b'$' | b'`' | b'"' | b'\\') => {
+                (b'\\', Some(b'\n')) if s.kind == K_BODY => len = 2,
+                (b'\\', Some(c)) if !quoted || matches!(c, b'$' | b'`' | b'\\') || (c == b'"' && s.kind != K_BODY) => {
                     let w = quote::utf8_len(rest);
                     emit(code, QUOTED, s.at + 1, s.at + 1 + w)?;
                     if s.kind == K_CMD { self.cmd_buf.try_extend_from_slice(rest.get(..w).unwrap_or(b""))?; }
@@ -472,7 +536,7 @@ impl Front {
                                 (s.dqe, len) = (s.dqe | quoted, 1 + used);
                             }
                             // A substitution body compiles inline, at most three levels deep, before its capture.
-                            None if self.nest < 3 && rest.get(1) != Some(&b'(') && (quoted || matches!(s.kind, K_ASG | K_COND)) => {
+                            None if self.nest < 3 && rest.get(1) != Some(&b'(') && (quoted || matches!(s.kind, K_ASG | K_COND | K_HERE)) => {
                                 emit(code, QUOTED, s.at, s.at)?;
                                 self.csite = Some(code.branch(CHILD, 0)?);
                                 let live = self.frames.budget();
@@ -506,7 +570,7 @@ impl Front {
             s.run = s.at;
         }
         if s.at < s.end { self.scan = Some(s); return Ok(Ok(false)); }
-        if s.q != 0 { return Ok(Err(End::Unsupported)); }
+        if s.q != u8::from(s.kind == K_BODY) { return Ok(Err(End::Unsupported)); }
         if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
         if let Some(end) = self.fin(s.kind, s.name, shell, code)? { return Ok(Err(end)); }
         Ok(Ok(true))
@@ -740,7 +804,7 @@ impl Front {
             return Ok(e);
         }
         if self.scan.is_some() {
-            let requeue = self.scan.as_ref().is_some_and(|s| s.kind == K_REDIR);
+            let requeue = self.scan.as_ref().is_some_and(|s| s.kind == K_REDIR || s.kind >= K_BODY);
             return match self.scan_word(src, shell, code)? {
                 Ok(false) => { self.pending = Some(tok); Ok(None) }
                 Ok(true) => { if requeue { self.pending = Some(tok); } Ok(None) }
@@ -765,7 +829,8 @@ impl Front {
             if let Some(&(mode_fd, op_end, start, end, flags)) = self.redirs.get(self.redir_idx) {
                 self.redir_idx += 1;
                 code.emit(QUOTED, &[op_end, op_end])?;
-                if let Some(e) = self.word(tok, (start, end, flags), K_REDIR, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
+                let kind = match mode_fd >> 4 { 3 => K_HERE, 4 | 5 => K_BODY, _ => K_REDIR };
+                if let Some(e) = self.word(tok, (start, end, flags), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
                 if self.pending.is_none() { self.pending = Some(tok); }
                 return Ok(None);
             }
