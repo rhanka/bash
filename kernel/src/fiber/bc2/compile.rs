@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -70,7 +70,7 @@ pub(super) struct Front {
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, unsupported: bool, expect_eof: u8, err: (u32, u32), stmts: usize,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState,
-    cond: u8, depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool, pub(super) num: bool, ifs: bool,
+    child: Option<KBox<Front>>, capture: bool, csite: Option<Patch>, cond: u8, depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool, pub(super) num: bool, ifs: bool,
 }
 // Pending pipeline entry jump, stage start, multi-stage flag and `!` negation.
 #[derive(Default)]
@@ -130,7 +130,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, unsupported: false, expect_eof: 0, err: (0, 0), stmts: 0,
-            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), cond: 0, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, num: false, ifs: false,
+            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), child: None, capture: false, csite: None, cond: 0, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, num: false, ifs: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -318,6 +318,16 @@ impl Front {
                         emit(code, if split { VAR } else { QVAR }, s.at + 1, s.at + 1 + used)?;
                         (s.dqe, len) = (s.dqe | quoted, 1 + used);
                     }
+                    // A substitution body compiles inline, one level deep, before its capture.
+                    None if !self.capture && rest.get(1) != Some(&b'(') && (quoted || matches!(s.kind, K_ASG | K_COND)) => {
+                        emit(code, QUOTED, s.at, s.at)?;
+                        self.csite = Some(code.branch(CHILD, 0)?);
+                        let live = self.frames.budget();
+                        let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
+                        (c.capture, c.stage, c.lex.at, s.dqe) = (true, 2, s.at + 2, s.dqe | quoted);
+                        (self.child, self.scan) = (Some(c), Some(s));
+                        return Ok(false);
+                    }
                     _ => self.unsupported = true,
                 },
                 (b'$', _) => match param(rest) {
@@ -420,13 +430,48 @@ impl Front {
         if let Some(k) = self.frames.last_mut() { *k = next; }
         Ok(Some(()))
     }
+    // One poll of a substitution body lexes or compiles one token, as at top level.
+    fn step_child(&mut self, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<(), Fail> {
+        let end = self.scan.as_ref().ok_or(code::Fault::Invalid)?.end;
+        let c = self.child.as_mut().ok_or(code::Fault::Invalid)?;
+        if let Some(tok) = c.pending.take() {
+            self.unsupported |= c.step_tok(tok, src, shell, code)?.is_some();
+        } else {
+            match c.lex.step(src) {
+                Ok(t) => c.pending = t,
+                Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                Err(_) => self.unsupported = true,
+            }
+        }
+        self.unsupported |= c.lex.at > end;
+        if c.stage != 3 || self.unsupported { return Ok(()); }
+        let (at, num, ifs) = (c.lex.at, c.num, c.ifs);
+        (self.child, self.num, self.ifs) = (None, self.num | num, self.ifs | ifs);
+        let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
+        code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
+        code.emit(QVAR, &[s.at as u32 + 1, at as u32])?;
+        (s.at, s.run) = (at, at);
+        self.scan = Some(s);
+        Ok(())
+    }
     // Any construct or error outside the modeled grammar ends with unsupported.
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         let end = self.step_inner(tok, src, shell, code)?;
         Ok(if self.unsupported { Some(End::Unsupported) } else { end })
     }
     fn step_inner(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        use lex::{Tok, OP_BIN, OP_LP, OP_SEMI, W_EQ, W_QUOTED, W_SPECIAL};
+        use lex::{Tok, OP_BIN, OP_LP, OP_RP, OP_SEMI, W_EQ, W_QUOTED, W_SPECIAL};
+        // A substitution body ends at its first closing parenthesis, never at the end of input.
+        let tok = match tok {
+            Tok::Op { kind: OP_RP, line, col, .. } if self.capture => Tok::Eof(line, col),
+            Tok::Eof(..) if self.capture => { self.unsupported = true; return Ok(None) }
+            t => t,
+        };
+        if self.child.is_some() {
+            self.step_child(src, shell, code)?;
+            self.pending = Some(tok);
+            return Ok(None);
+        }
         if self.scan.is_some() {
             if !self.scan_word(src, code)? { self.pending = Some(tok); }
             return Ok(None);
@@ -470,7 +515,8 @@ impl Front {
                 }
                 self.end_stmt(code)?;
                 self.unsupported |= self.sc.is_some() || (self.num && self.ifs);
-                code.emit(RETURN, &[EXIT])?; self.stage = 3;
+                if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
+                self.stage = 3;
             }
             Tok::Newline | Tok::Op { kind: OP_SEMI, .. } if header => {
                 if self.fst == 3 { self.fst = 4; } else { self.unsupported = true; }

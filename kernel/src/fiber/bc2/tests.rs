@@ -366,6 +366,7 @@ fn stage_b_rows_agree_at_every_slice() -> Test {
         (b"a=4; echo $((2+3)) $((7-2)) $((a+1)) \"$((a - 10))x\"; echo $((0+0)) $?", 0, b"5 5 5 -6x\n0 0\n"),
         (b"a=b; b=3; x=$((a+1)); echo \"$x\"; a='1 2'; echo $((a+1)) && echo y || echo n; echo $?", 0, b"4\nn\n0\n"),
         (b"v=a; [[ a == a ]] && echo y; [[ \"$v\" = b ]] || echo n; [[ $u == \"\" ]]; echo $?; ! [[ a == a ]] | cat; echo $?", 0, b"y\nn\n0\n1\n"),
+        (b"v=$(false); echo $?; x=1; v=$(x=2; echo \"$x\"; exit 3); echo \"$x$v\" $?; echo \"[$(printf 'a\\n\\n')]$(echo b | cat)\"", 0, b"1\n12 3\n[a]b\n"),
         (b"v=; w=1; x=${u:-d}; echo \"${v:-e}\" \"${w:-f}\" \"$x\" \"${u:-a b}\"; set -- p; echo \"${1:-z}${2:-z}\"", 0, b"e 1 d a b\npz\n"),
     ];
     for &(script, exit, stdout) in cases {
@@ -379,5 +380,24 @@ fn stage_b_rows_agree_at_every_slice() -> Test {
             first = Some(seen);
         }
     }
+    // A long capture moves one block per tick; cancelling inside the body releases its stage.
+    let body = [b"v=\"$(echo ".as_slice(), &[b'z'; 8192], b")\"; echo \"$v\""].concat();
+    let mut first = None;
+    for fuel in FUELS {
+        let mut f = spawn(&body, &[])?;
+        let r = finish(&mut f, fuel)?;
+        let seen = (r.exit, output(&f), f.work.get());
+        if seen.1.len() != 8193 { return Err("capture"); }
+        if first.as_ref().is_some_and(|v| *v != seen) { return Err("capture slice"); }
+        first = Some(seen);
+    }
+    let mut f = spawn(&body, &[])?;
+    let mut inside = false;
+    for _ in 0..4000 {
+        if !matches!(f.run(1), Step::OutOfFuel) { return Err("capture did not yield"); }
+        if !f.vm.pipes.is_empty() { inside = true; break; }
+    }
+    let r = f.cancel(CancelReason::Aborted);
+    if !inside || r.status != Status::Aborted || !f.vm.pipes.is_empty() || f.active.is_some() { return Err("capture cleanup"); }
     Ok(())
 }

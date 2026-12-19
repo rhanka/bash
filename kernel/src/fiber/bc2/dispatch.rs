@@ -1,6 +1,6 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::param::{Kind, Seg};
@@ -57,6 +57,10 @@ pub(super) struct Run {
     asm: Option<Asm>,
     started: bool,
     cond: bool,
+    // A substitution's run holds its parent; the parent receives the capture.
+    parent: Option<KBox<Run>>,
+    cap: Option<KBytes>,
+    subst: bool,
     abort: bool,
     loops: KVec<Loop>,
     prep: Option<StagePrep>,
@@ -67,7 +71,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, abort: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
     }
 }
@@ -186,7 +190,7 @@ impl Fiber {
             }
             // Opening a split word or resuming stage snapshot/teardown charges its own ticks.
             let r = &self.vm.bc.run;
-            let resume_stage = (i.op == STAGE && r.prep.is_some())
+            let resume_stage = (matches!(i.op, STAGE | CHILD) && r.prep.is_some())
                 || (i.op == MARK && i.a == M_STAGE_END && r.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.tearing));
             if !resume_stage && (i.op != END_WORD || !r.split || r.asm.is_some()) { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
@@ -237,7 +241,7 @@ impl Fiber {
                 MARK if i.a == M_STAGE_END => if self.bc_stage_end()? { continue; },
                 MARK => self.bc_mark(i.a)?,
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
-                    r.phase = Phase::Ready;
+                    (r.phase, r.subst) = (Phase::Ready, false);
                     self.last_arg = r.last.take();
                     r.started = false;
                 }
@@ -259,10 +263,36 @@ impl Fiber {
                 }
                 STATUS => {
                     if i.a == code::ASSIGNED { self.last_arg = None; }
-                    (self.last_exit, r.started) = (if i.a == code::ASSIGNED { 0 } else { i.a as i32 }, false);
+                    // A bare assignment keeps the status of its last substitution.
+                    let assigned = if r.subst { self.last_exit } else { 0 };
+                    (self.last_exit, r.started, r.subst) = (if i.a == code::ASSIGNED { assigned } else { i.a as i32 }, false, false);
                 }
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
-                RETURN if i.a == EXIT => return Ok(None),
+                RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
+                CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
+                    let pc = r.pc;
+                    let parent = core::mem::replace(r, Run::new(&self.live));
+                    let r = &mut self.vm.bc.run;
+                    (r.parent, r.pc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc);
+                    r.pipes.try_push(Pipe { input: None, stage: None })?;
+                    continue;
+                }
+                CHILD => if self.bc_stage_start(&Insn { op: STAGE, a: 1, b: i.b, next: i.next })? { continue; },
+                // The capture moves one block per tick, then resumes the parent after its CHILD.
+                RETURN if i.a == CAPTURE => {
+                    let buf = r.pipes.last_mut().and_then(|p| p.input.as_mut()).ok_or(Invalid)?;
+                    let (field, mut res) = (&mut r.field, Ok(()));
+                    buf.drain_front(BYTE_CHUNK, |b| if res.is_ok() { res = field.try_extend_from_slice(b); });
+                    res?;
+                    if !buf.is_empty() { continue; }
+                    let mut out = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
+                    out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+                    *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
+                    let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(r.pc)?;
+                    if c.op != CHILD { return Err(Invalid.into()); }
+                    (r.pc, r.cap, r.subst) = (c.b.checked_add(10).ok_or(Invalid)?, Some(out), true);
+                    continue;
+                }
                 _ => return Err(Invalid.into()),
             }
             self.vm.bc.run.pc = next;
@@ -382,11 +412,13 @@ impl Fiber {
                     let Stage { env, state, prev_exit, exit, has_next, .. } = KBox::into_inner(stage);
                     self.env = env;
                     self.restore_state(state);
-                    self.bc_record_stage(exit)?;
+                    // A substitution stage hands its status to the parent, not to PIPESTATUS.
+                    let sub = self.vm.bc.run.parent.is_some() && self.vm.bc.run.pipes.len() == 1;
+                    if !sub { self.bc_record_stage(exit)?; }
                     if has_next {
                         let buf = self.vm.pipes.pop().ok_or(Invalid)?;
                         self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.input = Some(buf);
-                        self.last_exit = prev_exit;
+                        self.last_exit = if sub { exit } else { prev_exit };
                     }
                     self.vm.bc.run.started = false;
                     return Ok(false);
@@ -479,6 +511,7 @@ impl Fiber {
     // A name, `((a+b))` or `name:-word`, the only spans the compiler emits.
     fn bc_value(&mut self, span: &[u8]) -> Result<KBytes, Fail> {
         if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) { return self.eval_arith_text(e); }
+        if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
         let (name, word) = match span.iter().position(|&c| c == b':') {
             Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
             None => (span, None),

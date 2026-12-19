@@ -513,11 +513,15 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
   compare("echo \"$((1+1))\" | cat; x=1 | echo \"${x:-unset}\"", 0, "2\nunset\n");
   compare("v=a; [[ a == a ]] && echo y; [[ \"$v\" = b ]] || echo n; [[ $u == \"\" ]]; echo $?; ! [[ a == a ]] | cat; echo $?", 0, "y\nn\n0\n1\n");
   compare("x=1; [[ \"$x\" == 1 ]]; echo \"$_\"; v='a b'; if [[ \"${u:-x}\" == \"$v\" ]]; then echo t; else echo f; fi", 0, "\nf\n");
+  compare("v=$(false); echo $?; x=1; v=$(x=2; echo \"$x\"; exit 3); echo \"$x$v\" $?; echo \"[$(printf 'a\\n\\n')]$(echo b | cat)\" \"$()\"", 0, "1\n12 3\n[a]b \n");
+  compare("echo \"$(exit 3)\" $?; v=$(set -- a b; echo $#); echo \"$v $#\"; [[ $(echo a) == a ]] && echo \"$(foo)x\"; echo \"$(nosuch)\" $?", 0, " 3\n2 0\nkeptx\n 127\n");
+  compare("echo \"$(echo aaaaaaaaaaaa)\"", 126, "", undefined, [{ name: "maxOutputSize", value: 8n }]);
+  compare("v=$(echo a; echo b); echo \"$v\"", 126, "", undefined, [{ name: "maxCommandCount", value: 2n }]);
   for (const [value, status, out] of [[1n, 126, ""], [2n, 0, "y\n"]]) {
     compare("[[ a == a ]] && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
   }
   for (const script of ["[[ a == ]]", "[[ a == a* ]]", "[[ -z $v ]]", "[[ a == $p ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
-    "echo $((2*3))", "echo $((2+))", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo $((a++))", "echo \"${@:-x}\""]) {
+    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$(echo hi\"", "echo \"$((echo a) )\"", "echo $((2*3))", "echo $((2+))", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo $((a++))", "echo \"${@:-x}\""]) {
     if (!candidate) break;
     const r = run(candidate, "foo; " + script, 1n);
     assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);
