@@ -58,8 +58,9 @@ fn arith_cmd_odd(b: &[u8]) -> bool {
 fn op_match(a: u8, b: u8, cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
     Ok(match (a, b) {
         (b'<' | b'>', c) if cond && !matches!(c, b'<' | b'>' | b'(' | b'&' | b'|') => Some((OP_CMP, 1)),
+        (b'<', b'&') | (b'>', b'&') => Some((OP_REDIR, 2)),
         (b'&', b'>') | (b'|', b'&') | (b'(', b'(')
-        | (b'<', b'<' | b'&' | b'>' | b'(') | (b'>', b'&' | b'|' | b'(') => return Err(LexErr::Unsupported),
+        | (b'<', b'<' | b'>' | b'(') | (b'>', b'|' | b'(') => return Err(LexErr::Unsupported),
         (b';', _) => Some((OP_SEMI, 1)),
         (b'&', b'&') => Some((OP_BIN, 2)),
         (b'&', _) => return Err(LexErr::Unsupported),

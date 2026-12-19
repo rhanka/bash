@@ -209,8 +209,8 @@ const K_HERE: u8 = 12;
 // Binary condition operators in shared table order; a single `=` compares as `==`.
 const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-le", b"-gt", b"-ge", b"=~", b"="];
 
-// Rejects non-literal, /dev/* and host-mount redirect targets before any command executes.
-fn static_redir_bad(src: &Pool, w: (u32, u32, u8), shell: &Shell, cwd: &[u8], live: &Budget) -> Result<bool, Fail> {
+// Rejects non-literal, /dev/* and non-descriptor dup redirect targets before any command executes.
+fn static_redir_bad(src: &Pool, w: (u32, u32, u8), mode: u32, shell: &Shell, cwd: &[u8], live: &Budget) -> Result<bool, Fail> {
     let (start, end, flags) = w;
     if flags & lex::W_VAR != 0 { return Ok(true); }
     let raw = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
@@ -232,8 +232,12 @@ fn static_redir_bad(src: &Pool, w: (u32, u32, u8), shell: &Shell, cwd: &[u8], li
         }
         unq.as_slice()
     };
+    if mode >= 6 {
+        let d = target.strip_suffix(b"-").unwrap_or(target);
+        return Ok(!(target == b"-" || (!d.is_empty() && d.iter().all(u8::is_ascii_digit))));
+    }
     if target.len() > 1024 || target.contains(&0) { return Ok(false); }
-    Ok(shell.root.resolve(cwd, target).is_ok_and(|p| p.starts_with(b"/dev/") || shell.root.resolve_host_mount(&p).is_some()))
+    Ok(shell.root.resolve(cwd, target).is_ok_and(|p| p.starts_with(b"/dev/")))
 }
 
 // Line and pipeline status variables are not maintained by this engine yet.
@@ -1040,6 +1044,7 @@ impl Front {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
         }
         if self.fdef != 0 { return self.fdef_tok(tok, src, code); }
+        let orig = tok;
         // A substitution body ends at its first closing parenthesis, never at the end of
         // input — but a `)` that closes an open array literal belongs to the literal.
         let tok = match tok {
@@ -1051,14 +1056,14 @@ impl Front {
         };
         if self.child.is_some() {
             let e = self.step_child(src, shell, cwd, noclobber, code)?;
-            self.pending = Some(tok);
+            self.pending = Some(orig);
             return Ok(e);
         }
         if self.scan.is_some() {
             let requeue = self.scan.as_ref().is_some_and(|s| s.kind == K_REDIR || s.kind >= K_BODY);
             return match self.scan_word(src, shell, code)? {
-                Ok(false) => { self.pending = Some(tok); Ok(None) }
-                Ok(true) => { if requeue { self.pending = Some(tok); } Ok(None) }
+                Ok(false) => { self.pending = Some(orig); Ok(None) }
+                Ok(true) => { if requeue { self.pending = Some(orig); } Ok(None) }
                 Err(e) => Ok(Some(e)),
             };
         }
@@ -1100,19 +1105,19 @@ impl Front {
                 Tok::Word { start, end, flags, .. } => {
                     let mode = mode_fd >> 4;
                     // A here-doc target is its body, located by the lexer with the delimiter.
-                    let (start, end, flags) = if mode < 4 { (start, end, flags) } else {
+                    let (start, end, flags) = if !matches!(mode, 4 | 5) { (start, end, flags) } else {
                         let (s, e) = self.lex.body;
                         let cap = crate::limits::index_of("maxHeredocSize").map_or(0, |i| shell.lim.vals[i]);
                         if u64::from(e - s) > cap { return Ok(Some(End::Unsupported)); }
                         (s, e, if flags & W_QUOTED != 0 { W_QUOTED } else { W_SPECIAL })
                     };
                     if (noclobber && mode == 0)
-                        || (mode < 3 && static_redir_bad(src, (start, end, flags), shell, cwd, self.frames.budget())?)
+                        || ((mode < 3 || mode >= 6) && static_redir_bad(src, (start, end, flags), mode, shell, cwd, self.frames.budget())?)
                     { return Ok(Some(End::Unsupported)); }
                     self.redirs.try_push((mode_fd, op_end, start, end, flags))?; self.has_redir = true; Ok(None)
                 }
                 Tok::Eof(l, c) | Tok::Newline(l, c) | Tok::Op { line: l, col: c, .. } => Ok(Some(End::Syntax(l, c,
-                    if mode_fd >> 4 >= 4 { b"Expected here-document delimiter" } else { b"Expected redirection target" }))),
+                    if matches!(mode_fd >> 4, 4 | 5) { b"Expected here-document delimiter" } else { b"Expected redirection target" }))),
             };
         }
         if self.redir_fd.is_some() && !matches!(tok, Tok::Op { kind: OP_REDIR, .. }) { return Ok(Some(End::Unsupported)); }
@@ -1125,8 +1130,8 @@ impl Front {
                 self.redir_idx += 1;
                 code.emit(QUOTED, &[op_end, op_end])?;
                 let kind = match mode_fd >> 4 { 3 => K_HERE, 4 | 5 => K_BODY, _ => K_REDIR };
-                if let Some(e) = self.word(tok, (start, end, flags), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
-                if self.pending.is_none() { self.pending = Some(tok); }
+                if let Some(e) = self.word(orig, (start, end, flags), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
+                if self.pending.is_none() { self.pending = Some(orig); }
                 return Ok(None);
             }
             self.redirs.clear();
@@ -1165,15 +1170,16 @@ impl Front {
             Tok::Op { kind, start, end, line, col } => {
                 let op = src.slice(start as usize, end as usize);
                 if kind == OP_REDIR {
-                    if header || self.cred_bad() || self.lj != 0 { return Ok(Some(End::Unsupported)); }
+                    if header || self.cred_bad() || self.lj != 0 || self.decl.is_some() { return Ok(Some(End::Unsupported)); }
                     if !self.had_cmd { self.begin_stage(code)?; self.had_cmd = true; }
                     let (mode, def) = match op {
                         Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0),
                         Some(b"<<<") => (3, 0), Some(b"<<") => (4, 0), Some(b"<<-") => (5, 0),
+                        Some(b">&") => (6, 1), Some(b"<&") => (7, 0),
                         _ => return Err(code::Fault::Invalid.into()),
                     };
-                    // The empty piece opening a target follows a `<`, which marks it a redirect word.
-                    self.expect_redir = Some(((mode << 4) | self.redir_fd.take().unwrap_or(def), end - u32::from(mode == 5)));
+                    // The empty piece opening a target follows a `<` or `>`, marking it a redirect word.
+                    self.expect_redir = Some(((mode << 4) | self.redir_fd.take().unwrap_or(def), end - u32::from(mode >= 5)));
                     return Ok(None);
                 }
                 self.closed = false;
@@ -1294,7 +1300,7 @@ impl Front {
                         b"local" => D_LOCAL,
                         _ => D_DECLARE,
                     };
-                    if self.fdepth > 0 { return Ok(Some(End::Unsupported)); } // function scope: unmodelled
+                    if self.fdepth > 0 || self.has_redir { return Ok(Some(End::Unsupported)); } // function scope / redirected decl: unmodelled
                     self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0 });
                     if kind == D_LOCAL {
                         // `local` outside a function reports once per command, before any
