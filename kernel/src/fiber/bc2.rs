@@ -7,7 +7,31 @@ mod code;
 mod compile;
 mod dispatch;
 mod lex;
+mod quote;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
+
+/// Combined immutable source (`0..src_len`) and appended decoded/continuation bytes (`src_len..`).
+pub(super) struct Pool {
+    pub(super) src: KBytes,
+    pub(super) extra: KBytes,
+    pub(super) src_len: usize,
+}
+
+impl Pool {
+    pub(super) fn new(live: &Budget) -> Self {
+        Self { src: KBytes::new_in(live), extra: KBytes::new_in(live), src_len: 0 }
+    }
+    pub(super) fn len(&self) -> usize { self.src_len + self.extra.len() }
+    pub(super) fn byte(&self, pos: usize) -> Option<u8> {
+        if pos < self.src_len { self.src.get(pos).copied() }
+        else { self.extra.get(pos - self.src_len).copied() }
+    }
+    pub(super) fn slice(&self, a: usize, b: usize) -> Option<&[u8]> {
+        if b <= self.src_len { self.src.get(a..b) }
+        else if a >= self.src_len { self.extra.get(a - self.src_len..b - self.src_len) }
+        else { None }
+    }
+}
 
 const REQ_FS: u8 = 1;
 const REQ_DONE: u8 = 2;
@@ -15,16 +39,13 @@ const REQ_CLOCK: u8 = 3;
 const REQ_FETCH: u8 = 4;
 const REQ_DATA: u8 = 5;
 const REQ_CUSTOM: u8 = 6;
-// Ticks a shared one-shot call may spend: with its dispatch tick, 16 quanta.
-const STEP: u64 = 255;
 
 pub(super) struct Machine {
-    pub(super) source: KBytes,
+    pool: Pool,
     front: compile::Front,
     run: dispatch::Run,
-    begin: u64,
     end: u64,
-    over: bool,
+    s_last: u64,
     req_kind: u8,
     fs_ops: KVec<(u8, u32)>,
     writing: Option<Emitter>,
@@ -35,8 +56,8 @@ pub(super) struct Machine {
 impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
-            source: KBytes::new_in(live), front: compile::Front::new(live),
-            run: dispatch::Run::new(live), begin: 0, end: 0, over: false, req_kind: 0, fs_ops: KVec::new_in(live),
+            pool: Pool::new(live), front: compile::Front::new(live),
+            run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None,
         }
     }
@@ -76,7 +97,7 @@ impl Fiber {
         }
         if source.len() as u64 > cap { return Some(self.finish_prepare_err(0, cap, None)); }
         if let Some(fail) = self.take_failure() { return Some(self.end_fail(fail)); }
-        self.vm.bc.source = source;
+        self.vm.bc.pool.src = source;
         None
     }
 
@@ -85,7 +106,7 @@ impl Fiber {
             State::Done => Some(self.done_step()),
             State::Ready if fuel != 0 => {
                 if self.work.get() == u64::MAX { return Some(self.end_fail(Fail::Work)); }
-                self.vm.bc.begin = self.work.get();
+                self.vm.bc.s_last = 0;
                 self.vm.bc.end = self.work.get().saturating_add(fuel.saturating_mul(16));
                 None
             }
@@ -120,26 +141,16 @@ impl Fiber {
             || self.shell.root.link_exhausted()
     }
 
-    // A shared one-shot call (arithmetic, a shell builtin, a glob) may spend at most
-    // STEP ticks from its own start, at every fuel. Lifting the counter for the call
-    // makes the shared hard-limit checks refuse past that point. The lift is taken off
-    // on return, so the account keeps exactly the ticks performed. A larger call is
-    // unmodelled and ends the run with `sh2: unsupported`.
+    // A shared one-shot call (arithmetic, a shell builtin, a glob) starts only with
+    // slice credit and runs to completion on the true work account, so hard limits trip
+    // at one point for every fuel. It is the one crossing step: a poll spends at most
+    // 16 × max(fuel, 16) ticks plus s_last, the largest such call in the poll.
     pub(super) fn bc_step<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Fail>) -> Result<T, Fail> {
         let w = self.work.get();
-        let lift = self.shell.lim.vals[I_WORK_UNITS].saturating_sub(w.saturating_add(STEP));
-        self.work.set(w.saturating_add(lift));
         let r = f(self);
-        self.work.set(self.work.get().saturating_sub(lift));
-        if lift > 0 && matches!(r, Err(Fail::Work)) { self.vm.bc.over = true; }
+        let m = &mut self.vm.bc;
+        m.s_last = m.s_last.max(self.work.get().saturating_sub(w));
         r
-    }
-
-    // A one-shot call starts with credit for its dispatch and whole STEP, or on a
-    // fresh slice. A poll then spends at most 16 × max(fuel, 16) ticks.
-    fn bc_room(&self) -> bool {
-        let (w, m) = (self.work.get(), &self.vm.bc);
-        w == m.begin || m.end.saturating_sub(w) > STEP
     }
 
     fn bc_credit(&self) -> Result<bool, Fail> {
@@ -189,5 +200,7 @@ impl Fiber {
     }
 }
 
+#[cfg(test)]
+mod s4a_tests;
 #[cfg(test)]
 mod tests;

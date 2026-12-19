@@ -4,7 +4,7 @@
 use super::code::{Fault::Invalid, Insn, ASETA};
 use super::*;
 use crate::fiber::array::{ShellArray, VarAttrs};
-use crate::fiber::expand::{number, BYTE_CHUNK};
+use crate::fiber::expand::number;
 use crate::fiber::param::{split_sub, PVal};
 use crate::fiber::syntax::utf16_len;
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
@@ -52,9 +52,9 @@ impl Fiber {
         } else if kind & F_INDEX != 0 {
             false
         } else {
-            let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
-            let name = bytes_in(src.get(i.a as usize..i.b as usize).ok_or(Invalid)?, &self.live)?;
-            self.vm.bc.source = src;
+            let src = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
+            let name = bytes_in(src.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
+            self.vm.bc.pool = src;
             self.arrays.is_assoc(&name)
         };
         let r = &mut self.vm.bc.run;
@@ -74,14 +74,14 @@ impl Fiber {
             (a, value)
         };
         let (name, key) = {
-            let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
-            let name = bytes_in(src.get(a.ns as usize..a.ne as usize).ok_or(Invalid)?, &self.live)?;
+            let src = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
+            let name = bytes_in(src.slice(a.ns as usize, a.ne as usize).ok_or(Invalid)?, &self.live)?;
             let key = if i.a == u32::MAX {
                 None
             } else {
-                Some(bytes_in(src.get(i.a as usize..i.b as usize).ok_or(Invalid)?, &self.live)?)
+                Some(bytes_in(src.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?)
             };
-            self.vm.bc.source = src;
+            self.vm.bc.pool = src;
             (name, key)
         };
         let mut a = a;
@@ -102,9 +102,9 @@ impl Fiber {
             (a, core::mem::take(&mut r.dflags))
         };
         let name = {
-            let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
-            let name = bytes_in(src.get(a.ns as usize..a.ne as usize).ok_or(Invalid)?, &self.live)?;
-            self.vm.bc.source = src;
+            let src = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
+            let name = bytes_in(src.slice(a.ns as usize, a.ne as usize).ok_or(Invalid)?, &self.live)?;
+            self.vm.bc.pool = src;
             name
         };
         if !a.opened {
@@ -189,9 +189,9 @@ impl Fiber {
             (core::mem::take(&mut r.dflags), r.values.pop().ok_or(Invalid)?)
         };
         let name = {
-            let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
-            let name = bytes_in(src.get(i.a as usize..i.b as usize).ok_or(Invalid)?, &self.live)?;
-            self.vm.bc.source = src;
+            let src = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
+            let name = bytes_in(src.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
+            self.vm.bc.pool = src;
             name
         };
         let kind = ((flags >> KIND_SHIFT) & 3) as u8;
