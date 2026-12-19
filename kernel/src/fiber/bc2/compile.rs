@@ -95,7 +95,7 @@ pub(super) struct Front {
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
-    child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
+    child: Option<KBox<Front>>, capture: bool, tick: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
@@ -222,7 +222,7 @@ impl Front {
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
-            child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
+            child: None, capture: false, tick: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
@@ -497,6 +497,17 @@ impl Front {
                 if s.kind == K_CMD && src.extra.len() > before { self.cmd_buf.try_extend_from_slice(src.extra.get(before..).unwrap_or(b""))?; }
                 continue;
             }
+            // A backquote body copies unescaped to the pool, a byte per tick, then compiles as a child.
+            if s.q >= 5 {
+                let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
+                match (b, src.byte(s.at + 1).filter(|_| s.at + 1 < s.end)) {
+                    (b'`', _) => { s.q -= 5; return self.open_child(s, (s.ansic_end + src.src_len, src.len()), true, code); }
+                    (b'\\', _) if s.kind == K_BODY => return Ok(Err(End::Unsupported)),
+                    (b'\\', Some(c)) if matches!(c, b'$' | b'`' | b'\\') || (c == b'"' && s.q == 6) => { src.extra.try_push(c)?; s.at += 2; }
+                    _ => { src.extra.try_push(b)?; s.at += 1; }
+                }
+                continue;
+            }
             let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
             let quoted = s.q == 1;
             let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST);
@@ -552,7 +563,7 @@ impl Front {
                                 self.use_var();
                                 (s.dqe, len) = (s.dqe | quoted, 1 + used);
                             }
-                            None if rest.get(1) != Some(&b'(') && self.subst_ok(s.kind, quoted) => return self.open_child(s, quoted, split, false, code),
+                            None if rest.get(1) != Some(&b'(') && self.subst_ok(s.kind, quoted) => return self.open_child(s, (s.at + 2, s.end), false, code),
                             _ => return Ok(Err(End::Unsupported)),
                         }
                         s.at += len;
@@ -579,7 +590,7 @@ impl Front {
                         },
                     }
                 }
-                (b'`', _) if s.kind != K_CMD && self.subst_ok(s.kind, quoted) => return self.open_child(s, quoted, split, true, code),
+                (b'`', _) if s.kind != K_CMD && self.subst_ok(s.kind, quoted) => { (s.q, s.run, s.ansic_end, s.at) = (s.q + 5, s.at, src.extra.len(), s.at + 1); continue; }
                 _ => return Ok(Err(End::Unsupported)),
             }
             s.at += len;
@@ -596,13 +607,14 @@ impl Front {
     fn subst_ok(&self, kind: u8, quoted: bool) -> bool {
         self.nest < 3 && kind != K_REDIR && (quoted || matches!(kind, K_ARG | K_ASG | K_LIST | K_COND | K_HERE))
     }
-    fn open_child(&mut self, mut s: Scan, quoted: bool, split: bool, tick: bool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
+    fn open_child(&mut self, mut s: Scan, body: (usize, usize), tick: bool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
+        let quoted = s.q == 1;
         // A split word is already open: an empty quote would keep an empty capture as a field.
-        if !split { code.emit(QUOTED, &[s.at as u32, s.at as u32])?; }
+        if quoted || !matches!(s.kind, K_ARG | K_LIST) { code.emit(QUOTED, &[s.at as u32, s.at as u32])?; }
         self.csite = Some(code.branch(CHILD, 0)?);
         let live = self.frames.budget();
         let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
-        (c.capture, c.nest, c.stage, c.lex.at, c.lex.end, c.lex.bq, s.dqe) = (true, self.nest + 1, 2, s.at + 2 - usize::from(tick), s.end, tick, s.dqe | quoted);
+        (c.capture, c.tick, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, tick, self.nest + 1, 2, body.0, body.1, s.dqe | quoted);
         (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
         (self.child, self.scan) = (Some(c), Some(s));
         Ok(Ok(false))
@@ -739,7 +751,6 @@ impl Front {
     // One poll of a substitution body lexes or compiles one token, as at top level.
     // Any end inside the body, even a diagnostic, leaves the script unsupported.
     fn step_child(&mut self, src: &mut Pool, shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        let end = self.scan.as_ref().ok_or(code::Fault::Invalid)?.end;
         let c = self.child.as_mut().ok_or(code::Fault::Invalid)?;
         if let Some(tok) = c.pending.take() {
             if c.step_tok(tok, src, shell, cwd, noclobber, code)?.is_some() { return Ok(Some(End::Unsupported)); }
@@ -750,16 +761,15 @@ impl Front {
                 Err(_) => return Ok(Some(End::Unsupported)),
             }
         }
-        if c.lex.at > end { return Ok(Some(End::Unsupported)); }
+        if c.lex.at > c.lex.end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
-        let at = c.lex.at;
+        let (at, tick) = (c.lex.at, c.tick);
         (self.deep, self.nounset, self.fsites) = (self.deep | c.deep, self.nounset | c.nounset, c.fsites);
         self.child = None;
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
         // A backquote span keeps its quotes and skips the closing one; a split capture is a variable piece.
-        let tick = src.byte(s.at) == Some(b'`');
-        let (a, at) = if tick { (s.at, at + 1) } else { (s.at + 1, at) };
+        let (a, at) = if tick { (s.run, s.at + 1) } else { (s.at + 1, at) };
         code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) { VAR } else { QVAR }, &[a as u32, at as u32])?;
         (s.at, s.run) = (at, at);
         self.scan = Some(s);
@@ -858,9 +868,9 @@ impl Front {
         // A substitution body ends at its first closing parenthesis, never at the end of input.
         let tok = match tok {
             t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
-            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && !self.lex.bq => Tok::Eof(line, col),
+            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && !self.tick => Tok::Eof(line, col),
             Tok::Op { kind: OP_RP, .. } => return Ok(Some(End::Unsupported)),
-            Tok::Eof(..) if self.capture && !self.lex.bq => return Ok(Some(End::Unsupported)),
+            Tok::Eof(..) if self.capture && !self.tick => return Ok(Some(End::Unsupported)),
             t => t,
         };
         if self.child.is_some() {

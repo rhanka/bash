@@ -82,8 +82,6 @@ pub(super) struct Lex {
     mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8,
     ident: bool, prev_dollar: bool, paren_ws: bool, paren_cmt: bool,
     pooled: bool, pool_s: usize, copy_at: usize, copy_end: usize, nest: KVec<(u8, u32)>, pub(super) cond: bool,
-    // A backquote body ends at its first backquote; it holds no backslash or here-doc.
-    pub(super) bq: bool,
     // Pending here-doc operator, body look-ahead, last body span, skip target at the line end.
     hd_op: u8, hd: Option<Hd>, pub(super) body: (u32, u32), resume: usize, hd_lines: u32, hd_col: u32,
 }
@@ -93,7 +91,7 @@ impl Lex {
         Self {
             at: 0, end: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0,
             tok_l: 1, tok_c: 1, flags: 0, ident: false, prev_dollar: false, paren_ws: false, paren_cmt: false,
-            pooled: false, pool_s: 0, copy_at: 0, copy_end: 0, nest: KVec::new_in(live), cond: false, bq: false,
+            pooled: false, pool_s: 0, copy_at: 0, copy_end: 0, nest: KVec::new_in(live), cond: false,
             hd_op: 0, hd: None, body: (0, 0), resume: 0, hd_lines: 0, hd_col: 0,
         }
     }
@@ -217,7 +215,6 @@ impl Lex {
             }
             let b = self.byte(pool, self.at);
             let next = self.byte(pool, self.at + 1);
-            if self.bq && match b { Some(b'\\') => true, Some(b'`') => !self.nest.is_empty(), _ => false } { return Err(LexErr::Unsupported); }
             if let Some(&(top, line)) = self.nest.last() {
                 if top == Q_PAREN && self.paren_cmt {
                     match b {
@@ -244,8 +241,8 @@ impl Lex {
                             self.flags |= W_SPECIAL;
                         }
                     }
-                    // A backquoted span skips quotes up to its closing backquote; escapes are not modeled.
-                    Some(b'\\') if top == Q_BQ => return Err(LexErr::Unsupported),
+                    // A backquoted span skips quotes and escaped bytes up to its closing backquote.
+                    Some(b'\\') if top == Q_BQ && next == Some(b'\n') => return Err(LexErr::Unsupported),
                     Some(b'`') if matches!(top, Q_DQ | Q_PAREN) => { if top == Q_PAREN { self.paren_ws = false; } self.push(Q_BQ)?; self.adv(pool, &mut rem, true)?; }
                     Some(b'`') if top != Q_SQ && top != Q_ANSIC => return Err(LexErr::Unsupported),
                     Some(b'\\') if top != Q_SQ && top != Q_ANSIC && next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
@@ -265,8 +262,6 @@ impl Lex {
                 continue;
             }
             match (self.mode, b) {
-                (0 | 1, Some(b'`')) if self.bq => return self.emit(Tok::Eof(self.line, self.col)),
-                (0, Some(b'<')) if self.bq && next == Some(b'<') => return Err(LexErr::Unsupported),
                 (0 | 1, None) => return self.emit(Tok::Eof(self.line, self.col)),
                 (0, Some(b' ' | b'\t' | b'\r')) | (1, Some(_)) if b != Some(b'\n') => self.adv(pool, &mut rem, false)?,
                 (1, Some(b'\n')) => self.mode = 0,
@@ -322,7 +317,6 @@ impl Lex {
                     }
                     return self.end_word(pool);
                 }
-                (_, Some(b'`')) if self.bq => return self.end_word(pool),
                 (_, Some(b'`')) => {
                     (self.flags, self.ident, self.prev_dollar) = (self.flags | W_SPECIAL | W_VAR, false, false);
                     self.push(Q_BQ)?; self.adv(pool, &mut rem, true)?;
