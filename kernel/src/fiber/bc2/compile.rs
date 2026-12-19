@@ -827,7 +827,8 @@ impl Front {
                     { return Ok(Some(End::Unsupported)); }
                     self.redirs.try_push((mode_fd, op_end, start, end, flags))?; self.has_redir = true; Ok(None)
                 }
-                Tok::Eof(l, c) | Tok::Newline(l, c) | Tok::Op { line: l, col: c, .. } => Ok(Some(End::Syntax(l, c, b"Expected redirection target"))),
+                Tok::Eof(l, c) | Tok::Newline(l, c) | Tok::Op { line: l, col: c, .. } => Ok(Some(End::Syntax(l, c,
+                    if mode_fd >> 4 >= 4 { b"Expected here-document delimiter" } else { b"Expected redirection target" }))),
             };
         }
         if self.redir_fd.is_some() && !matches!(tok, Tok::Op { kind: OP_REDIR, .. }) { return Ok(Some(End::Unsupported)); }

@@ -82,7 +82,7 @@ pub(super) struct Lex {
     ident: bool, prev_dollar: bool, paren_ws: bool, paren_cmt: bool,
     pooled: bool, pool_s: usize, copy_at: usize, copy_end: usize, nest: KVec<(u8, u32)>, pub(super) cond: bool,
     // Pending here-doc operator, body look-ahead, last body span, skip target at the line end.
-    hd_op: u8, hd: Option<Hd>, pub(super) body: (u32, u32), resume: usize, hd_lines: u32,
+    hd_op: u8, hd: Option<Hd>, pub(super) body: (u32, u32), resume: usize, hd_lines: u32, hd_col: u32,
 }
 
 impl Lex {
@@ -91,7 +91,7 @@ impl Lex {
             at: 0, end: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0,
             tok_l: 1, tok_c: 1, flags: 0, ident: false, prev_dollar: false, paren_ws: false, paren_cmt: false,
             pooled: false, pool_s: 0, copy_at: 0, copy_end: 0, nest: KVec::new_in(live), cond: false,
-            hd_op: 0, hd: None, body: (0, 0), resume: 0, hd_lines: 0,
+            hd_op: 0, hd: None, body: (0, 0), resume: 0, hd_lines: 0, hd_col: 0,
         }
     }
     fn byte(&self, pool: &Pool, pos: usize) -> Option<u8> { (pos < self.end).then(|| pool.byte(pos)).flatten() }
@@ -206,7 +206,8 @@ impl Lex {
                     (h.line_s, h.k, h.dead) = (h.at, 0, false);
                     continue;
                 }
-                (self.body, self.resume) = ((h.body_s as u32, h.line_s as u32), h.at);
+                // A closing line at the end of input leaves the column after it.
+                (self.body, self.resume, self.hd_col) = ((h.body_s as u32, h.line_s as u32), h.at, if c.is_none() { (h.at - h.line_s) as u32 } else { 0 });
                 let tok = h.tok;
                 self.hd = None;
                 return self.emit(tok);
@@ -265,7 +266,7 @@ impl Lex {
                 (0, Some(b'\n')) => {
                     let (l, c) = (self.line, self.col);
                     self.adv(pool, &mut rem, false)?;
-                    if self.resume != 0 { (self.at, self.line, self.resume, self.hd_lines) = (self.resume, self.line + self.hd_lines, 0, 0); }
+                    if self.resume != 0 { (self.at, self.line, self.col, self.resume, self.hd_lines) = (self.resume, self.line + self.hd_lines, 1 + self.hd_col, 0, 0); }
                     return self.emit(Tok::Newline(l, c));
                 }
                 // Here-doc and here-string operators; a waiting body makes a later `;` a shipped error.

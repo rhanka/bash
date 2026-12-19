@@ -71,6 +71,7 @@ const exact = [
   "cat <<A <<B\na\nA\nb\nB\ncat <<'A' <<\"B\"\na $x\nA\nb $x\nB\ncat <<EOF\nEOF\necho $? # <<X\ncat <<EOF # c\nx\nEOF",
   "cat <<< 'a b'; cat <<<\"$x\"y; x=2; cat <<< $x; cat <<<*; cat <<< \"$(echo s)\"; cat <<< ${u:-a}\"\"",
   "cat <<EOF; echo x\nb\nEOF", "{ cat <<EOF; }\na\nEOF", "cat <<EOF\nlast",
+  "cat <<(x", "cat <<-", "cat <<< ;", "(<<EOF\n it's\nEOF", "{ cat <<A <<B\nx\nA\ny\nB", "(cat <<-EOF\n\tx\n\t\tEOF",
 ];
 
 test("SZ-BC2 S4b compounds, here-docs and here-strings match on both cores at each fuel", () => {
