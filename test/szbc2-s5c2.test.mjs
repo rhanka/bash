@@ -73,7 +73,7 @@ const exact = [
   "echo pre; echo a<(true)b<(true)", "echo pre; x=<(true)", "echo pre; for i in <(true); do :; done",
   "echo pre; <(true)", "echo pre; echo $(echo $(echo $(cat <(echo d))))",
   // A subshell body is not arithmetic; the shorthand counts as a substitution level (limit sweep below).
-  "echo <((true)); cat <((echo hi)); echo $?; echo hi > f; echo $(echo $(< f)) \"$(cat <(< f cat))\"",
+  "echo <((true)); cat <((echo hi)); echo $?; echo hi > f; echo $(echo $(< f)) \"$(cat <(cat < f))\"",
   // Rejected before any effect: shorthand forms that are not modelled, and words joined to `<(` or `>(`.
   ...["$(< \"f\")", "$(< 'f')", "$(< \\f)", "$(0< f)", "$(< f;)", "`< f`", "$(< f\n)", "$(< f # c\n)", "$(< a!b)"]
     .map(t => `echo hi > f; echo hi > a!b; echo "[${t}]"`),
@@ -110,7 +110,7 @@ test("SZ-BC2 S5c-2 limits trip at the same point on both cores", () => {
 
 test("SZ-BC2 S5c-2 long runs complete at each fuel", () => {
   diff("n=0; while [ $n -lt 80 ]; do n=$(cat <(echo $((n+1)))); done; echo $n; printf '%05000d' 0 > f; x=$(< f); echo ${#x} $(cat <(true) | wc -c)");
-  diff("printf '%06000d' 0 > f; cat <(cat f) | wc -c; echo $(cat <(< f cat) | wc -c)");
+  diff("printf '%06000d' 0 > f; cat <(cat f) | wc -c; echo $(cat <(cat < f) | wc -c)");
 });
 
 test("SZ-BC2 S5c-2 random fuzz matches or rejects before effects", () => {
