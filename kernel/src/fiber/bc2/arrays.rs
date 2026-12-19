@@ -163,7 +163,8 @@ impl Fiber {
             return self.assign_subscript(base, sub, &val, append);
         }
         if self.arrays.arrays.contains_key(name) {
-            return self.assign_subscript(name, b"0", &val, append);
+            // An implicit element 0 is replaced, even on append.
+            return self.assign_subscript(name, b"0", &val, false);
         }
         let exported = self.opts.allexport || self.arrays.has_attr(name, VarAttrs::EXPORTED)
             || self.env.get(name).is_some_and(|e| e.exported);
@@ -222,8 +223,11 @@ impl Fiber {
                 if !self.arrays.arrays.contains_key(base) {
                     match self.env.position(base) {
                         Some(pos) => {
-                            let (_, e) = self.env.remove_at(pos);
-                            self.env.set(base, &e.value, true)?;
+                            // In place: the variable keeps its environment position.
+                            if let Some(mut e) = self.env.entry(pos).map(|(_, e)| e.clone()) {
+                                e.exported = true;
+                                drop(self.env.replace_at(pos, e));
+                            }
                         }
                         None => { self.env.set(base, b"", true)?; }
                     }

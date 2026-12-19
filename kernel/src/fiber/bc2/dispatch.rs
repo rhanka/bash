@@ -251,12 +251,13 @@ impl Fiber {
                     let value = r.values.pop().ok_or(Invalid)?;
                     let name = bytes_in(self.vm.bc.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
                     // Subscript arithmetic and value copies are one-shot shared calls.
-                    self.bc_step(|f| f.bc_assign(&name, value, i.op == APND))?;
+                    // A subscript or integer arithmetic error is a status-1 command error.
+                    match self.bc_step(|f| f.bc_assign(&name, value, i.op == APND)) { Err(Fail::Arith(m)) => { self.bc_abort(&m)?; } r => r? }
                 }
                 ASET | ASETA => { self.bc_step(|f| f.bc_aset(&i))?; }
                 ELEM => { self.bc_step(|f| f.bc_elem(&i))?; }
                 AEND => { self.bc_step(|f| f.bc_aend(&i))?; }
-                DECL => { self.bc_step(|f| f.bc_decl(&i))?; }
+                DECL => match self.bc_step(|f| f.bc_decl(&i)) { Err(Fail::Arith(m)) => { self.bc_abort(&m)?; } r => r? },
                 ITER => {
                     let base = r.marks.get(i.a as usize).copied().unwrap_or(r.values.len());
                     let l = r.loops.last_mut().ok_or(Invalid)?;
@@ -508,14 +509,14 @@ impl Fiber {
     // A piece fetches its value once, then copies one block per tick into the
     // open field. An empty unquoted literal opens a word that splits and globs.
     fn bc_piece(&mut self, i: &Insn) -> Result<bool, Fail> {
-        // A list span caches its elements once per word, charging one unit per element.
+        // A list span caches its elements at its first element, charging one unit per element.
         {
             let m = &self.vm.bc;
             if m.run.off == 0 && m.run.held.is_none() && matches!(i.op, VAR | QVAR) {
                 if let Some(name) = m.pool.slice(i.a as usize, i.b as usize) {
                     if name.first() != Some(&b'#') {
                         if let Some((base, _)) = arr_list(name) {
-                            if self.vm.bc.run.elems.is_none() {
+                            if self.vm.bc.run.param == 0 || self.vm.bc.run.elems.is_none() {
                                 let elems = self.array_values(base)?;
                                 if elems.len() as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS] { return Err(Fail::Elements); }
                                 self.vm.bc.run.elems = Some(elems);

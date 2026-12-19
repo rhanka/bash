@@ -64,6 +64,7 @@ test("S5a arrays, subscript assignment, expansions and attribute scopes match on
   compare("a=(1); a=(2) | echo \"${a[@]}\"; v=$(a=(3); echo \"${a[@]}\"); echo \"$v ${a[@]}\"", 0, "1\n3 1\n"); compare("readonly r=1; echo $r", 0, "1\n");
   compare("readonly r=1; r=2; echo never", 1, ""); compare("local x=1; echo after", 0, "after\n");
   compare("export e=1; echo $e; declare -i n=5; echo \"$n\" | cat; echo \"$n\"", 0, "1\n5\n5\n"); compare("readonly u=1; unset u; echo \"after $?\"", 0, "after 1\n");
+  compare("a=(1 2); a+=3; b=(4); echo \"${a[@]} ${b[@]}\"; s=7; t=1; export s", 0, "3 2 4\n"); compare("a[-1]=x; echo $?; k=1/0; a[k]=x; echo $?; declare -i n=1/0; echo $?", 0, "1\n1\n1\n");
   compare("a=(1 2); unset a; echo \"[${a[@]}]\" $?", 0, "[] 0\n"); compare("x=1; declare -a x; echo $x; declare -A y; echo \"[${y[@]}]\" $?", 0, "1\n[] 0\n");
 });
 
