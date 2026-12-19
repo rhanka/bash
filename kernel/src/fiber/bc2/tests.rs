@@ -569,3 +569,53 @@ fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
+    use crate::fs::{Ok_, Op};
+    let big = [b"echo ".as_slice(), &[b'z'; 8192], b" | cat > /o"].concat();
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 12] = [
+        (b"echo hi > /a; echo bye >> /a; cat < /a; > /a echo ok; echo x > /a y >> /b z; cat 0< /a; cat 0< /b", 0, b"hi\nbye\nx y z\n", &[]),
+        (b"nosuch 2> /e; cat /e; cat 2> /e < /no; echo $?; cat /e", 0, b"bash: nosuch: command not found\n1\nbash: /no: No such file or directory\n", &[]),
+        (b"x=$(exit 2) > /a; echo $?; x=$(exit 2) < /a; echo $?; echo hi; > /a; echo \"[$_]\"", 0, b"2\n0\nhi\n[]\n", &[]),
+        (b"echo hi > /a > \"$(echo /b)\"; cat /a; cat /b; echo hi 1< /a; echo $?; echo hi 3> /a; echo $?", 0, b"hi\n1\nhi\n0\n", &[]),
+        (b"exit 3 > /a | cat; echo $?; cat < /no | echo ok; echo $?; set -o pipefail; cat < /no | echo ok; echo $?", 0, b"0\nok\n0\nok\n1\n", &[]),
+        (b"echo $((08+1)) > /no; cat /no; echo $?", 0, b"1\n", &[]), (b"echo hi > /d; echo $?; cat < /d; echo $?; echo hi > /no; (", 2, b"", &[]),
+        (b"echo hi >", 2, b"", &[]), (b"cat < /big > /o", 0, b"", &[]), (&big, 0, b"", &[]),
+        (b"echo hi 3> /a", 126, b"", &[("maxFileDescriptors", 0)]), (b"cat < /big", 126, b"", &[("maxInputBytes", 1024)]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, overrides)?;
+            let _ = f.shell.root.op(Op::Mkdir { path: b"/d", recursive: true, mode: None });
+            let _ = f.shell.root.op(Op::WriteFile { path: b"/big", data: &[b'q'; 8192], offset: None, truncate: true, mode: None, mtime_ms: None });
+            let mut res = None;
+            for _ in 0..2000 {
+                let before = f.work.get(); let step = f.run(fuel);
+                if f.work.get() > before.saturating_add(fuel.saturating_mul(16).saturating_add(4)) { return Err("slice overrun"); }
+                if let Step::Done(r) = step { res = Some(r); break; }
+            }
+            let r = res.ok_or("no progress")?;
+            let sz = match f.shell.root.op(Op::Stat(b"/o")) { Ok(Ok_::Info(s)) => s.size, _ => 0 };
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get(), sz);
+            if seen.0 != exit || seen.1 != stdout || first.as_ref().is_some_and(|v| *v != seen) || (script == b"cat < /big > /o" && sz != 8192) { return Err("s2c1"); }
+            first = Some(seen);
+        }
+    }
+    let mut f = spawn(b"cat < /big > /o", &[])?;
+    let _ = f.shell.root.op(Op::WriteFile { path: b"/big", data: &[b'q'; 8192], offset: None, truncate: true, mode: None, mtime_ms: None });
+    for _ in 0..8 { if !matches!(f.run(1), Step::OutOfFuel) { return Err("cancel yield"); } }
+    if f.cancel(CancelReason::Aborted).status != Status::Aborted || f.active.is_some() || f.vm.bc.chunk.is_some() { return Err("s2c1 cancel"); }
+    for script in [b"foo; echo hi > /m/f".as_slice(), b"foo; echo hi >> /m/f", b"foo; cat < /m/f", b"f=/m/f; echo hi > \"$f\"",
+        b"foo; echo hi > /dev/null", b"foo; cat < /dev/zero", b"f=/dev/null; echo hi > \"$f\"", b"foo; echo hi 1>&2",
+        b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a", b"foo; f() { echo a; } > /a; f"] {
+        for fuel in [1, u64::MAX] {
+            let mut f = spawn(script, &[])?; f.shell.root.mount_host(b"/m", 7).map_err(|_| "mount")?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || (script.starts_with(b"foo;") && f.work.cmds.get() != 0) || !output(&f).is_empty()
+                || f.stderr_chunk(64) != b"sh2: unsupported\n" || matches!(f.shell.root.op(Op::Stat(b"/a")), Ok(Ok_::Info(_))) { return Err("s2c1 unsup"); }
+        }
+    }
+    Ok(())
+}
