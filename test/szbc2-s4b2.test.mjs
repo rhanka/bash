@@ -70,6 +70,14 @@ const exact = [
   "echo a ;; echo b", "case esac in esac) echo e;; esac", "echo $(case a in a) echo i;; esac)", "case a in @(a)) echo;; esac",
   "set -- p q; for x; do echo $x; done; for y do echo $y; done; for z\ndo echo $z; done; for w\nin a; do echo $w; done",
   "for x; do echo $x; done; echo $?; for x in a b;\ndo echo $x; done",
+  "set -- 'a b'; for x; do echo $x; done; for x do echo $x; done; for x\ndo echo $x; done; for x\nin \"$@\"; do echo $x; done",
+  "set -- 'a b' '' 'c*'; for x; do echo \"[$x]\"; done; for x; do case $x in a) echo A;; b) echo B;; 'a b') echo S;; esac; done",
+  "IFS=:; set -- 'a:b' '' ' a ' 'x\ty'; for x; do echo \"[$x]\"; done; IFS=' '; set -- ' a ' 'x\ty'; for x do echo \"[$x]\"; done",
+  "IFS=; set -- 'a b' '' c; for x; do echo \"[$x]\"; done; echo $#",
+  "IFS=:; set -- a '' b ':a' 'a::b' '::'; for x; do echo \"[$x]\"; done",
+  "set -- ' a  b ' $'\\t'; for x; do echo \"[$x]\"; done",
+  "set --; for x; do echo no; done; echo $?; set -- '' ' '; false; for x; do echo no; done; echo $?",
+  "echo > ca; echo > cb; set -- 'c*' 'z*'; for x; do echo $x; echo \"$x\"; done",
   "for (( i = 0 ; i < 2 ; i++ )); do echo $i; done; for ((i=0;i<2;i++)) do echo $i; done; for ((i=0;i<2;i++))\ndo echo $i; done",
   "for((;;)); do echo a; exit 2; done", "for ((;;)) ; do echo a; exit; done", "for ((i=1/0;;)); do echo a; done; echo $?",
   "for ((;1/0;)); do echo a; done; echo $?", "for ((i=0;i<1;i=1/0)); do echo a; done; echo $?",
@@ -99,13 +107,17 @@ test("SZ-BC2 S4b-2 limits trip at the same point on both cores", () => {
   for (const value of [1n, 2n, 3n, 4n, 5n, 6n, 8n, 10n]) diff(s, [{ name: "maxCommandCount", value }]);
   for (const value of [1n, 2n, 3n]) diff("for ((i=0;;i++)); do echo $i; done", [{ name: "maxLoopIterations", value }]);
   for (const value of [1n, 2n]) diff("case abcd in abcd) echo y;; esac", [{ name: "maxStringLength", value }]);
+  const imp = "set -- a 'b c' '' d; for v; do echo $v; done; for v in $@; do echo $v; done";
+  for (const value of [3n, 4n, 5n, 6n]) diff(imp, [{ name: "maxArrayElements", value }]);
+  for (const value of [3n, 4n, 5n, 6n]) diff(imp, [{ name: "maxStringLength", value }]);
+  for (const value of [4n, 5n, 6n]) diff(imp, [{ name: "maxCommandCount", value }]);
 });
 
 test("SZ-BC2 S4b-2 random case and loop fuzz matches or rejects before effects", () => {
   let seed = 0x4b52;
   const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
   const pick = a => a[rnd(a.length)];
-  const leaf = () => pick(["echo a", "true", "false", "x=1", "echo $x", "(exit 2)", "foo", "echo \"$?\"", "set -- p q", "echo $#"]);
+  const leaf = () => pick(["echo a", "true", "false", "x=1", "echo $x", "(exit 2)", "foo", "echo \"$?\"", "set -- 'p q' '' 'c*'", "echo $#"]);
   const pat = () => pick(["a", "b", "*", "?", "[ab]", "\"$x\"", "$x", "''", "a|b", "(a)", "x*"]);
   const gen = d => {
     if (d > 2) return leaf();
