@@ -101,6 +101,29 @@ test("S5a review-334 r1 rows: element 0 append, readonly/export literals, subscr
   for (const [s, st, out] of rows) compare(s, st, out);
 });
 
+test("S5a review-334 r2 rows: plain target reads in indexed literals and readonly in stages", () => {
+  const rows = [
+    ["a=5; a=($a 9); echo \"${a[@]}\"",0,"9\n"], ["a=5; a=($a); echo \"[${a[@]}]\" ${#a[@]}",0,"[] 0\n"],
+    ["a=5; a=(9 $a); echo \"${a[@]}\"",0,"9 9\n"], ["a=5; declare -a a=($a); echo \"[${a[@]}]\"",0,"[]\n"],
+    ["a=(1 2); a=($a 9); a+=(8 $a); echo \"${a[@]}\"",0,"1 9 8 1\n"], ["a=5; a+=($a 9); echo \"${a[@]}\"",0,"5 5 9\n"],
+    ["a=(9 8 \"$a\"); b+=(7 ${b}); echo \"${a[@]} ${b[@]}\"",0,"9 8 9 7 7\n"], ["a=5; a=(7 \"x$a\" ${#a} ${a[0]}); echo \"${a[@]}\"",0,"7 x7 1 5\n"],
+    ["a=5; a=([2]=7 $a); echo \"${a[@]}\"",0,"7\n"], ["a=5; readonly a=(7 $a $a$a); export b=(6 $b); echo \"${a[@]} ${b[@]}\"",0,"7 7 77 6 6\n"],
+    ["a=\"x*\"; a=(9 $a); b=\"x*\"; b=(9 \"$b\"); echo \"${a[@]} ${b[@]}\"",0,"9 x* 9 9\n"], ["a=5; a=(9 \"$(echo $a)\" $a); echo \"${a[@]}\"",0,"9 5 9\n"],
+    ["a=5; declare -A a=(k $a); echo \"[${a[@]}]\"",0,"[]\n"], ["a=5; declare -i a=(7 $a); echo \"${a[@]}\"",0,"7 7\n"],
+    ["readonly a=x; a=2 | echo hi; echo after",0,"hi\nafter\n"], ["readonly a=x; a=(2) | cat; a[0]=2 | cat; echo after",0,"after\n"],
+    ["readonly a=x; a+=2 | cat; declare a=2 | cat; echo after",0,"after\n"], ["a=(1 2); readonly a; a[0]=9 | cat; echo after",0,"after\n"],
+    ["readonly a=x; v=$(a=(2); echo inner); echo \"$v\" after",0," after\n"], ["readonly a=x; v=$(echo 1; a=2; echo 2); echo \"[$v]\" after",0,"[1] after\n"],
+    ["readonly a=x; a=2 | cat; echo \"after ${PIPESTATUS[@]}\"",0,"after 1 0\n"], ["readonly a=x; echo hi | a=(2); echo \"after ${PIPESTATUS[@]}\"",0,"after 0 1\n"],
+    ["readonly a=x; a=2 | a=3; echo \"after ${PIPESTATUS[@]}\"",0,"after 1 1\n"], ["readonly a=x; a=2 b=3 | cat; echo after $b",0,"after\n"],
+    ["readonly a=x; v=$(b=$(a=2; echo in); echo \"o$b\"); echo \"[$v]\"",0,"[o]\n"], ["readonly a=x; echo \"$(a=2)$(echo z)\" after",0,"z after\n"],
+    ["readonly a=x; for i in 1 2; do echo $i; a=2; echo no; done | cat; echo after",0,"1\nafter\n"],
+    ["readonly a=x; for i in 1 2; do echo $i | a=2; echo y$i; done | cat; echo after",0,"y1\ny2\nafter\n"],
+    ["readonly a=x; declare -A a=([k]=v) | cat; while a=2; do echo no; done | cat; if a=2; then echo no; fi | cat; echo after",0,"after\n"],
+    ["readonly a=x; a=2; echo after",1,""],
+  ];
+  for (const [s, st, out] of rows) compare(s, st, out);
+});
+
 test("S5a maxArrayElements stops literal builds and subscript sets on both cores", () => {
   const cap = [{ name: "maxArrayElements", value: 2n }];
   const rows = [
@@ -115,7 +138,8 @@ test("S5a maxArrayElements stops literal builds and subscript sets on both cores
 if (candidate) test("S5a unmodelled forms return unsupported before any effect", () => {
   const rows = ["echo \"${a[@]:0:2}\"", "a=(1); echo \"${a[@]:1}\"", "echo \"${a[*]:1:2}\"", "declare", "readonly", "export",
     "declare -p", "declare -p a", "readonly -p", "local", "declare -n x", "a=(1); unset a[0]", "a=(1 2); unset a[-1]", "echo \"${!a[@]}\"", "echo \"${a[@]//x/y}\"",
-    "a=(1 2); a=([0]=x [1]=\"${a[1]}\")", "a=([n=1]=x \"$n\")", "a=([i++]=x)", "a=(1); a=([a]=x)", "a=([0]=\"$(set)\")"];
+    "a=(1 2); a=([0]=x [1]=\"${a[1]}\")", "a=([n=1]=x \"$n\")", "a=([i++]=x)", "a=(1); a=([a]=x)", "a=([0]=\"$(set)\")",
+    "a=5; a=(9 \"$(echo $a)$a\")", "a=5; b=1; a=(7 \"$a$b\")", "a=5; a=(7 \"$a\"$a)", "a=5; a=(7 ${a}${a[0]})"];
   for (const s of rows) for (const fuel of [1n, 4096n, fuels.at(-1)]) {
     const r = exec(candidate, s, fuel);
     assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err, r.dirty],
@@ -130,6 +154,18 @@ if (candidate) test("S5a differential fuzz over array and declare constructs", (
   for (let i = 0; i < 800; i++) {
     let s = "";
     for (let j = 0, n = 2 + Math.floor(rng() * 7); j < n; j++)
+      s += (j ? " " : "") + grammar[Math.floor(rng() * grammar.length)];
+    checkDiff(s, fuels[i % fuels.length]);
+  }
+});
+
+if (candidate) test("S5a review-334 r2 fuzz: target reads in literals and readonly in stages", () => {
+  const grammar = ["a=5", "a=(1 2)", "unset a", "a=($a 9)", "a=(9 $a)", "a+=(8 \"$a\")", "a=(7 ${a} x$a)", "a=([3]=p $a)", "a=(9 \"${a[0]}\" $a)", "declare -a a=($a)", "readonly a=x", "readonly b=1", "a=2", "b=2", "a[0]=3", "a=(4)", "declare a=5", "echo \"${a[@]}\"", "echo \"$a\" \"${#a[@]}\"", "v=$(a=2; echo i)", "echo \"$v\"", "cat", "echo x", "true", "for i in 1; do a=1; echo $i; done", "\"${PIPESTATUS[@]}\"", ";", ";", "|", "|", "&&", "||"];
+  let seed = 0x334c0de;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 400; i++) {
+    let s = "";
+    for (let j = 0, n = 3 + Math.floor(rng() * 8); j < n; j++)
       s += (j ? " " : "") + grammar[Math.floor(rng() * grammar.length)];
     checkDiff(s, fuels[i % fuels.length]);
   }
