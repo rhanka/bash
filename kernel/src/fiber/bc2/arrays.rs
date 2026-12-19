@@ -233,24 +233,14 @@ impl Fiber {
     // Applies the attribute bits of a declare operand or literal to its name.
     fn decl_flags_apply(&mut self, name: &[u8], flags: u16) -> Result<(), Fail> {
         let fl = flags & 0xFF;
-        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         if fl & F_ASSOC != 0 && !self.arrays.arrays.contains_key(name) {
-            if let Some(pos) = self.env.position(name) {
-                let (_, e) = self.env.remove_at(pos);
-                let arr = self.arrays.ensure_assoc(name, &self.live)?;
-                arr.set_assoc(b"0", &e.value, false, cap, &self.live)?;
-            } else {
-                self.arrays.ensure_assoc(name, &self.live)?;
-            }
+            // An existing scalar becomes an empty associative array, not a converted element.
+            if let Some(pos) = self.env.position(name) { drop(self.env.remove_at(pos)); }
+            self.arrays.ensure_assoc(name, &self.live)?;
         }
-        if fl & F_INDEX != 0 && !self.arrays.arrays.contains_key(name) {
-            if let Some(pos) = self.env.position(name) {
-                let (_, e) = self.env.remove_at(pos);
-                let arr = self.arrays.ensure_indexed(name, &self.live)?;
-                arr.set_indexed(0, &e.value, false, cap, &self.live)?;
-            } else {
-                self.arrays.ensure_indexed(name, &self.live)?;
-            }
+        if fl & F_INDEX != 0 && !self.arrays.arrays.contains_key(name) && self.env.position(name).is_none() {
+            // `declare -a` on an existing scalar leaves the scalar untouched.
+            self.arrays.ensure_indexed(name, &self.live)?;
         }
         for (bit, attr) in [
             (F_INT, VarAttrs::INTEGER),
