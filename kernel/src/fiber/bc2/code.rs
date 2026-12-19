@@ -31,6 +31,9 @@ pub(super) const M_PIPE: u32 = 8;
 pub(super) const M_STAGE_END: u32 = 9;
 pub(super) const M_PIPE_END: u32 = 10;
 
+// STATUS operand of a bare assignment: status 0 and an unset last argument.
+pub(super) const ASSIGNED: u32 = u32::MAX;
+
 pub(super) const SHELL: u8 = 0;
 pub(super) const EXIT: u32 = 0;
 pub(super) const CAPTURE: u32 = 1;

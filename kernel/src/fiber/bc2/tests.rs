@@ -203,24 +203,23 @@ fn output(f: &Fiber) -> std::vec::Vec<u8> {
 fn words_lists_branches_and_loops_agree_at_every_slice() -> Test {
     let mut long = std::vec::Vec::from(&b"x="[..]);
     long.extend(core::iter::repeat_n(b'y', 4000));
-    long.extend_from_slice(b"' z'; echo $x \"$x\"");
+    long.extend_from_slice(b"' z'; echo \"$x\" \"$x\"");
     let mut want = std::vec::Vec::new();
     for _ in 0..2 { want.extend(core::iter::repeat_n(b'y', 4000)); want.extend_from_slice(b" z "); }
     want.pop();
     want.push(b'\n');
-    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 12] = [
-        (b"x='a  b'; echo $x \"$x\" ${x}c", 0, b"a b a  b a bc\n", &[]),
-        (b"x=; echo \"\" $x \"$x\" a$x", 0, b"  a\n", &[]),
-        (b"IFS=:; x=a::b; for i in $x; do echo \"[$i]\"; done; echo $?", 0, b"[a]\n[]\n[b]\n0\n", &[]),
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 11] = [
+        (b"x='a  b'; echo \"$x\" \"${x}c\" $? a$#", 0, b"a  b a  bc 0 a0\n", &[]),
+        (b"x=; echo \"\" \"$x\" \"a$x\"", 0, b"  a\n", &[]),
         (b"false && echo a || echo b; true || echo c; echo $?", 0, b"b\n0\n", &[]),
         (b"if false; then echo a; elif cat /none; then echo b; else echo c; fi; if false; then echo d; fi; echo $?", 0, b"c\n0\n", &[]),
-        (b"i=; for n in 1 2 3; do i=$i$n; done; echo $i; while false; do echo; done; echo $?", 0, b"123\n0\n", &[]),
+        (b"i=; for n in 1 2 3; do i=$i$n; done; echo \"$i\"; while false; do echo; done; echo $?", 0, b"123\n0\n", &[]),
         (b"until true; do echo; done; echo \"$#\" \"$@\"", 0, b"0\n", &[]),
         (&long, 0, &want, &[]),
         (b"while true; do echo; done", 126, b"\n\n\n", &[("maxLoopIterations", 3)]),
-        (b"for i in a b c d; do echo $i; done", 126, b"a\nb\nc\n", &[("maxLoopIterations", 3)]),
-        (b"for i in 1 2 3; do echo $i; done", 126, b"1\n2\n", &[("maxCommandCount", 3)]),
-        (b"for i in 1 2 3; do echo $i; done", 0, b"1\n2\n3\n", &[("maxCommandCount", 4)]),
+        (b"for i in a b c d; do echo \"$i\"; done", 126, b"a\nb\nc\n", &[("maxLoopIterations", 3)]),
+        (b"for i in 1 2 3; do echo \"$i\"; done", 126, b"1\n2\n", &[("maxCommandCount", 3)]),
+        (b"for i in 1 2 3; do echo \"$i\"; done", 0, b"1\n2\n3\n", &[("maxCommandCount", 4)]),
     ];
     for (script, exit, stdout, overrides) in cases {
         let mut first = None;
@@ -239,7 +238,7 @@ fn words_lists_branches_and_loops_agree_at_every_slice() -> Test {
 // Quoted positional lists keep one field per parameter, joined only at their edges.
 #[test]
 fn positional_lists_keep_empty_fields_and_edges() -> Test {
-    let script = b"echo \"$#\" \"$@\" \"x$@y\" \"$*\" $1 \"$2\"; for p in \"$@\"; do echo \"[$p]\"; done; for p in \"$@\"x; do echo \"<$p>\"; done; IFS=:; x=\"$*\"; echo \"$x\"";
+    let script = b"echo \"$#\" \"$@\" \"x$@y\" \"$2\"; for p in \"$@\"; do echo \"[$p]\"; done; for p in \"$@\"x; do echo \"<$p>\"; done";
     for fuel in FUELS {
         let mut f = spawn(script, &[])?;
         for p in [b"a b".as_slice(), b"", b"c"] {
@@ -247,32 +246,7 @@ fn positional_lists_keep_empty_fields_and_edges() -> Test {
             f.params.try_push(v).map_err(|_| "params")?;
         }
         let r = finish(&mut f, fuel)?;
-        if r.exit != 0 || output(&f) != b"3 a b  c xa b  cy a b  c a b \n[a b]\n[]\n[c]\n<a b>\n<>\n<cx>\na b::c\n" { return Err("positional"); }
-    }
-    Ok(())
-}
-
-// Rejected or malformed control flow leaves no command start or output.
-#[test]
-fn control_flow_errors_and_rejections_precede_effects() -> Test {
-    for (script, err) in [
-        (b"echo a; if true; then fi".as_slice(), b"near unexpected token `fi'".as_slice()),
-        (b"echo a; for x in a; do done", b"near unexpected token `done'"),
-        (b"echo a; if true; then echo; else echo; else echo; fi", b"Expected FI, got ELSE"),
-        (b"echo a; while true; do echo", b"Expected DONE, got EOF"),
-        (b"echo a; for", b"Expected NAME, got EOF"),
-        (b"echo a; x=1 echo $x", b"sh2: unsupported"),
-        (b"echo a; echo $x && ", b"sh2: unsupported"),
-        (b"echo a; for x; do echo; done", b"sh2: unsupported"),
-        (b"echo a; echo $@", b"sh2: unsupported"),
-    ] {
-        for fuel in FUELS {
-            let mut f = spawn(script, &[])?;
-            let r = finish(&mut f, fuel)?;
-            let text = &f.stderr_tail;
-            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty() || !f.stderr.is_empty()
-                || !text.windows(err.len()).any(|w| w == err) { return Err("rejection"); }
-        }
+        if r.exit != 0 || output(&f) != b"3 a b  c xa b  cy \n[a b]\n[]\n[c]\n<a b>\n<>\n<cx>\n" { return Err("positional"); }
     }
     Ok(())
 }
@@ -282,8 +256,9 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
     let cases: &[&[u8]] = &[
         b"f() { echo a; }; f", b"foo() { echo a; }; foo", b"cat <<EOF\n it's\nEOF",
         b"echo a\ncat <<EOF\n'\nEOF", b"echo `x", b"echo $(echo", b"echo $((1",
-        b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
-        b"]] && $x\n time time \tdo", b"echo a\xe3\x80\x80# it's\n echo b", b"foo=(a b)", b"echo $'a\\''",
+        b"echo <(x", b"echo ${abc", b"if true; then echo a", b"for i in a; do echo $i",
+        b"for", b"foo ( )", b"<<<\"`` `", b"{> { do", b"]] && $x\n time time \tdo",
+        b"echo a\xe3\x80\x80# it's\n echo b", b"foo=(a b)", b"echo $'a\\''",
     ];
     for &script in cases {
         for fuel in [1, u64::MAX] {
@@ -303,6 +278,38 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
     Ok(())
 }
 
+// Review rows: unmodeled headers, quoted names, unbounded expansions and stale
+// specials end before effects; admitted rows stay within each slice credit.
+#[test]
+fn review_rows_reject_or_stay_bounded_at_each_fuel() -> Test {
+    let wide = [b"IFS='".as_slice(), &[b':'; 4096], b"'; x=bc; echo $x"].concat();
+    for script in [
+        b"for i in a; echo hi; do echo $i; done".as_slice(), b"for i; do echo $i; done", b"a\"\"=1; echo $?", b"a\\b=1",
+        b"x='/m/*'; echo $x", b"echo \"$*\"", b"IFS=:; echo $?", &wide, b"true && ; echo a", b"echo $LINENO",
+    ] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("review row"); }
+        }
+    }
+    let star = [b"x='*".as_slice(), &[b'a'; 4000], b"'; echo \"$x\" $?"].concat();
+    let want = [b"*".as_slice(), &[b'a'; 4000], b" 0\n"].concat();
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 3] = [
+        (&star, 0, &want, &[]),
+        (b"echo hi; x=1; echo \"[$_]\"", 0, b"hi\n[]\n", &[]),
+        (b"echo a; if", 2, b"", &[]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, overrides)?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != exit || output(&f) != stdout { return Err("review result"); }
+        }
+    }
+    Ok(())
+}
+
 // Isolated stages, buffered pipes, negation, Stage A builtins and pipeline cleanup
 // must agree across all four fuels without slice overruns.
 #[test]
@@ -313,8 +320,8 @@ fn pipelines_isolate_stages_propagate_errors_and_clean_up_on_cancel() -> Test {
         (b"false | true; echo $?", 0, b"0\n", &[]),
         (b"set -o pipefail; false | true; echo $?", 0, b"1\n", &[]),
         (b"! false; echo $?; ! true | false; echo $?", 0, b"0\n0\n", &[]),
-        (b"x=1; x=2 | echo $x; echo $x", 0, b"1\n1\n", &[]),
-        (b"set -- a b; set -- c | echo $#; echo $# $1 $2", 0, b"2\n2 a b\n", &[]),
+        (b"x=1; x=2 | echo \"$x\"; echo \"$x\"", 0, b"1\n1\n", &[]),
+        (b"set -- a b; set -- c | echo $#; echo $# \"$1\" \"$2\"", 0, b"2\n2 a b\n", &[]),
         (b"exit 3 | echo ok; echo $?", 0, b"ok\n0\n", &[]),
         (b"if true; then exit 4; echo no; fi | cat; echo $?", 0, b"0\n", &[]),
         (b"exit 3; echo no", 3, b"", &[]),
