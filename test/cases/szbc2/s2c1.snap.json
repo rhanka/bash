@@ -1,6 +1,6 @@
 {
   "case": "szbc2/s2c1",
-  "caseHash": "ef3bab470c4686bd53c8b8145b3eb90e91c1c5a8d250babd7f9ea25dee5ee124",
+  "caseHash": "863ff50dc9c9d73db8a052c4009828d798142b9cecb8114f4d1ccff767fd27c6",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"

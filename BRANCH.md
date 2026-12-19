@@ -1,7 +1,7 @@
 # SZ-BC2 S2c-1 — VFS redirections on the candidate engine
 
 ## Objective
-Port VFS-only `>`, `>>` and `<` redirections (including numeric FD prefixes) on simple commands and pipeline stages to the candidate engine (`--features bc2`), with full FD cleanup on every unwind and bounded per-poll work. Host-mount and `/dev` targets return `sh2: unsupported`; invalid redirection syntax emits the shipped diagnostic.
+Port literal VFS-only `>`, `>>` and `<` redirections (including numeric FD prefixes) on simple commands and pipeline stages to the candidate engine (`--features bc2`), with full FD cleanup on every unwind, pre-effect hard-limit checks and bounded per-poll work. Non-literal, host-mount, `/dev` and `noclobber` targets return `sh2: unsupported` at compile time before any effect; invalid redirection syntax emits the shipped diagnostic.
 
 ## Scope / Guardrails
 - Stack `feat/szbc2-s2c1` on `origin/feat/szbc2-s2b` in `tmp/szbc2-s2c1`. Commit in the local clone.
@@ -42,7 +42,7 @@ Slice S2c-1 of SZ-BC2 §6.2 (VFS redirections only; host-mount and `/dev` target
 
 ## Plan / Todo (lot-based)
 - [x] Declare S2c-1 scope and allowed paths in `BRANCH.md`.
-- [ ] Lex and compile `>`, `>>`, `<` and FD prefixes on simple commands; reject compound, function, host-mount and `/dev` targets as unsupported and invalid syntax with the shipped diagnostic.
-- [ ] Dispatch VFS `REDIRECT` with incremental input reading, incremental stdin staging, and FD restore on every unwind.
-- [ ] Add Rust kernel tests, differential Node tests (fuels 1, 7, 4096, max) and `just-bash` oracle snapshots for VFS redirections.
-- [ ] Verify default byte-identity, R4 delta 0, cargo tests, parity and size-gate tests, and merge any `origin/feat/szbc2-s2b` update before bundling.
+- [x] Lex and compile literal VFS `>`, `>>`, `<` and FD prefixes on simple commands; reject non-literal, compound, function, host-mount, `/dev` and `noclobber` targets as unsupported before effects, and invalid syntax with the shipped diagnostic.
+- [x] Dispatch VFS `REDIRECT` with pre-effect `maxArrayElements` admission, incremental input reading, incremental stdin staging, and FD restore on every unwind.
+- [x] Add Rust kernel tests, differential Node tests (fuels 1, 7, 4096, max) including all review-331 B1/B2 rows, and `just-bash` oracle snapshots for VFS redirections.
+- [x] Verify default byte-identity, R4 delta 0, cargo tests, parity and size-gate tests, and bundle `refs/heads/feat/szbc2-s2c1`.

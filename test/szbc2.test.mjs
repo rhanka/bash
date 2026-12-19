@@ -662,20 +662,43 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
     ["foo < /in > /o; cat /o", 0, []], ["foo < /in > /o; foo > /o2", 1, []], ["cat < /big > /o; wc -c < /o", 0, []],
     ["echo hi > " + "x".repeat(1025), 0, []], ["cat < /in", 0, [{ name: "maxInputBytes", value: 4n }]],
     ["echo hi 3> /a", 0, [{ name: "maxFileDescriptors", value: 0n }]], ["printf aaaa > /a; echo aaaaaaaaaa", 0, [{ name: "maxOutputSize", value: 8n }]],
+    ["echo hi > '$f'; cat '$f'; echo ok > \"\\$g\"; cat \"\\$g\"", 0, []],
+    // Review-331 B1: hard-limit ordering before redirections (and N3 coverage parity).
+    ["echo hi > /f", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["echo a b c > /f; cat /f", 0, [{ name: "maxArrayElements", value: 1n }]],
+    ["echo a b c > /f; cat /f", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["echo a > /f b c", 0, [{ name: "maxArrayElements", value: 1n }]],
+    ["echo a > /f b c", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["echo a b > /f; cat /f", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["cat < /in > /f; cat /f", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["cat < /in", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["nosuch > /f", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["> /f", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["[ -f /a ] 1> \"\"", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["[ -f /a ] 1> .", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["exit 3 2>> /a 1> .\n[ -f /a ] 2< . || wc -c 2>/b 2< /in; echo done", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["echo a b c", 0, [{ name: "maxArrayElements", value: 1n }]],
   ]) {
     const exp = execVfs(shipped, script, fuels.at(-1), cancelAt, ov);
     for (const fuel of fuels) { assert.deepEqual(execVfs(shipped, script, fuel, cancelAt, ov), exp, script); if (candidate) assert.deepEqual(execVfs(candidate, script, fuel, cancelAt, ov), exp, `${script} @${fuel}`); }
   }
   if (!candidate) return;
-  for (const s of ["foo; echo hi > /m/f", "foo; echo hi >> /m/f", "foo; cat < /m/f", "f=/m/f; echo hi > \"$f\"",
-    "foo; echo hi > /dev/null", "foo; echo hi > /dev/stdout", "foo; cat < /dev/zero", "f=/dev/null; echo hi > \"$f\"",
-    "foo; echo hi 1>&2", "foo; echo hi &> /a", "foo; echo hi >| /a", "foo; cat <> /a", "foo; cat <<< hi", "foo; echo hi {fd}>/a",
-    "foo; echo hi 16>/a", "foo; echo hi > $f", "foo; echo hi > /a*", "foo; echo hi > /a; echo *",
-    "foo; if true; then echo a; fi > /a", "foo; f() { echo a; } > /a; f", "foo; f() { echo a > /a; }; f"])
-    for (const fuel of [1n, fuels.at(-1)]) assert.deepEqual([execVfs(candidate, s, fuel)].map(c => [c.exit, c.err, c.out, c.calls.length, c.dirty.length])[0], [2, "sh2: unsupported\n", "", 0, 0], s);
+  for (const [s, ov] of [
+    ["foo; echo hi > /m/f", []], ["foo; echo hi >> /m/f", []], ["foo; cat < /m/f", []], ["echo a; f=/m/x; echo hi > \"$f\"", []],
+    ["foo; echo hi > /dev/null", []], ["foo; echo hi > /dev/stdout", []], ["foo; cat < /dev/zero", []],
+    ["echo a; f=/dev/null; echo hi > \"$f\"", []], ["echo a > /zz; f=/dev/null; echo hi > \"$f\"", []],
+    ["f=/dev/null; echo hi > /a > \"$f\"", []], ["echo a; echo hi > \"$(echo /a)\"", []],
+    ["echo a; echo hi > \"${u:-/m/x}\"", []], ["echo a; echo hi > \"$(echo /dev/null)\"", []],
+    ["[ -f /a ] 1> \"$x\"", []], ["[ -f /a ] 1> \"$x\"", [{ name: "maxArrayElements", value: 2n }]],
+    ["foo; echo hi 1>&2", []], ["foo; echo hi &> /a", []], ["foo; echo hi >| /a", []], ["foo; cat <> /a", []],
+    ["foo; cat <<< hi", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
+    ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo *", []],
+    ["foo; if true; then echo a; fi > /a", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; }; f", []],
+  ])
+    for (const fuel of fuels) assert.deepEqual([execVfs(candidate, s, fuel, 0, ov)].map(c => [c.exit, c.err, c.out, c.calls.length, c.dirty.length])[0], [2, "sh2: unsupported\n", "", 0, 0], `${s} @${fuel}`);
   let seed = 0x52c1a5a5, ran = 0;
   const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296), pick = a => a[Math.floor(rng() * a.length)];
-  const red = () => pick([">", ">>", "<", "1>", "2>", "2>>", "0<", "3>", "0>", "1<"]) + " " + pick(["/a", "/b", "/e", "/in", "/no", "/d", "\"$(echo /a)\"", "\"${u:-/b}\"", "/m/x", "/dev/null"]);
+  const red = () => pick([">", ">>", "<", "1>", "2>", "2>>", "0<", "3>", "0>", "1<"]) + " " + pick(["/a", "/b", "/e", "/in", "/no", "/d", "'/a'", "\"/b\"", "\"$(echo /a)\"", "\"${u:-/b}\"", "/m/x", "/dev/null"]);
   for (let i = 0; i < 120; i++) {
     const s = pick(["echo a", "cat", "foo", "nosuch", "x=$(exit 2)", "echo $((08+1))", ""]) + " " + red() + (rng() < 0.5 ? " " + red() : "") + (rng() < 0.35 ? " | cat" : "") + "; echo $?";
     const fuel = fuels[i % 4], cur = execVfs(candidate, s, fuel);
