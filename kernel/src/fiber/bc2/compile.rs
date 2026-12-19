@@ -140,7 +140,8 @@ impl Front {
             let cmt_ok = b == b'#' && self.norm_q == 0 && !self.norm_cmt && !self.norm_esc
                 && (self.norm.is_empty() || preceding_space(&self.norm));
             self.norm.try_push(b)?; i += 1;
-            if b == b'\n' { (self.line_start, self.norm_cmt, self.norm_esc, self.norm_lt) = (true, false, false, false); }
+            // A newline inside quotes continues the word: the next line keeps its blanks.
+            if b == b'\n' { (self.line_start, self.norm_cmt, self.norm_esc, self.norm_lt) = (self.norm_q == 0, false, false, false); }
             else if self.norm_cmt { continue; }
             else if self.norm_esc { (self.norm_esc, self.norm_lt) = (false, false); }
             else if cmt_ok { (self.norm_cmt, self.norm_lt) = (true, false); }

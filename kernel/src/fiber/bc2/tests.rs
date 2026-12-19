@@ -295,8 +295,12 @@ fn review_rows_reject_or_stay_bounded_at_each_fuel() -> Test {
     }
     let star = [b"x='*".as_slice(), &[b'a'; 4000], b"'; echo \"$x\" $?"].concat();
     let want = [b"*".as_slice(), &[b'a'; 4000], b" 0\n"].concat();
-    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 3] = [
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 9] = [
         (&star, 0, &want, &[]),
+        (b"echo 'a\nb' x", 0, b"a\nb x\n", &[]), (b"echo \"a\nb\" x", 0, b"a\nb x\n", &[]),
+        (b"echo \"\\\n\" \"a\\\nb\"", 0, b" ab\n", &[]), (b"echo \"a\nb\" # c", 0, b"a\nb\n", &[]),
+        (b"for i in 'a\nb' c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n", &[]),
+        (b"for i in \"a\nb\" c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n", &[]),
         (b"echo hi; x=1; echo \"[$_]\"", 0, b"hi\n[]\n", &[]),
         (b"echo a; if", 2, b"", &[]),
     ];
