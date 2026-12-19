@@ -145,9 +145,9 @@ test("B1 rotates engines, divides by each actual reference median and leaves the
   assert.equal(result.kind, "info");
   assert.equal("verdict" in result, false);
   assert.deepEqual(result.rows, {
-    M3bF: { ours: 2, base: 3, baseP95: 5, ref: 8, ratio: 0.25 },
-    M3bW: { ours: 2, base: 3, baseP95: 5, ref: 10, ratio: 0.2 },
-    M5: { ours: 5e6, base: 2e6, baseP95: 2e6, ref: 20e6, ratio: 0.25 },
+    M3bF: { ours: 2, base: 3, baseP95: 5, ref: 8, ratio: 0.25, oursSpread: 0, baseSpread: 2 / 3 },
+    M3bW: { ours: 2, base: 3, baseP95: 5, ref: 10, ratio: 0.2, oursSpread: 0, baseSpread: 2 / 3 },
+    M5: { ours: 5e6, base: 2e6, baseP95: 2e6, ref: 20e6, ratio: 0.25, oursSpread: 0, baseSpread: 0 },
   });
   const { METRICS } = await import("./workloads.mjs");
   for (const name of Object.keys(result.rows)) {
