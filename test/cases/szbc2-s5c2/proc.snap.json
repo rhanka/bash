@@ -1,6 +1,6 @@
 {
   "case": "szbc2-s5c2/proc",
-  "caseHash": "4609f87aa9ee261adf6a6e9513747dc47b3d44925e7b8ab0f8ecfc5b4aeb084a",
+  "caseHash": "a56c6735896cbf3c1bfa09b8915f1839469f906368c100dc396cc3728cb82ad5",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -9,6 +9,13 @@
     "/home/user/f": {
       "content": {
         "base64": "dwo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/g": {
+      "content": {
+        "base64": "aGkK"
       },
       "kind": "file",
       "mode": 420
@@ -180,6 +187,26 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "wz\nW\nw\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/dev/fd/63\nhi\nhi [hi]\n"
     }
   ]
 }

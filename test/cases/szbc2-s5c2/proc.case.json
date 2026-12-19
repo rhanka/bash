@@ -25,6 +25,9 @@
     },
     {
       "script": "echo w > f; cat <<E\n$(< f)z\nE\ncase $(< f) in w) echo W;; esac; for i in $(< f) $(< nofile); do echo $i; done"
+    },
+    {
+      "script": "echo <((true)); cat <((echo hi)); echo hi > g; echo $(echo $(< g)) \"[$(< g )]\""
     }
   ]
 }
