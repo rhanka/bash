@@ -11,7 +11,7 @@ const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "ba
 struct Loop { kind: u32, status: i32, iter: u64, at: usize }
 
 // Field assembly of a split word, resumed one piece per tick.
-struct Asm { fields: Fields, delims: Delimiters, split: bool, seg: usize, off: usize }
+struct Asm { fields: Fields, delims: Delimiters, ready: bool, split: bool, seg: usize, off: usize }
 
 struct Call {
     name: KBytes,
@@ -334,17 +334,28 @@ impl Fiber {
     fn bc_assemble(&self, asm: &mut Option<Asm>, segs: &[Seg], values: &mut KVec<KBytes>) -> Result<bool, Fail> {
         let ast = Ast::new_in(&self.live);
         let ex = Expander { fiber: self, ast: &ast };
+        let open = asm.is_none();
         let a = match asm {
             Some(a) => a,
             None => {
                 let split = self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty());
-                let mut delims = Delimiters::new();
-                delims.fill(&ex)?;
                 let mut fields = Fields::new(&ex, split);
                 fields.begin(values);
-                asm.insert(Asm { fields, delims, split, seg: 0, off: 0 })
+                asm.insert(Asm { fields, delims: Delimiters::new(), ready: false, split, seg: 0, off: 0 })
             }
         };
+        // One delimiter chunk per tick: a one-tick credit makes the shared
+        // loader stop after a single chunk. The opening tick is charged here.
+        if !a.ready {
+            let saved = (self.fuel.get(), self.fuel_credit.get());
+            (self.fuel.set(0), self.fuel_credit.set(1));
+            let done = a.delims.prepare(&ex);
+            let used = self.fuel_credit.get() == 0;
+            (self.fuel.set(saved.0), self.fuel_credit.set(saved.1));
+            if used && open { self.charge_work(1)?; }
+            a.ready = done?;
+            if !a.ready { return Ok(false); }
+        }
         let Some(seg) = segs.get(a.seg) else {
             a.fields.finish(&ex, values)?;
             return Ok(true);

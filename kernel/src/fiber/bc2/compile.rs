@@ -44,8 +44,6 @@ impl Fiber {
                             End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg]),
                         }));
                     }
-                    // A long inherited IFS would load its delimiters in one tick.
-                    if m.front.stage == 3 && m.front.num && self.env.get(b"IFS").is_some_and(|e| e.value.len() > 256) { return Ok(Some(self.unsupported())); }
                     let m = &mut self.vm.bc;
                     if m.front.stage == 3 { m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.source.len())?); }
                 } else {
@@ -70,7 +68,7 @@ pub(super) struct Front {
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, unsupported: bool, expect_eof: u8, err: (u32, u32), stmts: usize,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>,
-    depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool, pub(super) num: bool, ifs: bool,
+    depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
 }
 // One open compound: pending false branch, end patch base, loop head and for header.
 #[derive(Default)]
@@ -104,7 +102,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, unsupported: false, expect_eof: 0, err: (0, 0), stmts: 0,
-            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, num: false, ifs: false,
+            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -247,7 +245,6 @@ impl Front {
                         b"*" => false, b"@" => quoted && s.kind != K_ASG,
                         n => quoted || s.kind == K_ASG || matches!(n, b"?" | b"#"),
                     } => {
-                        self.num |= !quoted && s.kind != K_ASG;
                         emit(code, if quoted || s.kind == K_ASG { QVAR } else { VAR }, s.at + 1 + a, s.at + 1 + e)?;
                         (s.dqe, len) = (s.dqe | quoted, 1 + used);
                     }
@@ -359,7 +356,7 @@ impl Front {
                     return Ok(Some(if lone { End::Syntax(l, c, b"Expected THEN, got EOF") } else { End::Unsupported }));
                 }
                 self.end_stmt(code)?;
-                self.unsupported |= self.sc.is_some() || (self.num && self.ifs);
+                self.unsupported |= self.sc.is_some();
                 code.emit(RETURN, &[EXIT])?; self.stage = 3;
             }
             Tok::Newline | Tok::Op { kind: OP_SEMI, .. } if header => {
@@ -410,7 +407,6 @@ impl Front {
                     let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
                     let name = src.get(start as usize..eq as usize).unwrap_or(b"");
                     self.unsupported |= !syntax::identifier(name);
-                    self.ifs |= name == b"IFS";
                     code.emit(QUOTED, &[eq + 1, eq + 1])?;
                     self.asg = true;
                     return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, code).map(|_| None);
