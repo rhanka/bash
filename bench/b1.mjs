@@ -1,6 +1,6 @@
 // SZ-BC2 §4.2. The runner adds these probes to the required table in B2.
 import { assertOracle, M1_EXPECT, M1_SOURCE, WARMUP_CALLS, WARM_CALLS, WARM_MS } from "./workloads.mjs";
-import { median, p95 } from "./speed-gate.mjs";
+import { median, p95, relSpread } from "./speed-gate.mjs";
 import { runChild } from "./run.mjs";
 
 export const M3B = Object.freeze({
@@ -124,12 +124,14 @@ function positive(x) {
 
 // One duration per complete exec. The denominator is the same form's
 // reference median, never the iteration count or a recorded runner value.
+// The row also carries the relative spread of its own samples (ours and base),
+// which the judge turns into the breach-row noise margin.
 function row({ ours, base, ref }, label = "B1") {
   const values = { ours: median(ours), base: median(base), baseP95: p95(base), ref: median(ref) };
   if (!Object.values(values).every(positive)) throw new Error(`invalid ${label} median or base p95`);
   const ratio = values.ours / values.ref;
   if (!positive(ratio)) throw new Error(`invalid ${label} ratio`);
-  return { ...values, ratio };
+  return { ...values, ratio, oursSpread: relSpread(ours), baseSpread: relSpread(base) };
 }
 
 export function measureBatch(entries, id, program, run, workspace) {
