@@ -237,6 +237,7 @@ impl Lex {
                         self.nest.pop(); self.prev_dollar = false; self.adv(pool, &mut rem, true)?;
                         if top == Q_PAREN { self.paren_ws = false; }
                         if top == Q_SQ && self.nest.is_empty() {
+                            if !self.cond && matches!(self.byte(pool, self.at), Some(b'<' | b'>')) && self.byte(pool, self.at + 1) == Some(b'(') { return Err(LexErr::Unsupported); }
                             if self.byte(pool, self.at).is_none_or(is_delim) { return self.end_word(pool); }
                             self.flags |= W_SPECIAL;
                         }
@@ -313,8 +314,8 @@ impl Lex {
                 (_, None) => return self.end_word(pool),
                 (_, Some(c)) if is_delim(c) => {
                     if !self.cond && matches!(c, b'<' | b'>') {
-                        // Shipped joins a later `<(` to a word that starts with one.
-                        if next == Some(b'(') && self.byte(pool, self.tok_s) == Some(b'<') { return Err(LexErr::Unsupported); }
+                        // Shipped joins a following `<(` or `>(` to some words and splits others.
+                        if next == Some(b'(') { return Err(LexErr::Unsupported); }
                         let raw = pool.slice(self.tok_s, self.at).unwrap_or(b"");
                         if self.pooled { return Err(LexErr::Unsupported); }
                         if self.flags == 0 && !raw.is_empty() && raw.iter().all(u8::is_ascii_digit) { self.flags |= W_IO; }
