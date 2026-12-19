@@ -39,6 +39,12 @@ Record the escaped brace comma (`{a\,b,c}`) as a divergence that keeps the GNU b
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
+- **BR342-EX1** (conditional paths `kernel/src/fiber/vm.rs`, `kernel/src/fiber/alias_tests.rs`):
+  - Reason: review round 1 (B1) — globbing brace fields over a host mount must resume the host
+    listing like ordinary words; the resumable state lives in the simple-command, `for` and
+    array-literal frames of `vm.rs` (one new slot, initialised in `alias_tests.rs`).
+  - Impact: brace words with glob characters over a host mount now glob instead of aborting.
+  - Rollback: revert the B1 fix commit; brace fields then stop globbing on host mounts again.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -48,6 +54,8 @@ Record the escaped brace comma (`{a\,b,c}`) as a divergence that keeps the GNU b
   - [x] No field for an all-empty word with an unquoted expansion (non-empty `IFS`).
   - [x] Glob brace-expanded fields unless the word has a quoted part outside its braces.
   - [x] Oracle-recorded cases `test/cases/glob-brace-parity`, unit test, V109 row.
+  - [x] Review r1 B1: brace-field globs over a host mount resume the listing (BR342-EX1), with
+    MountableFs tests.
 - [ ] **Lot N — Final validation**
   - [ ] CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
