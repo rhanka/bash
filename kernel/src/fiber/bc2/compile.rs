@@ -2,6 +2,11 @@
 use super::*;
 use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 
+// Whether `text` holds `name` as a whole identifier.
+fn has_ident(text: &[u8], name: &[u8]) -> bool {
+    text.split(|&c| !(c == b'_' || c.is_ascii_alphanumeric())).any(|t| t == name)
+}
+
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
     let start = left.iter().rposition(|b| b & 0xC0 != 0x80);
@@ -99,7 +104,7 @@ pub(super) struct Front {
 }
 // An open `name=(...)` literal: slots base, first element word and append flag.
 #[derive(Clone, Copy)]
-struct ArrLit { base: u32, w0: usize }
+struct ArrLit { base: u32, w0: usize, ns: u32, ne: u32 }
 // A declare-family command in progress: kind, attribute flags, option state and arg count.
 #[derive(Clone, Copy)]
 struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32 }
@@ -429,7 +434,7 @@ impl Front {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, shell, code);
         }
-        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST || kind == K_ELEM) { code.emit(LIT, &[start, start])?; }
+        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST || (kind == K_ELEM && name.0 == u32::MAX)) { code.emit(LIT, &[start, start])?; }
         self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: 0, dqe: false, kind, name, ansi: quote::AnsiRun::default() });
         match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
@@ -442,6 +447,8 @@ impl Front {
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         let emit = |code: &mut Emitter, op: u8, a: usize, b: usize| code.emit(op, &[a as u32, b as u32]);
         let mut rem = lex::SCAN_STEP;
+        // A keyed literal value is one field, like an assignment value.
+        let keyed = s.kind == K_ELEM && s.name.0 != u32::MAX;
         while rem > 0 && s.at < s.end {
             rem -= 1;
             if s.q == 4 {
@@ -470,7 +477,7 @@ impl Front {
             }
             let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
             let quoted = s.q == 1;
-            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST || s.kind == K_ELEM);
+            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST || (s.kind == K_ELEM && !keyed));
             if s.q == 2 {
                 if b == b'\'' { emit(code, QUOTED, s.run, s.at)?; (s.q, s.run) = (0, s.at + 1); }
                 else if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
@@ -542,7 +549,7 @@ impl Front {
                             let n = rest.get(a..e).unwrap_or(b"*");
                             let arr = if n.first() == Some(&b'#') { arr_list(n.get(1..).unwrap_or(n)) } else { arr_list(n) };
                             let ok = match n {
-                                b"@" | b"*" => quoted && s.kind < K_COND && (s.kind != K_ASG || n == b"*"),
+                                b"@" | b"*" => quoted && s.kind < K_COND && ((s.kind != K_ASG && !keyed) || n == b"*"),
                                 _ if arr.is_some() => s.kind < K_PAT,
                                 // A split default is not modeled.
                                 _ if split && n.contains(&b':') => false,
@@ -553,7 +560,7 @@ impl Front {
                                 return Ok(Err(End::Unsupported));
                             }
                             // A list span joins outside argument and list contexts.
-                            let join_ctx = arr.is_some() && matches!(s.kind, K_ASG | K_COND);
+                            let join_ctx = arr.is_some() && (matches!(s.kind, K_ASG | K_COND) || keyed);
                             emit(code, if split || join_ctx || (s.kind >= K_PAT && !quoted) { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
                             (s.dqe, len) = (s.dqe | quoted, 1 + used);
                         }
@@ -626,7 +633,7 @@ impl Front {
                 code.emit(MARK, &[pack_decl(fl)])?;
                 if eq + 1 == end && src.byte(end as usize) == Some(b'(') {
                     code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
-                    self.arr = Some(ArrLit { base: self.depth, w0: self.word });
+                    self.arr = Some(ArrLit { base: self.depth, w0: self.word, ns, ne });
                     self.asg = true;
                     return Ok(None);
                 }
@@ -890,11 +897,17 @@ impl Front {
                 Tok::Word { start, end, flags, .. } => {
                     let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
                     if flags & (lex::W_QUOTED | lex::W_SPECIAL) != lex::W_QUOTED && text.first() == Some(&b'[') {
+                        // An indexed literal is staged, and its keyed words run in order on
+                        // the old value: a key or value that reads the target, or a key with
+                        // a side effect, would see another state than shipped.
+                        let a = self.arr.ok_or(code::Fault::Invalid)?;
+                        let target = src.slice(a.ns as usize, a.ne as usize).unwrap_or(b"");
                         let keyed = text.iter().position(|&b| b == b']').filter(|&c| c >= 2)
                             .filter(|&c| text.get(c + 1) == Some(&b'='))
                             .filter(|&c| {
-                                let k = text.get(1..c).unwrap_or(b"");
-                                k.len() <= 64 && !k.contains(&b'[') && !k.contains(&b']')
+                                let (k, v) = (text.get(1..c).unwrap_or(b""), text.get(c + 2..).unwrap_or(b""));
+                                k.len() <= 64 && !k.iter().any(|b| b"[]=".contains(b)) && !k.windows(2).any(|w| w == b"++" || w == b"--")
+                                    && !has_ident(k, target) && !(v.iter().any(|b| b"$`".contains(b)) && (has_ident(v, target) || has_ident(v, b"set")))
                             });
                         let Some(close) = keyed else { return Ok(Some(End::Unsupported)); };
                         let veq = start + close as u32 + 1;
@@ -1068,7 +1081,7 @@ impl Front {
                         if eq + 1 == end && src.byte(end as usize) == Some(b'(') {
                             // `name=(...)` / `name+=(...)`: an array literal.
                             code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
-                            self.arr = Some(ArrLit { base: self.depth, w0: self.word });
+                            self.arr = Some(ArrLit { base: self.depth, w0: self.word, ns, ne });
                             self.asg = true;
                             return Ok(None);
                         }
