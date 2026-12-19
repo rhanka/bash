@@ -363,3 +363,95 @@ fn pipelines_isolate_stages_propagate_errors_and_clean_up_on_cancel() -> Test {
         || f.vm.bc.chunk.is_some() { return Err("pipe cleanup"); }
     Ok(())
 }
+
+#[test]
+fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
+    let unsup: &[&[u8]] = &[
+        b"timeout 1 echo a", b"echo a | timeout 1 cat", b"timeout 1 foo",
+        b"env echo a", b"env A=1 echo a", b"env -i echo a", b"env a b",
+        b"echo a | xargs echo", b"echo \"a b\" | xargs -n 1",
+        b"bash -c \"echo a\"", b"sh -c \"echo a\"", b"echo \"echo a\" | sh", b"bash a b", b"'time' echo a",
+        b"set -e; false; echo no", b"set -o errexit; true | false; echo no",
+        b"set -o pipefail -e; false | true; echo no", b"set -u; echo $nope; echo after",
+        b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"set -o", b"x=-e; set $x",
+        b"false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", b"PIPESTATUS=1; set",
+        b"echo | ;", b"echo | ; echo b", b"true|;", b"x=1||;", b"cat|;", b"echo a |\n;",
+        b"if true; then echo | ; fi", b"if echo | ; then echo; fi", b"! !;", b"! !", b"true && ; echo a",
+    ];
+    for &script in unsup {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty()
+                || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("r329 unsup"); }
+        }
+    }
+    let long_ifs = [b"for IFS in '".as_slice(), &[b':'; 4096], b"'; do echo $?; done"].concat();
+    let ok_cases: [(&[u8], i32, &[u8]); 8] = [
+        (b"echo \"$*\" x", 0, b" x\n"),
+        (b"for i in \"$*\"; do echo \"[$i]\"; done", 0, b"[]\n"),
+        (b"printf '[%s]' \"$*\"; echo", 0, b"[]\n"),
+        (b"set -o pipefail -- -e; printf '%s\\n' \"$1\"", 0, b"-e\n"),
+        (b"echo 'a\nb' x", 0, b"a\nb x\n"),
+        (b"echo \"a\nb\" x", 0, b"a\nb x\n"),
+        (b"for i in 'a\nb' c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n"),
+        (&long_ifs, 0, b"0\n"),
+    ];
+    for (script, exit, want) in ok_cases {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != exit || output(&f) != want { return Err("r329 ok"); }
+        }
+    }
+    for (script, want) in [
+        (b"echo a; set".as_slice(), b"PIPESTATUS=([0]=\"0\")\n".as_slice()),
+        (b"x=1; set", b"PIPESTATUS=([0]=\"0\")\n"),
+        (b"true; set | cat", b"PIPESTATUS=([0]=\"0\")\n"),
+        (b"false | true; true; set", b"PIPESTATUS=([0]=\"0\")\n"),
+        (b"false | true; set", b"PIPESTATUS=([0]=\"1\" [1]=\"0\")\n"),
+    ] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let out = output(&f);
+            if r.exit != 0 || !out.windows(want.len()).any(|w| w == want) { return Err("pipestatus"); }
+        }
+    }
+    let mut f = spawn(b"echo a", &[])?;
+    let mut ops = KVec::new_in(&f.live);
+    ops.try_push(crate::fs::BatchOp::Walk { root: KBytes::new_in(&f.live), max_depth: 2, max_entries: 8 }).map_err(|_| "push")?;
+    f.arm_request(&HostReq::FsBatch { mount_id: 1, ops }).map_err(|_| "arm walk")?;
+    struct EmptyE;
+    impl<'a> crate::fs::BatchList<'a, (&'a [u8], crate::fs::HostStat)> for EmptyE { fn len(&self) -> usize { 0 } fn at(&'a self, _: usize) -> Option<(&'a [u8], crate::fs::HostStat)> { None } }
+    struct EmptyP;
+    impl<'a> crate::fs::BatchList<'a, &'a [u8]> for EmptyP { fn len(&self) -> usize { 0 } fn at(&'a self, _: usize) -> Option<&'a [u8]> { None } }
+    struct OneWalk(bool);
+    impl<'a> crate::fs::BatchList<'a, crate::fs::BatchResult<'a>> for OneWalk {
+        fn len(&self) -> usize { 1 }
+        fn at(&'a self, _: usize) -> Option<crate::fs::BatchResult<'a>> {
+            Some(Ok(if self.0 { crate::fs::BatchOk::EntriesPlus(&EmptyE) } else { crate::fs::BatchOk::Paths(&EmptyP) }))
+        }
+    }
+    if f.check_reply(Pending::Kernel, &Outcome::Fs(&OneWalk(true))).is_err()
+        || f.check_reply(Pending::Kernel, &Outcome::Fs(&OneWalk(false))).is_ok() { return Err("walk tag"); }
+    let mut two = KVec::new_in(&f.live);
+    two.try_push(crate::fs::BatchOp::Exists(KBytes::new_in(&f.live))).map_err(|_| "push")?;
+    two.try_push(crate::fs::BatchOp::Chmod { path: KBytes::new_in(&f.live), mode: 0o644 }).map_err(|_| "push")?;
+    f.arm_request(&HostReq::FsBatch { mount_id: 1, ops: two }).map_err(|_| "arm two")?;
+    struct TwoSlot(bool);
+    impl<'a> crate::fs::BatchList<'a, crate::fs::BatchResult<'a>> for TwoSlot {
+        fn len(&self) -> usize { 2 }
+        fn at(&'a self, i: usize) -> Option<crate::fs::BatchResult<'a>> {
+            Some(Ok(if i == 0 { if self.0 { crate::fs::BatchOk::Flag(true) } else { crate::fs::BatchOk::None } } else { crate::fs::BatchOk::None }))
+        }
+    }
+    if f.check_reply(Pending::Kernel, &Outcome::Fs(&TwoSlot(true))).is_err()
+        || f.check_reply(Pending::Kernel, &Outcome::Fs(&TwoSlot(false))).is_ok() { return Err("slot 0"); }
+    f.arm_request(&HostReq::Clock).map_err(|_| "arm clock")?;
+    if f.check_reply(Pending::Kernel, &Outcome::Clock { wall_ms: 0, monotonic_ns: 0 }).is_err()
+        || f.check_reply(Pending::Kernel, &Outcome::Completed).is_ok() { return Err("clock"); }
+    f.arm_request(&HostReq::Sleep(1)).map_err(|_| "arm sleep")?;
+    if f.check_reply(Pending::Kernel, &Outcome::Completed).is_err() { return Err("sleep"); }
+    Ok(())
+}
