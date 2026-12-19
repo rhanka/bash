@@ -87,6 +87,21 @@ test("SZ-BC2 S5c command substitutions and backquotes match on both cores at eac
   if (candidate) assert.equal(unsup, 10);
 });
 
+// A body opening a command with a redirect, the `$(< file)` shorthand among them, is rejected before any effect
+// in every context (S5c-2 implements the shorthand).
+const shorthand = [
+  "echo content > f; echo $(< f) $(<f) $( < f ) \"$(< f)\"", "echo content > f; x=$( < f ); echo \"[$x]\" $?",
+  "echo content > f; echo $(< f)g; echo a$(< f)b", "echo content > f; [[ $(< f) == content ]] && echo y",
+  "echo content > f; cat <<E\n$(< f)\nE", "echo content > f; cat <<< $(< f)", "echo content > f; echo $(echo $(< f))",
+  "echo content > f; echo `< f` ` < f `", "echo content > f; cat $(< f)", "echo $(< /nofile); echo $?", "echo $(< f) $(< f)",
+  "echo content > f; for i in $(< f); do echo $i; done", "echo c > f; echo $(0< f) $(2>e < f) $(echo a; < f) $(> o)",
+  "echo c > f; echo \"`< f`\" $(< f cat) $(x=1 < f) $({ < f; })",
+];
+
+test("SZ-BC2 S5c a substitution body opening with a redirect is rejected before effects", () => {
+  for (const s of shorthand) assert.equal(diff(s, [], true), Boolean(candidate), s);
+});
+
 test("SZ-BC2 S5c just-bash oracle rows replay on both cores at each fuel", () => {
   const [c, snap] = ["case", "snap"].map(k => JSON.parse(readFileSync(new URL(`./cases/szbc2-s5c/subst.${k}.json`, import.meta.url))));
   c.steps.forEach((step, k) => {
