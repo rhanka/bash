@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -84,7 +84,15 @@ pub(super) struct Front {
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
+    arr: Option<ArrLit>, decl: Option<DeclSt>,
 }
+// An open `name=(...)` literal: slots base, first element word and append flag.
+#[derive(Clone, Copy)]
+struct ArrLit { base: u32, w0: usize }
+// A declare-family command in progress: kind, attribute flags, option state and arg count.
+#[derive(Clone, Copy)]
+struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32 }
+use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_INDEX, F_INT, F_LOWER, F_PRINT, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
@@ -100,6 +108,10 @@ const K_LIST: u8 = 2;
 // Operands of `[[ a == b ]]`: neither splits nor globs. A pattern admits no unquoted name.
 const K_COND: u8 = 3;
 const K_PAT: u8 = 4;
+// A `declare`-family operand value and an array literal element word.
+const K_DECL: u8 = 5;
+const K_ELEM: u8 = 6;
+const K_APND: u8 = 7;
 
 // Line and pipeline status variables are not maintained by this engine yet.
 fn plain(name: &[u8]) -> bool {
@@ -130,12 +142,52 @@ fn param(rest: &[u8]) -> Option<(usize, usize, usize)> {
         // A `:-` default holds literal bytes only. The span keeps it after the name.
         let name = match inner.iter().position(|&c| c == b':') {
             Some(p) if inner.get(p + 1) == Some(&b'-') && inner.get(p + 2..)?.iter().all(|&c| c.is_ascii_alphanumeric() || b" _.,/+=@%^:!-".contains(&c)) => inner.get(..p)?,
-            _ => inner,
+            _ => return brace_inner(inner).then_some((1, close, close + 1)),
         };
         return (plain(name) && (name.len() == inner.len() || !matches!(name, b"@" | b"*" | b"#"))).then_some((1, close, close + 1));
     }
     let n = if syntax::ident_start(first) { rest.iter().take(129).take_while(|&&c| syntax::ident_byte(c)).count() } else { 1 };
     plain(rest.get(..n)?).then_some((0, n, n))
+}
+
+// `${name[sub]}`, `${name[@]}`, `${name[*]}` and their `${#...}` forms: a plain
+// parameter, a `#` length prefix, and a bracket subscript or list suffix.
+fn brace_inner(inner: &[u8]) -> bool {
+    if plain(inner) { return true; }
+    let rest = inner.strip_prefix(b"#").unwrap_or(inner);
+    let Some(p) = rest.iter().position(|&c| c == b'[') else { return syntax::identifier(rest) };
+    let (Some(base), Some(sub)) = (rest.get(..p), rest.get(p + 1..).and_then(|s| s.strip_suffix(b"]"))) else {
+        return false;
+    };
+    syntax::identifier(base)
+        && !sub.is_empty()
+        && sub.len() <= 64
+        && !sub.contains(&b'[')
+        && !sub.contains(&b']')
+}
+
+// `name[sub]`, `name=` / `name+=` and `name[sub]=` / `name[sub]+=`: the lhs bytes
+// before the first `=`, validated. Returns (lhs, append).
+fn assign_lhs(lhs: &[u8]) -> Option<(&[u8], bool)> {
+    let (base, append) = match lhs.strip_suffix(b"+") { Some(b) => (b, true), None => (lhs, false) };
+    let ok = if syntax::identifier(base) {
+        !matches!(base, b"LINENO" | b"PIPESTATUS")
+    } else if let Some((b, sub)) = split_sub(base) {
+        syntax::identifier(b) && !matches!(b, b"LINENO" | b"PIPESTATUS") && !sub.is_empty()
+            && sub.len() <= 64 && !sub.contains(&b'[') && !sub.contains(&b']')
+    } else {
+        false
+    };
+    ok.then_some((base, append))
+}
+use crate::fiber::param::split_sub;
+
+// A command-start word `name=`, `name+=`, `name[sub]=` or `name[sub]+=value`:
+// name span, the `=` offset and the append flag.
+fn assign_word(text: &[u8], start: u32) -> Option<(u32, u32, u32, bool)> {
+    let eq = text.iter().position(|&b| b == b'=')?;
+    let (base, append) = assign_lhs(text.get(..eq)?)?;
+    Some((start, start + base.len() as u32, start + eq as u32, append))
 }
 impl Front {
     pub(super) fn new(live: &Budget) -> Self {
@@ -145,7 +197,7 @@ impl Front {
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, expect_lp_eof: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, nest: 0, csite: None, cond: 0,
-            depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
+            depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, arr: None, decl: None,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -244,11 +296,23 @@ impl Front {
     }
     fn flush_cmd(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if self.set_st == 2 { return Ok(Some(End::Unsupported)); }
-        if self.word > 0 || self.asg {
+        let decl = self.decl.take();
+        // A bare declare-family call lists variables; only operand forms are modeled.
+        if let Some(d) = decl {
+            if d.args == 0 { return Ok(Some(End::Unsupported)); }
+        }
+        if self.word > 0 || self.asg || decl.is_some() {
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt, self.pipe.simple) = (self.count + 1, true, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
-            else { code.emit(STATUS, &[code::ASSIGNED])?; }
+            else if self.asg {
+                let local = decl.is_some_and(|d| d.kind == D_LOCAL);
+                code.emit(STATUS, &[if local { 1 } else { code::ASSIGNED }])?;
+            } else {
+                // A decl-only command carries the status its DECL op set (0, or 1 for
+                // a not-found `declare -p` / a `local` outside a function).
+                code.emit(STATUS, &[code::KEEP])?;
+            }
         }
         (self.word, self.set_st, self.asg) = (0, 0, false); Ok(None)
     }
@@ -285,6 +349,12 @@ impl Front {
         code.emit(END_WORD, &[])?;
         match kind {
             K_ASG => code.emit(SET, &[name.0, name.1])?,
+            K_APND => code.emit(APND, &[name.0, name.1])?,
+            K_DECL => code.emit(DECL, &[name.0, name.1])?,
+            K_ELEM => {
+                code.emit(ELEM, &[name.0, name.1])?;
+                self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?;
+            }
             K_LIST => self.depth = self.depth.checked_add(1).ok_or(Fail::Arguments)?,
             _ => self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?,
         }
@@ -299,7 +369,7 @@ impl Front {
             self.fin(kind, name, code)?;
             return Ok(None);
         }
-        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST) { code.emit(LIT, &[start, start])?; }
+        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST || kind == K_ELEM) { code.emit(LIT, &[start, start])?; }
         self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, q: 0, dqe: false, var_nl: 0, kind, name });
         match self.scan_word(src, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
@@ -316,7 +386,7 @@ impl Front {
             rem -= 1;
             let b = *src.get(s.at).ok_or(code::Fault::Invalid)?;
             let quoted = s.q == 1;
-            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST);
+            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST || s.kind == K_ELEM);
             if s.q == 2 {
                 if b == b'\'' { emit(code, QUOTED, s.run, s.at)?; (s.q, s.run) = (0, s.at + 1); }
                 s.at += 1;
@@ -373,16 +443,26 @@ impl Front {
                         continue;
                     }
                     match param(rest) {
-                        Some((a, e, used)) if match rest.get(a..e).unwrap_or(b"*") {
-                            n @ (b"@" | b"*") => quoted && s.kind != K_COND && s.kind != K_PAT && (s.kind != K_ASG || n == b"*"),
-                            // A split default is not modeled.
-                            n if split && n.contains(&b':') => false,
-                            n => s.kind != K_PAT || quoted || matches!(n, b"?" | b"#"),
-                        } => {
-                            emit(code, if split { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
+                        Some((a, e, used)) => {
+                            let n = rest.get(a..e).unwrap_or(b"*");
+                            let arr = if n.first() == Some(&b'#') { arr_list(n.get(1..).unwrap_or(n)) } else { arr_list(n) };
+                            let ok = match n {
+                                b"@" | b"*" => quoted && s.kind != K_COND && s.kind != K_PAT && (s.kind != K_ASG || n == b"*"),
+                                _ if arr.is_some() => s.kind != K_PAT,
+                                // A split default is not modeled.
+                                _ if split && n.contains(&b':') => false,
+                                _ => s.kind != K_PAT || quoted || matches!(n, b"?" | b"#"),
+                            };
+                            if !ok {
+                                if quoted && rest.first() == Some(&b'"') { s.run = s.at; s.at += 1; continue; }
+                                return Ok(Err(End::Unsupported));
+                            }
+                            // A list span joins outside argument and list contexts.
+                            let join_ctx = arr.is_some() && matches!(s.kind, K_ASG | K_COND);
+                            emit(code, if split || join_ctx { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
                             (s.dqe, len) = (s.dqe | quoted, 1 + used);
                         }
-                        _ if quoted && rest.first() == Some(&b'"') => { s.run = s.at; s.at += 1; continue; }
+                        None if quoted && rest.first() == Some(&b'"') => { s.run = s.at; s.at += 1; continue; }
                         _ => return Ok(Err(End::Unsupported)),
                     }
                 }
