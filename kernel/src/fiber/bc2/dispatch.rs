@@ -1,10 +1,11 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
-use crate::fiber::fdtab::{FdEntry, OpenFile};
+use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
 use crate::fiber::param::{Kind, Seg};
+use crate::fs::{Code, Kind as FsKind, Ok_, Op};
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
@@ -32,6 +33,7 @@ struct Call {
     search: vm::PathSearch,
 }
 
+struct RedirRead { path: KBytes, target: KBytes, fd: u32, size: u64, off: u64, buf: KChunks }
 struct StdinPrep { call: KBox<Call>, buf: KChunks, at: u64 }
 struct BcLease { prior: KChunks, pos: Option<(KRc<OpenFile>, u64)>, fd0: FdEntry }
 
@@ -55,7 +57,7 @@ pub(super) struct Run {
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
-    lease: Option<KBox<BcLease>>,
+    undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
 }
 
 impl Run {
@@ -64,7 +66,7 @@ impl Run {
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
             present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
-            lease: None }
+            undo: None, rd: None, lease: None, fd0: false, redir_err: false }
     }
 }
 
@@ -143,7 +145,8 @@ impl Fiber {
                     r.segs.clear();
                     r.field.clear();
                     r.asm = None;
-                    (r.off, r.param, r.split, r.present, r.open, r.meta, r.started) = (0, 0, false, false, false, false, false);
+                    r.rd = None;
+                    (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.redir_err) = (0, 0, false, false, false, false, false, false, false);
                     r.pc = pc;
                 }
                 Ok(None)
@@ -192,14 +195,20 @@ impl Fiber {
                 }
                 continue;
             }
-            // Resuming stage snapshot/teardown charges its own ticks.
+            // Resuming stage snapshot/teardown or chunked VFS reads charges its own ticks.
             let r = &self.vm.bc.run;
+            if !r.abort && i.op == REDIRECT && r.rd.is_none() {
+                let rem = self.vm.bc.end.saturating_sub(self.work.get());
+                let need = 2 + (self.cwd.len() + r.values.last().map_or(0, KBytes::len)) as u64 / BYTE_CHUNK as u64;
+                if rem < 16 && rem < need { return Ok(Some(Step::OutOfFuel)); }
+            }
             let resume_stage = (matches!(i.op, STAGE | CHILD) && r.prep.is_some())
+                || (i.op == REDIRECT && r.rd.is_some())
                 || (i.op == MARK && i.a == M_STAGE_END && r.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.tearing));
             if !resume_stage { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
             let mut next = i.next;
-            // An aborted command skips its words and inline substitution bodies.
+            // An aborted command skips its words, redirections and inline substitution bodies.
             if r.abort {
                 match i.op {
                     CHILD => next = i.b.checked_add(10).ok_or(Invalid)?,
@@ -207,11 +216,16 @@ impl Fiber {
                         r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
                         r.marks.truncate(i.a as usize);
                     }
-                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS => {}
+                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT => {}
                     _ => return Err(Invalid.into()),
                 }
-                if matches!(i.op, INVOKE | STATUS) { (r.abort, r.started, r.subst, self.last_exit) = (false, false, false, 1); }
-                r.pc = next;
+                if matches!(i.op, INVOKE | STATUS) {
+                    if i.op == STATUS && i.a == code::ASSIGNED && r.redir_err { self.last_arg = None; }
+                    self.bc_restore_fds();
+                    let r = &mut self.vm.bc.run;
+                    (r.abort, r.started, r.subst, r.fd0, r.redir_err, self.last_exit) = (false, false, false, false, false, 1);
+                }
+                self.vm.bc.run.pc = next;
                 continue;
             }
             match i.op {
@@ -253,10 +267,11 @@ impl Fiber {
                 STAGE => if self.bc_stage_start(&i)? { continue; },
                 MARK if i.a == M_STAGE_END => if self.bc_stage_end()? { continue; },
                 MARK => self.bc_mark(i.a)?,
+                REDIRECT => if let Some(step) = self.bc_redirect(&i)? { return Ok(Some(step)); },
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
                     self.bc_end_io();
                     let r = &mut self.vm.bc.run;
-                    (r.phase, r.subst, r.started) = (Phase::Ready, false, false);
+                    (r.phase, r.subst, r.started, r.fd0, r.redir_err) = (Phase::Ready, false, false, false, false);
                     self.last_arg = r.last.take();
                 }
                 INVOKE => {
@@ -276,10 +291,12 @@ impl Fiber {
                     if (self.last_exit == 0) == (i.op == JZ) { next = i.a; }
                 }
                 STATUS => {
+                    self.bc_restore_fds();
+                    let r = &mut self.vm.bc.run;
                     if i.a == code::ASSIGNED { self.last_arg = None; }
-                    // A bare assignment keeps the status of its last substitution.
-                    let assigned = if r.subst { self.last_exit } else { 0 };
-                    (self.last_exit, r.started, r.subst) = (if i.a == code::ASSIGNED { assigned } else { i.a as i32 }, false, false);
+                    // A bare assignment keeps its last substitution status unless fd 0 was redirected.
+                    let assigned = if r.fd0 { 0 } else if r.subst { self.last_exit } else { 0 };
+                    (self.last_exit, r.started, r.subst, r.fd0, r.redir_err) = (if i.a == code::ASSIGNED { assigned } else { i.a as i32 }, false, false, false, false);
                 }
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
                 RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
@@ -458,7 +475,7 @@ impl Fiber {
             // assignment value (an empty quote after its sign) records nothing.
             if !r.open {
                 (r.open, r.start) = (true, r.values.len());
-                let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && self.vm.bc.source.get(i.a as usize - 1) == Some(&b'=');
+                let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && matches!(self.vm.bc.source.get(i.a as usize - 1), Some(b'=' | b'>' | b'<'));
                 // A bare assignment status follows only substitutions of its own command.
                 if !r.started { (r.started, r.subst) = (true, false); self.bc_count("bash:cmd:SimpleCommand")?; }
                 else if !asg && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
@@ -558,13 +575,14 @@ impl Fiber {
     // An arithmetic error drops the open command: its words are skipped up to
     // its invocation or assignment status, which ends with status 1.
     fn bc_abort(&mut self, msg: &[u8]) -> Result<bool, Fail> {
+        self.bc_restore_fds();
         self.bc_arith_error(msg)?;
         let r = &mut self.vm.bc.run;
         r.values.truncate(r.start);
         r.segs.clear();
         r.field.clear();
-        (r.held, r.asm, r.abort) = (None, None, true);
-        (r.off, r.param, r.split, r.present, r.open, r.meta) = (0, 0, false, false, false, false);
+        (r.held, r.asm, r.rd, r.abort) = (None, None, None, true);
+        (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.redir_err) = (0, 0, false, false, false, false, false, false);
         Ok(false)
     }
 
@@ -574,6 +592,11 @@ impl Fiber {
             if let Some((f, loaded)) = pos { f.pos.set(f.pos.get().saturating_add(loaded.saturating_sub(self.stdin.len()))); }
             (self.stdin, self.fds.std[0]) = (prior, fd0);
         }
+        self.bc_restore_fds();
+    }
+
+    fn bc_restore_fds(&mut self) {
+        if let Some(undo) = self.vm.bc.run.undo.take() { self.fds.restore(undo); }
     }
 
     fn bc_prep_stdin(&mut self, mut prep: KBox<StdinPrep>) -> Result<Option<KBox<Call>>, Fail> {
@@ -593,6 +616,80 @@ impl Fiber {
         let pos = (!self.fds.grouped()).then_some((f, loaded));
         self.vm.bc.run.lease = Some(KBox::try_new_in(BcLease { prior, pos, fd0 }, &self.live).map_err(|(_, e)| e)?);
         Ok(Some(call))
+    }
+
+    fn bc_open_fail(&mut self, path: &[u8], code: Code, fd: u32) -> Result<Option<Step>, Fail> {
+        let msg: &[u8] = match code {
+            Code::IsDirectory => b": Is a directory\n", Code::NotDirectory => b": Not a directory\n",
+            Code::NotFound => b": No such file or directory\n", Code::ReadOnly if fd < 3 => b": Read-only file system\n",
+            _ if fd >= 3 => b": cannot open redirect target\n", _ => b": cannot write file\n",
+        };
+        let mut out = bytes_in(b"bash: ", &self.live)?;
+        out.try_extend_from_slice(path)?; out.try_extend_from_slice(msg)?;
+        let w = self.write_out(Chan::Stderr, &out); self.bc_restore_fds(); w?;
+        (self.vm.bc.run.abort, self.vm.bc.run.redir_err) = (true, true); Ok(None)
+    }
+
+    fn bc_install_fd(&mut self, fd: u32, entry: FdEntry) -> Result<(), Fail> {
+        let undo = self.vm.bc.run.undo.get_or_insert_with(|| FdUndo::new_in(&self.live, None));
+        self.fds.set(fd, entry, false, undo)?;
+        if fd == 0 {
+            if undo.prior_stdin.is_none() { undo.prior_stdin = Some((self.fds.input, None)); }
+            (self.fds.input, self.vm.bc.run.fd0) = (StdinMode::Descriptor, true);
+        }
+        Ok(())
+    }
+
+    fn bc_redirect(&mut self, i: &Insn) -> Result<Option<Step>, Fail> {
+        if let Some(rd) = self.vm.bc.run.rd.take() { return self.bc_read_redir(rd); }
+        let (mode, fd) = (i.a >> 4, i.a & 15);
+        if mode > 2 { return Err(Invalid.into()); }
+        let r = &mut self.vm.bc.run;
+        let base = *r.marks.get(i.b as usize).ok_or(Invalid)?;
+        if r.marks.len() != i.b as usize + 1 || r.values.len() != base + 1 { return Err(Invalid.into()); }
+        r.marks.pop();
+        let target = r.values.pop().ok_or(Invalid)?;
+        if target.len() > 1024 { return Err(Fail::TargetLength); }
+        if target.contains(&0) {
+            let mut c = KBytes::with_capacity_in(target.len(), &self.live)?;
+            for &b in &target { if b != 0 { c.try_push(b)?; } }
+            return self.bc_open_fail(&c, Code::NotFound, 0);
+        }
+        let cwd = if target.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
+        self.charge_work((cwd.len() + target.len()) as u64 / BYTE_CHUNK as u64 + 1)?;
+        let Ok(path) = self.shell.root.resolve(cwd, &target) else { return self.bc_open_fail(&target, Code::NotFound, 0); };
+        if path.starts_with(b"/dev/") || self.shell.root.resolve_host_mount(&path).is_some() || (self.opts.noclobber && mode == 0) { return Ok(Some(self.unsupported())); }
+        self.fds.check_cap(fd, false, false, self.shell.lim.vals[array::I_FILE_DESC])?;
+        if mode == 2 {
+            let size = match self.shell.root.op(Op::Stat(&path)) {
+                Ok(Ok_::Info(st)) if st.kind == FsKind::File => st.size,
+                Ok(_) => return self.bc_open_fail(&target, Code::NotFound, fd),
+                Err(code) => return self.bc_open_fail(&target, code, fd),
+            };
+            if size > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] { return Err(Fail::Input); }
+            let rd = KBox::try_new_in(RedirRead { path, target, fd, size, off: 0, buf: KChunks::new_in(&self.live) }, &self.live).map_err(|(_, e)| e)?;
+            return self.bc_read_redir(rd);
+        }
+        match self.shell.root.op(Op::WriteFile { path: &path, data: b"", offset: None, truncate: mode == 0, mode: None, mtime_ms: None }) {
+            Ok(_) => self.bc_install_fd(fd, FdEntry::Output(OpenFile::new_in(path, KChunks::new_in(&self.live), mode == 1, false, false, false, &self.live)?))?,
+            Err(code) => return self.bc_open_fail(&target, code, fd),
+        }
+        Ok(None)
+    }
+
+    fn bc_read_redir(&mut self, mut rd: KBox<RedirRead>) -> Result<Option<Step>, Fail> {
+        while rd.off < rd.size {
+            if self.bc_spent() { self.vm.bc.run.rd = Some(rd); return Ok(Some(Step::OutOfFuel)); }
+            let len = (rd.size - rd.off).min(BYTE_CHUNK as u64) as u32;
+            self.charge_work(1)?;
+            match self.shell.root.op(Op::ReadFile { path: &rd.path, offset: rd.off, len }) {
+                Ok(Ok_::Data(d)) => { rd.buf.try_append(&d)?; rd.off += d.len() as u64; if d.is_empty() { break; } }
+                _ => return self.bc_open_fail(&rd.target, Code::Io, rd.fd),
+            }
+        }
+        let RedirRead { fd, buf, .. } = KBox::into_inner(rd);
+        self.bc_install_fd(fd, FdEntry::Input(OpenFile::input_in(buf, false, &self.live)?))?;
+        Ok(None)
     }
 
     // A glob candidate uses the shared one-shot expansion and suspends on host
