@@ -184,7 +184,7 @@ fn plain(name: &[u8]) -> bool {
 // An arithmetic expansion evaluated by the shared arithmetic, which reports
 // value errors: the bytes after the dollar sign.
 fn arith(rest: &[u8]) -> Option<usize> {
-    Some(lex::arith_end(rest.strip_prefix(b"((")?)? + 4)
+    Some(lex::arith_end(rest.strip_prefix(b"((")?, false)? + 4)
 }
 
 // Name offsets after the dollar sign and the bytes consumed, for plain parameters only.
@@ -908,6 +908,7 @@ impl Front {
                         self.had_cmd = false;
                     }
                     OP_BIN => return Ok(Some(End::Unsupported)),
+                    lex::OP_CASE => return Ok(Some(End::Unsupported)),
                     OP_LP if !self.had_cmd => if let Some(e) = self.open(0, code)? { return Ok(Some(e)); },
                     OP_RP => {
                         if !self.had_cmd && (self.sc.is_some() || self.pipe.active || self.pipe.neg) { return Ok(Some(End::Unsupported)); }
@@ -929,7 +930,7 @@ impl Front {
                 }
                 // An arithmetic command stands alone: its body, without outer blanks, is one quoted word.
                 if flags & lex::W_ARITH != 0 {
-                    if header || self.had_cmd || self.closed || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
+                    if text.contains(&b';') || header || self.had_cmd || self.closed || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
                     self.begin_stage(code)?;
                     code.emit(MARK, &[M_ARITH])?;
                     let raw = text.get(2..text.len().saturating_sub(2)).unwrap_or(b"");

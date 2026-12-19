@@ -41,12 +41,24 @@ pub(super) const M_ARITH: u32 = 16;
 // Subshell start (its isolated stage follows) and group start.
 pub(super) const M_SUB: u32 = 17;
 pub(super) const M_GROUP: u32 = 18;
+// Case start, a body entry, a ran or empty body end, a pattern or arithmetic part start, C-style for start.
+pub(super) const M_CASE: u32 = 19;
+pub(super) const M_BODY: u32 = 20;
+pub(super) const M_RAN: u32 = 21;
+pub(super) const M_EMPTY: u32 = 22;
+pub(super) const M_ARM: u32 = 23;
+pub(super) const M_CFOR: u32 = 24;
 
 // TEST operand: operand count in the low two bits, then the operation. Binary
 // operations index the shared condition table; unary ones take one operand.
 pub(super) const T_Z: u32 = 11;
 pub(super) const T_N: u32 = 12;
 pub(super) const T_ARITH: u32 = 13;
+// A case pattern pops only itself and keeps the subject; the subject drop ends the case.
+// A C-style for part fails only on an arithmetic error.
+pub(super) const T_CASE: u32 = 14;
+pub(super) const T_DROP: u32 = 15;
+pub(super) const T_CINIT: u32 = 16;
 
 // STATUS operand of a bare assignment: status 0 and an unset last argument.
 pub(super) const ASSIGNED: u32 = u32::MAX;
@@ -285,7 +297,7 @@ impl Check {
             }
             _ if open => return Err(Invalid),
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
-            TEST if (b & 3) == 1 + u32::from(b >> 2 < T_Z) && b >> 2 <= T_ARITH && a.checked_add(b & 3) == Some(slots) => a * 2,
+            TEST if (b & 3) == 1 + u32::from(b >> 2 < T_Z || b >> 2 == T_CASE) && b >> 2 <= T_CINIT && a.checked_add(b & 3) == Some(slots) => (a + u32::from(b >> 2 == T_CASE)) * 2,
             REDIRECT if a < 96 && b.checked_add(1) == Some(slots) => b * 2,
             ITER if a <= slots => {
                 // The iterator retains its list and pushes one element, popping the list at exhaustion.
@@ -302,7 +314,7 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
-            MARK if a <= M_GROUP => depth,
+            MARK if a <= M_CFOR => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());
