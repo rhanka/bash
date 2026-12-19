@@ -203,4 +203,6 @@ impl Fiber {
 #[cfg(test)]
 mod s4a_tests;
 #[cfg(test)]
+mod s4b_tests;
+#[cfg(test)]
 mod tests;

@@ -322,7 +322,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   };
   for (const script of [
     "f() { echo a; }; f", "foo() { echo a; }; foo",
-    "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
+    "cat <<EOF\n it's", "echo a\ncat <<EOF\n'",
     "{> { do", "]] && $x\n time time \tdo", "foo=(a b)",
     "for i; do echo $i; done", "for i\ndo echo $i; done",
     "b=c; a${b}=1; echo $?", "true && ; echo a",
@@ -567,7 +567,8 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
   assert.equal(unsupA.length, 16);
   // Stage B constructs admitted by S2b must match the shipped engine.
-  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket", "a/unsupported-param-default"]);
+  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket",
+    "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-param-default"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
     const old = admitted.has(c.id) ? await runCase(inp, { kernel: baseK }) : null;
@@ -687,7 +688,7 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
     ["echo a; echo hi > \"${u:-/m/x}\"", []], ["echo a; echo hi > \"$(echo /dev/null)\"", []],
     ["[ -f /a ] 1> \"$x\"", []], ["[ -f /a ] 1> \"$x\"", [{ name: "maxArrayElements", value: 2n }]],
     ["foo; echo hi 1>&2", []], ["foo; echo hi &> /a", []], ["foo; echo hi >| /a", []], ["foo; cat <> /a", []],
-    ["foo; cat <<< hi", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
+    ["foo; cat <<EOF; echo\nhi\nEOF", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
     ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo *", []],
     ["foo; if true; then echo a; fi > /a", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; }; f", []],
   ])

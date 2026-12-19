@@ -72,11 +72,17 @@ fn op_match(a: u8, b: u8, cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
     })
 }
 
+// A here-doc body located ahead of the line: delimiter token, inner delimiter span,
+// tab stripping, cursor, line and body starts, matched delimiter bytes and phase.
+struct Hd { tok: Tok, d: (usize, usize), strip: bool, at: usize, line_s: usize, body_s: usize, k: usize, dead: bool, lines: bool }
+
 pub(super) struct Lex {
     pub(super) at: usize, pub(super) end: usize, pub(super) line: u32, pub(super) col: u32, pub(super) count: usize,
     mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8,
     ident: bool, prev_dollar: bool, paren_ws: bool, paren_cmt: bool,
     pooled: bool, pool_s: usize, copy_at: usize, copy_end: usize, nest: KVec<(u8, u32)>, pub(super) cond: bool,
+    // Pending here-doc operator, body look-ahead, last body span, skip target at the line end.
+    hd_op: u8, hd: Option<Hd>, pub(super) body: (u32, u32), resume: usize, hd_lines: u32, hd_col: u32,
 }
 
 impl Lex {
@@ -85,6 +91,7 @@ impl Lex {
             at: 0, end: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0,
             tok_l: 1, tok_c: 1, flags: 0, ident: false, prev_dollar: false, paren_ws: false, paren_cmt: false,
             pooled: false, pool_s: 0, copy_at: 0, copy_end: 0, nest: KVec::new_in(live), cond: false,
+            hd_op: 0, hd: None, body: (0, 0), resume: 0, hd_lines: 0, hd_col: 0,
         }
     }
     fn byte(&self, pool: &Pool, pos: usize) -> Option<u8> { (pos < self.end).then(|| pool.byte(pos)).flatten() }
@@ -93,6 +100,8 @@ impl Lex {
         let Some(b) = self.byte(pool, s) else { return Ok(()); };
         let mut tmp = [0u8; 4];
         let n = if b == b'\n' {
+            // A body line is no word content: the line holding the operators ends first.
+            if self.resume != 0 && self.mode != 0 { return Err(LexErr::Unsupported); }
             self.at += 1; self.line += 1; self.col = 1; tmp[0] = b; 1
         } else if b < 0x80 {
             self.at += 1; self.col += 1; tmp[0] = b; 1
@@ -126,13 +135,31 @@ impl Lex {
     fn emit(&mut self, tok: Tok) -> Result<Option<Tok>, LexErr> {
         self.count += 1;
         if self.count > TOKEN_CAP { return Err(LexErr::Unsupported); }
+        self.hd_op = 0;
         self.mode = 0; Ok(Some(tok))
     }
     fn end_word(&mut self, pool: &Pool) -> Result<Option<Tok>, LexErr> {
         let (s, e) = if self.pooled { (pool.src_len + self.pool_s, pool.len()) }
             else if self.flags & (W_QUOTED | W_SPECIAL) == W_QUOTED { (self.seg_s, self.seg_e) }
             else { (self.tok_s, self.at) };
-        (self.pooled, self.prev_dollar) = (false, false);
+        let pooled = core::mem::replace(&mut self.pooled, false);
+        self.prev_dollar = false;
+        if self.hd_op != 0 {
+            // A delimiter is NAME, 'NAME' or "NAME" over word bytes and dashes, as the normalizer reads it.
+            let raw = pool.slice(s, e).unwrap_or(b"");
+            let d = match self.flags {
+                0 | W_QUOTED => (s, e),
+                _ if raw.len() > 2 && raw.first() == Some(&b'"') && raw.last() == Some(&b'"') => (s + 1, e - 1),
+                _ => (0, 0),
+            };
+            let name = pool.slice(d.0, d.1).unwrap_or(b"");
+            if pooled || name.is_empty() || !name.iter().all(|&c| syntax::ident_byte(c) || c == b'-') { return Err(LexErr::Unsupported); }
+            let tok = Tok::Word { start: s as u32, end: e as u32, flags: self.flags, line: self.tok_l, col: self.tok_c };
+            let at = if self.resume != 0 { self.resume } else { self.at };
+            self.hd = Some(Hd { tok, d, strip: self.hd_op == 2, at, line_s: at, body_s: at, k: 0, dead: false, lines: self.resume != 0 });
+            (self.hd_op, self.mode) = (0, 0);
+            return Ok(None);
+        }
         self.emit(Tok::Word { start: s as u32, end: e as u32, flags: self.flags, line: self.tok_l, col: self.tok_c })
     }
     pub(super) fn step(&mut self, pool: &mut Pool) -> Result<Option<Tok>, LexErr> {
@@ -148,6 +175,42 @@ impl Lex {
                 self.copy_at += n;
                 rem = rem.saturating_sub(n);
                 continue;
+            }
+            if let Some(h) = self.hd.as_mut() {
+                rem -= 1;
+                let c = pool.byte(h.at).filter(|_| h.at < self.end);
+                if !h.lines {
+                    // The body starts after the first newline, never a continued one.
+                    match c {
+                        None => return Err(LexErr::Unsupported),
+                        Some(b'\\') if pool.byte(h.at + 1) == Some(b'\n') => return Err(LexErr::Unsupported),
+                        Some(b'\n') => (h.lines, h.line_s, h.body_s) = (true, h.at + 1, h.at + 1),
+                        _ => {}
+                    }
+                    h.at += 1;
+                    continue;
+                }
+                if c.is_some_and(|c| c != b'\n') {
+                    let c = c.unwrap_or(0);
+                    if !h.dead && !(h.strip && h.k == 0 && c == b'\t') {
+                        h.dead = h.k >= h.d.1 - h.d.0 || pool.byte(h.d.0 + h.k) != Some(c);
+                        h.k += 1;
+                    }
+                    h.at += 1;
+                    continue;
+                }
+                let closed = !h.dead && h.k == h.d.1 - h.d.0;
+                if c.is_some() { h.at += 1; self.hd_lines += 1; }
+                if !closed {
+                    if c.is_none() { return Err(LexErr::Unsupported); }
+                    (h.line_s, h.k, h.dead) = (h.at, 0, false);
+                    continue;
+                }
+                // A closing line at the end of input leaves the column after it.
+                (self.body, self.resume, self.hd_col) = ((h.body_s as u32, h.line_s as u32), h.at, if c.is_none() { (h.at - h.line_s) as u32 } else { 0 });
+                let tok = h.tok;
+                self.hd = None;
+                return self.emit(tok);
             }
             let b = self.byte(pool, self.at);
             let next = self.byte(pool, self.at + 1);
@@ -198,9 +261,24 @@ impl Lex {
                 (0 | 1, None) => return self.emit(Tok::Eof(self.line, self.col)),
                 (0, Some(b' ' | b'\t' | b'\r')) | (1, Some(_)) if b != Some(b'\n') => self.adv(pool, &mut rem, false)?,
                 (1, Some(b'\n')) => self.mode = 0,
-                (0, Some(b'\\')) if next == Some(b'\n') => self.adv2(pool, &mut rem, false)?,
+                (0, Some(b'\\')) if next == Some(b'\n') => { if self.resume != 0 { return Err(LexErr::Unsupported); } self.adv2(pool, &mut rem, false)? }
                 (0, Some(b'#')) => self.mode = 1,
-                (0, Some(b'\n')) => { let (l, c) = (self.line, self.col); self.adv(pool, &mut rem, false)?; return self.emit(Tok::Newline(l, c)); }
+                (0, Some(b'\n')) => {
+                    let (l, c) = (self.line, self.col);
+                    self.adv(pool, &mut rem, false)?;
+                    if self.resume != 0 { (self.at, self.line, self.col, self.resume, self.hd_lines) = (self.resume, self.line + self.hd_lines, 1 + self.hd_col, 0, 0); }
+                    return self.emit(Tok::Newline(l, c));
+                }
+                // Here-doc and here-string operators; a waiting body makes a later `;` a shipped error.
+                (0, Some(b'<')) if !self.cond && next == Some(b'<') => {
+                    let third = self.byte(pool, self.at + 2);
+                    let (start, line, col) = (self.at as u32, self.line, self.col);
+                    for _ in 0..2 + usize::from(matches!(third, Some(b'<' | b'-'))) { self.adv(pool, &mut rem, false)?; }
+                    let tok = self.emit(Tok::Op { kind: OP_REDIR, start, end: self.at as u32, line, col })?;
+                    if third != Some(b'<') { self.hd_op = 1 + u8::from(third == Some(b'-')); }
+                    return Ok(tok);
+                }
+                (0, Some(b';')) if self.resume != 0 => return Err(LexErr::Unsupported),
                 // An arithmetic command is one token: its ASCII body fits one scan step.
                 (0, Some(b'(')) if !self.cond && next == Some(b'(') => {
                     let body = pool.slice((self.at + 2).min(self.end), self.end).unwrap_or(b"");

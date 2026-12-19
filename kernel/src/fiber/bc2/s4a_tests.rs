@@ -4,7 +4,7 @@ use crate::{fs::Vfs, mem::testing, shell::Config};
 type Test = Result<(), &'static str>;
 const FUELS: [u64; 4] = [1, 7, 4096, u64::MAX];
 
-fn spawn(script: &[u8], overrides: &[(&str, u64)]) -> Result<Fiber, &'static str> {
+pub(super) fn spawn(script: &[u8], overrides: &[(&str, u64)]) -> Result<Fiber, &'static str> {
     testing::reset(1 << 30);
     let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "meta")?;
     let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId::new(30)).map_err(|_| "vfs")?, &meta).map_err(|_| "vfs")?;
@@ -13,7 +13,7 @@ fn spawn(script: &[u8], overrides: &[(&str, u64)]) -> Result<Fiber, &'static str
     Fiber::spawn(shell, None, &Opts { script, ..Opts::default() }).map_err(|_| "fiber")
 }
 
-fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
+pub(super) fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
     for _ in 0..4000 {
         let before = f.work.get();
         let step = f.run(fuel);
@@ -27,7 +27,7 @@ fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
     Err("no progress")
 }
 
-fn out(f: &Fiber) -> std::vec::Vec<u8> { f.stdout.chunks().flatten().copied().collect() }
+pub(super) fn out(f: &Fiber) -> std::vec::Vec<u8> { f.stdout.chunks().flatten().copied().collect() }
 
 #[test]
 fn s4a_quoting_continuations_nul_surrogates_and_late_errors_agree_across_fuels() -> Test {
