@@ -4818,6 +4818,17 @@ impl Fiber {
         Ok(match step { HostReadStep::Done => BcHostRead::Done(hr.fd, hr.buf), HostReadStep::Err(c) => BcHostRead::Err(hr.fd, c), _ => BcHostRead::Err(hr.fd, Code::Io) })
     }
     pub(super) fn bc_clear_redir_io(&mut self) { (self.vm.host_read, self.vm.read_reply, self.vm.redirect_reply) = (None, None, None); }
+    pub(super) fn bc_enter_subst(&mut self) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_SUBST_DEPTH];
+        if self.vm.subst_depth >= cap { return Err(Fail::SubstDepth { proc: false, cap }); }
+        self.vm.subst_depth += 1; Ok(())
+    }
+    pub(super) fn bc_leave_subst(&mut self) { self.vm.subst_depth = self.vm.subst_depth.saturating_sub(1); }
+    pub(super) fn bc_save_stage_state(&mut self, subshell: bool) -> Result<ShellState, Fail> {
+        let mut state = self.save_state()?;
+        if subshell { state.saved_cursor = self.fds.group_cursor().map(|p| p.get()); }
+        Ok(state)
+    }
 
     pub(super) fn bc_lookup(
         &mut self,
@@ -4873,8 +4884,14 @@ impl Fiber {
         self.finish_pipeline_end(kind, false, false, false).map(|_| ())
     }
 
-    pub(super) fn bc_setup_stage(&mut self, input: Option<KChunks>, next: bool) -> Result<(), Fail> {
-        self.setup_stage_fds(input, next, false)
+    pub(super) fn bc_setup_stage(&mut self, input: Option<KChunks>, next: bool, subst: bool) -> Result<(), Fail> {
+        self.setup_stage_fds(input, next, false)?;
+        if subst {
+            if let super::fdtab::FdEntry::Pipeline(i) = self.fds.std[1] {
+                self.fds.std[1] = super::fdtab::FdEntry::Pipe(i);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn bc_record_stage(&mut self, exit: i32) -> Result<(), Fail> {

@@ -14,8 +14,8 @@ mod func;
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
-// One open loop: its kind, last body status, iteration count and list cursor.
-struct Loop { kind: u32, status: i32, iter: u64, at: usize }
+// One open loop: its kind, last body status, iteration count, list cursor and compound-fd depth.
+struct Loop { kind: u32, status: i32, iter: u64, at: usize, cundo: usize }
 
 // Resumable snapshot of parent env and state cost before entering a stage.
 struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
@@ -23,7 +23,7 @@ struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 // Saved parent scope for one active isolated pipeline stage.
 struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
-    vals: usize, marks: usize, loops: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32)>,
+    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32)>,
 }
 
 // One active multi-stage pipeline and its buffered hand-off between stages.
@@ -149,18 +149,21 @@ impl Fiber {
         Ok(())
     }
 
-    // Leaves the innermost stage for its end with the open command dropped.
+    // Leaves the innermost stage for its end with open commands, calls and FDs unwound.
     fn bc_stage_unwind(&mut self) -> bool {
         let Some(stage) = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()) else { return false };
-        let (pc, vals, marks, loops) = (stage.end_pc, stage.vals, stage.marks, stage.loops);
+        let (pc, vals, marks, loops, cundo, calls) = (stage.end_pc, stage.vals, stage.marks, stage.loops, stage.cundo, stage.calls);
+        self.bc_end_io();
+        self.bc_unwind_fds(cundo, calls);
+        self.bc_clear_redir_io();
         let r = &mut self.vm.bc.run;
         r.values.truncate(vals);
         r.marks.truncate(marks);
         r.loops.truncate(loops);
         r.segs.clear();
         r.field.clear();
-        (r.phase, r.last, r.asm, r.rd, r.arr, r.stash, r.elems, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, 0, pc);
-        (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.redir_err, r.subst) = (0, 0, false, false, false, false, false, false, false, false);
+        (r.phase, r.last, r.held, r.asm, r.rd, r.rwait, r.arr, r.stash, r.elems, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, None, None, 0, pc);
+        (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.fd0_dup, r.redir_err, r.subst) = (0, 0, false, false, false, false, false, false, false, false, false);
         true
     }
 
@@ -356,6 +359,8 @@ impl Fiber {
                     (r.started, r.fd0, r.redir_err, next) = (false, false, false, i.a);
                 }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
+                    self.bc_enter_subst()?;
+                    let r = &mut self.vm.bc.run;
                     let pc = r.pc;
                     let parent = core::mem::replace(r, Run::new(&self.live));
                     let r = &mut self.vm.bc.run;
@@ -373,6 +378,10 @@ impl Fiber {
                     if !buf.is_empty() { continue; }
                     let mut out = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
                     out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+                    self.bc_leave_subst();
+                    let lim = self.shell.lim.vals[I_STRING_LENGTH];
+                    if out.len() as u64 > lim && syntax::utf16_len(&out) > lim { return Err(Fail::StringLength); }
+                    let r = &mut self.vm.bc.run;
                     *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
                     let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(r.pc)?;
                     if c.op != CHILD { return Err(Invalid.into()); }
@@ -405,7 +414,7 @@ impl Fiber {
             self.bc_count(COVER.get(op as usize).ok_or(Invalid)?)?;
             let r = &mut self.vm.bc.run;
             r.started = op == M_FOR;
-            if op != M_IF { r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: r.values.len() })?; }
+            if op != M_IF { r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: r.values.len(), cundo: r.cundo.len() })?; }
             return Ok(());
         }
         // Only a completed top-level statement publishes its status variable.
@@ -487,16 +496,17 @@ impl Fiber {
                 prep.state_ticks -= 1;
             } else {
                 let has_next = i.a & 1 != 0;
+                let sub = self.vm.bc.run.parent.is_some() && self.vm.bc.run.pipes.len() == 1;
                 let input = self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.input.take();
-                let state = self.save_state()?;
+                let state = self.bc_save_stage_state(i.a == 2)?;
                 let mut fns = KVec::new_in(&self.live);
                 fns.try_extend_from_slice(&self.vm.bc.fns)?;
-                self.bc_setup_stage(input, has_next)?;
+                self.bc_setup_stage(input, has_next, sub)?;
                 let prior_env = core::mem::replace(&mut self.env, prep.env);
                 let r = &mut self.vm.bc.run;
                 let stage = Stage {
                     env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
-                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), tearing: false, left: 0, shell: i.a == 2, fns,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), tearing: false, left: 0, shell: i.a == 2, fns,
                 };
                 let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
                 r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
