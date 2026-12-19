@@ -490,7 +490,9 @@ impl Front {
         use lex::W_VAR;
         let (start, end, flags) = w;
         let mut d = self.decl.ok_or(code::Fault::Invalid)?;
-        if !d.opts && text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
+        // Option words are only recognized before the first operand; a later `-x` is
+        // an (invalid) identifier operand, which the compiler rejects as unsupported.
+        if d.args == 0 && !d.opts && text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
             if text == b"--" { d.opts = true; self.decl = Some(d); return Ok(None); }
             if text.first() == Some(&b'+') { self.decl = Some(d); return Ok(None); }
             for &f in &text[1..] {
@@ -512,6 +514,12 @@ impl Front {
         let ns = start;
         let ne = start + base.len() as u32;
         d.args += 1;
+        if d.kind == D_LOCAL {
+            // The leading DECL already reported `local` outside a function; the
+            // operands themselves have no effect.
+            self.decl = Some(d);
+            return Ok(None);
+        }
         let mut fl = d.flags | (u16::from(d.kind) << KIND_SHIFT);
         if append { fl |= F_APP; }
         self.decl = Some(d);
@@ -823,7 +831,7 @@ impl Front {
                 if self.decl.is_some() {
                     return self.decl_word(tok, (start, end, flags), text, src, code);
                 }
-                if self.word == 0 && flags & W_QUOTED == 0 && matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local") {
+                if self.word == 0 && !self.asg && flags & W_QUOTED == 0 && matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local") {
                     let kind = match text {
                         b"readonly" => D_READONLY,
                         b"export" => D_EXPORT,
@@ -831,6 +839,14 @@ impl Front {
                         _ => D_DECLARE,
                     };
                     self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0 });
+                    if kind == D_LOCAL {
+                        // `local` outside a function reports once per command, before any
+                        // operand; decl_word then consumes the operands without effect.
+                        code.emit(MARK, &[pack_decl(u16::from(D_LOCAL) << KIND_SHIFT)])?;
+                        code.emit(QUOTED, &[start, start])?;
+                        code.emit(END_WORD, &[])?;
+                        code.emit(DECL, &[start, end])?;
+                    }
                     return Ok(None);
                 }
                 if self.word == 0 && flags & W_QUOTED == 0 {

@@ -52,12 +52,9 @@ Slice S5a of SZ-BC2 §6, row S5a. Stop at the last fully tested seam if the slic
 
 ## Plan / Todo (lot-based)
 - [x] BRANCH.md with the slice's allowed paths (first commit).
-- [x] Merge the `origin/feat/szbc2-s2b` base fixes; review-330-r2: a shared one-shot call (arithmetic, shell builtin, glob,
-  subscript assignment, array element fetch) runs under a 255-tick cap from its own start via `bc_step`, no deferred debt;
-  a call past the cap is unmodelled and returns `sh2: unsupported`. Property tests sweep work limits at fuel 1, 7, 4096 and max.
-- [ ] Oracle probes: record just-bash snapshots for array literal, subscript assign, `@`/`*`/`#` expansions, empty fields, declare/local/readonly/export, stage/substitution scope isolation.
-- [ ] Compiler: `name=(...)` literal lowering, `name[sub]=` assignment words, `${name[sub]}` / `${name[@]}` / `${name[*]}` / `${#...}` spans, declare-family command names.
-- [ ] Dispatch: `ASET` op with `maxArrayElements` check, array `@`/`*` element expansion in `bc_piece`, `#` length spans, abort handling for subscript errors.
-- [ ] Attribute builtins through the shared `exec_decl_cmd` / export-readonly path; readonly fatal, arith-subscript abort non-fatal.
-- [ ] Rust unit tests (bc2 arrays suite) and differential node tests at fuels 1/7/4096/max plus a random fuzz over the slice's constructs.
-- [ ] Parity cases + snapshots + parity test file; rebuild, verify shipped gzip delta 0 and R4 delta; REPORT.md and bundle.
+- [x] Merge the `origin/feat/szbc2-s2b` base fixes; review-330-r2: every shared one-shot call (arithmetic, builtin, glob,
+  subscript assignment, `#` length) runs under a 255-tick cap from its own start via `bc_step`; past the cap is unmodelled.
+- [x] Arrays, subscript assignment, `@`/`*`/`#` expansions and declare/local/readonly/export attributes in bc2 (`arrays.rs`),
+  with `maxArrayElements` on every build and expansion and scope restore on every unwind; `-p` listings reject at compile time.
+- [x] Rust bc2 tests and differential node tests (status/stdout/stderr/env, fuels 1/7/4096/max) plus a random fuzz.
+- [ ] Oracle case + snapshots + parity test; rebuild, verify shipped gzip delta 0 and R4 delta; REPORT.md and bundle.

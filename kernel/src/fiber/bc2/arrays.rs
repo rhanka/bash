@@ -195,6 +195,8 @@ impl Fiber {
             name
         };
         let kind = ((flags >> KIND_SHIFT) & 3) as u8;
+        // Attributes guard and apply to the base name, not a subscript operand.
+        let base: &[u8] = split_sub(&name).map_or(&name[..], |(b, _)| b);
         // `readonly`/`export` are `declare -r`/`declare -x`: the kind implies the attribute bit.
         if kind == D_READONLY { flags |= F_READONLY; }
         if kind == D_EXPORT { flags |= F_EXPORT; }
@@ -205,19 +207,25 @@ impl Fiber {
         }
         if flags & F_VAL != 0 {
             // The readonly guard fires before any attribute is set; the bit itself is
-            // applied after the value, so `readonly r=1` assigns and then locks.
-            if self.is_readonly(&name) { return Err(Fail::Readonly(bytes_in(&name, &self.live)?)); }
-            self.decl_flags_apply(&name, flags & !F_READONLY)?;
+            // applied after the value, so `readonly r=1` assigns and then locks. An
+            // indexed attribute applies only to valueless operands (`declare -a c=1`
+            // keeps the scalar), while `-A` also converts a valued operand to assoc.
+            if self.is_readonly(base) { return Err(Fail::Readonly(bytes_in(base, &self.live)?)); }
+            self.decl_flags_apply(base, flags & !(F_READONLY | F_INDEX))?;
             self.bc_assign(&name, value, flags & F_APP != 0)?;
-            if flags & F_READONLY != 0 { self.arrays.set_attr(&name, VarAttrs::READONLY, &self.live)?; }
+            if flags & F_READONLY != 0 { self.arrays.set_attr(base, VarAttrs::READONLY, &self.live)?; }
         } else {
-            self.decl_flags_apply(&name, flags)?;
+            self.decl_flags_apply(base, flags)?;
             if kind == D_EXPORT {
-                // `export name` marks an existing scalar exported; arrays are skipped.
-                if !self.arrays.arrays.contains_key(&name[..]) {
-                    if let Some(pos) = self.env.position(&name[..]) {
-                        let (_, e) = self.env.remove_at(pos);
-                        self.env.set(&name[..], &e.value, true)?;
+                // `export name` marks an existing scalar exported and creates a missing
+                // one as an empty exported variable; arrays are skipped.
+                if !self.arrays.arrays.contains_key(base) {
+                    match self.env.position(base) {
+                        Some(pos) => {
+                            let (_, e) = self.env.remove_at(pos);
+                            self.env.set(base, &e.value, true)?;
+                        }
+                        None => { self.env.set(base, b"", true)?; }
                     }
                 }
             }
