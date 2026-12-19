@@ -3,10 +3,10 @@
 use super::*;
 use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
-pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_VAR: u8 = 16;
-pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5;
+pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_IO: u8 = 8; pub(super) const W_VAR: u8 = 16;
+pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_REDIR: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5;
 #[derive(Clone, Copy)]
-pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
+pub(super) enum Tok { Eof(u32, u32), Newline(u32, u32), Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
 pub(super) enum LexErr { Mem(MemError), Unsupported, Syntax { line: u32, col: u32, msg: &'static [u8] } }
 impl From<MemError> for LexErr { fn from(e: MemError) -> Self { Self::Mem(e) } }
 
@@ -23,12 +23,15 @@ fn is_delim(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b';' | b
 fn op_match(r: &[u8]) -> Result<Option<(u8, usize)>, LexErr> {
     let (a, b) = (r.first().copied().unwrap_or(0), r.get(1).copied().unwrap_or(0));
     Ok(match (a, b) {
-        (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'<', _) | (b'>', _) | (b'(', b'(') => return Err(LexErr::Unsupported),
+        (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'(', b'(')
+        | (b'<', b'<' | b'&' | b'>' | b'(') | (b'>', b'&' | b'|' | b'(') => return Err(LexErr::Unsupported),
         (b';', _) => Some((OP_SEMI, 1)),
         (b'&', b'&') => Some((OP_BIN, 2)),
         (b'&', _) => return Err(LexErr::Unsupported),
         (b'|', b'|') => Some((OP_BIN, 2)),
         (b'|', _) => Some((OP_BIN, 1)),
+        (b'>', b'>') => Some((OP_REDIR, 2)),
+        (b'>' | b'<', _) => Some((OP_REDIR, 1)),
         (b'(', _) => Some((OP_LP, 1)),
         (b')', _) => Some((OP_RP, 1)),
         _ => None,
@@ -107,14 +110,24 @@ impl Lex {
                 (1, Some(b'\n')) => self.mode = 0,
                 (0, Some(b'\\')) if src.get(self.at + 1) == Some(&b'\n') => self.adv2(src, &mut rem),
                 (0, Some(b'#')) => self.mode = 1,
-                (0, Some(b'\n')) => { self.adv(src, &mut rem); return self.emit(Tok::Newline); }
+                (0, Some(b'\n')) => { let (l, c) = (self.line, self.col); self.adv(src, &mut rem); return self.emit(Tok::Newline(l, c)); }
                 (0, Some(_)) => if let Some((kind, len)) = op_match(src.get(self.at..).unwrap_or(b""))? {
                     let (start, line, col) = (self.at as u32, self.line, self.col);
                     for _ in 0..len { self.adv(src, &mut rem); }
                     return self.emit(Tok::Op { kind, start, end: self.at as u32, line, col });
                 } else { (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.ident, self.mode) = (self.at, self.at, self.at, self.line, self.col, 0, false, 2); },
                 (_, None) => return self.end_word(),
-                (_, Some(c)) if is_delim(c) => return self.end_word(),
+                (_, Some(c)) if is_delim(c) => {
+                    if matches!(c, b'<' | b'>') {
+                        let raw = src.get(self.tok_s..self.at).unwrap_or(b"");
+                        if self.flags == 0 && !raw.is_empty() && raw.iter().all(u8::is_ascii_digit) { self.flags |= W_IO; }
+                        else if self.flags & W_QUOTED == 0 && (raw.strip_prefix(b"{").and_then(|s| s.strip_suffix(b"}")).is_some_and(syntax::identifier)
+                            || (self.flags & W_SPECIAL != 0 && raw.windows(2).any(|w| w == b"\\\n"))) {
+                            return Err(LexErr::Unsupported);
+                        }
+                    }
+                    return self.end_word();
+                }
                 (_, Some(b'`')) => return Err(LexErr::Unsupported),
                 (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'\'') => return Err(LexErr::Unsupported),
                 // A quote, escape or expansion before the sign makes the word a command name.
