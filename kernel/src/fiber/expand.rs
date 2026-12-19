@@ -1310,13 +1310,50 @@ impl Fiber {
         Ok(())
     }
 
-    /// Expands a word containing `BraceExpand` into `out_args`, evaluating each branch
-    /// independently (deferred side effects + post-brace tilde expansion).
-    pub(crate) fn expand_brace_word_args(
+    /// Expands a brace word into `out` and globs its fields; `false` waits on a host-mount
+    /// listing, the fields and patterns parked in `slot` so the retry does not re-expand.
+    pub(super) fn brace_job(&mut self, ast: &Ast, word: WordId, slot: &mut Option<(KVec<KBytes>, KVec<KBytes>)>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
+        let len = out.len();
+        let (mut fields, pats) = match slot.take() {
+            Some(p) => p,
+            None => {
+                self.vm.glob_cache.clear();
+                let (mut f, mut p) = (KVec::new_in(&self.live), KVec::new_in(&self.live));
+                self.expand_brace_word_args(ast, word, len, &mut f, &mut p)?;
+                (f, p)
+            }
+        };
+        if pats.is_empty() {
+            for f in fields.as_mut_slice() {
+                out.try_push(core::mem::replace(f, KBytes::new_in(&self.live)))?;
+            }
+            return Ok(true);
+        }
+        for f in fields.iter() {
+            out.try_push(bytes_in(f, &self.live)?)?;
+        }
+        let mark = self.vm.glob_ops;
+        match self.glob_fields(out, len, &pats) {
+            Err(Fail::GlobHost) => {
+                self.vm.glob_ops = mark;
+                out.truncate(len);
+                *slot = Some((fields, pats));
+                Ok(false)
+            }
+            r => r.map(|()| true),
+        }
+    }
+
+    /// Expands a word containing `BraceExpand` into `out_args` (after `base` earlier fields),
+    /// evaluating each branch independently (deferred side effects + post-brace tilde
+    /// expansion); a globbing word pushes one pattern per field to `pats`.
+    fn expand_brace_word_args(
         &mut self,
         ast: &Ast,
         word: WordId,
+        base: usize,
         out_args: &mut KVec<KBytes>,
+        pats: &mut KVec<KBytes>,
     ) -> Result<(), Fail> {
         let max_brace = self.shell.lim.vals[I_BRACE_RESULTS];
         let max_str = self.shell.lim.vals[I_STRING_LENGTH];
@@ -1403,12 +1440,12 @@ impl Fiber {
                 }
             }
             if !buf.is_empty() || has_quoted {
-                if out_args.len() as u64 >= max_elems {
+                if (base + out_args.len()) as u64 >= max_elems {
                     return Err(Fail::Arguments);
                 }
                 out_args.try_push(buf)?;
                 if globbing {
-                    self.glob_fields(out_args, out_args.len() - 1, core::slice::from_ref(&pat))?;
+                    pats.try_push(pat)?;
                 }
             }
         }
