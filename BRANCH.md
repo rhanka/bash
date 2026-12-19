@@ -45,4 +45,5 @@ Slice S2c-1 of SZ-BC2 §6.2 (VFS redirections only; host-mount and `/dev` target
 - [x] Lex and compile literal VFS `>`, `>>`, `<` and FD prefixes on simple commands; reject non-literal, compound, function, host-mount, `/dev` and `noclobber` targets as unsupported before effects, and invalid syntax with the shipped diagnostic.
 - [x] Dispatch VFS `REDIRECT` with pre-effect `maxArrayElements` admission, incremental input reading, incremental stdin staging, and FD restore on every unwind.
 - [x] Add Rust kernel tests, differential Node tests (fuels 1, 7, 4096, max) including all review-331 B1/B2 rows, and `just-bash` oracle snapshots for VFS redirections.
+- [x] Merge the S2b round-3 work accounting: no debt, no run-time unsupported; target resolution charges run through `bc_step` as one-shot crossing steps, and slices are checked against `16 × max(fuel, 16)` plus `s_last`.
 - [x] Verify default byte-identity, R4 delta 0, cargo tests, parity and size-gate tests, and bundle `refs/heads/feat/szbc2-s2c1`.
