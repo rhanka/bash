@@ -302,3 +302,50 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
     }
     Ok(())
 }
+
+// Isolated stages, buffered pipes, negation, Stage A builtins and pipeline cleanup
+// must agree across all four fuels without slice overruns.
+#[test]
+fn pipelines_isolate_stages_propagate_errors_and_clean_up_on_cancel() -> Test {
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 14] = [
+        (b"echo hi | cat", 0, b"hi\n", &[]),
+        (b"printf 'a\\nb\\n' | cat | wc -l", 0, b"2\n", &[]),
+        (b"false | true; echo $?", 0, b"0\n", &[]),
+        (b"set -o pipefail; false | true; echo $?", 0, b"1\n", &[]),
+        (b"! false; echo $?; ! true | false; echo $?", 0, b"0\n0\n", &[]),
+        (b"x=1; x=2 | echo $x; echo $x", 0, b"1\n1\n", &[]),
+        (b"set -- a b; set -- c | echo $#; echo $# $1 $2", 0, b"2\n2 a b\n", &[]),
+        (b"exit 3 | echo ok; echo $?", 0, b"ok\n0\n", &[]),
+        (b"if true; then exit 4; echo no; fi | cat; echo $?", 0, b"0\n", &[]),
+        (b"exit 3; echo no", 3, b"", &[]),
+        (b"v=1; while [ \"$v\" = 1 ]; do echo once; v=0; done", 0, b"once\n", &[]),
+        (b"for w in; do echo never; done; echo after", 0, b"after\n", &[]),
+        (b"nosuchcmd", 127, b"", &[]),
+        (b"echo aaaaaaaaaaaa | cat", 126, b"", &[("maxOutputSize", 8)]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, overrides)?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("pipe result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("pipe slice"); }
+            first = Some(seen);
+        }
+    }
+    let mut big = std::vec::Vec::from(&b"echo "[..]);
+    big.extend(core::iter::repeat_n(b'z', 8192));
+    big.extend_from_slice(b" | cat | cat");
+    let mut f = spawn(&big, &[])?;
+    let mut saw_pipe = false;
+    for _ in 0..2000 {
+        if !matches!(f.run(1), Step::OutOfFuel) { return Err("did not yield"); }
+        if !f.vm.pipes.is_empty() { saw_pipe = true; break; }
+    }
+    if !saw_pipe { return Err("no pipe buffer"); }
+    let r = f.cancel(CancelReason::Aborted);
+    if r.status != Status::Aborted || !f.vm.pipes.is_empty() || f.active.is_some()
+        || f.vm.bc.chunk.is_some() { return Err("pipe cleanup"); }
+    Ok(())
+}
