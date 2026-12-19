@@ -2,7 +2,9 @@
 use super::*;
 
 // `(< file)` with a plain literal target: the offsets of `<`, the target end and the closing parenthesis.
+// It inspects one scan step at most; a longer form compiles as a capture child, which rejects it.
 pub(super) fn shorthand(rest: &[u8]) -> Option<(usize, usize, usize)> {
+    let rest = rest.get(..lex::SCAN_STEP).unwrap_or(rest);
     let blank = |mut i: usize| { while matches!(rest.get(i), Some(b' ' | b'\t')) { i += 1; } i };
     let lt = blank(1);
     if rest.get(lt) != Some(&b'<') { return None; }
@@ -14,5 +16,5 @@ pub(super) fn shorthand(rest: &[u8]) -> Option<(usize, usize, usize)> {
 
 // Only a VFS file is read in place: `/dev` and host-mount targets are not modelled.
 pub(super) fn shorthand_bad(target: &[u8], shell: &Shell, cwd: &[u8]) -> bool {
-    target.len() > 1024 || shell.root.resolve(cwd, target).map_or(true, |p| p.starts_with(b"/dev/") || shell.root.resolve_host_mount(&p).is_some())
+    shell.root.resolve(cwd, target).map_or(true, |p| p.starts_with(b"/dev/") || shell.root.resolve_host_mount(&p).is_some())
 }
