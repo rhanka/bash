@@ -47,5 +47,5 @@ Slice S5a of SZ-BC2 §6, part 2 of 2, stacked on `feat/szbc2-s5a1`.
 ## Plan / Todo (lot-based)
 - [x] Oracle snapshot of `szbc2-s5a/arrays`; the part-1 exclusion row is removed.
 - [x] Review-334 r1: element-0 append, readonly/export literals, subscript arithmetic errors, staged literals, keyed pairs.
-- [x] Review-334 r2: a literal reading its own target, readonly violations ending only their stage, rows and fuzz.
+- [x] Review-334 r2: a literal reading its own target, readonly violations ending only their stage, rows and fuzz. Review-338 r1: the part-1 gates are lifted (differential test per gate); `readonly -a`/`export -a` keep the scalar beside an empty indexed array, as shipped (F8).
 - [x] Verify tests, build and shipped gzip delta 0.
