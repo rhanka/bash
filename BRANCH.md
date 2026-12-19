@@ -33,6 +33,11 @@ duplication and closing (`n>&m`, `n<&m`, `n>&-`, moves), `&>`, `&>>`, `<>` and `
 ## Feedback Loop
 No exceptions declared.
 
+## Integration with S5a (PR #334)
+`feat/szbc2-s5a` is merged into this branch (merge commit only, both sides kept). Its scope joins the allowed paths:
+`test/szbc2-s5a.test.mjs`, `test/cases/szbc2-s5a/**`, `test/parity/szbc2-s5a.test.mjs`, `test/parity/exclusions.json`.
+Shared helpers keep the S2c-2 redirection services; `step_tok` keeps the S2c-2 signature (no `cwd`/`noclobber`).
+
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Branch scope.
 - [x] Lot 1 — Lexer and compiler: new operators, literal-target rule, fd 0 duplication guard.
