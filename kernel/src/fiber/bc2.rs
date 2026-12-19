@@ -20,6 +20,7 @@ pub(super) struct Machine {
     pub(super) front: compile::Front,
     run: dispatch::Run,
     end: u64,
+    debt: u64,
     req_kind: u8,
     fs_ops: KVec<(u8, u32)>,
     writing: Option<Emitter>,
@@ -31,7 +32,7 @@ impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             source: KBytes::new_in(live), front: compile::Front::new(live),
-            run: dispatch::Run::new(live), end: 0, req_kind: 0, fs_ops: KVec::new_in(live),
+            run: dispatch::Run::new(live), end: 0, debt: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None,
         }
     }

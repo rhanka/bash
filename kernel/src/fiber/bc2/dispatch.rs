@@ -148,30 +148,28 @@ impl Fiber {
         loop {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
+            // Work a one-shot shared call did past the slice end is paid first, one quantum per poll.
+            if m.debt > 0 {
+                let pay = m.debt.min(m.end.saturating_sub(self.work.get()));
+                m.debt -= pay;
+                self.charge_work(pay)?;
+                continue;
+            }
             let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
-            if let Phase::Lookup(call) = &m.run.phase {
-                // A shell builtin charges up to one tick per argument in one call. Start it
-                // only with that credit left, or on a fresh slice of at least 16 ticks.
-                let left = m.end.saturating_sub(self.work.get());
-                if left < 16 && left <= call.args.len() as u64 { return Ok(Some(Step::OutOfFuel)); }
+            if matches!(m.run.phase, Phase::Lookup(_)) {
                 let Phase::Lookup(call) = core::mem::replace(&mut m.run.phase, Phase::Waiting)
                     else { return Err(Invalid.into()) };
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
                 // this instruction parked. The shared driver resumes active frames.
-                if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
+                let step = self.poll_call(call)?;
+                self.bc_defer();
+                if let Some(step) = step { return Ok(Some(step)); }
                 if self.vm.exit_script {
+                    self.work.set(self.work.get().saturating_add(core::mem::take(&mut self.vm.bc.debt)));
                     self.update_status()?;
                     return Ok(None);
                 }
                 continue;
-            }
-            // Shared arithmetic spends eight ticks plus about three per value byte in one call.
-            let m = &self.vm.bc;
-            if let Some(e) = m.source.get(i.a as usize..i.b as usize).filter(|e| matches!(i.op, VAR | QVAR) && e.first() == Some(&b'(') && m.run.off == 0 && m.run.held.is_none()) {
-                let need = e.split(|c| !c.is_ascii_alphanumeric() && *c != b'_').filter_map(|t| self.env.get(t))
-                    .fold(8u64, |n, v| n.saturating_add(3 * v.value.len() as u64));
-                let left = m.end.saturating_sub(self.work.get());
-                if left < 16 && left <= need { return Ok(Some(Step::OutOfFuel)); }
             }
             // Resuming stage snapshot/teardown charges its own ticks.
             let r = &self.vm.bc.run;
@@ -511,7 +509,11 @@ impl Fiber {
 
     // A name, `((a+b))` or `name:-word`, the only spans the compiler emits.
     fn bc_value(&mut self, span: &[u8]) -> Result<KBytes, Fail> {
-        if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) { return self.eval_arith_text(e); }
+        if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) {
+            let v = self.eval_arith_text(e);
+            if matches!(v, Ok(_) | Err(Fail::Arith(_))) { self.bc_defer(); }
+            return v;
+        }
         if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
         let (name, word) = match span.iter().position(|&c| c == b':') {
             Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
@@ -520,6 +522,15 @@ impl Fiber {
         if word.is_some() { self.hit_coverage("bash:expansion:default_value")?; }
         let v = self.scalar(name)?.filter(|v| word.is_none() || !v.is_empty());
         Ok(match (v, word) { (Some(v), _) => v, (None, Some(w)) => bytes_in(w, &self.live)?, _ => KBytes::new_in(&self.live) })
+    }
+
+    // Moves the work a one-shot shared call did past the slice end into the debt paid before the next instruction.
+    fn bc_defer(&mut self) {
+        let (w, m) = (self.work.get(), &mut self.vm.bc);
+        if w > m.end {
+            m.debt = m.debt.saturating_add(w - m.end);
+            self.work.set(m.end);
+        }
     }
 
     // An arithmetic error drops the open command: its words are skipped up to
