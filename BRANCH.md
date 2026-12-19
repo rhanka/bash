@@ -49,4 +49,5 @@ Slice S5a of SZ-BC2 §6, part 1 of 2. Part 2 is `feat/szbc2-s5a` merged with thi
 - [x] Arrays, subscript assignment, `@`/`*`/`#` expansions and declare-family operands in bc2 (`arrays.rs`).
 - [x] Rust bc2 tests and differential node tests (fuels 1/7/4096/max), oracle case and parity test.
 - [x] Merge `origin/main` (base accounting wins, Pool lexer API from S4a) as resolved later in `feat/szbc2-s5a`.
-- [ ] Verify tests, build and shipped gzip delta 0.
+- [x] Review-338 r1: part-1 gates reject at compile time what part 2 models (append, readonly/export and `-i`/`-l`/`-u` literals, non-digit keys, literal words with unquoted, list or target-reading expansions, mixed keyed/auto or associative pairs, readonly with a pipe or substitution, typed re-declarations, subscript and `-a`/`-A` readonly/export operands, repeated readonly/export operands or beside an array); element-0 append, in-place `export`, list caching and assignment arithmetic errors match shipped.
+- [x] Verify tests, build and shipped gzip delta 0.
