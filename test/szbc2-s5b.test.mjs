@@ -86,6 +86,13 @@ const brace = [
   "set -u; x=1; echo {a,b}$x; echo {a,b}$nope; echo after", "echo {a,b}$nope; set -u; echo {a,b}$nope2; echo after",
   "touch k1 k2; echo k{1,2}*; x=''; printf '<%s>' $x \"$x\" ''$x; echo",
 ];
+// Every abort path (brace sequence, arithmetic, bad substitution) followed by a split, globbed or assigned word.
+const aborts = [
+  "x='a b'; echo {a..Z}; for i in $x; do echo \"[$i]\"; done", "touch ab ac; echo {a..Z}; for i in a*; do echo \"[$i]\"; done",
+  "x='a b'; echo {Z..a}; for i in $x {c,d}; do echo \"<$i>\"; done", "echo {a..Z}; for i in $IFS; do echo \"($i)\"; done",
+  "echo {a..Z}; x=$x; echo \"[$x]\"", "x='a b'; echo $((1/0)); for i in $x a*; do echo \"[$i]\"; done",
+  "x='a b'; y=ab; echo ${#y:1}; touch ab; for i in $x a*; do echo \"[$i]\"; done; echo {a..Z} $x; printf '<%s>' $x a*",
+];
 const glob = [
   "touch a b .h; echo * .*; echo ?; echo ??? [ab]*", "touch ab ac; echo a? a[bc] a[!b] a[^b] [[:alpha:]]* [[:digit:]]",
   "echo nomatch* *.md [z] a[ [a ]x a]b", "touch 'a b' 'a*'; echo a*; echo a\\* 'a'* \"a*\"; for f in a*; do echo \"[$f]\"; done",
@@ -97,7 +104,7 @@ const glob = [
 
 test("SZ-BC2 S5b splitting, braces and globs match on both cores at each fuel", () => {
   let unsup = 0;
-  for (const s of [...split, ...brace, ...glob]) unsup += diff(s, [], true);
+  for (const s of [...split, ...brace, ...aborts, ...glob]) unsup += diff(s, [], true);
   if (candidate) assert.equal(unsup, 0);
   // Conservative rejections: parameters beyond plain names, substitutions and tilde in a brace word,
   // a mixed-case range in a list, a long brace word, unset-variable checks in nested contexts.
