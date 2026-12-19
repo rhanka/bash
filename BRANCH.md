@@ -40,9 +40,14 @@ for literal VFS targets. Output process substitution `>(...)` stays a compile-ti
 - **Exception process**:
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
+## Feedback Loop
+Rejected before effects in this seam: `>(...)` (seam S5c-3), `< <(...)` and other redirect targets, a process
+substitution outside an argument word (assignment, `for` list, command name), a second `<(` joined to a word that
+starts with one (shipped joins it), and `$(< file)` on `/dev`, host-mount or non-literal targets.
+
 ## Plan / Todo (lot-based)
-- [ ] Lexer and compiler: `<(...)` as a whole argument word, compiled as a process capture child.
-- [ ] Dispatch: `/dev/fd/<n>` allocation (63 down to 10), `ProcSubstCap`, file write at capture end, `$?`
+- [x] Lexer and compiler: `<(...)` as a whole argument word, compiled as a process capture child.
+- [x] Dispatch: `/dev/fd/<n>` allocation (63 down to 10), `ProcSubstCap`, file write at capture end, `$?`
   restored, cleanup at command end, abort, `exit` in a stage and function return.
-- [ ] `$(< file)` for literal VFS targets (host mounts and `/dev` rejected at compile time).
-- [ ] Rust tests, `test/szbc2-s5c2.test.mjs` differential and fuzz, oracle case `test/cases/szbc2-s5c2`.
+- [x] `$(< file)` for literal VFS targets (host mounts and `/dev` rejected at compile time).
+- [x] Rust tests, `test/szbc2-s5c2.test.mjs` differential and fuzz, oracle case `test/cases/szbc2-s5c2`.
