@@ -48,8 +48,8 @@ Slice S2b of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does 
 - [x] Merge the S2a-3 round-2 fixes and resolve every review-330-r1 finding with differential tests across fuel 1, 4096 and max.
   - Aborts skip inline bodies; a capture status stays with its command; `[[ ! ...` and unary left operands are unsupported.
   - The validator checks substitution targets.
-- [x] Resolve review-330-r2: no deferred work debt. A shared one-shot call (arithmetic, shell builtin, glob) runs under a
-  255-tick cap from its own start, so maxWorkUnits trips at one point for every fuel; a call past the cap is unmodelled
-  and returns `sh2: unsupported`. A capped call starts with room for its whole step or on a fresh slice, so a poll
-  spends at most 16 × max(fuel, 16) ticks. Property tests sweep work limits at fuel 1, 7, 4096 and max.
+- [x] Resolve review-330-r2/r3: no deferred work debt and no mid-run `sh2: unsupported`. A shared one-shot call
+  (arithmetic, shell builtin, glob) starts with slice credit and runs to completion on the true work account: it is the
+  one crossing step `s_last` of SZ-BC2 §3.2 #4, so a poll spends at most 16 × max(fuel, 16) ticks plus s_last and
+  maxWorkUnits trips at one point for every fuel. Differential rows cover calls past one slice after prior effects.
 - [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
