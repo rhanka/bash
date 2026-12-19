@@ -44,10 +44,10 @@ for literal VFS targets. Output process substitution `>(...)` stays a compile-ti
 Rejected before effects in this seam: `>(...)` (seam S5c-3), `< <(...)` and other redirect targets, a process
 substitution outside an argument word (assignment, `for` list, command name), any word joined to a following `<(`
 or `>(` (shipped joins some prefixes and splits plain ones), `$(< file)` on `/dev`, host-mount or non-literal targets,
-and every capture whose command is only redirects (quoted, escaped, fd-0, `;`/newline/comment-terminated, backquote
-and non-plain-target shorthand forms, `<(< f)`). The modelled shorthand is an unquoted plain target within one scan step.
+and, from S5c-1, every command of a capture body that opens with a redirect (quoted, escaped, fd-0,
+`;`/newline/comment-terminated, backquote and non-plain-target shorthand forms, `<(< f cat)`). The modelled shorthand is an unquoted plain target within one scan step.
 
-Review round 1 (PR #346): bare-redirect captures rejected, `$(< file)` charged against `maxSubstitutionDepth`,
+Review round 1 (PR #346): bare-redirect captures rejected (by the S5c-1 redirect-first rule, merged), `$(< file)` charged against `maxSubstitutionDepth`,
 `<((...))` no longer read as arithmetic, joined words rejected, bounded shorthand lookahead.
 
 ## Plan / Todo (lot-based)

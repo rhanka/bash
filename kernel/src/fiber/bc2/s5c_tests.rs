@@ -30,8 +30,9 @@ fn s5c_command_substitutions_and_backquotes_agree_across_fuels() -> Result<(), &
 fn s5c_limits_and_rejections_agree_across_fuels() -> Result<(), &'static str> {
     agree(b"echo pre; echo \"$(echo a \"$(echo b)\")\"; echo post", &[("maxSubstitutionDepth", 1)], 126, b"pre\n")?;
     agree(b"echo pre; x=`echo q`; echo $x", &[("maxSubstitutionDepth", 0)], 126, b"pre\n")?;
-    // Rejected before any effect: a fourth level, process substitutions, a command name.
-    for script in [b"echo pre; echo $(echo $(echo $(echo $(echo d))))".as_slice(), b"echo pre; echo x > >(cat)", b"echo pre; `echo ls`"] {
+    // Rejected before any effect: a fourth level, process substitutions, a command name, a body opening with a redirect.
+    for script in [b"echo pre; echo $(echo $(echo $(echo $(echo d))))".as_slice(), b"echo pre; echo x > >(cat)", b"echo pre; `echo ls`",
+        b"echo c > f; x=`< f`; echo $x", b"echo c > f; echo $(echo a; 0<f)"] {
         agree(script, &[], 2, b"")?;
     }
     Ok(())

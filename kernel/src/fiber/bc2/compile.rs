@@ -976,7 +976,8 @@ impl Front {
             Tok::Op { kind, start, end, line, col } => {
                 let op = src.slice(start as usize, end as usize);
                 if kind == OP_REDIR {
-                    if header || self.cred_bad() || self.lj != 0 { return Ok(Some(End::Unsupported)); }
+                    // A substitution body opening a command with a redirect (the `$(< file)` shorthand) is a later seam.
+                    if header || self.cred_bad() || self.lj != 0 || (self.capture && self.word == 0 && !self.closed) { return Ok(Some(End::Unsupported)); }
                     if !self.had_cmd { self.begin_stage(code)?; self.had_cmd = true; }
                     let (mode, def) = match op {
                         Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0),
