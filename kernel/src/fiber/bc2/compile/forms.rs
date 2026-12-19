@@ -1,6 +1,6 @@
-//! `case` lowering.
+//! `case` lowering and the remaining `for` forms: implicit `"$@"` lists and C-style headers.
 use super::*;
-use code::{M_ARM, M_BODY, M_CASE, M_EMPTY, M_RAN, T_CASE, T_DROP};
+use code::{M_ARM, M_BODY, M_CASE, M_CFOR, M_EMPTY, M_RAN, T_CASE, T_CINIT, T_DROP};
 
 pub(super) const ESAC_EOF: &[u8] = b"Expected ESAC, got EOF";
 
@@ -114,5 +114,65 @@ impl Front {
         self.depth = slot;
         self.pop_frame()?;
         Ok(None)
+    }
+}
+
+// For headers: 2 after the name, 3 list, 4 before `do`, 5 after a C-style header, 6 name and newline.
+impl Front {
+    // `for name` without `in` iterates over "$@": a quoted `@` span appended to the pool.
+    pub(super) fn for_args(&mut self, src: &mut Pool, code: &mut Emitter) -> Result<(), Fail> {
+        src.extra.try_push(b'@')?;
+        let end = u32::try_from(src.len()).map_err(|_| Fail::Arguments)?;
+        code.emit(QVAR, &[end - 1, end])?;
+        code.emit(END_WORD, &[])?;
+        self.depth = self.depth.checked_add(1).ok_or(Fail::Arguments)?;
+        Ok(())
+    }
+    pub(super) fn for_sep(&mut self, nl: bool, src: &mut Pool, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        self.fst = match (self.fst, nl) {
+            (3 | 5, _) | (4, true) => 4,
+            (2, false) => { self.for_args(src, code)?; 4 }
+            (2 | 6, true) => 6,
+            _ => return Ok(Some(End::Unsupported)),
+        };
+        Ok(None)
+    }
+    // `for ((init; cond; step))`: exactly three parts of one arithmetic token (at most one scan step).
+    pub(super) fn cfor_head(&mut self, (start, end): (u32, u32), src: &mut Pool, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        let body = src.slice(start as usize + 2, end.saturating_sub(2) as usize).unwrap_or(b"");
+        let (mut parts, mut at, mut n) = ([(0u32, 0u32); 3], start + 2, 0);
+        for p in body.split(|&c| c == b';') {
+            let Some(slot) = parts.get_mut(n) else { return Ok(Some(End::Unsupported)) };
+            let lead = (p.len() - p.trim_ascii_start().len()) as u32;
+            *slot = (at + lead, at + lead + p.trim_ascii().len() as u32);
+            (at, n) = (at + p.len() as u32 + 1, n + 1);
+        }
+        if n != 3 { return Ok(Some(End::Unsupported)); }
+        let [init, mut cond, step] = parts;
+        // `((;;))` still needs a reachable exit: its condition becomes a literal 1.
+        if init.0 == init.1 && cond.0 == cond.1 && step.0 == step.1 {
+            src.extra.try_push(b'1')?;
+            let at = u32::try_from(src.len()).map_err(|_| Fail::Arguments)?;
+            cond = (at - 1, at);
+        }
+        code.emit(MARK, &[M_CFOR])?;
+        self.cfor_part(init, T_CINIT, code)?;
+        let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
+        (o.top, o.cfor, o.name) = (code.pc()?, true, step);
+        code.emit(MARK, &[M_TOP])?;
+        self.cfor_part(cond, T_ARITH, code)?;
+        code.emit(MARK, &[M_BODY])?;
+        self.fst = 5;
+        Ok(None)
+    }
+    // An arithmetic error in a part ends the loop with status 1 through the loop exit.
+    pub(super) fn cfor_part(&mut self, (a, b): (u32, u32), op: u32, code: &mut Emitter) -> Result<(), Fail> {
+        if a == b { return Ok(()); }
+        code.emit(MARK, &[M_ARM])?;
+        code.emit(QUOTED, &[a, b])?;
+        code.emit(END_WORD, &[])?;
+        code.emit(TEST, &[self.depth, 1 | op << 2])?;
+        self.ends.try_push(code.branch(JNZ, 0)?)?;
+        Ok(())
     }
 }

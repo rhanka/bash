@@ -620,15 +620,16 @@ impl Front {
             self.fst = if op == M_FOR { 1 } else { 0 };
             let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
             (o.n, o.slot, o.until, o.is_for, o.base) = (count, depth, op == 2, op == M_FOR, self.ends.len());
-            code.emit(MARK, &[op])?;
+            // A for start waits for its header: a name or a C-style header.
+            if op != M_FOR { code.emit(MARK, &[op])?; }
             o.top = code.pc()?;
             if k == 4 && op != M_FOR { code.emit(MARK, &[M_TOP])?; }
             return Ok(Some(None));
         }
         let Some(o) = self.opens.last_mut() else { return if closing { unexpected } else { Ok(None) } };
         let next = match (text, top) {
+            // An empty condition tests the prior status.
             (b"then", Some(2)) => {
-                if count == o.n { return Ok(Some(Some(End::Unsupported))); }
                 o.site = Some(code.branch(JNZ, 0)?);
                 3
             }
@@ -652,10 +653,13 @@ impl Front {
                     code.emit(STATUS, &[0])?;
                 } else if text == b"done" {
                     code.emit(MARK, &[M_SAVE])?;
-                    code.emit(JUMP, &[o.top])?;
-                    if let Some(site) = o.site.take() { code.patch(site, code.pc()?)?; }
+                    let (top, site, slot, cfor, step) = (o.top, o.site.take(), o.slot, o.cfor, o.name);
+                    if cfor { self.cfor_part(step, code::T_CINIT, code)?; }
+                    code.emit(JUMP, &[top])?;
+                    if let Some(site) = site { code.patch(site, code.pc()?)?; }
+                    if cfor { self.close_ends(base, code)?; }
                     code.emit(MARK, &[M_POP])?;
-                    self.depth = o.slot;
+                    self.depth = slot;
                 }
                 self.close_ends(base, code)?;
                 self.pop_frame()?;
@@ -663,13 +667,14 @@ impl Front {
             }
             (b"do", Some(4)) => {
                 if o.is_for {
-                    if self.fst != 4 { return Ok(Some(Some(End::Unsupported))); }
+                    if !matches!(self.fst, 4 | 5) { return Ok(Some(Some(End::Unsupported))); }
                     self.fst = 0;
-                    o.top = code.pc()?;
-                    o.site = Some(code.branch(ITER, o.slot)?);
-                    code.emit(SET, &[o.name.0, o.name.1])?;
+                    if !o.cfor {
+                        o.top = code.pc()?;
+                        o.site = Some(code.branch(ITER, o.slot)?);
+                        code.emit(SET, &[o.name.0, o.name.1])?;
+                    }
                 } else {
-                    if count == o.n { return Ok(Some(Some(End::Unsupported))); }
                     o.site = Some(code.branch(if o.until { JZ } else { JNZ }, 0)?);
                 }
                 5
@@ -871,9 +876,7 @@ impl Front {
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
             }
-            Tok::Newline(..) | Tok::Op { kind: OP_SEMI, .. } if header => {
-                if self.fst == 3 { self.fst = 4; } else { return Ok(Some(End::Unsupported)); }
-            }
+            Tok::Newline(..) | Tok::Op { kind: OP_SEMI, .. } if header => return self.for_sep(matches!(tok, Tok::Newline(..)), src, code),
             Tok::Newline(..) => {
                 if self.pipe.neg && !self.had_cmd { return Ok(Some(End::Unsupported)); }
                 if (self.pipe.active || self.sc.is_some()) && !self.had_cmd { return Ok(None); }
@@ -938,6 +941,7 @@ impl Front {
                 }
                 // An arithmetic command stands alone: its body, without outer blanks, is one quoted word.
                 if flags & lex::W_ARITH != 0 {
+                    if self.fst == 1 { return self.cfor_head((start, end), src, code); }
                     if text.contains(&b';') || header || self.had_cmd || self.closed || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
                     self.begin_stage(code)?;
                     code.emit(MARK, &[M_ARITH])?;
@@ -955,14 +959,28 @@ impl Front {
                         if !bare || !syntax::identifier(text) || RESERVED.contains(&text) || matches!(text, b"LINENO" | b"PIPESTATUS") {
                             return Ok(Some(End::Unsupported));
                         }
+                        code.emit(MARK, &[M_FOR])?;
                         self.fst = 2; self.opens.last_mut().ok_or(code::Fault::Invalid)?.name = (start, end); return Ok(None);
                     }
-                    2 => { if !bare || text != b"in" { return Ok(Some(End::Unsupported)); } self.fst = 3; return Ok(None); }
+                    2 | 6 if bare && text == b"in" => { self.fst = 3; return Ok(None); }
+                    2 | 6 if bare && text == b"do" => {
+                        self.for_args(src, code)?;
+                        self.fst = 4;
+                        return Ok(self.keyword(b"do", (start, end, line, col), code)?.flatten());
+                    }
+                    2 | 6 => return Ok(Some(End::Unsupported)),
                     3 => return self.word(tok, (start, end, flags), K_LIST, (0, 0), src, shell, code),
-                    4 => if !bare || text != b"do" { return Ok(Some(End::Unsupported)); }
+                    4 | 5 => if !bare || text != b"do" { return Ok(Some(End::Unsupported)); }
                     _ => {}
                 }
-                if self.closed { return Ok(Some(End::Unsupported)); }
+                // A closing word may follow a compound directly: `if (a) then`, `{ (a) }`.
+                if self.closed {
+                    if flags & W_QUOTED != 0 || !matches!(text, b"then" | b"do" | b"fi" | b"done" | b"elif" | b"else" | b"}" | b"esac") {
+                        return Ok(Some(End::Unsupported));
+                    }
+                    if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
+                    (self.had_cmd, self.closed) = (false, false);
+                }
                 if !self.had_cmd && flags & W_QUOTED == 0 && text.len() <= 8 {
                     if let Some(end) = self.keyword(text, (start, end, line, col), code)? { return Ok(end); }
                 }
@@ -1000,7 +1018,8 @@ impl Front {
     }
 }
 
-const RESERVED: [&[u8]; 22] = [
+// `select` is a plain command name for the shipped parser.
+const RESERVED: [&[u8]; 21] = [
     b"!", b"[[", b"]]", b"{", b"}", b"case", b"coproc", b"do", b"done", b"elif", b"else",
-    b"esac", b"fi", b"for", b"function", b"if", b"in", b"select", b"then", b"time", b"until", b"while",
+    b"esac", b"fi", b"for", b"function", b"if", b"in", b"then", b"time", b"until", b"while",
 ];
