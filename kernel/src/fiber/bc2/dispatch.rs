@@ -158,7 +158,11 @@ impl Fiber {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
             let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
-            if matches!(m.run.phase, Phase::Lookup(_)) {
+            if let Phase::Lookup(call) = &m.run.phase {
+                // A shell builtin charges up to one tick per argument in one call. Start it
+                // only with that credit left, or on a fresh slice of at least 16 ticks.
+                let left = m.end.saturating_sub(self.work.get());
+                if left < 16 && left <= call.args.len() as u64 { return Ok(Some(Step::OutOfFuel)); }
                 let Phase::Lookup(call) = core::mem::replace(&mut m.run.phase, Phase::Waiting)
                     else { return Err(Invalid.into()) };
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
