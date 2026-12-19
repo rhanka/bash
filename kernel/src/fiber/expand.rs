@@ -8,7 +8,7 @@ use super::brace::{
 use super::syntax::{
     identifier, utf16_len, Ast, ParamOp, Span, WordId, WordPart,
 };
-use super::param::Src;
+use super::param::{push_escaped, Src};
 use super::{Diagnostic, Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
 use crate::mem::{KBytes, KVec};
@@ -1332,17 +1332,26 @@ impl Fiber {
             Ok(())
         };
         let branches = expand_brace_word(ast, word, max_brace, max_str, &self.scratch, &mut charge)?;
+        // Fields glob unless the word has a quoted part outside its braces (as the reference).
+        let globbing = !self.opts.noglob
+            && !ast.parts[ast.words[word.0 as usize].parts.range()].iter().any(|p| {
+                matches!(p, WordPart::SingleQuoted(_) | WordPart::AnsiCQuoted(_) | WordPart::DoubleQuoted(_))
+            });
         for branch in branches.iter() {
             let mut buf = KBytes::new_in(&self.live);
+            let mut pat = KBytes::new_in(&self.live);
+            let mut quoted = false;
             let mut has_quoted = false;
             let mut had_tilde_part = false;
             let mut unquoted_prefix_len = 0usize;
             let mut in_unquoted_prefix = true;
             let mut at_tilde = false;
             for (pi, piece) in branch.iter().enumerate() {
+                let at = buf.len();
                 match piece {
                     BracePiece::RangeText(bytes) => {
                         buf.try_extend_from_slice(bytes)?;
+                        quoted = false;
                         if in_unquoted_prefix {
                             unquoted_prefix_len = buf.len();
                         }
@@ -1354,6 +1363,7 @@ impl Fiber {
                             | WordPart::DoubleQuoted(_)
                             | WordPart::Escaped(_) => {
                                 has_quoted = true;
+                                quoted = true;
                                 in_unquoted_prefix = false;
                             }
                             WordPart::TildeExpand { .. } => {
@@ -1362,9 +1372,10 @@ impl Fiber {
                                 }
                                 in_unquoted_prefix = false;
                             }
-                            WordPart::Literal(_) | WordPart::Glob { .. } => {}
+                            WordPart::Literal(_) | WordPart::Glob { .. } => quoted = false,
                             _ => {
                                 in_unquoted_prefix = false;
+                                quoted = false;
                             }
                         }
                         self.expand_one_part_l4(ast, *part, false, false, false, &mut at_tilde, &mut buf)?;
@@ -1373,12 +1384,20 @@ impl Fiber {
                         }
                     }
                 }
+                if globbing {
+                    let new = &buf[at..];
+                    if quoted { push_escaped(&mut pat, new, b"*?[]\\()|")? } else { pat.try_extend_from_slice(new)? }
+                }
                 if utf16_len(&buf) > max_str {
                     return Err(Fail::StringLength);
                 }
             }
             if !had_tilde_part && unquoted_prefix_len > 0 && buf.first() == Some(&b'~') {
+                let tail = buf.len() - unquoted_prefix_len;
                 apply_post_brace_tilde(self, &mut buf, unquoted_prefix_len)?;
+                let mut home = bytes_in(buf.get(..buf.len().saturating_sub(tail)).unwrap_or(&[]), &self.live)?;
+                home.try_extend_from_slice(pat.get(unquoted_prefix_len..).unwrap_or(&[]))?;
+                pat = home;
                 if utf16_len(&buf) > max_str {
                     return Err(Fail::StringLength);
                 }
@@ -1388,6 +1407,9 @@ impl Fiber {
                     return Err(Fail::Arguments);
                 }
                 out_args.try_push(buf)?;
+                if globbing {
+                    self.glob_fields(out_args, out_args.len() - 1, core::slice::from_ref(&pat))?;
+                }
             }
         }
         Ok(())
