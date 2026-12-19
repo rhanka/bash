@@ -50,8 +50,16 @@ impl Fiber {
         }
     }
 
+    // Each enclosing capture holds its parent: the depth is that chain, at most three.
+    pub(super) fn bc_subst_depth(&self, proc: bool) -> Result<(), Fail> {
+        let (mut depth, mut up, cap) = (0u64, self.vm.bc.run.parent.as_deref(), self.shell.lim.vals[I_SUBST_DEPTH]);
+        while let Some(p) = up { (depth, up) = (depth + 1, p.parent.as_deref()); }
+        if depth >= cap { Err(Fail::SubstDepth { proc, cap }) } else { Ok(()) }
+    }
+
     // `$(< file)` reads a VFS file in one step; a missing or unreadable file is silent, status 1.
     pub(super) fn bc_shorthand(&mut self, name: &[u8]) -> Result<KBytes, Fail> {
+        self.bc_subst_depth(false)?;
         let (mut out, status) = self.bc_step(|f| {
             f.charge_work(1 + ((f.cwd.len() + name.len()) / BYTE_CHUNK) as u64)?;
             let root = &f.shell.root;

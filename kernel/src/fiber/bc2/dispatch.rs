@@ -350,10 +350,7 @@ impl Fiber {
                 }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
                     let pc = r.pc;
-                    // Each enclosing capture holds its parent: the depth is that chain, at most three.
-                    let (mut depth, mut up, cap) = (0u64, r.parent.as_deref(), self.shell.lim.vals[I_SUBST_DEPTH]);
-                    while let Some(p) = up { (depth, up) = (depth + 1, p.parent.as_deref()); }
-                    if depth >= cap { return Err(Fail::SubstDepth { proc: i.a & 2 != 0, cap }); }
+                    self.bc_subst_depth(i.a & 2 != 0)?;
                     let proc = if i.a & 2 != 0 { Some((self.bc_proc_open()?, self.last_exit)) } else { None };
                     let r = &mut self.vm.bc.run;
                     if let Some((fd, _)) = proc { r.procs |= 1u64 << fd; }
