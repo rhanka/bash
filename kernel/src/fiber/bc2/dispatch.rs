@@ -180,12 +180,18 @@ impl Fiber {
             if !resume_stage { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
             let mut next = i.next;
+            // An aborted command skips its words and inline substitution bodies.
             if r.abort {
-                if i.op == INVOKE {
-                    r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
-                    r.marks.truncate(i.a as usize);
+                match i.op {
+                    CHILD => next = i.b.checked_add(10).ok_or(Invalid)?,
+                    INVOKE => {
+                        r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
+                        r.marks.truncate(i.a as usize);
+                    }
+                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS => {}
+                    _ => return Err(Invalid.into()),
                 }
-                if matches!(i.op, INVOKE | STATUS) { (r.abort, r.started, self.last_exit) = (false, false, 1); }
+                if matches!(i.op, INVOKE | STATUS) { (r.abort, r.started, r.subst, self.last_exit) = (false, false, false, 1); }
                 r.pc = next;
                 continue;
             }
@@ -433,7 +439,8 @@ impl Fiber {
             if !r.open {
                 (r.open, r.start) = (true, r.values.len());
                 let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && self.vm.bc.source.get(i.a as usize - 1) == Some(&b'=');
-                if !r.started { r.started = true; self.bc_count("bash:cmd:SimpleCommand")?; }
+                // A bare assignment status follows only substitutions of its own command.
+                if !r.started { (r.started, r.subst) = (true, false); self.bc_count("bash:cmd:SimpleCommand")?; }
                 else if !asg && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
                 if i.op == LIT && i.a == i.b {
                     self.vm.bc.run.split = true;
