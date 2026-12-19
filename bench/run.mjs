@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SZ-0b baseline bench (SZ §8.3, §9 row SZ-0b, G-0). CI only: ours at the PR,
+// SZ-BC2 §4.2 speed bench (SZ §8.3). CI only: ours at the PR,
 // ours at the base and pinned just-bash 3.6.0 run interleaved in one job.
 // The runner and every judge module (speed-gate, workloads, fetch-engines) and
 // pins.json come from the base commit (--base-root); the PR tree (--pr-root) is
@@ -8,8 +8,8 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { repoRoot } from "../tools/lib.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { readJson, repoRoot, sha256File } from "../tools/lib.mjs";
 import * as localGate from "./speed-gate.mjs";
 import * as localWork from "./workloads.mjs";
 import * as localFetch from "./fetch-engines.mjs";
@@ -43,7 +43,7 @@ export function parseBenchArgs(argv) {
   return { baseRoot: resolve(base), prRoot, outDir: resolve(out ?? join(prRoot, "tmp", "bench-results")), bootstrap };
 }
 
-const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pins.json"];
+const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pins.json", "b1.mjs", "b2.mjs", "m4.mjs"];
 
 /** Base-commit judges (SZ §8.1). Throws when the base root or any judge module is
  * missing, or when a judge fails to import: a PR must never fall back to judging
@@ -63,14 +63,14 @@ export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
   }
   if (present.length < JUDGE_FILES.length) {
     const pin = JSON.parse(readFileSync(join(repoRoot, "bench", "pins.json"), "utf8")).reference;
-    return { gate: localGate, work: localWork, fetch: localFetch, pin, bootstrap: true,
+    return { b2: await import("./b2.mjs"), gate: localGate, work: localWork, fetch: localFetch, pin, bootstrap: true,
       from: `G-0 bootstrap (--allow-g0-bootstrap): base ${baseRoot} has no bench/ yet; PR judges as the declared one-time exception` };
   }
   try {
-    const [gate, work, fetch] = await Promise.all(
-      ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs"].map((f) => import(pathToFileURL(join(baseRoot, "bench", f)).href)));
+    const [gate, work, fetch, b2] = await Promise.all(
+      ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "b2.mjs"].map((f) => import(pathToFileURL(join(baseRoot, "bench", f)).href)));
     const pin = JSON.parse(readFileSync(join(baseRoot, "bench", "pins.json"), "utf8")).reference;
-    return { gate, work, fetch, pin, bootstrap: false, from: `base judges ${baseRoot}` };
+    return { gate, work, fetch, b2, pin, bootstrap: false, from: `base judges ${baseRoot}` };
   } catch (e) {
     throw new Error(`bench: base judge import failed: ${e.message}; no fallback to PR judges (SZ §8.1)`);
   }
@@ -240,7 +240,7 @@ export function assertEntryInside(installedRoot, entry, { exists = existsSync, r
 
 const childEnv = (workspace = repoRoot) => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(workspace, "tmp", "bench-tmp") });
 const run = (src, flags = [], workspace = repoRoot) => execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", src],
-  { cwd: workspace, env: childEnv(workspace), encoding: "utf8", maxBuffer: 64 << 20 });
+  { cwd: workspace, env: childEnv(workspace), encoding: "utf8", maxBuffer: 64 << 20, timeout: 45_000, killSignal: "SIGKILL" });
 export { run as runChild };
 
 // 3 seeds x 30 shuffled interleaved rounds per attempt (Annex H). Sample
@@ -275,7 +275,7 @@ export function appendSamples(target, json) {
   return target;
 }
 
-export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = {}) {
+export function measureWarm(labels, work, gate, workspace, { kind, seed = 1, exec = run } = {}) {
   const names = labels.map(([n]) => n);
   const samples = Object.fromEntries(names.map((n) => [n, []]));
   let s = seed >>> 0;
@@ -286,7 +286,7 @@ export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = 
     // A loop, not a spread: a cheap operation (a deferred `new Bash()`) fills its time budget with
     // hundreds of thousands of samples, past the argument limit of a spread call.
     for (const name of order) {
-      appendSamples(samples[name], run(work.engineProgram(kind, labels.find(([n]) => n === name)[1]), ["--expose-gc"], workspace));
+      appendSamples(samples[name], exec(work.engineProgram(kind, labels.find(([n]) => n === name)[1]), ["--expose-gc"], workspace));
     }
   }
   return samples;
@@ -374,12 +374,85 @@ function buildPlain(workspace = repoRoot) {
   return JSON.stringify(pathToFileURL(entry).href);
 }
 
+// Test the packed default engine outside timed children. An echo-compatible
+// stub must actually drive the kernel's Fiber. No hooks enter the reference.
+export async function probeEngine(Bash, role) {
+  let runs = 0;
+  const bash = role === "ref" ? new Bash() : new Bash({
+    [Symbol.for("@sentropic/bash.internal")]: {
+      onEngine({ Fiber }) {
+        const run = Fiber.prototype.run;
+        Fiber.prototype.run = function (...args) {
+          runs++;
+          return run.apply(this, args);
+        };
+      },
+    },
+  });
+  const result = await bash.exec("echo hi");
+  if (result?.stdout !== "hi\n" || result.stderr !== "" || result.exitCode !== 0) throw new Error(role + " oracle mismatch");
+  if (role !== "ref" && !runs) throw new Error(role + " wrong engine: no kernel Fiber.run");
+}
+
+// Bind each role to its own installation and compare both packaged loaders
+// with the corresponding release. Identical base and PR hashes are legal.
+export function verifyEngines(labels, { engines, baseRoot, prRoot, pin }, exec = run) {
+  const records = {};
+  for (const role of ["ours", "base", "ref"]) {
+    const url = labels.find(([name]) => name === role)?.[1];
+    if (!url) throw new Error("missing engine " + role);
+    const name = role === "ref" ? "just-bash" : "@sentropic/bash";
+    const root = join(engines, role, "consumer", "node_modules", name);
+    const pkg = readJson(join(root, "package.json"));
+    if (pkg.name !== name || (role === "ref" && (pkg.version !== "3.6.0" || pin.name !== name || pin.version !== pkg.version))) {
+      throw new Error("wrong engine for " + role);
+    }
+    const entry = assertEntryInside(root, fileURLToPath(JSON.parse(url)));
+    records[role] = { name, version: pkg.version };
+    if (role !== "ref") {
+      const source = role === "ours" ? prRoot : baseRoot;
+      const core = "dist/js/kernel/kernel.core.wasm";
+      const sha = sha256File(assertEntryInside(root, core));
+      if (sha !== sha256File(join(source, core))) throw new Error(role + " wrong engine: packed core differs from release");
+      records[role].coreSha256 = sha;
+    }
+    exec(`const { Bash } = await import(${JSON.stringify(pathToFileURL(entry))}); await (${probeEngine})(Bash, "${role}");`, [], prRoot);
+  }
+  return records;
+}
+
+// Keep the G-0 methods and reseed only the rows voided by runner validity.
+export function measureRequired(labels, { work, gate, b2 }, prRoot, exec = run) {
+  const rowMs = {};
+  const warmSeeds = { M2: 11, M3a: 21, M1c: 31 };
+  const result = b2.runAttempts((attempt, ids) => {
+    const rows = { M2_fam2: { ours: null }, M1b: { ours: null }, M1d: { ours: null } };
+    let rssSeeds;
+    for (const id of ids) {
+      const start = performance.now();
+      if (id === "M1" || Object.hasOwn(warmSeeds, id)) {
+        const samples = id === "M1" ? measureCold(labels, work, gate, prRoot, exec)
+          : measureWarm(labels, work, gate, prRoot, { kind: id, seed: warmSeeds[id] + attempt, exec });
+        rows[id] = { ours: gate.median(samples.ours), ref: gate.median(samples.ref),
+          base: gate.median(samples.base), baseP95: gate.p95(samples.base) };
+      } else {
+        const measured = b2.measureAdditionalRow(labels, id, exec, prRoot);
+        rows[id] = measured.row;
+        rssSeeds = measured.rssSeeds ?? rssSeeds;
+      }
+      rowMs[id] = (rowMs[id] ?? 0) + performance.now() - start;
+    }
+    return { rows, rssSeeds };
+  });
+  return { ...result, rowMs };
+}
+
 async function main(argv = process.argv.slice(2)) {
   localFetch.assertCI();
   const { baseRoot, prRoot, outDir, bootstrap } = parseBenchArgs(argv);
   mkdirSync(outDir, { recursive: true });
   mkdirSync(join(prRoot, "tmp", "bench-tmp"), { recursive: true });
-  const { gate, work, fetch, pin, from, bootstrap: isBootstrap } = await loadJudges(baseRoot, { bootstrap });
+  const { gate, work, fetch, b2, pin, from } = await loadJudges(baseRoot, { bootstrap });
   const ownerNotices = [];
   // Engines live under the workspace (PR tree), not the base worktree, so base
   // staging cannot pollute the PR tree and browser-metrics finds `ours` at
@@ -388,7 +461,6 @@ async function main(argv = process.argv.slice(2)) {
   const engines = join(prRoot, "tmp", "bench-engines");
   const refRoot = fetch.installReference(pin, join(engines, "ref"), baseRoot);
   const refPkg = JSON.parse(readFileSync(join(refRoot, "package.json"), "utf8"));
-  if (refPkg.version !== pin.version) throw new Error(`reference ${refPkg.version} != pinned ${pin.version}`);
   const refEntry = fetch.resolveNodeEntry(refPkg);
   if (!refEntry) throw new Error("reference package.json names no node entry");
   const refUrl = JSON.stringify(pathToFileURL(assertEntryInside(refRoot, refEntry)).href);
@@ -405,57 +477,23 @@ async function main(argv = process.argv.slice(2)) {
     return pathToFileURL(assertEntryInside(installedRoot, entry)).href;
   };
   const oursUrl = JSON.stringify(stage(prRoot, "ours"));
-  let baseUrl = null;
-  try {
-    baseUrl = JSON.stringify(stage(baseRoot, "base"));
-  } catch (e) {
-    if (!isBootstrap) throw new Error(`bench: base staging failed: ${e.message}; rule (c) cannot be waived (SZ §8.3)`);
-    // Fail closed under bootstrap: base stays null so a new cap breach fails
-    // rather than passing as an open breach against the PR value itself.
-    ownerNotices.push(`G-0 bootstrap: base staging failed (${String(e.message).slice(0, 120)}); base = null (fail closed)`);
-  }
-  const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]].filter(([, u]) => u);
-  for (const [name, url] of labels) // smoke: oracle output before anything is timed
-    run(`const { Bash } = await import(${url}); const r = await new Bash().exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error(${JSON.stringify(name)} + " oracle mismatch");`, [], prRoot);
-  let pass, attempt = 0;
-  do {
-    attempt++;
-    const cold = measureCold(labels, work, gate, prRoot);
-    // Per-engine steady-state loops, round-robin ordered: one process and one
-    // sample array per engine per metric, at the 038a6ab method.
-    const m2Samples = measureWarm(labels, work, gate, prRoot, { kind: "M2", seed: 11 + attempt });
-    const m3aSamples = measureWarm(labels, work, gate, prRoot, { kind: "M3a", seed: 21 + attempt });
-    const m1cSamples = measureWarm(labels, work, gate, prRoot, { kind: "M1c", seed: 31 + attempt });
-    const byName = {};
-    for (const name of labels.map(([n]) => n)) {
-      byName[name] = { M2: dist(m2Samples[name], gate), M3a: dist(m3aSamples[name], gate) };
-    }
-    const m1c = Object.fromEntries(Object.entries(m1cSamples).map(([k, v]) => [k, dist(v, gate)]));
-    const C = Object.fromEntries(Object.entries(cold).map(([k, v]) => [k, dist(v, gate)]));
-    // Missing base fails closed as null (never the PR value).
-    const withBase = (cur) => ({ base: cur?.median ?? null, baseP95: cur?.p95 ?? null });
-    pass = {
-      M1: { ours: C.ours.median, ref: C.ref.median, ...withBase(C.base) },
-      M2: { ours: byName.ours.M2.median, ref: byName.ref.M2.median, ...withBase(byName.base?.M2) },
-      M3a: { ours: byName.ours.M3a.median, ref: byName.ref.M3a.median, ...withBase(byName.base?.M3a) },
-      M1c: { ours: m1c.ours.median, ref: m1c.ref.median, ...withBase(m1c.base) },
-      M2_fam2: { ours: null }, M1b: { ours: null }, M1d: { ours: null },
-    };
-    pass.decision = gate.decideSpeed(pass, { ...work.METRICS, M2_fam2: {} }, work.OPEN_BREACH_CEILING);
-    Object.assign(pass.decision.metrics, {
-      M2_fam2: { verdict: "na", reason: "no families before B1; harness records zero-family M2 only" },
-      M1b: { verdict: "follow-up", reason: "browser harness: bench/browser-metrics.mjs" },
-      M1d: { verdict: "follow-up", reason: "monolith extra fetch is zero; split fetch from G-B1" },
-    });
-  } while (pass.decision.verdict === "void" && attempt < 3);
+  const baseUrl = JSON.stringify(stage(baseRoot, "base"));
+  const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]];
+  const engineRecords = verifyEngines(labels, { engines, baseRoot, prRoot, pin });
+  const { attempt, rows: pass, rssSeeds, rowMs, decision } = measureRequired(labels, { work, gate, b2 }, prRoot);
+  Object.assign(decision.metrics, {
+    M2_fam2: { verdict: "na", reason: "two-family M2 awaits split loading" },
+    M1b: { verdict: "follow-up", reason: "browser harness: bench/browser-metrics.mjs" },
+    M1d: { verdict: "follow-up", reason: "monolith extra fetch is zero; split fetch from G-B1" },
+  });
   // The construct workloads (owner decision 12/12) are measured once, after the retry loop, so their
   // timing cannot disturb the SZ-0b decision and a void retry does not re-time nine workloads.
   const workloads = runWorkloadComparison({ oursUrl, refUrl, work, gate, prRoot, deps: { run } });
   if (workloads.error) ownerNotices.push(`per-workload ratio gate could not measure: ${workloads.error}`);
   // A void SZ-0b run stays void; anything else passes only when both the SZ-0b metrics and every
   // construct workload stay under their ceiling.
-  const verdict = pass.decision.verdict === "void" ? "void"
-    : pass.decision.verdict === "pass" && workloads.verdict === "pass" ? "pass" : "fail";
+  const verdict = decision.verdict === "void" ? "void"
+    : decision.verdict === "pass" && workloads.verdict === "pass" ? "pass" : "fail";
   // SZ-A9 (OD12), info only: the plain kernel built once under tmp/no-snapshot/ is
   // measured against the snapshot kernel and the reference through the same
   // M1/M1c workloads. It runs after the gate so it cannot influence it, and every
@@ -466,7 +504,10 @@ async function main(argv = process.argv.slice(2)) {
   if (snapshot.error) ownerNotices.push(`SZ-A9 snapshot comparison failed at ${snapshot.stage ?? "unknown stage"}: ${snapshot.error} (info only, gating metrics unaffected)`);
   // M2x (deferred instantiation), info only: "new Bash() + first exec", after the gate so it cannot
   // influence it. A failure is reported in results.json and in the summary, never as a job failure.
-  const m2x = m2xReport(await runM2xComparison({ oursUrl, baseUrl, refUrl, work, gate, prRoot, deps: { run, dist } }));
+  const fullTable = process.env.BENCH_FULL_TABLE === "true";
+  const m2x = m2xReport(fullTable
+    ? await runM2xComparison({ oursUrl, baseUrl, refUrl, work, gate, prRoot, deps: { run, dist } })
+    : { kind: "unavailable", reason: "available with the full-table workflow dispatch" });
   if (m2x.error) ownerNotices.push(`M2x comparison failed at ${m2x.stage ?? "unknown stage"}: ${m2x.error} (info only, gating metrics unaffected)`);
   const sizes = fetch.referenceFileSizes(refRoot);
   const browserSizes = fetch.referenceBrowserSizes(refRoot);
@@ -480,10 +521,15 @@ async function main(argv = process.argv.slice(2)) {
         : { via: null, names: null, note: "no command-name list on the public API" };
     } catch (e) { names[name] = { via: null, names: null, note: String(e.message).slice(0, 160) }; }
   }
+  decision.releaseReady &&= verdict === "pass";
   const result = {
-    version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict,
+    version: 2, slice: "SZ-BC2 B2", judgesFrom: from, attempt, verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
-    metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
+    engineRecords, metrics: pass, decision, rssSeeds, rowMs, required: b2.REQUIRED,
+    fullTable, sampling: { M4: "L12 §5.3 Data/FS" },
+    baseline: fullTable ? b2.baselineProposal(pass, decision) : null,
+    runner: { runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+      os: process.platform, arch: process.arch, node: process.version, image: process.env.ImageVersion },
     workloads,
     snapshot,
     m2x,
@@ -491,12 +537,12 @@ async function main(argv = process.argv.slice(2)) {
       totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length,
       browserEntry: browserSizes.entry,
     },
-    openBreaches: pass.decision.openBreaches,
+    openBreaches: decision.openBreaches,
     ownerNotices, names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, { via: v.via, count: v.names?.length ?? null, note: v.note ?? null }])),
     commandNames: names,
   };
   writeFileSync(join(outDir, "results.json"), JSON.stringify(result, null, 2) + "\n");
-  const md = renderMarkdown(result, work);
+  const md = renderMarkdown(result, { METRICS: b2.CAPS });
   writeFileSync(join(outDir, "summary.md"), md + "\n");
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n");
   console.log(md);
@@ -539,13 +585,14 @@ export function renderMarkdown(r, work) {
     ...wlRows.map((x) => `| ${x.id} | ${fmt(x.ours)} ms | ${fmt(x.ref)} ms | ${fmt(x.ratio, 3)} | ${x.ceiling} | ${x.verdict} |`),
     `Pattern strip/replace stays linear: 50 KiB is ${fmt(w.growth?.growth, 2)}x the 10 KiB median (cap ${w.growth?.cap ?? "?"}x, ${w.growth?.verdict ?? "?"}).`,
   ];
-  return ["## SZ-0b speed baseline (G-0)", ``,
+  return [`## ${r.slice ?? "SZ-0b"} speed baseline`, ``,
     `Judges: ${r.judgesFrom}. Attempts: ${r.attempt}. Verdict: **${r.verdict}**.`,
+    r.required ? `Pending reference records for B3 are ${r.decision.pending.join(", ") || "none"}. M5 is in bytes. Other values are in ms.` :
     `G-0 baseline proposal (freeze RECORDED.M1c at OD14): M1c reference ${fmt(bl.ref)} ms, ours ${fmt(bl.ours)} ms, base ${fmt(bl.base)} ms.`,
     "M2 covers zero loaded families; two-family M2, M1b and M1d are follow-up/provisional (OD14 freezes M1b/M1d at G-0).", ``,
     "| Metric | Ours (PR) | Base | Reference | Ratio PR/ref | Absolute target | Verdict |",
     "|---|---|---|---|---|---|---|",
-    ...["M1", "M2", "M3a", "M1c"].map(row),
+    ...(r.required ?? ["M1", "M2", "M3a", "M1c"]).map(row),
     "| M2 (2 families) | n/a | n/a | n/a | — | 0.20 ms | na |",
     "| M1b | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |",
     "| M1d | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |", ``,

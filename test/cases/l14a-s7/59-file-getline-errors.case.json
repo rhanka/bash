@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": {
+    "/w/-": "dash\n",
+    "/w/b": "x,y\nend",
+    "/w/d/file": "member\n",
+    "/w/empty": ""
+  },
+  "id": "l14a-s7/59-file-getline-errors",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { v=\"keep\"; ERRNO=\"keep\"; print (getline v < \"\"), v, ERRNO }'"
+    },
+    {
+      "script": "awk 'BEGIN { v=\"keep\"; ERRNO=\"keep\"; print (getline v < \"d\"), v, ERRNO; print (getline v < \"/\"), v, ERRNO }'"
+    },
+    {
+      "script": "awk 'BEGIN { v=\"keep\"; ERRNO=\"keep\"; print (getline v < \"nope\"), v, ERRNO }'"
+    },
+    {
+      "script": "awk 'BEGIN { v=\"keep\"; print (getline v < \"empty\"), v }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline v < \"-\"), v }'"
+    },
+    {
+      "script": "awk 'BEGIN { ERRNO=\"keep\"; print (getline v < \"b\"), v, ERRNO }'"
+    }
+  ],
+  "title": "file getline source errors: empty path, directory, absent, empty file, named dash, ERRNO unchanged"
+}

@@ -1,0 +1,16 @@
+{
+  "cwd": "/w",
+  "engine": { "executionLimits": { "maxInputBytes": 20 } },
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": {
+    "/w/a": " a  02\tZ\nb:3\n",
+    "/w/b": "x,y\nend"
+  },
+  "id": "l14a-s7/63-input-budget-getline",
+  "steps": [
+    {
+      "script": "awk '{ print NR, $0 } END { print \"pre\"; print (getline v < \"b\"), v; print \"post\" }' a b; echo follow"
+    }
+  ],
+  "title": "shared input budget across main and explicit file reads with typed overflow during file getline"
+}

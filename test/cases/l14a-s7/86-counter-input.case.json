@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "one 1\ntwo 2\nthree 3\n",
+    "/w/b": "B 7\n",
+    "/w/m": "M 8\n",
+    "/w/e": "E 9\n"
+  },
+  "id": "l14a-s7/86-counter-input",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { getline NR < \"b\"; print NR; \"echo 3.5\" | getline FNR; print FNR }'"
+    },
+    {
+      "script": "awk '{ print (getline FNR),FNR,NR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { \"echo -3.2\" | getline NR; print NR; getline FNR < \"m\"; print FNR }'"
+    },
+    {
+      "script": "awk '{ print (getline NR),NR,FNR }' in"
+    }
+  ],
+  "title": "Getline converts explicit counter destinations before advancing main NR"
+}

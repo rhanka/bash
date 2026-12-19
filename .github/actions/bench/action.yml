@@ -11,25 +11,30 @@ runs:
       with:
         path: tmp/bench-base/tmp/npmcache
         key: ref-npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tmp/bench-base/bench/ref-consumer/package-lock.json', 'tmp/bench-base/bench/pins.json') }}
+    - name: Test the required rows and engine probes
+      shell: bash
+      run: node --test test/szbc2-b1-bench.test.mjs test/szbc2-b2-bench.test.mjs
     - name: Detect a change to the bench judges
       shell: bash
       run: |
         # Merge-base diff (three dots): only the PR's own changes count, not base drift.
         # Any git error (exit > 1) fails closed instead of reading as "changed".
         rc=0; git diff --quiet "$GITHUB_BASE_SHA...HEAD" -- bench/ || rc=$?
-        case "$rc" in 0) echo "JUDGES_CHANGED=0" >> "$GITHUB_ENV" ;; 1) echo "JUDGES_CHANGED=1" >> "$GITHUB_ENV" ;; *) echo "judge-change detection failed (git rc=$rc)"; exit "$rc" ;; esac
-    # Base judges always run. When the PR changes bench/ itself, the base
-    # judges cannot validate their own replacement (a broken base would block
-    # its fix), so the PR judges below become authoritative and the base run
-    # is reported only. bench/** is owner-reviewed (CODEOWNERS).
+        if (( rc > 1 )); then echo "judge-change detection failed (git rc=$rc)"; exit "$rc"; fi
+        if [[ "$rc" == 1 && ( "$BENCH_FULL_TABLE" == true || ! -f tmp/bench-base/bench/b2.mjs ) ]]; then
+          echo "SELF_CHECK=1" >> "$GITHUB_ENV"
+        fi
+    # Base judges gate ordinary PRs. While B2 is bootstrapping, or when a
+    # full table is requested on a judge change, the candidate decides.
     - name: Run the interleaved baseline bench (base judges the PR tree)
       shell: bash
       run: |
+        if [ "$SELF_CHECK" = "1" ]; then export BENCH_FULL_TABLE=false; fi
         node tmp/bench-base/bench/run.mjs --base-root tmp/bench-base --pr-root . --out tmp/bench-results && exit 0
-        if [ "$JUDGES_CHANGED" = "1" ]; then echo "::warning::base judges did not pass; this PR changes bench/, so the PR-judge self-check decides"; exit 0; fi
+        if [ "$SELF_CHECK" = "1" ]; then echo "::warning::base judges did not pass; the requested PR-judge self-check decides"; exit 0; fi
         exit 1
-    - name: Self-check the PR judges (only when bench/ changes; must pass)
-      if: env.JUDGES_CHANGED == '1'
+    - name: Self-check the PR judges for B2 bootstrap or full-table dispatch
+      if: env.SELF_CHECK == '1'
       shell: bash
       run: |
         rm -rf tmp/bench-cand
@@ -44,6 +49,7 @@ runs:
       with:
         name: sz-0b-baseline
         overwrite: true
+        if-no-files-found: error
         path: |
           tmp/bench-results/
           tmp/bench-self/
