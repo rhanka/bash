@@ -1,7 +1,7 @@
 # SZ-BC2 S2a-2 — Scalar words, lists, conditionals and loop bodies
 
 ## Objective
-Add scalar and mixed words, variables, assignments, positional parameters, field splitting, short-circuit lists, conditionals and single-copy loop bodies to the candidate engine. Check failed conditions, zero iterations, counted loops, exits, names and empty fields.
+Add scalar and mixed words, variables, assignments, positional parameters, `$?`/`$#` splitting, short-circuit lists, conditionals and single-copy loop bodies to the candidate engine. Check failed conditions, zero iterations, counted loops, exits, names and empty fields.
 
 ## Scope / Guardrails
 - Stack `feat/szbc2-s2a2` on `origin/feat/szbc2-s2a1` in `tmp/szbc2-s2a2`. Commit in the local clone.
@@ -13,6 +13,7 @@ Add scalar and mixed words, variables, assignments, positional parameters, field
   - `BRANCH.md`
   - `kernel/src/fiber/bc2.rs`
   - `kernel/src/fiber/bc2/code.rs`
+  - `kernel/src/fiber/bc2/code/tests.rs`
   - `kernel/src/fiber/bc2/lex.rs`
   - `kernel/src/fiber/bc2/compile.rs`
   - `kernel/src/fiber/bc2/dispatch.rs`
@@ -43,4 +44,5 @@ Part 2 of the three-part S2a split (`S2a-split.md`). Stop at the preceding teste
 ## Plan / Todo (lot-based)
 - [ ] Verify the release baseline and the S2a-2 boundary from `S2a-split.md`.
 - [ ] Run both kernel test configurations and the S2a-2 word, list, branch and loop proofs.
+- [ ] Merge S2a-1 and return unsupported on every review-327-r1 row the candidate does not model.
 - [ ] Rebuild, verify byte-identical release output and R4 delta = 0, run parity and size tests.
