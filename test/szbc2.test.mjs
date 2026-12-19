@@ -568,7 +568,9 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   assert.equal(unsupA.length, 16);
   // Stage B constructs admitted by S2b must match the shipped engine.
   const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket",
-    "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-param-default"]);
+    "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-param-default",
+    // S2c-2: literal host-mount and descriptor redirections.
+    "a/unsupported-redirect-out", "a/unsupported-append", "a/unsupported-redirect-in", "a/unsupported-fd"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
     const old = admitted.has(c.id) ? await runCase(inp, { kernel: baseK }) : null;
