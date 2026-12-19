@@ -510,14 +510,14 @@ impl Fiber {
     // A piece fetches its value once, then copies one block per tick into the
     // open field. An empty unquoted literal opens a word that splits and globs.
     fn bc_piece(&mut self, i: &Insn) -> Result<bool, Fail> {
-        // A list span caches its elements once per word, charging one unit per element.
+        // A list span caches its elements at its first element, charging one unit per element.
         {
             let m = &self.vm.bc;
             if m.run.off == 0 && m.run.held.is_none() && matches!(i.op, VAR | QVAR) {
                 if let Some(name) = m.pool.slice(i.a as usize, i.b as usize) {
                     if name.first() != Some(&b'#') {
                         if let Some((base, _)) = arr_list(name) {
-                            if self.vm.bc.run.elems.is_none() {
+                            if self.vm.bc.run.param == 0 || self.vm.bc.run.elems.is_none() {
                                 let elems = self.array_values(base)?;
                                 if elems.len() as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS] { return Err(Fail::Elements); }
                                 self.vm.bc.run.elems = Some(elems);
@@ -569,7 +569,8 @@ impl Fiber {
             };
             if let Some((is_arr, star0)) = list {
                 let per = if is_arr { i.op == QVAR || split } else { name == b"@" };
-                let star = star0 || !per;
+                // An unquoted `*` list splits per element, like `@`.
+                let star = (star0 && !split) || !per;
                 let v = if is_arr {
                     self.vm.bc.run.elems.as_ref().and_then(|e| e.get(at)).map(|v| v.as_slice())
                 } else {
@@ -583,7 +584,7 @@ impl Fiber {
                     return Ok(false);
                 };
                 let mut held = KBytes::new_in(&self.live);
-                if at > 0 && star { held.try_extend_from_slice(self.ifs_sep())?; }
+                if at > 0 && star { held.try_extend_from_slice(if star0 { self.ifs_sep() } else { b" " })?; }
                 held.try_extend_from_slice(v)?;
                 let r = &mut self.vm.bc.run;
                 if at > 0 && !star && r.split { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
