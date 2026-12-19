@@ -1,6 +1,6 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::arrays::{arr_list, ArrR};
+use super::arrays::{arr_list, ArrR, F_FIRST};
 use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
@@ -64,6 +64,7 @@ pub(super) struct Run {
     undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
     // An open array literal (ASET..AEND), its cached element list and declare flags.
     pub(super) arr: Option<ArrR>, pub(super) elems: Option<KVec<KBytes>>, pub(super) dflags: u16,
+    pub(super) dfail: bool,
 }
 
 impl Run {
@@ -72,7 +73,7 @@ impl Run {
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
-            undo: None, rd: None, lease: None, fd0: false, redir_err: false, arr: None, elems: None, dflags: 0 }
+            undo: None, rd: None, lease: None, fd0: false, redir_err: false, arr: None, elems: None, dflags: 0, dfail: false }
     }
 }
 
@@ -373,7 +374,8 @@ impl Fiber {
     fn bc_mark(&mut self, op: u32) -> Result<(), Fail> {
         // A declare mark packs its flags behind the sentinel bit above the low M_DECL byte.
         if let Some(fl) = decl_mark_flags(op) {
-            self.vm.bc.run.dflags = fl;
+            let r = &mut self.vm.bc.run;
+            (r.dflags, r.dfail) = (fl, r.dfail && fl & F_FIRST == 0);
             return Ok(());
         }
         if op <= M_FOR {

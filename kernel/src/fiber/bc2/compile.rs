@@ -108,7 +108,7 @@ struct ArrLit { base: u32, w0: usize, ns: u32, ne: u32 }
 // A declare-family command in progress: kind, attribute flags, option state and arg count.
 #[derive(Clone, Copy)]
 struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32 }
-use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
+use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
@@ -357,12 +357,11 @@ impl Front {
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt, self.pipe.simple) = (self.count + 1, true, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
-            else if self.asg || decl.is_none() {
-                let local = decl.is_some_and(|d| d.kind == D_LOCAL);
-                code.emit(STATUS, &[if local { 1 } else { code::ASSIGNED }])?;
+            else if decl.is_none() {
+                code.emit(STATUS, &[code::ASSIGNED])?;
             } else {
-                // A decl-only command carries the status its DECL op set (0, or 1 for
-                // a not-found `declare -p` / a `local` outside a function).
+                // A decl-only command carries the status its DECL and AEND ops set (0, or
+                // 1 after a failed operand or a `local` outside a function).
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
@@ -625,6 +624,7 @@ impl Front {
         }
         let mut fl = d.flags | (u16::from(d.kind) << KIND_SHIFT);
         if append { fl |= F_APP; }
+        if d.args == 1 { fl |= F_FIRST; }
         self.decl = Some(d);
         match eq {
             Some(rel) => {

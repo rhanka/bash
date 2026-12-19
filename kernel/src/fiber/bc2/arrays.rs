@@ -37,6 +37,8 @@ pub(super) const F_EXPORT: u16 = 64;
 pub(super) const F_VAL: u16 = 1 << 8;
 pub(super) const F_APP: u16 = 1 << 9;
 pub(super) const KIND_SHIFT: u16 = 10;
+// The first operand of a declare command resets its sticky failure.
+pub(super) const F_FIRST: u16 = 1 << 12;
 pub(super) const D_DECLARE: u8 = 0;
 pub(super) const D_READONLY: u8 = 1;
 pub(super) const D_EXPORT: u8 = 2;
@@ -119,7 +121,9 @@ impl Fiber {
         // `readonly`/`export` literal operands lock or export the array once it is built.
         let kind = ((flags >> KIND_SHIFT) & 3) as u8;
         let fl = if kind == D_READONLY { F_READONLY } else if kind == D_EXPORT { F_EXPORT } else { 0 };
-        self.decl_flags_apply(&name, flags | fl)
+        self.decl_flags_apply(&name, flags | fl)?;
+        if flags & F_VAL != 0 { self.last_exit = i32::from(self.vm.bc.run.dfail); }
+        Ok(())
     }
 
     // Stores one literal element, opening (or replacing) the array on the first.
@@ -192,12 +196,7 @@ impl Fiber {
             if r.values.len() != base + 1 { return Err(Invalid.into()); }
             (core::mem::take(&mut r.dflags), r.values.pop().ok_or(Invalid)?)
         };
-        let name = {
-            let src = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
-            let name = bytes_in(src.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
-            self.vm.bc.pool = src;
-            name
-        };
+        let name = self.bc_name(i.a, i.b)?;
         let kind = ((flags >> KIND_SHIFT) & 3) as u8;
         // Attributes guard and apply to the base name, not a subscript operand.
         let base: &[u8] = split_sub(&name).map_or(&name[..], |(b, _)| b);
@@ -209,14 +208,24 @@ impl Fiber {
             self.last_exit = 1;
             return Ok(());
         }
+        if kind == D_DECLARE && flags & F_ASSOC != 0 && self.full_indexed(base) {
+            return self.conv_fail(base, true);
+        }
         if flags & F_VAL != 0 {
             // The readonly guard fires before any attribute is set; the bit itself is
             // applied after the value, so `readonly r=1` assigns and then locks. An
             // indexed attribute applies only to valueless operands (`declare -a c=1`
             // keeps the scalar), while `-A` also converts a valued operand to assoc.
-            if self.is_readonly(base) { return Err(Fail::Readonly(bytes_in(base, &self.live)?)); }
+            if self.is_readonly(base) { return self.ro_fail(base, kind, false); }
             self.decl_flags_apply(base, flags & !(F_READONLY | F_INDEX))?;
-            self.bc_assign(&name, value, flags & F_APP != 0)?;
+            if kind != D_DECLARE && flags & F_APP == 0 && base.len() == name.len() && self.arrays.arrays.contains_key(base) {
+                // `readonly`/`export` set a scalar beside an array of the same name.
+                let v = self.apply_var_attrs(base, value)?;
+                let ex = self.opts.allexport || self.arrays.has_attr(base, VarAttrs::EXPORTED) || self.env.get(base).is_some_and(|e| e.exported);
+                self.env.set(base, &v, ex)?;
+            } else {
+                self.bc_assign(&name, value, flags & F_APP != 0)?;
+            }
             if flags & F_READONLY != 0 { self.arrays.set_attr(base, VarAttrs::READONLY, &self.live)?; }
         } else {
             self.decl_flags_apply(base, flags)?;
@@ -226,23 +235,54 @@ impl Fiber {
                 if !self.arrays.arrays.contains_key(base) {
                     match self.env.position(base) {
                         Some(pos) => {
-                            let (_, e) = self.env.remove_at(pos);
-                            self.env.set(base, &e.value, true)?;
+                            // In place: the variable keeps its environment position.
+                            if let Some(mut e) = self.env.entry(pos).map(|(_, e)| e.clone()) {
+                                e.exported = true;
+                                drop(self.env.replace_at(pos, e));
+                            }
                         }
                         None => { self.env.set(base, b"", true)?; }
                     }
                 }
             }
         }
-        self.last_exit = 0;
+        self.last_exit = i32::from(self.vm.bc.run.dfail);
+        Ok(())
+    }
+
+    pub(super) fn bc_name(&self, a: u32, b: u32) -> Result<KBytes, Fail> {
+        Ok(bytes_in(self.vm.bc.pool.slice(a as usize, b as usize).ok_or(Invalid)?, &self.live)?)
+    }
+
+    // Only a non-empty indexed array refuses `declare -A`.
+    fn full_indexed(&self, name: &[u8]) -> bool {
+        matches!(self.arrays.arrays.get(name), Some(ShellArray::Indexed(v)) if !v.is_empty())
+    }
+
+    // A readonly operand is fatal for `declare`; `readonly`/`export` report it with
+    // status 1 and skip the operand, or with `stop` (a literal) end the command.
+    fn ro_fail(&mut self, name: &[u8], kind: u8, stop: bool) -> Result<(), Fail> {
+        let mut m = bytes_in(name, &self.live)?;
+        if !matches!(kind, D_READONLY | D_EXPORT) { return Err(Fail::Readonly(m)); }
+        m.try_extend_from_slice(b": readonly variable")?;
+        if stop { return Err(Fail::Arith(m)); }
+        self.vm.bc.run.dfail = true;
+        self.bc_arith_error(&m, false)
+    }
+
+    // The `declare` indexed/associative conversion error: the operand is skipped.
+    fn conv_fail(&mut self, name: &[u8], to_assoc: bool) -> Result<(), Fail> {
+        let what: &[u8] = if to_assoc { b": cannot convert indexed to associative array\n" } else { b": cannot convert associative to indexed array\n" };
+        for part in [b"bash: declare: ", name, what] { self.write_out(Chan::Stderr, part)?; }
+        (self.vm.bc.run.dfail, self.last_exit) = (true, 1);
         Ok(())
     }
 
     // Applies the attribute bits of a declare operand or literal to its name.
     fn decl_flags_apply(&mut self, name: &[u8], flags: u16) -> Result<(), Fail> {
         let fl = flags & 0xFF;
-        if fl & F_ASSOC != 0 && !self.arrays.arrays.contains_key(name) {
-            // An existing scalar becomes an empty associative array, not a converted element.
+        if fl & F_ASSOC != 0 && !self.arrays.is_assoc(name) {
+            // An existing scalar or empty indexed array becomes an empty associative array.
             if let Some(pos) = self.env.position(name) { drop(self.env.remove_at(pos)); }
             self.arrays.ensure_assoc(name, &self.live)?;
         }
