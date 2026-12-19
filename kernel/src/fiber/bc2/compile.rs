@@ -90,9 +90,9 @@ struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, sim
 // One open compound: pending false branch, end patch base, loop head, for header and outer pipe.
 #[derive(Default)]
 struct Open { site: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState }
-// A word scan in progress: cursor, pending run, quote state and destination.
+// A word scan in progress: cursor, pending run, quote state, $/continuation bits and destination.
 #[derive(Clone, Copy)]
-struct Scan { at: usize, end: usize, run: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32) }
+struct Scan { at: usize, end: usize, run: usize, q: u8, dqe: bool, var_nl: u8, kind: u8, name: (u32, u32) }
 const K_ARG: u8 = 0;
 const K_ASG: u8 = 1;
 const K_LIST: u8 = 2;
@@ -275,7 +275,7 @@ impl Front {
             return Ok(None);
         }
         if flags & W_VAR != 0 && kind != K_ASG { code.emit(LIT, &[start, start])?; }
-        self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, q: 0, dqe: false, kind, name });
+        self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, q: 0, dqe: false, var_nl: 0, kind, name });
         match self.scan_word(src, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
             Ok(true) => Ok(None),
@@ -309,21 +309,29 @@ impl Front {
                     if quoted && !s.dqe { emit(code, QUOTED, s.at, s.at)?; }
                     (s.q, s.dqe) = (s.q ^ 1, false);
                 }
-                (b'\\', Some(b'\n')) => len = 2,
+                (b'\\', Some(b'\n')) => {
+                    s.var_nl |= 2;
+                    if s.var_nl == 3 { return Ok(Err(End::Unsupported)); }
+                    len = 2;
+                }
                 (b'\\', Some(c)) if !quoted || matches!(c, b'$' | b'`' | b'"' | b'\\') => {
                     let w = match c { 0xF0.. => 4, 0xE0.. => 3, 0xC0.. => 2, _ => 1 }.min(rest.len());
                     emit(code, QUOTED, s.at + 1, s.at + 1 + w)?;
                     (s.dqe, len) = (s.dqe | quoted, 1 + w);
                 }
                 (b'\\', Some(_)) => { s.run = s.at; s.at += 1; continue; }
-                (b'$', _) => match param(rest) {
-                    Some((a, e, used)) if !matches!(rest.get(a..e), Some(b"@" | b"*")) || (quoted && (s.kind != K_ASG || rest.get(a..e) == Some(b"*"))) => {
-                        emit(code, if quoted || s.kind == K_ASG { QVAR } else { VAR }, s.at + 1 + a, s.at + 1 + e)?;
-                        (s.dqe, len) = (s.dqe | quoted, 1 + used);
+                (b'$', _) => {
+                    s.var_nl |= 1;
+                    if s.var_nl == 3 { return Ok(Err(End::Unsupported)); }
+                    match param(rest) {
+                        Some((a, e, used)) if !matches!(rest.get(a..e), Some(b"@" | b"*")) || (quoted && (s.kind != K_ASG || rest.get(a..e) == Some(b"*"))) => {
+                            emit(code, if quoted || s.kind == K_ASG { QVAR } else { VAR }, s.at + 1 + a, s.at + 1 + e)?;
+                            (s.dqe, len) = (s.dqe | quoted, 1 + used);
+                        }
+                        _ if quoted && rest.first() == Some(&b'"') => { s.run = s.at; s.at += 1; continue; }
+                        _ => return Ok(Err(End::Unsupported)),
                     }
-                    _ if quoted && rest.first() == Some(&b'"') => { s.run = s.at; s.at += 1; continue; }
-                    _ => return Ok(Err(End::Unsupported)),
-                },
+                }
                 _ => return Ok(Err(End::Unsupported)),
             }
             s.at += len;
@@ -465,8 +473,8 @@ impl Front {
                 if self.fst == 3 { self.fst = 4; } else { return Ok(Some(End::Unsupported)); }
             }
             Tok::Newline => {
-                if self.pipe.active && !self.had_cmd { return Ok(None); }
                 if self.pipe.neg && !self.had_cmd { return Ok(Some(End::Unsupported)); }
+                if (self.pipe.active || self.sc.is_some()) && !self.had_cmd { return Ok(None); }
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 (self.had_cmd, self.closed) = (false, false);
             }
