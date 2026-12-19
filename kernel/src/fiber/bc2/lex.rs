@@ -5,6 +5,8 @@ use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
 pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32;
 pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6;
+const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1;
+
 #[derive(Clone, Copy)]
 pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
 pub(super) enum LexErr { Mem(MemError), Unsupported, Syntax { line: u32, col: u32, msg: &'static [u8] } }
@@ -20,6 +22,9 @@ pub(super) fn step_end(bytes: &[u8], at: usize) -> usize {
     end
 }
 fn is_delim(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>') }
+pub(super) fn is_var_start(b: u8) -> bool {
+    syntax::ident_start(b) || matches!(b, b'{' | b'(' | b'[' | b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9')
+}
 // The end of an arithmetic body before its closing `))`: at most one scan step of
 // operators, digits and names, never a quote, expansion or line or position variable.
 pub(super) fn arith_end(b: &[u8]) -> Option<usize> {
@@ -49,8 +54,7 @@ fn arith_cmd_odd(b: &[u8]) -> bool {
         })
 }
 // Inside `[[ ]]` a single `<` or `>` compares strings.
-fn op_match(r: &[u8], cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
-    let (a, b) = (r.first().copied().unwrap_or(0), r.get(1).copied().unwrap_or(0));
+fn op_match(a: u8, b: u8, cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
     Ok(match (a, b) {
         (b'<' | b'>', c) if cond && !matches!(c, b'<' | b'>' | b'(' | b'&' | b'|') => Some((OP_CMP, 1)),
         (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'<', _) | (b'>', _) | (b'(', b'(') => return Err(LexErr::Unsupported),
@@ -66,27 +70,54 @@ fn op_match(r: &[u8], cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
 }
 
 pub(super) struct Lex {
-    pub(super) at: usize, pub(super) line: u32, pub(super) col: u32, pub(super) count: usize,
-    mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8, ident: bool, nest: KVec<(u8, u32)>, pub(super) cond: bool,
+    pub(super) at: usize, pub(super) end: usize, pub(super) line: u32, pub(super) col: u32, pub(super) count: usize,
+    mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8,
+    ident: bool, prev_dollar: bool, paren_ws: bool, paren_cmt: bool,
+    pooled: bool, pool_s: usize, copy_at: usize, copy_end: usize, nest: KVec<(u8, u32)>, pub(super) cond: bool,
 }
 
 impl Lex {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { at: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, tok_l: 1, tok_c: 1, flags: 0, ident: false, nest: KVec::new_in(live), cond: false }
+        Self {
+            at: 0, end: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0,
+            tok_l: 1, tok_c: 1, flags: 0, ident: false, prev_dollar: false, paren_ws: false, paren_cmt: false,
+            pooled: false, pool_s: 0, copy_at: 0, copy_end: 0, nest: KVec::new_in(live), cond: false,
+        }
     }
-    fn adv(&mut self, src: &[u8], rem: &mut usize) {
+    fn byte(&self, pool: &Pool, pos: usize) -> Option<u8> { (pos < self.end).then(|| pool.byte(pos)).flatten() }
+    fn adv(&mut self, pool: &mut Pool, rem: &mut usize, keep: bool) -> Result<(), LexErr> {
         let s = self.at;
-        let Some(&b) = src.get(s) else { return; };
-        if b == b'\n' { self.at += 1; self.line += 1; self.col = 1; }
-        else if b < 0x80 { self.at += 1; self.col += 1; }
-        else if let Some(ch) = src.get(s..(s + 4).min(src.len())).unwrap_or(b"").utf8_chunks().next().and_then(|c| c.valid().chars().next()) {
-            self.at += ch.len_utf8(); self.col += ch.len_utf16() as u32;
-        } else { self.at += 1; self.col += 1; }
-        *rem = rem.saturating_sub(self.at - s);
+        let Some(b) = self.byte(pool, s) else { return Ok(()); };
+        let mut tmp = [0u8; 4];
+        let n = if b == b'\n' {
+            self.at += 1; self.line += 1; self.col = 1; tmp[0] = b; 1
+        } else if b < 0x80 {
+            self.at += 1; self.col += 1; tmp[0] = b; 1
+        } else {
+            let sl = pool.slice(s, (s + 4).min(self.end)).unwrap_or(b"");
+            if let Some(ch) = sl.utf8_chunks().next().and_then(|c| c.valid().chars().next()) {
+                let len = ch.len_utf8();
+                self.at += len; self.col += ch.len_utf16() as u32;
+                for (d, &x) in tmp.iter_mut().zip(sl.iter().take(len)) { *d = x; }
+                len
+            } else { self.at += 1; self.col += 1; tmp[0] = b; 1 }
+        };
+        if keep && self.pooled { pool.extra.try_extend_from_slice(tmp.get(..n).unwrap_or(b""))?; }
+        *rem = rem.saturating_sub(n);
+        Ok(())
     }
-    fn adv2(&mut self, src: &[u8], rem: &mut usize) { self.adv(src, rem); self.adv(src, rem); }
+    fn adv2(&mut self, pool: &mut Pool, rem: &mut usize, keep: bool) -> Result<(), LexErr> {
+        self.adv(pool, rem, keep)?;
+        self.adv(pool, rem, keep)
+    }
+    fn skip_cont(&mut self, pool: &mut Pool, rem: &mut usize) -> Result<(), LexErr> {
+        if !self.pooled { (self.pooled, self.pool_s, self.copy_at, self.copy_end) = (true, pool.extra.len(), self.tok_s, self.at); }
+        self.adv2(pool, rem, false)
+    }
     fn push(&mut self, close: u8) -> Result<(), LexErr> {
         if self.nest.len() >= DEPTH_CAP as usize { return Err(LexErr::Unsupported); }
+        self.prev_dollar = false;
+        if close == Q_PAREN { (self.paren_ws, self.paren_cmt) = (true, false); }
         Ok(self.nest.try_push((close, self.line))?)
     }
     fn emit(&mut self, tok: Tok) -> Result<Option<Tok>, LexErr> {
@@ -94,87 +125,128 @@ impl Lex {
         if self.count > TOKEN_CAP { return Err(LexErr::Unsupported); }
         self.mode = 0; Ok(Some(tok))
     }
-    fn end_word(&mut self) -> Result<Option<Tok>, LexErr> {
-        let (s, e) = if self.flags & (W_QUOTED | W_SPECIAL) == W_QUOTED { (self.seg_s, self.seg_e) } else { (self.tok_s, self.at) };
+    fn end_word(&mut self, pool: &Pool) -> Result<Option<Tok>, LexErr> {
+        let (s, e) = if self.pooled { (pool.src_len + self.pool_s, pool.len()) }
+            else if self.flags & (W_QUOTED | W_SPECIAL) == W_QUOTED { (self.seg_s, self.seg_e) }
+            else { (self.tok_s, self.at) };
+        (self.pooled, self.prev_dollar) = (false, false);
         self.emit(Tok::Word { start: s as u32, end: e as u32, flags: self.flags, line: self.tok_l, col: self.tok_c })
     }
-    pub(super) fn step(&mut self, src: &[u8]) -> Result<Option<Tok>, LexErr> {
+    pub(super) fn step(&mut self, pool: &mut Pool) -> Result<Option<Tok>, LexErr> {
         let mut rem = SCAN_STEP;
         while rem > 0 {
-            let b = src.get(self.at).copied();
+            if self.copy_at < self.copy_end {
+                let mut tmp = [0u8; 64];
+                let n = rem.min(self.copy_end - self.copy_at).min(tmp.len());
+                if let Some(sl) = pool.slice(self.copy_at, self.copy_at + n) {
+                    for (d, &x) in tmp.iter_mut().zip(sl.iter()) { *d = x; }
+                    pool.extra.try_extend_from_slice(tmp.get(..n).unwrap_or(b""))?;
+                }
+                self.copy_at += n;
+                rem = rem.saturating_sub(n);
+                continue;
+            }
+            let b = self.byte(pool, self.at);
+            let next = self.byte(pool, self.at + 1);
             if let Some(&(top, line)) = self.nest.last() {
+                if top == Q_PAREN && self.paren_cmt {
+                    match b {
+                        None => return Err(LexErr::Unsupported),
+                        Some(b'\n') => { (self.paren_cmt, self.paren_ws) = (false, true); self.adv(pool, &mut rem, true)?; }
+                        Some(_) => self.adv(pool, &mut rem, true)?,
+                    }
+                    continue;
+                }
                 match b {
                     None => return Err(match top {
-                        _ if self.nest.len() > 1 => LexErr::Unsupported,
-                        b'\'' => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `''" },
-                        b'"' => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `\"'" },
+                        Q_SQ | Q_ANSIC => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `''" },
+                        Q_DQ => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `\"'" },
                         _ => LexErr::Unsupported,
                     }),
+                    Some(b'\'') if top == Q_ANSIC => { self.nest.pop(); self.prev_dollar = false; self.adv(pool, &mut rem, true)?; }
+                    Some(b'\\') if top == Q_ANSIC => self.adv2(pool, &mut rem, true)?,
                     Some(c) if c == top => {
-                        if top == b'\'' && self.nest.len() == 1 && self.flags & W_SPECIAL == 0 {
-                            self.seg_e = self.at;
-                        }
-                        self.nest.pop(); self.adv(src, &mut rem);
-                        if top == b'\'' && self.nest.is_empty() {
-                            if src.get(self.at).is_none_or(|&x| is_delim(x)) { return self.end_word(); }
+                        if top == Q_SQ && self.nest.len() == 1 && self.flags & W_SPECIAL == 0 { self.seg_e = self.at; }
+                        self.nest.pop(); self.prev_dollar = false; self.adv(pool, &mut rem, true)?;
+                        if top == Q_PAREN { self.paren_ws = false; }
+                        if top == Q_SQ && self.nest.is_empty() {
+                            if self.byte(pool, self.at).is_none_or(is_delim) { return self.end_word(pool); }
                             self.flags |= W_SPECIAL;
                         }
                     }
-                    Some(b'`') if top != b'\'' => return Err(LexErr::Unsupported),
-                    Some(b'\\') if top != b'\'' => self.adv2(src, &mut rem),
-                    Some(b'$') if top == b'"' && matches!(src.get(self.at + 1), Some(b'(' | b'{')) => { self.push(if src.get(self.at + 1) == Some(&b'(') { b')' } else { b'}' })?; self.adv2(src, &mut rem); }
-                    Some(b'(') if top == b')' => { self.push(b')')?; self.adv(src, &mut rem); }
-                    Some(c @ (b'\'' | b'"')) if top == b')' => { self.push(c)?; self.adv(src, &mut rem); }
-                    Some(b'{') if top == b'}' => return Err(LexErr::Unsupported),
-                    Some(b'\'' | b'"') if top == b'}' => return Err(LexErr::Unsupported),
-                    Some(_) => self.adv(src, &mut rem),
+                    Some(b'`') if top != Q_SQ && top != Q_ANSIC => return Err(LexErr::Unsupported),
+                    Some(b'\\') if top != Q_SQ && top != Q_ANSIC && next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
+                    Some(b'\\') if top != Q_SQ && top != Q_ANSIC => { if top == Q_PAREN { self.paren_ws = false; } self.prev_dollar = false; self.adv2(pool, &mut rem, true)?; }
+                    Some(b'$') if top == Q_DQ && matches!(next, Some(b'(' | b'{')) => { self.push(if next == Some(b'(') { Q_PAREN } else { Q_BRACE })?; self.adv2(pool, &mut rem, true)?; }
+                    Some(b'$') if matches!(top, Q_PAREN | Q_BRACE) && matches!(next, Some(b'\'' | b'"' | b'(' | b'{')) => {
+                        let c = match next { Some(b'\'') => Q_ANSIC, Some(b'"') => Q_DQ, Some(b'(') => Q_PAREN, _ => Q_BRACE };
+                        if top == Q_PAREN { self.paren_ws = false; }
+                        self.push(c)?; self.adv2(pool, &mut rem, true)?;
+                    }
+                    Some(b'(') if top == Q_PAREN => { self.push(Q_PAREN)?; self.adv(pool, &mut rem, true)?; }
+                    Some(b'{') if top == Q_BRACE => { self.push(Q_BRACE)?; self.adv(pool, &mut rem, true)?; }
+                    Some(c @ (b'\'' | b'"')) if matches!(top, Q_PAREN | Q_BRACE) => { if c == b'\'' && self.prev_dollar { return Err(LexErr::Unsupported); } if top == Q_PAREN { self.paren_ws = false; } self.push(c)?; self.adv(pool, &mut rem, true)?; }
+                    Some(b'#') if top == Q_PAREN && self.paren_ws => { self.paren_cmt = true; self.adv(pool, &mut rem, true)?; }
+                    Some(c) => { if top == Q_PAREN { (self.paren_ws, self.prev_dollar) = (is_delim(c), c == b'$'); } else if top == Q_BRACE { self.prev_dollar = c == b'$'; } self.adv(pool, &mut rem, true)?; }
                 }
                 continue;
             }
             match (self.mode, b) {
                 (0 | 1, None) => return self.emit(Tok::Eof(self.line, self.col)),
-                (0, Some(b' ' | b'\t' | b'\r')) | (1, Some(_)) if b != Some(b'\n') => self.adv(src, &mut rem),
+                (0, Some(b' ' | b'\t' | b'\r')) | (1, Some(_)) if b != Some(b'\n') => self.adv(pool, &mut rem, false)?,
                 (1, Some(b'\n')) => self.mode = 0,
-                (0, Some(b'\\')) if src.get(self.at + 1) == Some(&b'\n') => self.adv2(src, &mut rem),
+                (0, Some(b'\\')) if next == Some(b'\n') => self.adv2(pool, &mut rem, false)?,
                 (0, Some(b'#')) => self.mode = 1,
-                (0, Some(b'\n')) => { self.adv(src, &mut rem); return self.emit(Tok::Newline); }
+                (0, Some(b'\n')) => { self.adv(pool, &mut rem, false)?; return self.emit(Tok::Newline); }
                 // An arithmetic command is one token: its ASCII body fits one scan step.
-                (0, Some(b'(')) if !self.cond && src.get(self.at + 1) == Some(&b'(') => {
-                    let body = src.get(self.at + 2..).unwrap_or(b"");
+                (0, Some(b'(')) if !self.cond && next == Some(b'(') => {
+                    let body = pool.slice((self.at + 2).min(self.end), self.end).unwrap_or(b"");
                     let k = arith_end(body).ok_or(LexErr::Unsupported)?;
                     let end = self.at + 4 + k;
-                    if src.get(end).is_some_and(|&c| !is_delim(c)) || arith_cmd_odd(body.get(..k).unwrap_or(b"")) { return Err(LexErr::Unsupported); }
+                    if self.byte(pool, end).is_some_and(|c| !is_delim(c)) || arith_cmd_odd(body.get(..k).unwrap_or(b"")) { return Err(LexErr::Unsupported); }
                     let (start, line, col) = (self.at as u32, self.line, self.col);
-                    while self.at < end { self.adv(src, &mut rem); }
+                    while self.at < end { self.adv(pool, &mut rem, false)?; }
                     return self.emit(Tok::Word { start, end: end as u32, flags: W_SPECIAL | W_ARITH, line, col });
                 }
-                (0, Some(_)) => if let Some((kind, len)) = op_match(src.get(self.at..).unwrap_or(b""), self.cond)? {
+                (0, Some(c)) => if let Some((kind, len)) = op_match(c, next.unwrap_or(0), self.cond)? {
                     let (start, line, col) = (self.at as u32, self.line, self.col);
-                    for _ in 0..len { self.adv(src, &mut rem); }
+                    for _ in 0..len { self.adv(pool, &mut rem, false)?; }
                     return self.emit(Tok::Op { kind, start, end: self.at as u32, line, col });
-                } else { (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.ident, self.mode) = (self.at, self.at, self.at, self.line, self.col, 0, false, 2); },
-                (_, None) => return self.end_word(),
-                (_, Some(c)) if is_delim(c) => return self.end_word(),
+                } else { (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.ident, self.prev_dollar, self.mode) = (self.at, self.at, self.at, self.line, self.col, 0, false, false, 2); },
+                (_, None) => return self.end_word(pool),
+                (_, Some(c)) if is_delim(c) => return self.end_word(pool),
                 (_, Some(b'`')) => return Err(LexErr::Unsupported),
-                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'\'') => return Err(LexErr::Unsupported),
-                // A quote, escape or expansion before the sign makes the word a command name.
+                (_, Some(b'\\')) if next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
+                (_, Some(b'\\')) => { (self.flags, self.ident, self.prev_dollar) = (self.flags | W_QUOTED | W_SPECIAL, false, false); self.adv2(pool, &mut rem, true)?; }
+                // A quote, escape or expansion before `=` makes the word a command name.
                 (_, Some(c @ (b'\'' | b'"'))) => {
-                    if c != b'\'' || self.at > self.tok_s { self.flags |= W_SPECIAL; }
-                    self.ident = false;
-                    self.push(c)?; self.adv(src, &mut rem);
-                    if c == b'\'' && self.flags & W_SPECIAL == 0 { self.seg_s = self.at; self.flags |= W_QUOTED; }
+                    if c == b'\'' && self.prev_dollar { return Err(LexErr::Unsupported); }
+                    if c != b'\'' || self.at > self.tok_s || self.pooled { self.flags |= W_SPECIAL; }
+                    (self.flags, self.ident, self.prev_dollar) = (self.flags | W_QUOTED, false, false);
+                    self.push(c)?; self.adv(pool, &mut rem, true)?;
+                    if c == b'\'' && self.flags & W_SPECIAL == 0 { self.seg_s = self.at; }
                 }
-                (_, Some(b'\\')) => { (self.flags, self.ident) = (self.flags | W_SPECIAL, false); self.adv2(src, &mut rem); }
-                (_, Some(b'$')) if matches!(src.get(self.at + 1), Some(b'(' | b'{')) => { (self.flags, self.ident) = (self.flags | W_SPECIAL | W_VAR, false); self.push(if src.get(self.at + 1) == Some(&b'(') { b')' } else { b'}' })?; self.adv2(src, &mut rem); }
+                (_, Some(b'$')) if matches!(next, Some(b'\'' | b'"')) => {
+                    let q = if next == Some(b'\'') { Q_ANSIC } else { Q_DQ };
+                    (self.flags, self.ident, self.prev_dollar) = (self.flags | W_QUOTED | W_SPECIAL, false, false);
+                    self.push(q)?; self.adv2(pool, &mut rem, true)?;
+                }
+                (_, Some(b'$')) if matches!(next, Some(b'(' | b'{')) => {
+                    (self.flags, self.ident, self.prev_dollar) = (self.flags | W_SPECIAL | W_VAR, false, false);
+                    self.push(if next == Some(b'(') { Q_PAREN } else { Q_BRACE })?; self.adv2(pool, &mut rem, true)?;
+                }
+                (_, Some(b'$')) => {
+                    let var = next.is_some_and(is_var_start);
+                    (self.flags, self.ident, self.prev_dollar) = (self.flags | W_SPECIAL | if var { W_VAR } else { 0 }, false, !var);
+                    self.adv(pool, &mut rem, true)?;
+                }
                 (_, Some(c)) => {
-                    if c >= 0x80 && src.get(self.at..(self.at + 4).min(src.len())).unwrap_or(b"").utf8_chunks().next()
-                        .and_then(|u| u.valid().chars().next()).is_some_and(syntax::space) { return Err(LexErr::Unsupported); }
+                    if self.prev_dollar { if is_var_start(c) { self.flags |= W_VAR; } self.prev_dollar = false; }
                     if self.at == self.tok_s { self.ident = syntax::ident_start(c); }
                     else if c == b'=' && self.flags & W_EQ == 0 { if self.ident { self.flags |= W_EQ; } }
                     else if self.flags & W_EQ == 0 { self.ident &= syntax::ident_byte(c); }
-                    if matches!(c, b'*' | b'?' | b'[' | b'$' | b'~' | b'{' | b'}') { self.flags |= W_SPECIAL; }
-                    if c == b'$' { self.flags |= W_VAR; }
-                    self.adv(src, &mut rem);
+                    if matches!(c, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') { self.flags |= W_SPECIAL; }
+                    self.adv(pool, &mut rem, true)?;
                 }
             }
         }
