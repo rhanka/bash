@@ -435,10 +435,19 @@ impl Fiber {
             Some(FdEntry::Input(file) | FdEntry::ReadWrite(file)) => {
                 let empty = KChunks::new_in(&self.live);
                 let buf = file.buf.borrow();
-                let pos = file.pos.get();
+                let shared = fd == 0 && self.fds.grouped();
+                let pos = if shared { file.group_pos.get() } else { file.pos.get() };
                 let at = self.finish_stream(&mut Cursor::new(if file.device { &empty } else { &buf }, pos),
                     &opt, array.as_deref(), &targets, map, implicit)?;
-                file.pos.set(at);
+                if shared {
+                    // Mapfile takes the entire group input even when -n limits its rows.
+                    file.group_pos.set(if map { buf.len() } else { at });
+                    if !map && self.fds.input == StdinMode::Group {
+                        file.pos.set(file.pos.get().saturating_add(at.saturating_sub(pos)));
+                    }
+                } else {
+                    file.pos.set(at);
+                }
                 Ok(Flow::Next)
             }
             Some(FdEntry::Null) => {

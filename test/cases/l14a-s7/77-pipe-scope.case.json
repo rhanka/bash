@@ -1,0 +1,41 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": "A 1\nB 2\nC 3\n",
+    "/w/b": "D 4\nE 5\n",
+    "/w/path": "out\n",
+    "/w/empty": ""
+  },
+  "id": "l14a-s7/77-pipe-scope",
+  "steps": [
+    {
+      "script": "awk 'BEGIN {c=\"echo run >> log; echo line\";print (c | getline x),x,(c | getline x), (c \" \" | getline y),y;print (getline x < \"log\"),x}'; cat log"
+    },
+    {
+      "script": "awk 'BEGIN {print \"before\" > \"file\"; c=\"cat file; echo after > file; echo hidden >&2\";print (c | getline x),x;print (getline y < \"file\"),y}'"
+    },
+    {
+      "script": "awk 'BEGIN {print (\"echo one\" | getline $1)}'"
+    },
+    {
+      "script": "awk 'BEGIN {print (\"echo one\" | getline a[1])}'"
+    },
+    {
+      "script": "awk 'BEGIN {print (\"echo one\" |& getline a)}'"
+    },
+    {
+      "script": "awk 'BEGIN {print (\"echo bad >&2\" | getline v),v,(\"noSuchCommand999\" | getline v)}'"
+    },
+    {
+      "script": "awk 'function run(c) {return (c | getline x)} BEGIN {print run(\"echo ok\"),x,run(\"echo ok\")}'"
+    },
+    {
+      "script": "awk 'BEGIN {c=\"pwd; cd /; pwd\";while ((c | getline x)>0) print x}'; pwd"
+    }
+  ],
+  "title": "Isolated nested execution, exact text keys, shared writes and cursor errors"
+}

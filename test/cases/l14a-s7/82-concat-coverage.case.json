@@ -1,0 +1,29 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "one 1\ntwo 2\nthree 3\n",
+    "/w/b": "B 7\n",
+    "/w/m": "M 8\n",
+    "/w/e": "E 9\n"
+  },
+  "id": "l14a-s7/82-concat-coverage",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { v=1; print \"[\" v \"]\"; s=v \"-\" v \"-\" v; print s } { print $1 \":\" $2 \":\" NR }' in"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"a\" < \"b\" \"c\"), (\"a\" \"b\" < \"c\" \"d\"), (10 \" \" 20 < 30 \" \" 40), (1 2 == 1 2), (\"a\" ~ \"b\" \"c\"), (\"ab\" ~ \"a\" \"b\" ~ 1) }'"
+    },
+    {
+      "script": "awk 'BEGIN { A[\"ab\"]=7; print (\"a\" \"b\" in A), (\"x\" 1 > 0), (getline x < \"b\" \":\" x), (\"[\" (getline y < \"m\") \"]\" y) }'"
+    }
+  ],
+  "title": "Chained concatenation visits left operands first and groups comparisons and matches before joining"
+}

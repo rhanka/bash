@@ -1,0 +1,57 @@
+{
+  "id": "l9a2-s10/44-exec",
+  "title": "Literal argv, failures, isolated state and empty stdin",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/.d/h": "h",
+    "/work/B.txt": "xyz",
+    "/work/a": "a",
+    "/work/dir/c.txt": "abc",
+    "/work/dir/sub/z": "",
+    "/work/run": "echo script:\"$0\":\"$@\"; exit 4",
+    "/work/a ; $X": "x"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "ln -s dir link; find dir/ -exec printf '<%s>|%s|%s\\n' '{}' '{}:{}' '{}' \\;"
+    },
+    {
+      "script": "find dir -type f -exec echo fixed \\; -print"
+    },
+    {
+      "script": "find a -exec sh -c 'echo bad >&2; exit 7' \\; -a -print -o -exec echo WRONG \\;"
+    },
+    {
+      "script": "find a -exec sh -c 'exit 5' \\; -exec sh -c 'exit 4' \\; -exec true \\;"
+    },
+    {
+      "script": "printf ignored | find a -exec cat \\; -exec echo after \\;"
+    },
+    {
+      "script": "find a -exec sh -c 'X=inner; cd /; echo \"$X:$PWD\"' \\; -exec sh -c 'echo \"$X:$PWD\"' \\;"
+    },
+    {
+      "script": "find ./run -exec '{}' 'a b' \\;"
+    },
+    {
+      "script": "chmod +x run; find ./run -exec '{}' 'a b' \\;"
+    },
+    {
+      "script": "find 'a ; $X' -exec printf '<%s>\\n' '{}' \\;"
+    },
+    {
+      "script": "find a -name none -exec echo BAD \\; -o -type f"
+    }
+  ]
+}

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
 use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_FS_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
-use crate::mem::{Budget, KBytes, KVec, MemError};
+use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
 use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
 use crate::regex::{CompiledRegex, MatchError};
 use crate::util::{bytes_in, Env};
@@ -23,6 +23,9 @@ pub(crate) trait Runner {
     /// True when the host slice is spent and execution must suspend at the next
     /// statement-machine checkpoint. The default runner never suspends.
     fn poll_yield(&mut self) -> bool { false }
+    /// The native evaluator tests supply fixtures without a command frame.
+    #[cfg(test)]
+    fn fixture(&mut self, _path: &[u8]) -> Option<Res<Option<KChunks>>> { None }
 }
 
 #[derive(Clone, Copy)]
@@ -210,14 +213,18 @@ enum Task {
     Eval(u32), Unary(UnOp), BinaryRhs(BinOp, u32), BinaryApply(BinOp),
     MatchLit(BinOp, u32), ToBool, FieldRead, ArrRead(u32),
     InKey(u32), InTuple(u32, u16), TupleKeep(u16), TernaryBranch(u32, u32),
-    AssignVar(AssignOp, u32), AssignFieldIdx(AssignOp, u32), AssignFieldVal(AssignOp),
+    AssignVar(AssignOp, u32), AssignFieldRhs(AssignOp, u32), AssignFieldVal(AssignOp),
     AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
     IncField(bool, bool), IncArr(u32, bool, bool),
     Args(u32, u16), Call(u32, u32, u16),
+    GetlineSrc(u32, bool),
+    GetlineResume(u32, u32),
 }
 
 #[derive(Clone, Copy)]
 struct ArrEnt { aid: u32, key: u32, next: u32, prev: u32, older: u32, newer: u32, val: Val }
+/// Cursor key is a normalized file path or the exact command text.
+struct Cursor { pipe: bool, norm: KBytes, chunks: KChunks, pos: u64 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sig { None, Break, Continue, Return }
 
@@ -243,9 +250,9 @@ enum Ctrl {
     Delete { aid: u32, single: bool, idx: u32 },
 }
 
-const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call";
+const COV_NAMES: &str = "expr_stmt\0print\0printf\0if\0while\0do_while\0for\0for_in\0break\0continue\0next\0nextfile\0exit\0return\0delete\0block\0number\0string\0regex\0field\0variable\0array_access\0binary\0unary\0ternary\0assignment\0pre_increment\0pre_decrement\0post_increment\0post_decrement\0in\0tuple\0call\0getline";
 #[repr(u8)] #[derive(Clone, Copy)]
-enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call }
+enum Cov { ExprStmt, Print, Prtf, If, While, DoWhile, For, ForIn, Break, Del = 14, Block, Num, Str, Regex, Field, Var, Arr, Bin, Unary, Tern, Assign, PreInc, PreDec, PostInc, PostDec, In, Tuple, Call, Getline }
 
 #[derive(Clone, Copy)]
 pub(crate) struct RunLimits { pub max_iters: u64, pub max_elems: u64, pub max_str: u64, pub max_out: u64, pub max_fs: u64, pub max_depth: u64, pub max_fd: u64 }
@@ -315,6 +322,15 @@ pub(crate) struct State {
     arr_heads: KVec<u32>,
     targets: KVec<KBytes>,
     pub(crate) write: Option<VfsAccess>,
+    pub(crate) main_src: KChunks,
+    main_pos: u64,
+    main_on: bool,
+    gl_raw: KBytes,
+    cursors: KVec<Cursor>,
+    pub(crate) gl_norm: KBytes,
+    pub(crate) gl_pipe: bool,
+    pub(crate) open_failed: bool,
+    pub(crate) pend_open: bool,
 }
 
 fn cached_regex<'a>(
@@ -425,6 +441,9 @@ impl State {
             alias: KVec::new_in(budget), call_vals: KVec::new_in(budget),
             ret: Val::Uninit, depth: 0, arr_heads: KVec::new_in(budget), targets: KVec::new_in(budget),
             write: None,
+            main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
+            cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), gl_pipe: false, open_failed: false,
+            pend_open: false,
         }
     }
     pub(crate) fn release(&mut self) {
@@ -446,7 +465,9 @@ impl State {
         self.write = None;
         while let Some(mut t) = self.targets.pop() { rel_bytes(&mut t); core::mem::forget(t); }
         self.targets.shrink_to_fit();
-        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg] {
+        self.main_src.clear(); self.main_on = false; self.main_pos = 0;
+        self.cursors.release();
+        for b in [&mut self.rec0, &mut self.dyn_pat, &mut self.fs_pat, &mut self.range_on, &mut self.tmp_rec, &mut self.tmp_a, &mut self.tmp_b, &mut self.out, &mut self.err_msg, &mut self.gl_raw, &mut self.gl_norm] {
             rel_bytes(b);
         }
     }
@@ -478,6 +499,9 @@ impl State {
         self.alias.clear(); self.call_vals.clear(); self.ret = Val::Uninit; self.depth = 0; self.arr_heads.clear();
         for t in self.targets.as_mut_slice() { t.clear(); }
         self.targets.clear(); self.write = None;
+        self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
+        self.cursors.clear(); self.gl_norm.clear(); self.open_failed = false;
+        self.pend_open = false;
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
@@ -768,6 +792,61 @@ impl State {
         (n < u64::from(u32::MAX)).then_some(n as u32)
     }
     fn pop_for_in(&mut self, start: usize, len: usize) { for i in start..start + len { self.free_slot(self.for_in_keys[i]); } self.for_in_keys.truncate(start); }
+    /// Keep the shell buffer intact. Only the AWK cursor skips a leading BOM.
+    pub(crate) fn set_main_source(&mut self, chunks: KChunks) {
+        self.main_pos = bom_len(&chunks);
+        self.main_src = chunks; self.main_on = true;
+    }
+    /// Pulls the next raw LF record of the current main source into `out`.
+    pub(crate) fn main_next(&mut self, out: &mut KBytes, runner: &mut dyn Runner) -> Res<bool> {
+        if !self.main_on { return Ok(false); }
+        next_line(&self.main_src, &mut self.main_pos, out, runner)
+    }
+    #[inline(never)]
+    fn do_main_getline(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>) -> Res<f64> {
+        if !self.main_on { return Ok(-1.0); }
+        if !next_line(&self.main_src, &mut self.main_pos, &mut self.gl_raw, runner)? { return Ok(0.0); }
+        self.apply_getline_record(dest, prog, runner, vals, true)
+    }
+    fn cursor_ix(&self, norm: &[u8]) -> Option<usize> {
+        self.cursors.iter().position(|c| c.pipe == self.gl_pipe && c.norm.as_slice() == norm)
+    }
+    /// Transfer the pending path or command to the cursor without copying it.
+    #[inline(never)]
+    pub(crate) fn install_cursor(&mut self, chunks: KChunks) -> Res<()> {
+        let pos = bom_len(&chunks);
+        let key = core::mem::replace(&mut self.gl_norm, KBytes::new_in(&self.budget));
+        self.cursors.try_push(Cursor { pipe: self.gl_pipe, norm: key, chunks, pos }).map_err(Fail::Mem)
+    }
+    #[inline(never)]
+    fn cursor_next(&mut self, ix: u32, runner: &mut dyn Runner) -> Res<Option<bool>> {
+        let c = self.cursors.as_mut_slice().get_mut(ix as usize).ok_or(Fail::Mem(MemError::Overflow))?;
+        scan_line(&c.chunks, &mut c.pos, &mut self.gl_raw, runner, true)
+    }
+    /// Delivers the record in `gl_raw`: `$0` plus fields for a bare getline, else the variable.
+    /// Only a main-input read advances NR; explicit files leave the counters unchanged.
+    #[inline(never)]
+    fn apply_getline_record(&mut self, dest: u32, prog: &Program, runner: &mut dyn Runner, vals: &mut KVec<Val>, bump_nr: bool) -> Res<f64> {
+        if dest == u32::MAX || dest as usize == VAR_NF { self.pin_recs(vals)?; }
+        let buf = if dest == u32::MAX { &mut self.rec0 } else { &mut self.tmp_rec };
+        decode_into(buf, self.gl_raw.as_slice())?;
+        check_str(buf.len(), self.limits.max_str, &self.budget)?;
+        if dest == u32::MAX {
+            self.split_fields(prog, &mut |u| runner.work(u))?;
+        } else if matches!(dest as usize, VAR_NR | VAR_FNR | VAR_NF) {
+            let n = parse_f64_prefix(buf.as_slice()).unwrap_or(0.0);
+            self.write_var(prog, dest as usize, Val::Num(crate::num::f64_floor(n)))?;
+        } else {
+            let key = core::mem::replace(&mut self.tmp_rec, KBytes::new_in(&self.budget));
+            let r = self.set_var_bytes(dest as usize, key.as_slice());
+            self.tmp_rec = key;
+            r?;
+        }
+        if bump_nr {
+            let old = self.vars[VAR_NR]; self.vars[VAR_NR] = Val::Num(to_num(self, prog, old) + 1.0); self.drop_val(old);
+        }
+        Ok(1.0)
+    }
     fn print_rec0(&mut self, prog: &Program, file: bool) -> Res<()> {
         let ors = val_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), &self.budget, self.vars[VAR_ORS], &mut self.tmp_a)?;
         push_out(&mut self.out, self.rec0.as_slice(), &self.limits, file)?;
@@ -1308,7 +1387,7 @@ impl<'a> Ctx<'a> {
     fn pump(&mut self) -> ERes<RunOut> {
         while let Some(frame) = self.st.ctrl.last().copied() {
             if self.st.err_code != 0 { break; }
-            if self.st.write.is_some() || self.runner.poll_yield() { return Ok(RunOut::Yield); }
+            if self.st.pend_open || self.st.write.is_some() || self.runner.poll_yield() { return Ok(RunOut::Yield); }
             let child = self.st.child.take();
             let done = match frame {
                 Ctrl::Eval(base) => eval_expr(self, base)?,
@@ -1390,10 +1469,19 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
         Expr::Tuple(start, count) => { st.hit(Cov::Tuple as u8)?; st.push_t(tasks, Task::TupleKeep(count))?; return push_rev_args(st, tasks, start, count); }
         Expr::Ternary(c, t, e) => { st.hit(Cov::Tern as u8)?; (Task::TernaryBranch(t, e), c) }
         Expr::Assign(op, LValue::Var(vid), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignVar(op, vid), rhs) }
-        Expr::Assign(op, LValue::Field(idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignFieldIdx(op, rhs), idx_e) }
+        Expr::Assign(op, LValue::Field(idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignFieldRhs(op, idx_e), rhs) }
         Expr::Assign(op, LValue::Array(vid, idx_e), rhs) => { st.hit(Cov::Assign as u8)?; (Task::AssignArrRhs(op, vid, idx_e), rhs) }
         Expr::Inc(LValue::Field(idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncField(is_inc, is_post), idx_e) }
         Expr::Inc(LValue::Array(vid, idx_e), is_inc, is_post) => { st.hit(if is_inc { if is_post { Cov::PostInc } else { Cov::PreInc } } else if is_post { Cov::PostDec } else { Cov::PreDec } as u8)?; (Task::IncArr(vid, is_inc, is_post), idx_e) }
+        Expr::Getline(dest, src, pipe) => {
+            st.hit(Cov::Getline as u8)?;
+            if src == u32::MAX {
+                let r = st.st.do_main_getline(dest, st.prog, &mut *st.runner, vals);
+                let rc = st.res(r)?;
+                return st.push_v(vals, Val::Num(rc));
+            }
+            (Task::GetlineSrc(dest, pipe), src)
+        }
         Expr::Call(vid, pstart, pcount) => {
                 st.hit(Cov::Call as u8)?;
             // The core reserved names resolve ahead of any user definition.
@@ -1635,6 +1723,30 @@ fn restore_call(st: &mut Ctx<'_>, mut count: u32, sig: Option<Sig>) -> ERes<Opti
     Ok(Some(Sig::None))
 }
 
+/// Check the cache and descriptor cap before requesting a first read.
+#[inline(never)]
+fn proceed_file(st: &mut Ctx<'_>, tasks: &mut KVec<Task>, dest: u32) -> ERes<()> {
+    st.st.gl_raw.clear();
+    if let Some(ix) = st.st.cursor_ix(st.st.gl_norm.as_slice()) {
+        return st.push_t(tasks, Task::GetlineResume(dest, ix as u32));
+    }
+    let ix = st.st.cursors.len();
+    if ix as u64 >= st.st.limits.max_fd {
+        return Err(st.set_fail(raw_limit(st.budget, b"awk: file cursor", st.st.limits.max_fd, false, "maxFileDescriptors")));
+    }
+    st.push_t(tasks, Task::GetlineResume(dest, ix as u32))?;
+    #[cfg(test)]
+    if let Some(r) = st.runner.fixture(st.st.gl_norm.as_slice()) {
+        if let Some(chunks) = st.res(r)? {
+            let r = st.st.install_cursor(chunks);
+            st.res(r)?;
+        } else { st.st.open_failed = true; }
+        return Ok(());
+    }
+    st.st.pend_open = true;
+    Ok(())
+}
+
 #[inline(never)]
 fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()> {
     let budget = st.budget;
@@ -1679,7 +1791,7 @@ fn eval_task_slow(st: &mut Ctx<'_>, vals: &mut KVec<Val>, task: Task) -> ERes<()
         }
         Task::MatchLit(op, rid) => { st.hit(Cov::Regex as u8)?; pop_key(st, vals)?; let hit = st.match_lit(rid, true)?; st.push_bool(vals, if matches!(op, BinOp::NotMatch) { !hit } else { hit }) }
         Task::AssignFieldVal(op) => {
-            let (rhs, idx) = (st.pop_v(vals)?, st.pop_num(vals)?); let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
+            let idx = st.pop_num(vals)?; let rhs = st.pop_v(vals)?; let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?;
             let fv = st.read_field(idx); let out = apply_assign(&mut st.st, st.prog, op, fv, rhs);
             // Pin a record-span result: the store rebuilds the record under the span.
             let r = st.st.pin_one(out); let out = st.res(r)?; st.write_field_val(idx, out)?; st.push_v(vals, out)
@@ -1725,14 +1837,67 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, bas
                 if vid as usize == VAR_NF { let r = st.st.pin_one(out); out = st.res(r)?; let r = st.st.pin_recs(vals.as_mut_slice()); st.res(r)?; }
                 let r = st.st.write_var(st.prog, vid as usize, out); st.res(r)?; st.push_v(vals, out)?;
             }
-            Task::AssignFieldIdx(op, rhs) => { let idx = st.pop_num(vals)?; st.push_v(vals, Val::Num(idx))?; st.push_eval(tasks, Task::AssignFieldVal(op), rhs)?; }
+            Task::AssignFieldRhs(op, idx_e) => st.push_eval(tasks, Task::AssignFieldVal(op), idx_e)?,
             Task::AssignArrRhs(op, vid, idx_e) => st.push_eval(tasks, Task::AssignArrApply(op, vid), idx_e)?,
             Task::TupleKeep(c) => { let l = st.pop_v(vals)?; for _ in 1..c { let v = st.pop_v(vals)?; st.st.drop_val(v); } st.push_v(vals, l)?; }
+            Task::GetlineSrc(dest, pipe) => {
+                let v = st.pop_v(vals)?;
+                let r = getline_key(st.st, st.prog, st.runner, v, pipe);
+                st.st.drop_val(v);
+                st.res(r)?;
+                st.st.open_failed = false;
+                proceed_file(st, tasks, dest)?;
+                if st.st.pend_open { break; }
+            }
+            Task::GetlineResume(dest, ix) => {
+                let rc = if st.st.open_failed { -1.0 } else {
+                    let r = st.st.cursor_next(ix, st.runner);
+                    let Some(found) = st.res(r)? else {
+                        // Keep the partially scanned record and the cursor offset.
+                        st.push_t(tasks, task)?;
+                        break;
+                    };
+                    if found {
+                        let r = st.st.apply_getline_record(dest, st.prog, st.runner, vals, false);
+                        st.res(r)?
+                    } else { 0.0 }
+                };
+                st.push_v(vals, Val::Num(rc))?;
+            }
             _ => eval_task_slow(st, vals, task)?,
         }
     }
     if ticks > 0 { st.work_u(ticks)?; }
     Ok((tasks.len() == base).then_some(Sig::None))
+}
+
+fn bom_len(chunks: &KChunks) -> u64 {
+    let mut bom = [0u8; 3];
+    if chunks.read_at(0, &mut bom) == 3 && bom == *b"\xef\xbb\xbf" { 3 } else { 0 }
+}
+
+fn next_line(chunks: &KChunks, pos: &mut u64, out: &mut KBytes, runner: &mut dyn Runner) -> Res<bool> {
+    out.clear();
+    Ok(scan_line(chunks, pos, out, runner, false)?.unwrap_or(false))
+}
+
+/// Append one LF record (CR kept). Explicit cursors can suspend between windows.
+#[inline(never)]
+fn scan_line(chunks: &KChunks, pos: &mut u64, out: &mut KBytes, runner: &mut dyn Runner, resumable: bool) -> Res<Option<bool>> {
+    loop {
+        let mut buf = [0u8; crate::fiber::BYTE_CHUNK];
+        let n = chunks.read_at(*pos, &mut buf);
+        if n == 0 { return Ok(Some(!out.is_empty())); }
+        runner.work(1)?;
+        if let Some(i) = buf[..n].iter().position(|&c| c == b'\n') {
+            out.try_extend_from_slice(&buf[..i]).map_err(Fail::Mem)?;
+            *pos += (i + 1) as u64;
+            return Ok(Some(true));
+        }
+        out.try_extend_from_slice(&buf[..n]).map_err(Fail::Mem)?;
+        *pos += n as u64;
+        if resumable && runner.poll_yield() { return Ok(None); }
+    }
 }
 
 fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
@@ -1743,6 +1908,16 @@ fn decode_into(out: &mut KBytes, raw: &[u8]) -> Res<()> {
         if !c.invalid().is_empty() { out.try_extend_from_slice("\u{fffd}".as_bytes()).map_err(Fail::Mem)?; }
     }
     Ok(())
+}
+
+/// Resolve file names directly from the value. Pipe keys retain the exact command bytes.
+#[inline(never)]
+fn getline_key(st: &mut State, prog: &Program, runner: &mut dyn Runner, v: Val, pipe: bool) -> Res<()> {
+    st.gl_pipe = pipe;
+    let key = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), prog.strs.as_slice(), &st.budget, v, &mut st.tmp_a)?;
+    if !pipe { return runner.norm(key, &mut st.gl_norm); }
+    st.gl_norm.clear();
+    st.gl_norm.try_extend_from_slice(key).map_err(Fail::Mem)
 }
 
 /// Starts one write to a redirect target: the first write to a path truncates and every
@@ -1842,7 +2017,26 @@ fn print_val(pool: &[KBytes], rec0: &[u8], strs: &[KBytes], out: &mut KBytes, li
     push_out(out, formatted.as_slice(), lim, file)
 }
 
+/// Native-entry runner: explicit files resolve against the preloaded sources.
+#[cfg(test)]
+struct SrcRunner<'a> { sources: &'a [(&'a [u8], &'a [u8])], budget: Budget }
+#[cfg(test)]
+impl Runner for SrcRunner<'_> {
+    fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
+    fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
+    fn norm(&mut self, path: &[u8], out: &mut KBytes) -> Res<()> {
+        out.clear(); out.try_extend_from_slice(path).map_err(Fail::Mem)
+    }
+    fn fixture(&mut self, path: &[u8]) -> Option<Res<Option<KChunks>>> {
+        let mut chunks = KChunks::new_in(&self.budget);
+        let Some((_, data)) = self.sources.iter().find(|(n, _)| *n == path) else { return Some(Ok(None)) };
+        Some(chunks.try_append(data).map(|_| Some(chunks)).map_err(Fail::Mem))
+    }
+}
+
+#[cfg(test)]
 struct NoopRunner;
+#[cfg(test)]
 impl Runner for NoopRunner {
     fn work(&mut self, _: u64) -> Res<()> { Ok(()) }
     fn cov(&mut self, _: &str) -> Res<()> { Ok(()) }
@@ -1851,26 +2045,28 @@ impl Runner for NoopRunner {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn execute(budget: &Budget, prog: &Program, sources: &[(&[u8], &[u8])]) -> Res<(i32, KBytes, KBytes)> {
     let mut args = KVec::new_in(budget);
     if !(sources.is_empty() || (sources.len() == 1 && sources[0].0.is_empty())) {
         for &(n, _) in sources { args.try_push(bytes_in(n, budget).map_err(Fail::Mem)?).map_err(Fail::Mem)?; }
     }
     let env = Env::new_in(budget);
-    let (mut st, mut noop) = (State::idle(budget), NoopRunner);
+    let (mut st, mut noop) = (State::idle(budget), SrcRunner { sources, budget: budget.clone() });
     st.init(prog, args.as_slice(), &env, RunLimits::default())?;
     while matches!(st.run_blocks(prog, prog.begins.as_slice(), &mut noop, false)?, RunOut::Yield) {}
     if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
     if !st.exiting && (!prog.rules.is_empty() || !prog.ends.is_empty()) {
         let empty_stdin: [(&[u8], &[u8]); 1] = [(b"", b"")];
+        let mut rec = KBytes::new_in(budget);
         for &(name, raw) in if sources.is_empty() { empty_stdin.as_slice() } else { sources } {
             st.set_filename(name)?;
-            let (data, mut pos) = (raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw), 0usize);
-            while pos < data.len() {
-                let end = data[pos..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| pos + i);
-                let mut out = st.step_record(prog, &data[pos..end], &mut noop, false)?;
+            let mut chunks = KChunks::new_in(budget);
+            chunks.try_append(raw).map_err(Fail::Mem)?;
+            st.set_main_source(chunks);
+            while st.main_next(&mut rec, &mut noop)? {
+                let mut out = st.step_record(prog, rec.as_slice(), &mut noop, false)?;
                 while matches!(out, RunOut::Yield) { out = st.resume_record(prog, &mut noop, false)?; }
-                pos = if end < data.len() { end + 1 } else { data.len() };
                 if st.err_code != 0 { return Ok((st.err_code, st.out, st.err_msg)); }
                 if st.exiting { break; }
                 if st.next_file { st.next_file = false; break; }
