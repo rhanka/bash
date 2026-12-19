@@ -428,6 +428,7 @@ struct ForInit {
     delims: Delimiters,
     in_cond: bool,
     ev: Option<KBox<WordEval>>,
+    brace: Option<(KVec<KBytes>, KVec<KBytes>)>,
 }
 
 struct ForLoop {
@@ -610,6 +611,8 @@ pub(super) struct Simple {
     arr_vals: KVec<Option<KVec<KBytes>>>,
     pub(super) path: PathSearch,
     ev: Option<KBox<WordEval>>,
+    /// A brace word waiting on a host-mount listing (`brace_job`).
+    brace: Option<(KVec<KBytes>, KVec<KBytes>)>,
     pub(super) trace: opts::TraceBuf,
     /// Alias expansion may apply: argument field boundaries and the coverage length
     /// at entry (outer hits are truncated when the expansion enters, §4.4).
@@ -1083,6 +1086,7 @@ impl Fiber {
                         arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
+                        brace: None,
                         trace: opts::TraceBuf::new(&self.live),
                         alias_pending: false,
                         alias_prep: super::alias::AliasPrep::Idle,
@@ -1200,15 +1204,18 @@ impl Fiber {
                         let mut yielded = false;
                         while fi.word_idx < list.len() {
                             let w = list[fi.word_idx];
-                            if word_has_brace(ast, w) {
-                                self.hit("bash:expansion:word_glob")?;
-                                self.expand_mut_arg(ast, w, &mut fi.items)?;
-                                fi.word_idx += 1;
-                                continue;
-                            }
-                            if self.needs_mut(ast, w) {
+                            let brace = word_has_brace(ast, w);
+                            if brace || self.needs_mut(ast, w) {
                                 let fi_ref = &mut *fi;
-                                if !self.fields_job(ast, w, &mut fi_ref.ev, &mut fi_ref.items)? {
+                                let done = if brace {
+                                    if fi_ref.brace.is_none() {
+                                        self.hit("bash:expansion:word_glob")?;
+                                    }
+                                    self.brace_job(ast, w, &mut fi_ref.brace, &mut fi_ref.items)?
+                                } else {
+                                    self.fields_job(ast, w, &mut fi_ref.ev, &mut fi_ref.items)?
+                                };
+                                if !done {
                                     let part = self.vm.subst_req.take();
                                     self.vm.frames.try_push(Frame::ForInit(fi))?;
                                     let Some(part) = part else {
@@ -1597,6 +1604,7 @@ impl Fiber {
                         delims: Delimiters::new(),
                         in_cond,
                         ev: None,
+                        brace: None,
                     },
                     &self.live,
                 )
@@ -1948,9 +1956,15 @@ impl Fiber {
                 let plain = has_command || self.arrays.is_assoc(name);
                 while let Some(&w) = words.get(s.arr_vals.len()).filter(|_| !plain) {
                     let mut vals = None;
-                    if self.elem_needs_job(ast, &ast.parts[ast.words[w.0 as usize].parts.range()]) {
+                    let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+                    if self.elem_needs_job(ast, parts) || (word_has_brace(ast, w) && !keyed(ast, parts)) {
                         let mut out = KVec::new_in(&self.live);
-                        if !self.fields_job(ast, w, &mut s.ev, &mut out)? {
+                        let done = if word_has_brace(ast, w) {
+                            self.brace_job(ast, w, &mut s.brace, &mut out)?
+                        } else {
+                            self.fields_job(ast, w, &mut s.ev, &mut out)?
+                        };
+                        if !done {
                             return Ok(false);
                         }
                         vals = Some(out);
@@ -2137,10 +2151,12 @@ impl Fiber {
             }
             let word = arg_words[s.arg_idx];
             if word_has_brace(ast, word) {
-                if s.arg_idx < s.cov_wg_from {
+                if s.brace.is_none() && s.arg_idx < s.cov_wg_from {
                     self.hit("bash:expansion:word_glob")?;
                 }
-                self.expand_brace_word_args(ast, word, &mut s.args)?;
+                if !self.brace_job(ast, word, &mut s.brace, &mut s.args)? {
+                    return Ok(None);
+                }
                 s.arg_idx += 1;
                 continue;
             }
@@ -2397,7 +2413,11 @@ impl Fiber {
     /// other words (tilde, arithmetic, subscripts) expand and split in place.
     fn expand_mut_arg(&mut self, ast: &Ast, word: WordId, out: &mut KVec<KBytes>) -> Result<(), Fail> {
         if word_has_brace(ast, word) {
-            self.expand_brace_word_args(ast, word, out)
+            // Not resumable here: a host-mount listing stays an error, as for other words.
+            match self.brace_job(ast, word, &mut None, out)? {
+                true => Ok(()),
+                false => Err(Fail::GlobHost),
+            }
         } else {
             self.expand_arg_l4(ast, word, out)
         }
@@ -2915,8 +2935,7 @@ impl Fiber {
     /// An unkeyed, brace-free array-literal element that may substitute or glob: it expands
     /// before the assignment, resumably (substitutions, host-mount listings).
     fn elem_needs_job(&self, ast: &Ast, parts: &[WordPart]) -> bool {
-        let keyed = matches!(parts.first(), Some(WordPart::Literal(l)) if ast.bytes(*l).starts_with(b"["));
-        !keyed && !parts.iter().any(|p| matches!(p, WordPart::BraceExpand(_))) && self.parts_need_mut(ast, parts)
+        !keyed(ast, parts) && !parts.iter().any(|p| matches!(p, WordPart::BraceExpand(_))) && self.parts_need_mut(ast, parts)
     }
 
     /// Applies one `name`, `name=value` or `name+=value` operand of the legacy
@@ -4015,6 +4034,11 @@ fn split_keyed_array_parts(
 }
 
 /// True for an optionally signed run of ASCII digits (the operand form `exit` accepts).
+/// An array-literal element starting `[key]=`.
+fn keyed(ast: &Ast, parts: &[WordPart]) -> bool {
+    matches!(parts.first(), Some(WordPart::Literal(l)) if ast.bytes(*l).starts_with(b"["))
+}
+
 fn is_decimal(bytes: &[u8]) -> bool {
     let digits = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
     !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)

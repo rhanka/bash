@@ -1,0 +1,18 @@
+{
+  "id": "glob-brace-parity/empty-word-fields-b",
+  "steps": [
+    {
+      "script": "x=; printf '<%s>' \"$x\"'' \"$x$x\" ''\"$(true)\" ''$x* ''$x{,} b''$x a; echo"
+    },
+    {
+      "script": "x=' '; printf '<%s>' ''$x a; x=y; printf '<%s>' ''$x; echo"
+    },
+    {
+      "script": "x=; IFS=:; printf '<%s>' ''$x a; IFS=; printf '<%s>' ''$x b; echo"
+    },
+    {
+      "script": "x=; for i in ''$x; do echo \"[$i]\"; done; a=(''$x b); echo ${#a[@]}"
+    }
+  ],
+  "title": "empty-word field rules: quoted-only words, IFS and loop contexts"
+}

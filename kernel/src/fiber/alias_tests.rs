@@ -314,6 +314,7 @@ fn coverage_drain_shifts_suspended_alias_indices() {
             arr_vals: KVec::new_in(live),
             path: PathSearch::default(),
             ev: None,
+            brace: None,
             trace: super::opts::TraceBuf::new(live),
             alias_pending: true,
             alias_prep: super::alias::AliasPrep::Idle,

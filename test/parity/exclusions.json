@@ -36,7 +36,8 @@
     "l6b1-r5/raw-sentinel-pattern": "V105",
     "l14a-s6/47d-raised-depth": "V107",
     "l14a-s7/95-persistent-input": "V108",
-    "l16a1-s11/40-bzip-vector": "V106"
+    "l16a1-s11/40-bzip-vector": "V106",
+    "glob-brace-parity/div-brace-escaped-comma": "V109"
   },
   "divergences": {
     "V11": "sandbox",
@@ -105,6 +106,7 @@
     "V105": "kernel-divergence",
     "V106": "kernel-divergence",
     "V107": "sandbox",
-    "V108": "kernel-divergence"
+    "V108": "kernel-divergence",
+    "V109": "upstream-defect"
   }
 }
