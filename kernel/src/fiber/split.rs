@@ -55,6 +55,9 @@ impl Fiber {
             return Ok(());
         }
         let ws_only = ifs.iter().all(|c| b" \t\n".contains(c));
+        if items.is_empty() {
+            return ev.emit(self, b"", Kind::Split);
+        }
         let mut n = items.len();
         if !ws_only {
             while n > 0 && items[n - 1].is_empty() {
@@ -89,6 +92,11 @@ impl Fiber {
     pub(super) fn finish_fields(&mut self, ast: &Ast, segs: &[Seg], out: &mut KVec<KBytes>, hit: bool) -> Result<(), Fail> {
         if hit && !self.ifs_bytes().is_empty() && segs.iter().any(|s| matches!(s.kind, Kind::Split | Kind::Field)) {
             self.hit_coverage("bash:expansion:word_split")?;
+        }
+        // A word whose unquoted expansions and quoted parts are all empty (`''$x`) has no field.
+        let empty = |s: &Seg| s.bytes.is_empty() && s.kind != Kind::Break;
+        if !self.ifs_bytes().is_empty() && segs.iter().all(empty) && segs.iter().any(|s| matches!(s.kind, Kind::Split | Kind::Field)) {
+            return Ok(());
         }
         let start = out.len();
         self.assemble(ast, segs, out)?;

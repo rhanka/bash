@@ -1,0 +1,18 @@
+{
+  "id": "glob-brace-parity/empty-word-fields-a",
+  "steps": [
+    {
+      "script": "x=''; printf '<%s>' $x \"$x\" ''$x; echo"
+    },
+    {
+      "script": "x=; printf '<%s>' \"\"$x $x'' ''$x'' ''${x} ''$x\"$x\" $x\"$x\" ${x#a}'' ${x:-}'' a; echo"
+    },
+    {
+      "script": "x=; printf '<%s>' ''$(true) $(true)\"\" ''`true` a; echo"
+    },
+    {
+      "script": "set --; printf '<%s>' ''$@ ''$1 \"$@\"'' a; set -- \"\"; printf '<%s>' ''$@ ''$* b; echo"
+    }
+  ],
+  "title": "unquoted empty expansions glued to empty quoted parts yield no field"
+}

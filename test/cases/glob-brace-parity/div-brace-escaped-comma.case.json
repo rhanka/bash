@@ -1,0 +1,9 @@
+{
+  "id": "glob-brace-parity/div-brace-escaped-comma",
+  "steps": [
+    {
+      "script": "echo {a\\,b,c}"
+    }
+  ],
+  "title": "escaped comma inside a brace list"
+}
