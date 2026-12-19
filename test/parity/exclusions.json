@@ -30,6 +30,7 @@
     "l6b1/div-getopts-opterr": "V50",
     "l6b1/let-state": "V51",
     "l6b1/getopts-basic-loop": "pending-l6b2: shift coverage ids",
+    "szbc2-s5b/shipped-div": "pending-shipped: the shipped core keeps both empty quoted fields of one command, keeps an escaped brace comma, drops a later negated bracket glob in one command, matches [!x] as a set there and leaves brace fields unglobbed; these predate S5b and the candidate matches the shipped core",
     "l6b1/let-quote-adjacency": "V53",
     "l6b1/compgen-f-compopt": "pending-s5-s6: compopt not-executing diagnostic differs after the S6 merge; integration item",
     "l6b1-r5/raw-sentinel-pattern": "V105",
