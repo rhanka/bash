@@ -300,6 +300,11 @@ impl Lex {
                     while self.at < end { self.adv(pool, &mut rem, false)?; }
                     return self.emit(Tok::Word { start, end: end as u32, flags: W_SPECIAL | W_ARITH, line, col });
                 }
+                // A process substitution starts an argument word; the compiler admits only `<(...)`.
+                (0, Some(b'<')) if !self.cond && next == Some(b'(') => {
+                    (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.ident, self.prev_dollar, self.mode) = (self.at, self.at, self.at, self.line, self.col, W_SPECIAL | W_VAR, false, false, 2);
+                    self.push(Q_PAREN)?; self.adv2(pool, &mut rem, true)?;
+                }
                 (0, Some(c)) => if let Some((kind, len)) = op_match(c, next.unwrap_or(0), self.cond)? {
                     let (start, line, col) = (self.at as u32, self.line, self.col);
                     for _ in 0..len { self.adv(pool, &mut rem, false)?; }
@@ -308,6 +313,8 @@ impl Lex {
                 (_, None) => return self.end_word(pool),
                 (_, Some(c)) if is_delim(c) => {
                     if !self.cond && matches!(c, b'<' | b'>') {
+                        // Shipped joins a later `<(` to a word that starts with one.
+                        if next == Some(b'(') && self.byte(pool, self.tok_s) == Some(b'<') { return Err(LexErr::Unsupported); }
                         let raw = pool.slice(self.tok_s, self.at).unwrap_or(b"");
                         if self.pooled { return Err(LexErr::Unsupported); }
                         if self.flags == 0 && !raw.is_empty() && raw.iter().all(u8::is_ascii_digit) { self.flags |= W_IO; }

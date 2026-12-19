@@ -9,6 +9,7 @@ use crate::fs::{Code, Kind as FsKind, Ok_, Op};
 
 mod forms;
 mod func;
+mod proc;
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
@@ -60,7 +61,9 @@ pub(super) struct Run {
     // A condition keeps primary results private until its end publishes the last.
     truth: i32, cmp: usize,
     // A substitution's run holds its parent; the parent receives the capture.
-    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
+    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool,
+    // A process capture keeps its descriptor and the prior status; a command owns the descriptors it took.
+    proc: Option<(u32, i32)>, procs: u64, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
     undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
     // Active calls; a numeric `return` leaves its function once its own invocation completes.
@@ -73,7 +76,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
+            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, proc: None, procs: 0, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, redir_err: false, calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live) }
     }
@@ -236,6 +239,7 @@ impl Fiber {
                 if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
                     if i.op == STATUS && i.a == code::ASSIGNED && r.redir_err { self.last_arg = None; }
                     self.bc_restore_fds();
+                    self.bc_proc_end();
                     let r = &mut self.vm.bc.run;
                     (r.abort, r.started, r.subst, r.fd0, r.redir_err, self.last_exit) = (false, false, false, false, false, 1);
                 }
@@ -349,10 +353,13 @@ impl Fiber {
                     // Each enclosing capture holds its parent: the depth is that chain, at most three.
                     let (mut depth, mut up, cap) = (0u64, r.parent.as_deref(), self.shell.lim.vals[I_SUBST_DEPTH]);
                     while let Some(p) = up { (depth, up) = (depth + 1, p.parent.as_deref()); }
-                    if depth >= cap { return Err(Fail::SubstDepth { proc: false, cap }); }
+                    if depth >= cap { return Err(Fail::SubstDepth { proc: i.a & 2 != 0, cap }); }
+                    let proc = if i.a & 2 != 0 { Some((self.bc_proc_open()?, self.last_exit)) } else { None };
+                    let r = &mut self.vm.bc.run;
+                    if let Some((fd, _)) = proc { r.procs |= 1u64 << fd; }
                     let parent = core::mem::replace(r, Run::new(&self.live));
                     let r = &mut self.vm.bc.run;
-                    (r.parent, r.pc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc);
+                    (r.parent, r.pc, r.proc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc, proc);
                     r.pipes.try_push(Pipe { input: None, stage: None })?;
                     continue;
                 }
@@ -365,11 +372,17 @@ impl Fiber {
                     res?;
                     if !buf.is_empty() { continue; }
                     let mut out = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
-                    out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+                    let proc = r.proc;
+                    if proc.is_none() { out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1)); }
                     *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
                     let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(r.pc)?;
                     if c.op != CHILD { return Err(Invalid.into()); }
-                    (r.pc, r.cap, r.subst) = (c.b.checked_add(10).ok_or(Invalid)?, Some(out), true);
+                    let pc = c.b.checked_add(10).ok_or(Invalid)?;
+                    // A process capture hands back its path and keeps the prior status.
+                    if let Some((fd, st)) = proc {
+                        let path = self.bc_proc_fill(fd, &out)?;
+                        (self.vm.bc.run.pc, self.vm.bc.run.cap, self.last_exit) = (pc, Some(path), st);
+                    } else { (r.pc, r.cap, r.subst) = (pc, Some(out), true); }
                     continue;
                 }
                 _ => return Err(Invalid.into()),
@@ -707,6 +720,7 @@ impl Fiber {
             (self.stdin, self.fds.std[0]) = (prior, fd0);
         }
         self.bc_restore_fds();
+        self.bc_proc_end();
     }
 
     fn bc_restore_fds(&mut self) {

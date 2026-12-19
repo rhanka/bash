@@ -501,7 +501,7 @@ impl Front {
             if s.q >= 5 {
                 let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
                 match (b, src.byte(s.at + 1).filter(|_| s.at + 1 < s.end)) {
-                    (b'`', _) => { s.q -= 5; return self.open_child(s, (s.ansic_end + src.src_len, src.len()), true, code); }
+                    (b'`', _) => { s.q -= 5; return self.open_child(s, (s.ansic_end + src.src_len, src.len()), true, false, code); }
                     (b'\\', _) if s.kind == K_BODY => return Ok(Err(End::Unsupported)),
                     (b'\\', Some(c)) if matches!(c, b'$' | b'`' | b'\\') || (c == b'"' && s.q == 6) => { src.extra.try_push(c)?; s.at += 2; }
                     _ => { src.extra.try_push(b)?; s.at += 1; }
@@ -509,6 +509,11 @@ impl Front {
                 continue;
             }
             let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
+            // A process substitution, lexed as a whole unquoted argument word, becomes a `/dev/fd` path.
+            if b == b'<' && s.q == 0 {
+                if s.kind != K_ARG || self.nest >= 3 { return Ok(Err(End::Unsupported)); }
+                return self.open_child(s, (s.at + 2, s.end), false, true, code);
+            }
             let quoted = s.q == 1;
             let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST);
             if s.q == 2 {
@@ -563,7 +568,7 @@ impl Front {
                                 self.use_var();
                                 (s.dqe, len) = (s.dqe | quoted, 1 + used);
                             }
-                            None if rest.get(1) != Some(&b'(') && self.subst_ok(s.kind, quoted) => return self.open_child(s, (s.at + 2, s.end), false, code),
+                            None if rest.get(1) != Some(&b'(') && self.subst_ok(s.kind, quoted) => return self.open_child(s, (s.at + 2, s.end), false, false, code),
                             _ => return Ok(Err(End::Unsupported)),
                         }
                         s.at += len;
@@ -607,11 +612,11 @@ impl Front {
     fn subst_ok(&self, kind: u8, quoted: bool) -> bool {
         self.nest < 3 && kind != K_REDIR && (quoted || matches!(kind, K_ARG | K_ASG | K_LIST | K_COND | K_HERE))
     }
-    fn open_child(&mut self, mut s: Scan, body: (usize, usize), tick: bool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
+    fn open_child(&mut self, mut s: Scan, body: (usize, usize), tick: bool, proc: bool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
         let quoted = s.q == 1;
         // A split word is already open: an empty quote would keep an empty capture as a field.
         if quoted || !matches!(s.kind, K_ARG | K_LIST) { code.emit(QUOTED, &[s.at as u32, s.at as u32])?; }
-        self.csite = Some(code.branch(CHILD, 0)?);
+        self.csite = Some(code.branch(CHILD, if proc { 2 } else { 0 })?);
         let live = self.frames.budget();
         let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
         (c.capture, c.eof, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, tick, self.nest + 1, 2, body.0, body.1, s.dqe | quoted);
@@ -770,7 +775,7 @@ impl Front {
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
         // A backquote span keeps its quotes and skips the closing one; a split capture is a variable piece.
         let (a, at) = if src.byte(s.at) == Some(b'`') { (s.run, s.at + 1) } else { (s.at + 1, at) };
-        code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) { VAR } else { QVAR }, &[a as u32, at as u32])?;
+        code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) && src.byte(s.at) != Some(b'<') { VAR } else { QVAR }, &[a as u32, at as u32])?;
         (s.at, s.run) = (at, at);
         self.scan = Some(s);
         Ok(None)
