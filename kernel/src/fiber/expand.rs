@@ -1092,7 +1092,10 @@ impl Fields {
     }
 }
 
+/// Also `true` for a top-level word mixing an unquoted parameter with quoted parts
+/// (`''$x`): the segment path drops it when everything expands empty.
 fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
+    let (mut unq, mut quo) = (false, false);
     for &p in parts {
         match p {
             WordPart::ArithExpand { .. }
@@ -1100,7 +1103,9 @@ fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
             | WordPart::CommandSubst { .. }
             | WordPart::ProcessSubst { .. }
             | WordPart::BraceExpand(_) => return true,
+            WordPart::SingleQuoted(_) | WordPart::AnsiCQuoted(_) => quo = true,
             WordPart::DoubleQuoted(inner) => {
+                quo = true;
                 if parts_need_mut(ast, &ast.parts[inner.range()], false) {
                     return true;
                 }
@@ -1111,11 +1116,12 @@ fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
                 if name.contains(&b'[') || pe.op.is_some() || (top && matches!(name, b"@" | b"*")) {
                     return true;
                 }
+                unq = true;
             }
             _ => {}
         }
     }
-    false
+    top && unq && quo
 }
 
 pub(super) fn word_has_colon_tilde(ast: &Ast, word: WordId) -> bool {
