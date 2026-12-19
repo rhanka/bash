@@ -4,7 +4,7 @@
 use super::code::{Fault::Invalid, Insn, ASETA};
 use super::*;
 use crate::fiber::array::{ShellArray, VarAttrs};
-use crate::fiber::expand::{number, BYTE_CHUNK};
+use crate::fiber::expand::number;
 use crate::fiber::param::{split_sub, PVal};
 use crate::fiber::syntax::utf16_len;
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};

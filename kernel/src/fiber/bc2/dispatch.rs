@@ -156,20 +156,7 @@ impl Fiber {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
             let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
-            // A shared one-shot call waits for room. Yielding here charges nothing.
-            let (r, call) = (&m.run, matches!(m.run.phase, Phase::Lookup(_)));
-            let step = call || (!r.abort && match i.op {
-                VAR | QVAR => r.off == 0 && r.held.is_none() && m.source.get(i.a as usize..i.b as usize)
-                    .is_some_and(|s| s.starts_with(b"(("))
-                    || r.off == 0 && r.held.is_none() && m.source.get(i.a as usize..i.b as usize)
-                    .is_some_and(|s| s.first() == Some(&b'#') && s.get(1..).is_some_and(|r| r.contains(&b'['))),
-                END_WORD => r.split && r.meta && !self.opts.noglob,
-                SET | APND | ASET | ASETA | ELEM | AEND | DECL => true,
-                _ => false,
-            });
-            if step && !self.bc_room() { return Ok(Some(Step::OutOfFuel)); }
-            let m = &mut self.vm.bc;
-            if call {
+            if matches!(m.run.phase, Phase::Lookup(_)) {
                 let Phase::Lookup(call) = core::mem::replace(&mut m.run.phase, Phase::Waiting)
                     else { return Err(Invalid.into()) };
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
