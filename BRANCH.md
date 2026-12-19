@@ -43,9 +43,12 @@ command name shipped runs, empty `if`/`while`/`until` conditions, and closing ke
 
 ## Feedback Loop
 Slice S4b of SZ-BC2 §6.2, second seam. Unmodelled forms (case inside `$(…)`, extglob groups in patterns, C-style
-headers without exactly two `;`, `break`/`continue`) return `sh2: unsupported` before effects.
+headers without exactly two `;`, `break`/`continue`) return `sh2: unsupported` before effects. Also rejected
+before effects: `;;` outside a `case` arm list (`case … ;;; esac`, `esac;;`), and a loop over the parameters in a script
+that may turn `set -u` on. The implicit list matches shipped; shipped differs from just-bash 3.6.0 on a non-default
+`IFS` and on a tab-only parameter (pre-existing, outside this slice).
 
 ## Plan / Todo (lot-based)
 - [ ] `case`: lexer terminators, compile states, case TEST and subject drop, status rules.
-- [ ] Loop forms: implicit `"$@"` lists, C-style `for`, empty conditions, closing keywords after compounds, `select`.
+- [ ] Loop forms: implicit lists (each parameter split alone, empty ones dropped, no glob: the shipped rule), C-style `for`, empty conditions, closing keywords after compounds, `select`.
 - [ ] Rust tests, `test/szbc2-s4b2.test.mjs` differential and fuzz, oracle case `test/cases/szbc2/s4b2`.
