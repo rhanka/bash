@@ -1,0 +1,25 @@
+{
+  "id": "szbc2-s5a/arrays",
+  "title": "Indexed and associative arrays, subscript assignment, expansion forms and declare attributes",
+  "steps": [
+    { "script": "a=(1 2 3); echo \"${a[@]}\"; echo \"${#a[@]}\"; echo \"${a[0]}${a[2]}\"" },
+    { "script": "a=(1 'b c' ''); echo \"${#a[@]}\"; for i in \"${a[@]}\"; do echo \"[$i]\"; done" },
+    { "script": "a=([3]=x [1]=y); echo \"${a[@]}\"; echo \"${#a[@]}\"; echo \"${a[1]} ${a[3]}\"" },
+    { "script": "a[0]=p; a[2]=q; echo \"${a[@]} ${#a[@]}\"" },
+    { "script": "a=(1 2); a[1]=9; a+=(3); echo \"${a[@]} ${#a[@]}\"" },
+    { "script": "a=(ab cde); echo \"${#a[1]} ${#a} ${#a[@]}\"" },
+    { "script": "echo \"[${a[@]}] [${a[*]}]\"" },
+    { "script": "a=(x); unset a; echo \"[${a[@]}]\"" },
+    { "script": "a=('x y' z); echo ${a[@]}; echo \"${a[*]}\"; echo \"${a[@]}\"" },
+    { "script": "declare -A m=([k]='v v' [z]=''); echo \"${m[k]}|${m[z]}|${#m[@]}\"" },
+    { "script": "declare -A m=([k]=v); m[k]=w; echo \"${m[k]}\"" },
+    { "script": "a=(1); a=(2) | echo \"${a[@]}\"; echo \"${a[@]}\"" },
+    { "script": "a=(1); v=$(a=(2); echo \"${a[@]}\"); echo \"$v ${a[@]}\"" },
+    { "script": "readonly r=1; r=2; echo never" },
+    { "script": "export e=1; echo $e" },
+    { "script": "local l=1; echo after" },
+    { "script": "declare -i n=5; echo \"$n\" | cat; echo \"$n\"" },
+    { "script": "x=1; declare -a x; echo \"$x\"" },
+    { "script": "declare -A z=(); echo \"[${z[@]}]${#z[@]}\"" }
+  ]
+}

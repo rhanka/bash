@@ -1,5 +1,6 @@
 {
   "cases": {
+    "szbc2-s5a/arrays": "pending-s5a2: the just-bash snapshot of this case lands with S5a part 2 (feat/szbc2-s5a)",
     "l5/06-fn-attrs-global-quirk": "not-covered: the script pipes through env and sort, which land in a later lot",
     "l5/28-redir-order-and-dup": "V21",
     "l5/29-redir-append-clobber-noclobber": "V22",
