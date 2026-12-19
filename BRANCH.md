@@ -16,6 +16,7 @@ First seam of slice S4b (`spec/lots/SZ-BC2.md` §6.2): `{ }` groups, `( )` subsh
   - `kernel/src/fiber/bc2/**`
   - `kernel/src/fiber/vm.rs` (one wrapper inside an existing `#[cfg(feature = "bc2")]` block)
   - `test/szbc2-s4b.test.mjs`
+  - `test/szbc2.test.mjs` (rows that expected S4b constructs to be rejected)
   - `test/cases/szbc2/s4b.*`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
