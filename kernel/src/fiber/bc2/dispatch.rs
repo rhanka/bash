@@ -189,11 +189,11 @@ impl Fiber {
             if r.abort {
                 match i.op {
                     CHILD => next = i.b.checked_add(10).ok_or(Invalid)?,
-                    INVOKE => {
+                    INVOKE | AEND => {
                         r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
                         r.marks.truncate(i.a as usize);
                     }
-                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS => {}
+                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | MARK | ASET | ASETA | ELEM | APND | DECL => {}
                     _ => return Err(Invalid.into()),
                 }
                 if matches!(i.op, INVOKE | STATUS) { (r.abort, r.started, r.subst, self.last_exit) = (false, false, false, 1); }
@@ -206,18 +206,21 @@ impl Fiber {
                     if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
                     continue;
                 },
-                SET => {
+                SET | APND => {
                     let base = r.marks.pop().ok_or(Invalid)?;
                     if r.values.len() != base + 1 { return Err(Invalid.into()); }
                     let value = r.values.pop().ok_or(Invalid)?;
                     let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
-                    let done = match src.get(i.a as usize..i.b as usize) {
-                        Some(name) => self.assign_param(name, value).map(drop),
-                        None => Err(Invalid.into()),
-                    };
+                    let name = bytes_in(src.get(i.a as usize..i.b as usize).ok_or(Invalid)?, &self.live)?;
                     self.vm.bc.source = src;
-                    done?;
+                    self.bc_assign(&name, value, i.op == APND)?;
+                    // Subscript arithmetic and value copies are one-shot shared calls.
+                    self.bc_defer();
                 }
+                ASET | ASETA => { self.bc_aset(&i)?; self.bc_defer(); }
+                ELEM => { self.bc_elem(&i)?; self.bc_defer(); }
+                AEND => { self.bc_aend(&i)?; self.bc_defer(); }
+                DECL => { self.bc_decl(&i)?; self.bc_defer(); }
                 ITER => {
                     let base = r.marks.get(i.a as usize).copied().unwrap_or(r.values.len());
                     let l = r.loops.last_mut().ok_or(Invalid)?;
@@ -262,9 +265,11 @@ impl Fiber {
                 }
                 STATUS => {
                     if i.a == code::ASSIGNED { self.last_arg = None; }
-                    // A bare assignment keeps the status of its last substitution.
+                    // A bare assignment keeps the status of its last substitution; a
+                    // decl-only command keeps the status its DECL op already set.
                     let assigned = if r.subst { self.last_exit } else { 0 };
-                    (self.last_exit, r.started, r.subst) = (if i.a == code::ASSIGNED { assigned } else { i.a as i32 }, false, false);
+                    let st = if i.a == code::ASSIGNED { assigned } else if i.a == code::KEEP { self.last_exit } else { i.a as i32 };
+                    (self.last_exit, r.started, r.subst) = (st, false, false);
                 }
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
                 RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
