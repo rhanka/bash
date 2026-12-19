@@ -1,0 +1,17 @@
+{
+  "id": "l14a-s8/69c-pipe-lifetime",
+  "title": "Independent pipe caches for consecutive commands and executions",
+  "cwd": "/w",
+  "env": {"LC_ALL":"C","TZ":"UTC"},
+  "files": {
+    "/w/foo": "original\nsecond\n"
+  },
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (\"cat foo\" | getline x),x }'; echo changed > foo; awk 'BEGIN { print (\"cat foo\" | getline x),x }'"
+    },
+    {
+      "script": "echo again > foo; awk 'BEGIN { print (\"cat foo\" | getline),$0 }'"
+    }
+  ]
+}

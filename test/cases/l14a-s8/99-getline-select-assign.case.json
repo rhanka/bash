@@ -1,0 +1,394 @@
+{
+  "id": "l14a-s8/99-getline-select-assign",
+  "title": "Getline forms in selections, else-arm assignment and operator token names",
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f": "l1\nl2\n"
+  },
+  "steps": [
+    {
+      "script": "awk 'BEGIN { x = getline ? \"Y\" : \"N\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline v < \"f\" ? \"Y\" : \"N\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo a\" | getline ? \"Y\" : \"N\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo b\" | getline v ? \"Y\" : \"N\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 && getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 && getline v < \"f\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 && \"echo a\" | getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 && \"echo b\" | getline v; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline && 1; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline v < \"f\" && 1; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo a\" | getline && 1; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo b\" | getline v && 1; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 || getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 || getline v; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 || getline v < \"f\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 || \"echo a\" | getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 || \"echo b\" | getline v; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline || 0; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline v < \"f\" || 0; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo a\" | getline || 0; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo b\" | getline v || 0; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline v < \"f\" < 2; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo b\" | getline v < 2; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline == 1; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline v < \"f\" == 1; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo a\" | getline == 1; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo b\" | getline v == 1; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 == getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 == getline v < \"f\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 == \"echo a\" | getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 == \"echo b\" | getline v; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"p\" getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"p\" getline v < \"f\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"p\" \"echo a\" | getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"p\" \"echo b\" | getline v; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline \"s\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = getline v < \"f\" \"s\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo a\" | getline \"s\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = \"echo b\" | getline v \"s\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"p\" (getline) \"s\", v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"p\" (getline v < \"f\") \"s\", v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"p\" (\"echo a\" | getline) \"s\", v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"p\" (\"echo b\" | getline v) \"s\", v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline) == 1, v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline v < \"f\") == 1, v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"echo a\" | getline) == 1, v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"echo b\" | getline v) == 1, v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? getline : 9; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? getline v < \"f\" : 9; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? \"echo a\" | getline : 9; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? \"echo b\" | getline v : 9; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 9 : getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 9 : getline v < \"f\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 9 : \"echo a\" | getline; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 9 : \"echo b\" | getline v; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 9 : getline ? \"Y\" : \"N\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 9 : getline v < \"f\" ? \"Y\" : \"N\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 9 : \"echo a\" | getline ? \"Y\" : \"N\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 9 : \"echo b\" | getline v ? \"Y\" : \"N\"; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? getline ? \"Y\" : \"N\" : 9; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? getline v < \"f\" ? \"Y\" : \"N\" : 9; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? \"echo a\" | getline ? \"Y\" : \"N\" : 9; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? \"echo b\" | getline v ? \"Y\" : \"N\" : 9; print x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { while ((getline) > 0) n++; print n }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { while ((getline v < \"f\") > 0) n++; print n }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { while ((\"echo a\" | getline) > 0) n++; print n }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { while ((\"echo b\" | getline v) > 0) n++; print n }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { if (!(getline)) print \"no\"; else print \"yes\", v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { if (!(getline v < \"f\")) print \"no\"; else print \"yes\", v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { if (!(\"echo a\" | getline)) print \"no\"; else print \"yes\", v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { if (!(\"echo b\" | getline v)) print \"no\"; else print \"yes\", v }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk '{ x = getline ? \"Y\" : \"N\"; print NR, x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk '{ x = getline v < \"f\" ? \"Y\" : \"N\"; print NR, x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk '{ x = \"echo a\" | getline ? \"Y\" : \"N\"; print NR, x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk '{ x = \"echo b\" | getline v ? \"Y\" : \"N\"; print NR, x, v, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = * 2 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1; * 2 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = ** 2 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = ^ 2 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = / 2 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = % 2 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : y = 2; print x, y }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? 1 : y = 2; print x, y }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { 0 ? z = 1 : z = 2; print z }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : y += 2; print x, y }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : 0 ? 2 : y = 3; print x, y }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : y = 2 ? 5 : 6; print x, y }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : $1 = 4; print x, $0 }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : 2 = 3; print x }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : y = 2 || 0; print x, y }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 1 ? 1 : 2 || 7; print x }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : 0 || 7; print x }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { x = 0 ? 1 : 2 in A; print x }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print 0 ? 1 : y = 2; print y }'",
+      "stdin": "row\n"
+    },
+    {
+      "script": "awk 'BEGIN { print (1 / ) }'",
+      "stdin": "row\n"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "id": "l14a-s8/65-child-effects",
+  "title": "Child VFS writes, scope, inherited exports, empty stdin and suppressed diagnostics",
+  "cwd": "/w",
+  "env": {"LC_ALL":"C","TZ":"UTC","COLOR":"blue"},
+  "files": {
+    "/w/sub/input": "inner\n"
+  },
+  "capture": {
+    "coverage": true
+  },
+  "steps": [
+    {
+      "script": "awk 'BEGIN { c=\"echo $COLOR; cd sub; export COLOR=red; pwd; echo $COLOR > result\"; print (c | getline x),x; print (c | getline x),x; print (getline v < \"sub/result\"),v }'; pwd; echo \"$COLOR\""
+    },
+    {
+      "script": "awk '{ print (\"cat\" | getline a),a,NR,$0; print (\"cat sub/input\" | getline b),b,NR,$0 }'",
+      "stdin": "outer\nagain\n"
+    },
+    {
+      "script": "awk 'BEGIN { v=\"kept\"; print (\"echo err >&2; false\" | getline v),v; print (\"echo ok; false\" | getline v),v; print (\"echo x; exit 9\" | getline),$0 }'"
+    }
+  ]
+}
