@@ -618,12 +618,66 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
   for (const [value, status, out] of [[1n, 126, ""], [2n, 0, "y\n"]]) {
     compare("[[ a == a ]] && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
   }
-  for (const script of ["[[ a == ]]", "[[ a == a* ]]", "[[ -z $v ]]", "[[ a == $p ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
-    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$((echo a) )\"", "echo $((2*3))", "echo $((2+))", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\"", "echo $((a++))", "echo \"${@:-x}\""]) {
+  for (const script of ["[[ a == ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
+    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$((echo a) )\"", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\"", "echo \"${@:-x}\""]) {
     if (!candidate) break;
     const r = run(candidate, "foo; " + script, 1n);
     assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);
   }
+});
+
+test("SZ-BC2 S3a arithmetic and condition rows match on both cores", () => {
+  const [c, snap] = ["case", "snap"].map(k => JSON.parse(readFileSync(new URL(`./cases/szbc2/staged.${k}.json`, import.meta.url))));
+  c.steps.forEach((step, k) => compare(step.script, snap.steps[k].exitCode, snap.steps[k].stdout));
+  compare("echo $(( 1 + 2 * 3 )) $(( (1+2)*3 )) $(( 2**3**2 )) $(( -7%3 )) $(( 16#ff )) $(( 1 ? 2 : 3 ))", 0, "7 9 512 -1 255 2\n");
+  compare("x=0; (( x++ || x++ )); echo $x $?; echo $(( 0 && y++ )) $(( 1 || (y=5) )) \"${y:-u}\"", 0, "2 0\n0 1 u\n");
+  compare("echo $((1/0)) x; echo $?; ((1/0)); echo $?; (( 1 + )); echo $?; echo $(( 2+ )) z; (( 0 )); echo $?", 0, "1\n1\n1\n1\n");
+  compare("echo $(( 9223372036854775807 + 1 )) $(( 2**64 )); x=5; echo $(( x /= 0 )); echo $x $?", 0, "9007199254740992 18446744073709552000\n5 1\n");
+  compare("i=0; while (( i < 3 )); do echo $i; (( i++ )); done; ! (( i - 3 )) && echo three | cat", 0, "0\n1\n2\nthree\n");
+  compare("[[ a < b && 3 -lt 10 ]]; echo $?; [[ b < a || 2 -ge 3 ]]; echo $?; [[ 1+1 -eq 2 ]]; echo $?; [[ x -eq 0 ]]; echo $?", 0, "0\n1\n0\n0\n");
+  compare("p='a?c'; [[ abc == $p ]]; echo $?; [[ abc == \"$p\" ]]; echo $?; [[ 'a*' == \"a*\" ]]; echo $?; [[ a.c != a* ]]; echo $?", 0, "0\n1\n0\n1\n");
+  compare("[[ ( a == b || c == c ) && ! ( d == e ) ]]; echo $?; [[ ! a ]]; echo $?; [[ -z \"\" && -n x ]]; echo $?; [[ $u ]]; echo $?", 0, "0\n1\n0\n1\n");
+  compare("[[ abc =~ ^a.c$ ]]; echo $?; [[ abc =~ \"a.c\" ]]; echo $?; [[ a.c =~ 'a.c' ]]; echo $?; [[ a =~ [ ]]; echo $?", 0, "0\n1\n0\n1\n");
+  compare("v=\"$( [[ ( a == a ) ]] && echo in )\"; echo \"$v\"; [[ a == a ]] | cat; echo $?", 0, "in\n0\n");
+  for (const [value, status, out] of [[1n, 126, ""], [2n, 0, "y\n"]]) {
+    compare("(( 1 )) && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
+  }
+  if (!candidate) return;
+  for (const script of ["[[ a == b ]] x", "[[ ( a == b ]]", "[[ a == b ) ]]", "[[ == a ]]", "[[ -f /x ]]", "[[ a{b == a ]]",
+    "[[ x =~ a\\.b ]]", "[[ x =~ $r ]]", "[[ x =~ (a) ]]", "[[ x =~ a|b ]]", "[[ a <(b) ]]", "[[ ! ]]", "[[ ( ]]",
+    "(( 1 )) x", "echo ((1))", "for i in ((1)); do :; done", "(( $x ))", "(( LINENO ))", "(( a[1] ))", "(( 1 ) )",
+    "echo $(( x[1] ))", "echo $(( $x ))", "echo $(( 'a' ))", "echo $(( PIPESTATUS ))", "echo $(( " + "1+".repeat(80) + "1 ))"]) {
+    const r = run(candidate, "foo; " + script, 1n);
+    assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);
+  }
+  // Generated stage D scripts: each runs identically or is rejected before any effect.
+  let seed = 0x3a5e1d;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const pick = a => a[Math.floor(rng() * a.length)];
+  const operand = () => pick(["0", "1", "7", "x", "y", "x++", "--y", "(x=3)", "08", "2#11", "0x1f", "9223372036854775807", "z"]);
+  const expr = d => d > 2 || rng() < 0.3 ? operand() : `${expr(d + 1)} ${pick(["+", "-", "*", "/", "%", "**", "<<", ">", "==", "!=", "&", "|", "^", "&&", "||", ","])} ${expr(d + 1)}`;
+  const word = () => pick(["a", "b", "''", "\"$x\"", "$x", "a*", "\"a*\"", "?", "1", "10"]);
+  const prim = () => pick([
+    () => `${word()} ${pick(["==", "!=", "=", "<", ">"])} ${word()}`, () => `${word()} ${pick(["-eq", "-ne", "-lt", "-le", "-gt", "-ge"])} ${word()}`,
+    () => `${pick(["-z", "-n"])} ${word()}`, () => word(), () => `${word()} =~ ${pick(["^a", "a.", "'a*'", "\"$x\"", "[", "b$"])}`,
+  ])();
+  const cond = d => { let t = (rng() < 0.2 ? "! " : "") + (d < 2 && rng() < 0.3 ? `( ${cond(d + 1)} )` : prim()); if (d < 2 && rng() < 0.4) t += ` ${pick(["&&", "||"])} ${cond(d + 1)}`; return t; };
+  const stmt = () => pick([() => `(( ${expr(0)} ))`, () => `[[ ${cond(0)} ]]`, () => `echo $(( ${expr(0)} )) $?`, () => `x=$(( ${expr(0)} ))`, () => "echo \"$x $y\" $?"])();
+  let ran = 0;
+  for (let i = 0; i < 400; i++) {
+    let s = "x=1; y=2";
+    for (let j = 0, n = 1 + Math.floor(rng() * 4); j < n; j++) s += pick(["; ", " && ", " || ", " | "]) + stmt();
+    s += "; echo \"$x $y\" $?";
+    const fuel = fuels[i % 4];
+    const old = run(shipped, s, fuel), cur = run(candidate, s, fuel);
+    if (dec(cur.err) === "sh2: unsupported\n") {
+      assert.deepEqual([cur.result.exitCode, dec(cur.out), cur.calls.length], [2, "", 0], s);
+      continue;
+    }
+    assert.deepEqual(cur, old, s);
+    ran++;
+  }
+  assert.ok(ran > 300, `generated stage D scripts run: ${ran}`);
 });
 
 // Fuel invariance: within the candidate, every fuel gives the same result for the same
@@ -681,6 +735,37 @@ if (candidate) test("SZ-BC2 S2b work limits trip at one point for every fuel on 
   assert.ok(tripped > set.size, String(tripped));
 });
 
+// Review 332: each row on shipped and candidate at fuel 1, 7, 4096 and max (status, streams,
+// VFS, trace and coverage). Rejected rows stop before any effect.
+if (candidate) test("SZ-BC2 S3a review-332 rows match on both cores or reject first", () => {
+  const tree = tail => "abcdefghijklmno".split("").map((c, k) => `${c}='${"bcdefghijklmnop"[k]}+${"bcdefghijklmnop"[k]}'; `).join("") + "p='1+1'; " + tail;
+  const lim = (name, value) => [{ name, value }];
+  for (const [script, overrides] of [
+    ["[[ 'a*b' == 'a*''b' ]]", lim("maxStringLength", 3n)], ["x='a.'; [[ 'a.b' =~ \"${x}b\" ]]", lim("maxStringLength", 3n)],
+    ["((  1 + 2  ))", lim("maxStringLength", 5n)], ["(( 1 + = 2 )); echo $?"], ["((1+2)); (( (1) ))"],
+    [`big='${"a".repeat(60000)}'; [[ $big =~ a.*b ]]; echo $?`],
+    ["false; [[ x && $? == 1 ]]; echo $?"], ["true; [[ '' || $? == 0 ]]; echo $?"], ["false; [[ \"$(exit 7)\" == \"\" && $? == 7 ]]; echo $?"],
+    ["false; [[ x && ( $? == 1 || x ) && ! $? == 0 ]]; echo $?"], ["foo; [[ a =~ '(' && $? == 4 ]]; echo $?"],
+    [`a='${"\u00e9x".repeat(30000)}'; [[ $a < "$a"y ]]; echo $?; [[ "$a"y < $a ]]; echo $?; [[ "$a"\u00e9 > "$a"x ]]; echo $?`],
+  ]) {
+    const want = run(shipped, script, fuels.at(-1), undefined, overrides);
+    for (const fuel of fuels) assert.deepEqual(run(candidate, script, fuel, undefined, overrides), want, script);
+  }
+  for (const script of [
+    "((echo hi))", "(( (echo hi) ))", "(( ! echo hi ))", "(( echo a && echo b ))", "(( 1 2 ))", "(( a b ))",
+    "((  /= 1 +   2 ))", "(( 1\t+\t=\t2 ))", "(( 1 #2 ))", "[[ -n == ]]", "[[ -z == ]]", "[[ -n != ]]", "[[ -z != ]]",
+    "[[ -n = ]]", "[[ -z = ]]", "[[ -n -eq ]]", "[[ -z -eq ]]", "[[ -n -ne ]]", "[[ -n -lt ]]", "[[ -n -le ]]", "[[ -n -gt ]]",
+    "[[ -n -ge ]]", "[[ -n -nt ]]", "[[ -n -ot ]]", "[[ -n -ef ]]", "[[ -n == && a ]]", "[[ ( -n == ) ]]", "[[ -z == || a ]]", "[[ ! -n == ]]",
+    `[[ a =~ ${"a".repeat(129)} ]]`, `[[ a${" && a".repeat(129)} ]]`, `[[ a${" || a".repeat(129)} ]]`,
+  ]) {
+    run(shipped, "foo; " + script, 1n);
+    for (const fuel of fuels) {
+      const r = run(candidate, "foo; " + script, fuel);
+      assert.deepEqual([r.result.exitCode, dec(r.err), dec(r.out), r.calls.length, r.dirty.length], [2, "sh2: unsupported\n", "", 0, 0], script);
+    }
+  }
+});
+
 // Review 330 round 3: a shared call past one slice (arithmetic, set, test, glob) runs to
 // completion after earlier effects, as shipped: status, streams, host calls and VFS changes.
 if (candidate) test("SZ-BC2 S2b long shared calls complete after effects on both cores", () => {
@@ -710,6 +795,8 @@ if (candidate) test("SZ-BC2 S2b long shared calls complete after effects on both
     `echo before; set --${" x".repeat(256)}; echo $#`, `a='${long}'; echo before; echo $((a+1))`, `echo before; test '${big}' = '${big}'; echo $?`,
     "echo before; x='/d/*'; echo $x", names.map((_, k) => `v${k}=1; `).join("") + "set", `x='${"a".repeat(70000)}'; set`,
     `foo; set --${xs}; echo $#`, `a='${long}'; echo "$(foo)" $((a+1))`, `foo | set --${xs}; echo $?`, `touch /f; set --${xs}; echo $#`, "x='/m/*'; echo $x",
+    ...["(( a + 1 ))", "[[ a -eq 0 ]]", "echo $(( a + 1 ))", "[[ a > b ]]"].map(t => "echo before; foo; " + "abcdefghijklmno".split("").map((c, k) => `${c}='${"bcdefghijklmnop"[k]}+${"bcdefghijklmnop"[k]}'; `).join("") + "p='1+1'; " + t + "; echo $?"),
+    `echo before; foo; big='${"a".repeat(2000)}'; [[ $big == *a*a*a*a*a*b ]]; echo $?`,
   ]) {
     const want = exec(shipped, script, fuels.at(-1));
     assert.equal(want.exitCode, 0, script);
