@@ -139,6 +139,21 @@ impl Fiber {
         Ok(())
     }
 
+    // Leaves the innermost stage for its end with the open command dropped.
+    fn bc_stage_unwind(&mut self) -> bool {
+        let Some(stage) = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()) else { return false };
+        let (pc, vals, marks, loops) = (stage.end_pc, stage.vals, stage.marks, stage.loops);
+        let r = &mut self.vm.bc.run;
+        r.values.truncate(vals);
+        r.marks.truncate(marks);
+        r.loops.truncate(loops);
+        r.segs.clear();
+        r.field.clear();
+        (r.phase, r.last, r.asm, r.rd, r.arr, r.stash, r.elems, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, 0, pc);
+        (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.redir_err, r.subst) = (0, 0, false, false, false, false, false, false, false, false);
+        true
+    }
+
     fn poll_call(&mut self, mut call: KBox<Call>) -> Result<Option<Step>, Fail> {
         let Call { name, args, search } = &mut *call;
         let flow = self.bc_lookup(name, args, search)?;
@@ -157,25 +172,7 @@ impl Fiber {
             Some(Flow::Yield) if self.has_active_cmd() => Ok(Some(Step::OutOfFuel)),
             Some(Flow::Exit) if self.vm.exit_script => {
                 self.bc_end_io();
-                if let Some(stage) = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()) {
-                    let (pc, vals, marks, loops) = (stage.end_pc, stage.vals, stage.marks, stage.loops);
-                    self.vm.exit_script = false;
-                    let r = &mut self.vm.bc.run;
-                    r.phase = Phase::Ready;
-                    r.last = None;
-                    r.values.truncate(vals);
-                    r.marks.truncate(marks);
-                    r.loops.truncate(loops);
-                    r.segs.clear();
-                    r.field.clear();
-                    r.asm = None;
-                    r.rd = None;
-                    (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.redir_err) = (0, 0, false, false, false, false, false, false, false);
-                    r.arr = None;
-                    r.elems = None;
-                    r.dflags = 0;
-                    r.pc = pc;
-                }
+                if self.bc_stage_unwind() { self.vm.exit_script = false; }
                 Ok(None)
             }
             Some(Flow::Exit) => Err(Invalid.into()),
@@ -254,12 +251,12 @@ impl Fiber {
                     let name = bytes_in(self.vm.bc.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
                     // Subscript arithmetic and value copies are one-shot shared calls.
                     let res = self.bc_step(|f| f.bc_assign(&name, value, i.op == APND));
-                    self.bc_cmd_fail(res)?;
+                    if self.bc_cmd_fail(res)? { continue; }
                 }
-                ASET | ASETA => { let res = self.bc_step(|f| f.bc_aset(&i)); self.bc_cmd_fail(res)?; }
-                ELEM => { let res = self.bc_step(|f| f.bc_elem(&i)); self.bc_cmd_fail(res)?; }
-                AEND => { let res = self.bc_step(|f| f.bc_aend(&i)); self.bc_cmd_fail(res)?; }
-                DECL => { let res = self.bc_step(|f| f.bc_decl(&i)); self.bc_cmd_fail(res)?; }
+                ASET | ASETA => { let res = self.bc_step(|f| f.bc_aset(&i)); if self.bc_cmd_fail(res)? { continue; } }
+                ELEM => { let res = self.bc_step(|f| f.bc_elem(&i)); if self.bc_cmd_fail(res)? { continue; } }
+                AEND => { let res = self.bc_step(|f| f.bc_aend(&i)); if self.bc_cmd_fail(res)? { continue; } }
+                DECL => { let res = self.bc_step(|f| f.bc_decl(&i)); if self.bc_cmd_fail(res)? { continue; } }
                 ITER => {
                     let base = r.marks.get(i.a as usize).copied().unwrap_or(r.values.len());
                     let l = r.loops.last_mut().ok_or(Invalid)?;
@@ -694,9 +691,19 @@ impl Fiber {
         Ok(false)
     }
 
-    // A subscript arithmetic error in an assignment is a status-1 command error.
-    fn bc_cmd_fail(&mut self, res: Result<(), Fail>) -> Result<(), Fail> {
-        match res { Err(Fail::Arith(m)) => self.bc_abort(&m).map(drop), r => r }
+    // A subscript arithmetic error in an assignment is a status-1 command error; a
+    // readonly violation ends only its stage, with status 1 (`true`: resume at its end).
+    fn bc_cmd_fail(&mut self, res: Result<(), Fail>) -> Result<bool, Fail> {
+        match res {
+            Err(Fail::Arith(m)) => self.bc_abort(&m),
+            Err(Fail::Readonly(n)) if self.vm.bc.run.pipes.last().is_some_and(|p| p.stage.is_some()) => {
+                self.bc_end_io();
+                self.write_error(&n, b"readonly variable")?;
+                self.last_exit = 1;
+                Ok(self.bc_stage_unwind())
+            }
+            r => r.map(|()| false),
+        }
     }
 
     fn bc_end_io(&mut self) {

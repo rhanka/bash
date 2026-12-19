@@ -268,6 +268,11 @@ impl Fiber {
         // `readonly`/`export` are `declare -r`/`declare -x`: the kind implies the attribute bit.
         if kind == D_READONLY { flags |= F_READONLY; }
         if kind == D_EXPORT { flags |= F_EXPORT; }
+        // `readonly`/`export` ignore a subscript operand.
+        if matches!(kind, D_READONLY | D_EXPORT) && base.len() != name.len() {
+            self.last_exit = i32::from(self.vm.bc.run.dfail);
+            return Ok(());
+        }
         if kind == D_LOCAL {
             self.write_out(Chan::Stderr, b"bash: local: can only be used in a function\n")?;
             self.last_exit = 1;
