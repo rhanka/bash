@@ -548,11 +548,32 @@ impl Fiber {
                 r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
                 let pool = core::mem::replace(&mut m.pool, Pool::new(&self.live));
-                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|n| self.bc_value(n));
+                // A quoted argument word takes a list's fields too, like `"$@"`.
+                let r = &self.vm.bc.run;
+                let (split, pat) = (r.split || (i.op == QVAR && r.word_kind == 0 && !r.cond), r.esc == M_PAT && i.op == VAR);
+                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|n| match n.first() {
+                    Some(b'$') => self.bc_step(|f| f.bc_pexp(n, i.op == QVAR, split, pat)),
+                    _ => self.bc_value(n).map(Ok),
+                });
                 self.vm.bc.pool = pool;
+                let r = &mut self.vm.bc.run;
                 match v {
-                    Err(Fail::Arith(msg)) => return self.bc_abort(&msg),
-                    v => self.vm.bc.run.held = Some(v?),
+                    Err(f @ (Fail::Arith(_) | Fail::BadSubstitution(_))) => return self.bc_abort(f),
+                    Ok(Err(mut segs)) => {
+                        for s in segs.as_mut_slice() {
+                            let bytes = core::mem::replace(&mut s.bytes, KBytes::new_in(&self.live));
+                            if !r.split {
+                                if s.kind == Kind::Break { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
+                                else { r.field.try_extend_from_slice(&bytes)?; r.present = true; }
+                                continue;
+                            }
+                            r.meta |= s.kind != Kind::Quoted && bytes.iter().any(|c| b"*?[(".contains(c));
+                            r.segs.try_push(Seg { kind: s.kind, bytes })?;
+                        }
+                        return Ok(false);
+                    }
+                    Ok(Ok(v)) => { r.present |= !split && i.op == VAR; r.held = Some(v); }
+                    Err(e) => return Err(e),
                 }
             }
             let m = &mut self.vm.bc;
@@ -608,15 +629,21 @@ impl Fiber {
             None => (span, None),
         };
         if word.is_some() { self.hit_coverage("bash:expansion:default_value")?; }
-        let v = self.scalar(name)?.filter(|v| word.is_none() || !v.is_empty());
+        let v = self.scalar(name)?;
+        if v.is_none() && word.is_none() && self.opts.nounset { return Err(Fail::Nounset(bytes_in(name, &self.live)?)); }
+        let v = v.filter(|v| word.is_none() || !v.is_empty());
         Ok(match (v, word) { (Some(v), _) => v, (None, Some(w)) => bytes_in(w, &self.live)?, _ => KBytes::new_in(&self.live) })
     }
 
     // An arithmetic error drops the open command: its words are skipped up to
     // its invocation or assignment status, which ends with status 1.
-    fn bc_abort(&mut self, msg: &[u8]) -> Result<bool, Fail> {
+    fn bc_abort(&mut self, fail: Fail) -> Result<bool, Fail> {
         self.bc_restore_fds();
-        self.bc_arith_error(msg, false)?;
+        match fail {
+            Fail::BadSubstitution(t) => self.write_error(&t, b"bad substitution")?,
+            Fail::Arith(m) => self.bc_arith_error(&m, false)?,
+            f => return Err(f),
+        }
         let r = &mut self.vm.bc.run;
         r.values.truncate(r.start);
         r.segs.clear();
@@ -825,7 +852,7 @@ impl Fiber {
         };
         let piece = Piece {
             bytes: seg.bytes.get(a.off..).ok_or(Invalid)?, quoted: seg.kind == Kind::Quoted,
-            split: a.split && seg.kind == Kind::Split, separate: seg.kind == Kind::Break, start: a.off == 0,
+            split: a.split && matches!(seg.kind, Kind::Split | Kind::Field), separate: seg.kind == Kind::Break, start: a.off == 0 && seg.kind != Kind::Field,
         };
         a.off += a.fields.add(&ex, values, &a.delims, piece)?;
         if a.off >= seg.bytes.len() { (a.seg, a.off) = (a.seg + 1, 0); }
