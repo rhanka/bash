@@ -66,3 +66,8 @@ Slice S5a of SZ-BC2 §6, row S5a. Stop at the last fully tested seam if the slic
   literal divergences found while testing: literals are staged (indexed) or built in place with rollback (associative),
   words keep all their fields, associative words pair, declare conversions and statuses match shipped. Keys with a
   side effect and keyed words that read the target are rejected at compile time. Rows run at fuels 1/7/4096/max.
+- [x] Resolve review-334-r2 (byte parity with the shipped engine): B4 a plain `$name`/`${name}` of an indexed literal's
+  own target reads the literal being built (element 0) unless the target was an array or an unquoted old value would
+  glob; words mixing that read with other expansions or quoting reject at compile time. B5 a readonly violation in a
+  pipeline stage or substitution ends only that stage with status 1. `readonly`/`export` ignore subscript operands.
+  Rows and a fuzz run at fuels 1/7/4096/max; shipped-vs-just-bash differences are reported, not coded.
