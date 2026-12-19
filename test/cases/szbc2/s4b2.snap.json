@@ -1,6 +1,6 @@
 {
   "case": "szbc2/s4b2",
-  "caseHash": "e2794601b5bd4e90c85e795c9affa8aa2a25b2ba2f39708154cf288c629e9e23",
+  "caseHash": "9e04ab693ad68a722adf6de5de3dbe649e9bb6a8a5ae5075c15850c3f7e2a10a",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -99,6 +99,60 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "f\ng\nh\na\n3\n"
+    },
+    {
+      "env": {
+        "1": "a b",
+        "2": "",
+        "3": "c*",
+        "#": "3",
+        "*": "a b  c*",
+        "?": "0",
+        "@": "a b  c*",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "x": "c*"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[a]\n[b]\n[c*]\n<a>\n<b>\n<c*>\nA\n"
+    },
+    {
+      "env": {
+        "1": " a  b ",
+        "2": "",
+        "3": "x",
+        "#": "3",
+        "*": " a  b   x",
+        "?": "0",
+        "@": " a  b   x",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "x": "x"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0\n[a]\n[b]\n[x]\n0\n"
     }
   ]
 }

@@ -13,6 +13,12 @@
     },
     {
       "script": "if (false) then :; else echo f; fi; { (echo g) }; while (false) do :; done; if true; then if true; then echo h; fi fi; ( for ((;;)); do echo a; exit 3; done ); echo $?"
+    },
+    {
+      "script": "set -- 'a b' '' 'c*'; for x; do echo \"[$x]\"; done; for x do echo \"<$x>\"; done; for x\ndo case $x in a) echo A;; 'a b') echo S;; esac; done"
+    },
+    {
+      "script": "set --; for x; do echo no; done; echo $?; set -- ' a  b ' '' x; false; for x do echo \"[$x]\"; done; echo $?"
     }
   ]
 }
