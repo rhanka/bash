@@ -84,6 +84,7 @@ test("S5a review-334 r1 rows: element 0 append, readonly/export literals, subscr
     ["a=(1 2); readonly a=x; echo \"${a[@]}\"",0,"1 2\n"], ["false; declare -a x=(1); echo $?",0,"0\n"],
     ["s=7; t=1; export s; echo ok",0,"ok\n"], ["readonly r=1; export r=2 s=3; echo $? $r \"[$s]\"",0,"1 1 [3]\n"],
     ["readonly r=1; readonly r=2; echo $?",0,"1\n"], ["readonly r=1; readonly s=1 r=2; echo $? $s",0,"1 1\n"],
+    ["export -a a=x b; readonly -a r=y; a+=z; echo \"[$a] ${#a[@]} [$b] ${#b[@]} [$r] ${#r[@]}\"",0,"[x] 1 [] 0 [y] 0\n"],
   ];
   for (const [s, st, out] of rows) compare(s, st, out);
 });
@@ -122,15 +123,16 @@ test("S5a maxArrayElements stops literal builds and subscript sets on both cores
   for (const [s, st, out] of rows) compare(s, st, out, cap);
 });
 
+if (candidate) test("S5a part-1 gates lifted by part 2 match shipped at every fuel", () => {
+  for (const s of ["a=(1); a+=(3)", "readonly ra=(1 2)", "export ea=(1)", "a=([1/0]=x)", "a=([k]=v)", "a=5; a=(\"$a\" 9)", "m=($a 'y z')", "readonly a=x; a=2 | cat", "readonly a=x; v=$(a=2)", "a=(1); declare -A a", "a=(1); readonly a[0]=2", "export -a a=x",
+    "declare -i n; a=(1)", "declare -A m=(k v)", "a=([5]=x y)", "readonly r=1; readonly r=2", "a=(1); readonly a=x"]) for (const fuel of fuels) assert.deepEqual(exec(candidate, s + "; echo \"$? ${#a[@]} ${a[@]} ${m[@]} $r\"", fuel), exec(shipped, s + "; echo \"$? ${#a[@]} ${a[@]} ${m[@]} $r\"", fuel), s);
+});
+
 if (candidate) test("S5a unmodelled forms return unsupported before any effect", () => {
   const rows = ["echo \"${a[@]:0:2}\"", "a=(1); echo \"${a[@]:1}\"", "echo \"${a[*]:1:2}\"", "declare", "readonly", "export",
     "declare -p", "declare -p a", "readonly -p", "local", "declare -n x", "a=(1); unset a[0]", "a=(1 2); unset a[-1]", "echo \"${!a[@]}\"", "echo \"${a[@]//x/y}\"",
     "a=(1 2); a=([0]=x [1]=\"${a[1]}\")", "a=([n=1]=x \"$n\")", "a=([i++]=x)", "a=(1); a=([a]=x)", "a=([0]=\"$(set)\")",
-    "a=5; a=(9 \"$(echo $a)$a\")", "a=5; b=1; a=(7 \"$a$b\")", "a=5; a=(7 \"$a\"$a)", "a=5; a=(7 ${a}${a[0]})",
-    // Part-1 gates, modelled by part 2: wrong output vs shipped otherwise (review-338 F1-F8).
-    "a=(1); a+=(3)", "readonly ra=(1 2)", "export ea=(1)", "a=([1/0]=x)", "a=([k]=v)", "a=5; a=(\"$a\" 9)", "m=($a 'y z')", "readonly a=x; a=2 | cat",
-    "readonly a=x; v=$(a=2)", "a=(1); declare -A a", "a=(1); readonly a[0]=2", "export -a a=x", "declare -i n; a=(1)", "declare -A m=(k v)", "a=([5]=x y)",
-    "readonly r=1; readonly r=2", "a=(1); readonly a=x"];
+    "a=5; a=(9 \"$(echo $a)$a\")", "a=5; b=1; a=(7 \"$a$b\")", "a=5; a=(7 \"$a\"$a)", "a=5; a=(7 ${a}${a[0]})"];
   for (const s of rows) for (const fuel of [1n, 4096n, fuels.at(-1)]) {
     const r = exec(candidate, s, fuel);
     assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err, r.dirty],

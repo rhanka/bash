@@ -327,6 +327,8 @@ impl Fiber {
                 }
             }
         }
+        // `readonly -a`/`export -a` leave an empty indexed array beside a scalar.
+        if kind != D_DECLARE && flags & F_INDEX != 0 && !self.arrays.arrays.contains_key(base) { self.arrays.ensure_indexed(base, &self.live)?; }
         self.last_exit = i32::from(self.vm.bc.run.dfail);
         Ok(())
     }
