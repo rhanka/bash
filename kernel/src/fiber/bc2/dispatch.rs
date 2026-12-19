@@ -683,12 +683,24 @@ impl Fiber {
     fn bc_redirect(&mut self, i: &Insn) -> Result<Option<Step>, Fail> {
         if let Some(rd) = self.vm.bc.run.rd.take() { return self.bc_read_redir(rd); }
         let (mode, fd) = (i.a >> 4, i.a & 15);
-        if mode > 2 { return Err(Invalid.into()); }
+        if mode > 5 { return Err(Invalid.into()); }
         let r = &mut self.vm.bc.run;
         let base = *r.marks.get(i.b as usize).ok_or(Invalid)?;
         if r.marks.len() != i.b as usize + 1 || r.values.len() != base + 1 { return Err(Invalid.into()); }
         r.marks.pop();
-        let target = r.values.pop().ok_or(Invalid)?;
+        let mut target = r.values.pop().ok_or(Invalid)?;
+        // A here-string gains a newline, a `<<-` body loses its leading tabs; both become input.
+        if mode >= 3 {
+            if mode == 3 { target.try_push(b'\n')?; }
+            if mode == 5 { target = self.bc_strip_tabs(&target)?; }
+            self.bc_step(|f| f.charge_work(target.len() as u64 / BYTE_CHUNK as u64 + 1))?;
+            if target.len() as u64 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] { return Err(Fail::Input); }
+            self.fds.check_cap(fd, false, false, self.shell.lim.vals[array::I_FILE_DESC])?;
+            let mut buf = KChunks::new_in(&self.live);
+            buf.try_append(&target)?;
+            self.bc_install_fd(fd, FdEntry::Input(OpenFile::input_in(buf, false, &self.live)?))?;
+            return Ok(None);
+        }
         if target.len() > 1024 { return Err(Fail::TargetLength); }
         if target.contains(&0) {
             let mut c = KBytes::with_capacity_in(target.len(), &self.live)?;
