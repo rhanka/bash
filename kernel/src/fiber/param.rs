@@ -191,7 +191,7 @@ impl WordEval {
 }
 
 #[inline(never)]
-fn push_escaped(buf: &mut KBytes, bytes: &[u8], meta: &[u8]) -> Result<(), Fail> {
+pub(crate) fn push_escaped(buf: &mut KBytes, bytes: &[u8], meta: &[u8]) -> Result<(), Fail> {
     for &c in bytes {
         if meta.contains(&c) {
             buf.try_push(b'\\')?;

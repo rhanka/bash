@@ -1,10 +1,10 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
-use crate::fiber::param::{Kind, Seg};
+use crate::fiber::param::{push_escaped, Kind, Seg};
 use crate::fs::{Code, Kind as FsKind, Ok_, Op};
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
@@ -53,7 +53,9 @@ pub(super) struct Run {
     values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
     marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
-    open: bool, start: usize, cmd_base: usize, word_kind: u8, meta: bool, asm: Option<Asm>, started: bool, cond: bool,
+    open: bool, start: usize, cmd_base: usize, word_kind: u8, meta: bool, asm: Option<Asm>, started: bool, cond: bool, esc: u32, extra: usize,
+    // A condition keeps primary results private until its end publishes the last.
+    truth: i32, cmp: usize,
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
@@ -64,9 +66,26 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
+            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, redir_err: false }
+    }
+}
+
+impl Run {
+    // `<` and `>` skip their common prefix one chunk per tick, by whole UTF-16
+    // decoder steps whose lookahead both operands share. True while a chunk remains.
+    fn skip_prefix(&mut self) -> bool {
+        let n = self.values.len();
+        let (Some(a), Some(b)) = (self.values.get(n.wrapping_sub(2)), self.values.last()) else { return false };
+        let stop = self.cmp.saturating_add(BYTE_CHUNK);
+        while self.cmp < stop {
+            let j = self.cmp;
+            let w = a.get(j).map_or(1, |&c| match c { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => 1 });
+            let Some(s) = a.get(j..j + w).filter(|s| b.get(j..j + w) == Some(*s)) else { return false };
+            self.cmp += if core::str::from_utf8(s).is_ok() { w } else { 1 };
+        }
+        true
     }
 }
 
@@ -223,12 +242,12 @@ impl Fiber {
                     let base = r.marks.pop().ok_or(Invalid)?;
                     if r.values.len() != base + 1 { return Err(Invalid.into()); }
                     let value = r.values.pop().ok_or(Invalid)?;
-                    let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
-                    let done = match src.get(i.a as usize..i.b as usize) {
+                    let pool = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
+                    let done = match pool.slice(i.a as usize, i.b as usize) {
                         Some(name) => self.assign_param(name, value).map(drop),
                         None => Err(Invalid.into()),
                     };
-                    self.vm.bc.source = src;
+                    self.vm.bc.pool = pool;
                     done?;
                 }
                 ITER => {
@@ -263,17 +282,32 @@ impl Fiber {
                     self.start_call(&i)?;
                     continue;
                 }
+                TEST if matches!(i.b >> 2, 2 | 3) && r.skip_prefix() => continue,
                 TEST => {
                     let base = *r.marks.get(i.a as usize).ok_or(Invalid)?;
-                    if r.values.len() != base + 2 { return Err(Invalid.into()); }
-                    let eq = r.values.get(base) == r.values.get(base + 1);
-                    r.values.truncate(base);
+                    if r.values.len() != base + (i.b & 3) as usize { return Err(Invalid.into()); }
+                    let rhs = if i.b & 3 == 2 { r.values.pop() } else { None };
+                    let l = r.values.pop().ok_or(Invalid)?;
                     r.marks.truncate(i.a as usize);
-                    (self.last_exit, r.started, r.cond) = (i32::from(!eq), false, false);
+                    let (prior, cut) = (self.last_exit, core::mem::take(&mut r.cmp));
+                    // A regex syntax error has already reported status 2.
+                    let ok = match i.b >> 2 {
+                        T_ARITH => match self.bc_step(|f| f.eval_arith_cmd_text(&l)) {
+                            Ok(v) => Some(v != 0.0 && !v.is_nan()),
+                            Err(Fail::Arith(m)) => { self.bc_arith_error(&m, true)?; None }
+                            Err(e) => return Err(e),
+                        },
+                        T_Z => Some(l.is_empty()),
+                        T_N => Some(!l.is_empty()),
+                        op => self.bc_step(|f| f.bc_cond(op, l.get(cut..).unwrap_or(b""), rhs.as_ref().and_then(|v| v.get(cut..)).unwrap_or(b"")))?,
+                    };
+                    let r = &mut self.vm.bc.run;
+                    r.truth = ok.map_or(self.last_exit, |ok| i32::from(!ok));
+                    if ok.is_none() { self.last_exit = prior; }
                 }
                 JUMP => next = i.a,
                 JZ | JNZ => {
-                    if (self.last_exit == 0) == (i.op == JZ) { next = i.a; }
+                    if ((if r.cond { r.truth } else { self.last_exit }) == 0) == (i.op == JZ) { next = i.a; }
                 }
                 STATUS => {
                     self.bc_restore_fds();
@@ -283,6 +317,7 @@ impl Fiber {
                     let assigned = if r.fd0 { 0 } else if r.subst { self.last_exit } else { 0 };
                     (self.last_exit, r.started, r.subst, r.fd0, r.redir_err) = (if i.a == code::ASSIGNED { assigned } else { i.a as i32 }, false, false, false, false);
                 }
+                NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
                 RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
@@ -334,11 +369,17 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
-        if op == M_COND {
-            self.bc_count("bash:cmd:ConditionalCommand")?;
-            (self.vm.bc.run.started, self.vm.bc.run.cond) = (true, true);
+        let r = &mut self.vm.bc.run;
+        if op == M_COND || op == M_ARITH {
+            self.bc_count(if op == M_COND { "bash:cmd:ConditionalCommand" } else { "bash:cmd:ArithmeticCommand" })?;
+            let r = &mut self.vm.bc.run;
+            // An arithmetic command body is no expanded word: no string length cap.
+            (r.started, r.cond, r.esc) = (true, true, if op == M_ARITH { op } else { 0 });
             return Ok(());
         }
+        // A pattern escapes its quoted pieces, a literal regex all of them.
+        if op == M_PAT || op == M_RELIT { (r.esc, r.present) = (op, true); return Ok(()); }
+        if op == M_CEND { (r.started, r.cond, self.last_exit) = (false, false, r.truth); return Ok(()); }
         if op == M_PIPE {
             self.bc_start_pipe()?;
             self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?;
@@ -460,7 +501,7 @@ impl Fiber {
             // assignment value (an empty quote after its sign) records nothing.
             if !r.open {
                 (r.open, r.start) = (true, r.values.len());
-                let prev = if i.op == QUOTED && i.a == i.b && i.a > 0 { self.vm.bc.source.get(i.a as usize - 1).copied() } else { None };
+                let prev = if i.op == QUOTED && i.a == i.b && i.a > 0 && i.a as usize != self.vm.bc.pool.src_len { self.vm.bc.pool.byte(i.a as usize - 1) } else { None };
                 r.word_kind = match prev { Some(b'=') => 1, Some(b'>' | b'<') => 2, _ => 0 };
                 // A bare assignment status follows only substitutions of its own command.
                 if !r.started { (r.started, r.subst, r.cmd_base) = (true, false, r.start); self.bc_count("bash:cmd:SimpleCommand")?; }
@@ -481,7 +522,7 @@ impl Fiber {
                 }
             }
             let m = &mut self.vm.bc;
-            let name = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
+            let name = m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?;
             if i.op == QVAR && matches!(name, b"@" | b"*") {
                 let star = name == b"*";
                 let Some(v) = self.params.get(at) else {
@@ -499,9 +540,9 @@ impl Fiber {
                 if at > 0 && !star && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
                 r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
-                let src = core::mem::replace(&mut m.source, KBytes::new_in(&self.live));
-                let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.bc_value(n));
-                self.vm.bc.source = src;
+                let pool = core::mem::replace(&mut m.pool, Pool::new(&self.live));
+                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|n| self.bc_value(n));
+                self.vm.bc.pool = pool;
                 match v {
                     Err(Fail::Arith(msg)) => return self.bc_abort(&msg),
                     v => self.vm.bc.run.held = Some(v?),
@@ -515,25 +556,33 @@ impl Fiber {
             } else {
                 m.run.present |= matches!(i.op, QUOTED | QVAR);
                 // UTF-16 units never exceed bytes: count them only past the byte limit.
-                let lim = self.shell.lim.vals[I_STRING_LENGTH];
-                if m.run.field.len().saturating_add(len) as u64 > lim {
-                    let piece = match &m.run.held { Some(v) => v.as_slice(), None => m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)? };
-                    if syntax::utf16_len(&m.run.field).saturating_add(syntax::utf16_len(piece)) > lim { return Err(Fail::StringLength); }
+                // Escapes added to pattern and regex pieces are not counted.
+                let (lim, ex) = (self.shell.lim.vals[I_STRING_LENGTH], m.run.extra);
+                if m.run.esc != M_ARITH && m.run.field.len().saturating_sub(ex).saturating_add(len) as u64 > lim {
+                    let piece = match &m.run.held { Some(v) => v.as_slice(), None => m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)? };
+                    if syntax::utf16_len(&m.run.field).saturating_sub(ex as u64).saturating_add(syntax::utf16_len(piece)) > lim { return Err(Fail::StringLength); }
                 }
             }
         }
         let m = &mut self.vm.bc;
         let r = &mut m.run;
-        let src = match &r.held { Some(v) => v.as_slice(), None => m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)? };
+        let src = match &r.held { Some(v) => v.as_slice(), None => m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)? };
         let off = r.off;
         let end = off.saturating_add(BYTE_CHUNK).min(src.len());
         let part = src.get(off..end).ok_or(Invalid)?;
         let out = if r.split { &mut r.segs.last_mut().ok_or(Invalid)?.bytes } else { &mut r.field };
-        out.try_extend_from_slice(part)?;
+        let n = out.len() + part.len();
+        match r.esc {
+            // The shared pattern and regex word escapes.
+            M_PAT if matches!(i.op, QUOTED | QVAR) => push_escaped(out, part, b"*?[]\\()|!^-@+")?,
+            M_RELIT => push_escaped(out, part, b"\\^$.*+?()[]{}|")?,
+            _ => out.try_extend_from_slice(part)?,
+        }
+        if !r.split { r.extra += out.len().saturating_sub(n); }
         r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
         if end < src.len() { r.off = end; return Ok(true); }
         (r.off, r.held) = (0, None);
-        if i.op == QVAR && src_is_pos(&m.source, i) {
+        if i.op == QVAR && src_is_pos(&m.pool, i) {
             r.param = at + 1;
             if r.param < self.params.len() { return Ok(true); }
             r.param = 0;
@@ -560,7 +609,7 @@ impl Fiber {
     // its invocation or assignment status, which ends with status 1.
     fn bc_abort(&mut self, msg: &[u8]) -> Result<bool, Fail> {
         self.bc_restore_fds();
-        self.bc_arith_error(msg)?;
+        self.bc_arith_error(msg, false)?;
         let r = &mut self.vm.bc.run;
         r.values.truncate(r.start);
         r.segs.clear();
@@ -717,7 +766,7 @@ impl Fiber {
             r.values.try_push(word)?;
         }
         let r = &mut self.vm.bc.run;
-        (r.present, r.open) = (false, false);
+        (r.present, r.open, r.esc, r.extra) = (false, false, 0, 0);
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         // A list or command argument obeys the element limit at each completed word, before any redirect.
         if let Some(l) = r.loops.last().filter(|l| l.kind == M_FOR && l.iter == 0) {
@@ -765,6 +814,6 @@ impl Fiber {
     }
 }
 
-fn src_is_pos(source: &[u8], i: &Insn) -> bool {
-    matches!(source.get(i.a as usize..i.b as usize), Some(b"@" | b"*"))
+fn src_is_pos(pool: &Pool, i: &Insn) -> bool {
+    matches!(pool.slice(i.a as usize, i.b as usize), Some(b"@" | b"*"))
 }

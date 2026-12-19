@@ -1,0 +1,21 @@
+{
+  "id": "szbc2/staged",
+  "title": "Stage D arithmetic precedence, short circuit, errors, (( )) and [[ ]] logic, patterns and =~",
+  "steps": [
+    {
+      "script": "a=5; echo $(( 1 + 2 * 3 )) $(( (1+2)*3 )) $(( 2**3**2 )) $(( -7 % 3 )) $(( a > 3 ? a * 2 : 0 )) $(( a += 2, a << 1 )) $a"
+    },
+    {
+      "script": "x=0; (( x++ || x++ )); echo $x $?; echo $(( 0 && y++ )) $(( 1 || (y=5) )) \"${y:-unset}\"; (( 0 )); echo $?; (( 7 )); echo $?"
+    },
+    {
+      "script": "echo $(( 1 / 0 )) x; echo $?; (( 5 % 0 )); echo $?; echo $(( 2 + )) z; (( 1 + )); echo $?"
+    },
+    {
+      "script": "[[ a < b && 3 -lt 10 ]]; echo $?; [[ b < a || 2 -ge 3 ]]; echo $?; [[ -z \"\" && -n x ]]; echo $?; [[ ( a == b || c == c ) && ! ( d == e ) ]]; echo $?"
+    },
+    {
+      "script": "p='a?c'; [[ abc == $p ]]; echo $?; [[ abc == \"$p\" ]]; echo $?; [[ abc =~ ^a.c$ ]]; echo $?; [[ abc =~ \"a.c\" ]]; echo $?; [[ a.c =~ 'a.c' ]]; echo $?"
+    }
+  ]
+}
