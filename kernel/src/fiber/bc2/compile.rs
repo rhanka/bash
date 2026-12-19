@@ -92,7 +92,7 @@ struct ArrLit { base: u32, w0: usize }
 // A declare-family command in progress: kind, attribute flags, option state and arg count.
 #[derive(Clone, Copy)]
 struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32 }
-use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_INDEX, F_INT, F_LOWER, F_PRINT, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
+use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
@@ -496,7 +496,8 @@ impl Front {
             for &f in &text[1..] {
                 let bit = match f {
                     b'a' => F_INDEX, b'A' => F_ASSOC, b'i' => F_INT, b'l' => F_LOWER, b'u' => F_UPPER,
-                    b'r' => F_READONLY, b'x' => F_EXPORT, b'p' => F_PRINT, b'g' => 0,
+                    b'r' => F_READONLY, b'x' => F_EXPORT, b'g' => 0,
+                    // `-p` listings are unmodelled: reject at compile time.
                     _ => return Ok(Some(End::Unsupported)),
                 };
                 d.flags |= bit;
