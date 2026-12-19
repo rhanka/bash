@@ -8,6 +8,29 @@ mod dispatch;
 mod lex;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
+/// Combined immutable source (`0..src_len`) and appended decoded/continuation bytes (`src_len..`).
+pub(super) struct Pool {
+    pub(super) src: KBytes,
+    pub(super) extra: KBytes,
+    pub(super) src_len: usize,
+}
+
+impl Pool {
+    pub(super) fn new(live: &Budget) -> Self {
+        Self { src: KBytes::new_in(live), extra: KBytes::new_in(live), src_len: 0 }
+    }
+    pub(super) fn len(&self) -> usize { self.src_len + self.extra.len() }
+    pub(super) fn byte(&self, pos: usize) -> Option<u8> {
+        if pos < self.src_len { self.src.get(pos).copied() }
+        else { self.extra.get(pos - self.src_len).copied() }
+    }
+    pub(super) fn slice(&self, a: usize, b: usize) -> Option<&[u8]> {
+        if b <= self.src_len { self.src.get(a..b) }
+        else if a >= self.src_len { self.extra.get(a - self.src_len..b - self.src_len) }
+        else { None }
+    }
+}
+
 const REQ_FS: u8 = 1;
 const REQ_DONE: u8 = 2;
 const REQ_CLOCK: u8 = 3;
@@ -16,8 +39,8 @@ const REQ_DATA: u8 = 5;
 const REQ_CUSTOM: u8 = 6;
 
 pub(super) struct Machine {
-    pub(super) source: KBytes,
-    pub(super) front: compile::Front,
+    pool: Pool,
+    front: compile::Front,
     run: dispatch::Run,
     end: u64,
     debt: u64,
@@ -31,7 +54,7 @@ pub(super) struct Machine {
 impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
-            source: KBytes::new_in(live), front: compile::Front::new(live),
+            pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, debt: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None,
         }
@@ -72,7 +95,7 @@ impl Fiber {
         }
         if source.len() as u64 > cap { return Some(self.finish_prepare_err(0, cap, None)); }
         if let Some(fail) = self.take_failure() { return Some(self.end_fail(fail)); }
-        self.vm.bc.source = source;
+        self.vm.bc.pool.src = source;
         None
     }
 

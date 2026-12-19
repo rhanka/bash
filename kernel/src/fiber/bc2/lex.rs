@@ -36,13 +36,13 @@ fn op_match(r: &[u8]) -> Result<Option<(u8, usize)>, LexErr> {
 }
 
 pub(super) struct Lex {
-    pub(super) at: usize, pub(super) line: u32, pub(super) col: u32, pub(super) count: usize,
+    pub(super) at: usize, pub(super) end: usize, pub(super) line: u32, pub(super) col: u32, pub(super) count: usize,
     mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8, ident: bool, nest: KVec<(u8, u32)>,
 }
 
 impl Lex {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { at: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, tok_l: 1, tok_c: 1, flags: 0, ident: false, nest: KVec::new_in(live) }
+        Self { at: 0, end: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, tok_l: 1, tok_c: 1, flags: 0, ident: false, nest: KVec::new_in(live) }
     }
     fn adv(&mut self, src: &[u8], rem: &mut usize) {
         let s = self.at;
@@ -68,7 +68,8 @@ impl Lex {
         let (s, e) = if self.flags & (W_QUOTED | W_SPECIAL) == W_QUOTED { (self.seg_s, self.seg_e) } else { (self.tok_s, self.at) };
         self.emit(Tok::Word { start: s as u32, end: e as u32, flags: self.flags, line: self.tok_l, col: self.tok_c })
     }
-    pub(super) fn step(&mut self, src: &[u8]) -> Result<Option<Tok>, LexErr> {
+    pub(super) fn step(&mut self, pool: &mut Pool) -> Result<Option<Tok>, LexErr> {
+        let src = pool.slice(0, self.end).unwrap_or(b"");
         let mut rem = SCAN_STEP;
         while rem > 0 {
             let b = src.get(self.at).copied();

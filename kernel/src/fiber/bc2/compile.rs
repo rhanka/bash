@@ -23,23 +23,29 @@ impl Fiber {
                 continue;
             }
             match m.front.stage {
-                0 => if m.front.step_scan(&m.source)? {
+                0 => if m.front.step_scan(&m.pool.src)? {
                     if m.front.blank { self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step())); }
-                    let fast = self.raw_script || (m.front.ascii && !m.front.has_nl && m.source.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
+                    let fast = self.raw_script || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
                     let units = m.front.units;
-                    if !fast { m.front.begin_norm(); } else if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); } else { m.front.stage = 2; }
+                    if !fast { m.front.begin_norm(); } else if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); } else {
+                        m.pool.src_len = m.pool.src.len();
+                        m.front.lex.end = m.pool.src_len;
+                        m.front.stage = 2;
+                    }
                 },
-                1 => if m.front.step_norm(&m.source)? {
+                1 => if m.front.step_norm(&m.pool.src)? {
                     if m.front.norm_hd { return Ok(Some(self.unsupported())); }
-                    m.source = core::mem::replace(&mut m.front.norm, KBytes::new_in(&self.live));
+                    m.pool.src = core::mem::replace(&mut m.front.norm, KBytes::new_in(&self.live));
                     let units = m.front.units;
                     if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); }
+                    m.pool.src_len = m.pool.src.len();
+                    m.front.lex.end = m.pool.src_len;
                     m.front.stage = 2;
                 },
                 2 => if let Some(tok) = m.front.pending.take() {
                     let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
                     let eof = matches!(tok, lex::Tok::Eof(_, _));
-                    if let Some(end) = m.front.step_tok(tok, &m.source, &self.shell, code)? {
+                    if let Some(end) = m.front.step_tok(tok, &mut m.pool, &self.shell, code)? {
                         if !eof && !matches!(end, End::Unsupported) {
                             m.front.err = Some(end);
                             continue;
@@ -48,16 +54,16 @@ impl Fiber {
                             End::Unsupported => self.unsupported(),
                             End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg]),
                             End::Unexpected(l, c, s, e) => {
-                                let raw = self.vm.bc.source.get(s as usize..e as usize).unwrap_or(b"?");
+                                let raw = self.vm.bc.pool.slice(s as usize, e as usize).unwrap_or(b"?");
                                 let mut buf = [0u8; 8]; let len = raw.len().min(buf.len());
                                 for (d, &b) in buf.iter_mut().zip(raw.iter()) { *d = b; }
                                 self.bc_syntax(l, c, &[b"syntax error near unexpected token `", buf.get(..len).unwrap_or(b"?"), b"'"])
                             }
                         }));
                     }
-                    if m.front.stage == 3 { m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.source.len())?); }
+                    if m.front.stage == 3 { m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.pool.len())?); }
                 } else {
-                    match m.front.lex.step(&m.source) {
+                    match m.front.lex.step(&mut m.pool) {
                         Ok(tok) => m.front.pending = tok,
                         Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
                         Err(lex::LexErr::Unsupported) => return Ok(Some(self.unsupported())),
@@ -291,10 +297,10 @@ impl Front {
         Ok(())
     }
     // Plain and single-quoted words emit one span. Others scan one block per poll.
-    fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &[u8], code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &mut Pool, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{W_QUOTED, W_SPECIAL, W_VAR};
         let (start, end, flags) = w;
-        if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.get(start as usize..end as usize) == Some(b"[")) {
+        if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.slice(start as usize, end as usize) == Some(b"[")) {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             self.fin(kind, name, code)?;
             return Ok(None);
@@ -308,13 +314,13 @@ impl Front {
         }
     }
     // Splits a word into literal, quoted and parameter pieces. Returns Ok(true) at its end.
-    fn scan_word(&mut self, src: &[u8], code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
+    fn scan_word(&mut self, src: &mut Pool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         let emit = |code: &mut Emitter, op: u8, a: usize, b: usize| code.emit(op, &[a as u32, b as u32]);
         let mut rem = lex::SCAN_STEP;
         while rem > 0 && s.at < s.end {
             rem -= 1;
-            let b = *src.get(s.at).ok_or(code::Fault::Invalid)?;
+            let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
             let quoted = s.q == 1;
             let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST);
             if s.q == 2 {
@@ -327,7 +333,7 @@ impl Front {
                 continue;
             }
             if s.run < s.at { emit(code, if quoted { QUOTED } else { LIT }, s.run, s.at)?; s.dqe |= quoted; }
-            let rest = src.get(s.at + 1..s.end).unwrap_or(b"");
+            let rest = src.slice(s.at + 1, s.end).unwrap_or(b"");
             let mut len = 1;
             match (b, rest.first().copied()) {
                 (b'\'', _) => s.q = 2,
@@ -362,7 +368,7 @@ impl Front {
                                 self.csite = Some(code.branch(CHILD, 0)?);
                                 let live = self.frames.budget();
                                 let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
-                                (c.capture, c.nest, c.stage, c.lex.at, s.dqe) = (true, self.nest + 1, 2, s.at + 2, s.dqe | quoted);
+                                (c.capture, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, self.nest + 1, 2, s.at + 2, s.end, s.dqe | quoted);
                                 (self.child, self.scan) = (Some(c), Some(s));
                                 return Ok(Ok(false));
                             }
@@ -494,7 +500,7 @@ impl Front {
     }
     // One poll of a substitution body lexes or compiles one token, as at top level.
     // Any end inside the body, even a diagnostic, leaves the script unsupported.
-    fn step_child(&mut self, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn step_child(&mut self, src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         let end = self.scan.as_ref().ok_or(code::Fault::Invalid)?.end;
         let c = self.child.as_mut().ok_or(code::Fault::Invalid)?;
         if let Some(tok) = c.pending.take() {
@@ -517,7 +523,7 @@ impl Front {
         self.scan = Some(s);
         Ok(None)
     }
-    pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_LP, OP_RP, OP_SEMI, W_EQ, W_QUOTED, W_SPECIAL};
         if self.err.is_some() {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
@@ -551,7 +557,7 @@ impl Front {
         let header = self.fst != 0;
         if self.cond != 0 {
             let Tok::Word { start, end, flags, .. } = tok else { return Ok(Some(End::Unsupported)) };
-            let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
+            let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
             let bare = flags & (W_QUOTED | W_SPECIAL) == 0;
             match self.cond {
                 2 => if !bare || !matches!(text, b"==" | b"=") { return Ok(Some(End::Unsupported)); },
@@ -600,7 +606,7 @@ impl Front {
             }
             Tok::Op { kind, start, end, line, col } => {
                 self.closed = false;
-                let op = src.get(start as usize..end as usize);
+                let op = src.slice(start as usize, end as usize);
                 match kind {
                     _ if header => return Ok(Some(End::Unsupported)),
                     OP_SEMI if self.had_cmd => {
@@ -629,7 +635,7 @@ impl Front {
                 }
             }
             Tok::Word { start, end, flags, line, col } => {
-                let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
+                let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
                 let bare = flags & (W_QUOTED | W_SPECIAL | W_EQ) == 0;
                 match self.fst {
                     1 => {
@@ -651,7 +657,7 @@ impl Front {
                 self.had_cmd = true;
                 if self.word == 0 && flags & (W_EQ | W_QUOTED) == W_EQ {
                     let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
-                    let name = src.get(start as usize..eq as usize).unwrap_or(b"");
+                    let name = src.slice(start as usize, eq as usize).unwrap_or(b"");
                     if !syntax::identifier(name) || matches!(name, b"LINENO" | b"PIPESTATUS") { return Ok(Some(End::Unsupported)); }
                     code.emit(QUOTED, &[eq + 1, eq + 1])?;
                     self.asg = true;

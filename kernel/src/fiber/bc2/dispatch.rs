@@ -203,12 +203,12 @@ impl Fiber {
                     let base = r.marks.pop().ok_or(Invalid)?;
                     if r.values.len() != base + 1 { return Err(Invalid.into()); }
                     let value = r.values.pop().ok_or(Invalid)?;
-                    let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
-                    let done = match src.get(i.a as usize..i.b as usize) {
+                    let pool = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
+                    let done = match pool.slice(i.a as usize, i.b as usize) {
                         Some(name) => self.assign_param(name, value).map(drop),
                         None => Err(Invalid.into()),
                     };
-                    self.vm.bc.source = src;
+                    self.vm.bc.pool = pool;
                     done?;
                 }
                 ITER => {
@@ -436,7 +436,8 @@ impl Fiber {
             // assignment value (an empty quote after its sign) records nothing.
             if !r.open {
                 (r.open, r.start) = (true, r.values.len());
-                let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && self.vm.bc.source.get(i.a as usize - 1) == Some(&b'=');
+                let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && i.a as usize != self.vm.bc.pool.src_len
+                    && self.vm.bc.pool.byte(i.a as usize - 1) == Some(b'=');
                 // A bare assignment status follows only substitutions of its own command.
                 if !r.started { (r.started, r.subst) = (true, false); self.bc_count("bash:cmd:SimpleCommand")?; }
                 else if !asg && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
@@ -447,7 +448,7 @@ impl Fiber {
                 }
             }
             let m = &mut self.vm.bc;
-            let name = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
+            let name = m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?;
             if i.op == QVAR && matches!(name, b"@" | b"*") {
                 let star = name == b"*";
                 let Some(v) = self.params.get(at) else {
@@ -465,9 +466,9 @@ impl Fiber {
                 if at > 0 && !star && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
                 r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
-                let src = core::mem::replace(&mut m.source, KBytes::new_in(&self.live));
-                let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.bc_value(n));
-                self.vm.bc.source = src;
+                let pool = core::mem::replace(&mut m.pool, Pool::new(&self.live));
+                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|n| self.bc_value(n));
+                self.vm.bc.pool = pool;
                 match v {
                     Err(Fail::Arith(msg)) => return self.bc_abort(&msg),
                     v => self.vm.bc.run.held = Some(v?),
@@ -483,14 +484,14 @@ impl Fiber {
                 // UTF-16 units never exceed bytes: count them only past the byte limit.
                 let lim = self.shell.lim.vals[I_STRING_LENGTH];
                 if m.run.field.len().saturating_add(len) as u64 > lim {
-                    let piece = match &m.run.held { Some(v) => v.as_slice(), None => m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)? };
+                    let piece = match &m.run.held { Some(v) => v.as_slice(), None => m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)? };
                     if syntax::utf16_len(&m.run.field).saturating_add(syntax::utf16_len(piece)) > lim { return Err(Fail::StringLength); }
                 }
             }
         }
         let m = &mut self.vm.bc;
         let r = &mut m.run;
-        let src = match &r.held { Some(v) => v.as_slice(), None => m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)? };
+        let src = match &r.held { Some(v) => v.as_slice(), None => m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)? };
         let off = r.off;
         let end = off.saturating_add(BYTE_CHUNK).min(src.len());
         let part = src.get(off..end).ok_or(Invalid)?;
@@ -499,7 +500,7 @@ impl Fiber {
         r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
         if end < src.len() { r.off = end; return Ok(true); }
         (r.off, r.held) = (0, None);
-        if i.op == QVAR && src_is_pos(&m.source, i) {
+        if i.op == QVAR && src_is_pos(&m.pool, i) {
             r.param = at + 1;
             if r.param < self.params.len() { return Ok(true); }
             r.param = 0;
@@ -627,6 +628,6 @@ impl Fiber {
     }
 }
 
-fn src_is_pos(source: &[u8], i: &Insn) -> bool {
-    matches!(source.get(i.a as usize..i.b as usize), Some(b"@" | b"*"))
+fn src_is_pos(pool: &Pool, i: &Insn) -> bool {
+    matches!(pool.slice(i.a as usize, i.b as usize), Some(b"@" | b"*"))
 }
