@@ -3,6 +3,7 @@ use super::*;
 use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
+use crate::fiber::fdtab::{FdEntry, OpenFile};
 use crate::fiber::param::{Kind, Seg};
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
@@ -31,8 +32,12 @@ struct Call {
     search: vm::PathSearch,
 }
 
+struct StdinPrep { call: KBox<Call>, buf: KChunks, at: u64 }
+struct BcLease { prior: KChunks, pos: Option<(KRc<OpenFile>, u64)>, fd0: FdEntry }
+
 enum Phase {
     Ready,
+    PrepStdin(KBox<StdinPrep>),
     Lookup(KBox<Call>),
     Waiting,
 }
@@ -50,6 +55,7 @@ pub(super) struct Run {
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
+    lease: Option<KBox<BcLease>>,
 }
 
 impl Run {
@@ -57,7 +63,8 @@ impl Run {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
             present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
-            loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
+            loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
+            lease: None }
     }
 }
 
@@ -95,7 +102,13 @@ impl Fiber {
         self.bc_builtin_hit(&name)?;
         let call = Call { name, args, search: vm::PathSearch::default() };
         let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
-        self.vm.bc.run.phase = Phase::Lookup(call);
+        self.vm.bc.run.phase = match &self.fds.std[0] {
+            FdEntry::Input(f) if !f.device => {
+                let at = if self.fds.grouped() { f.group_pos.get() } else { f.pos.get() };
+                Phase::PrepStdin(KBox::try_new_in(StdinPrep { call, buf: KChunks::new_in(&self.live), at }, &self.live).map_err(|(_, e)| e)?)
+            }
+            _ => Phase::Lookup(call),
+        };
         self.vm.bc.run.last = last;
         Ok(())
     }
@@ -117,6 +130,7 @@ impl Fiber {
             Some(Flow::Next) => Ok(None),
             Some(Flow::Yield) if self.has_active_cmd() => Ok(Some(Step::OutOfFuel)),
             Some(Flow::Exit) if self.vm.exit_script => {
+                self.bc_end_io();
                 if let Some(stage) = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()) {
                     let (pc, vals, marks, loops) = (stage.end_pc, stage.vals, stage.marks, stage.loops);
                     self.vm.exit_script = false;
@@ -156,6 +170,12 @@ impl Fiber {
                 continue;
             }
             let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
+            if matches!(m.run.phase, Phase::PrepStdin(_)) {
+                let Phase::PrepStdin(prep) = core::mem::replace(&mut m.run.phase, Phase::Ready) else { return Err(Invalid.into()) };
+                let Some(call) = self.bc_prep_stdin(prep)? else { return Ok(Some(Step::OutOfFuel)); };
+                self.vm.bc.run.phase = Phase::Lookup(call);
+                continue;
+            }
             if matches!(m.run.phase, Phase::Lookup(_)) {
                 let Phase::Lookup(call) = core::mem::replace(&mut m.run.phase, Phase::Waiting)
                     else { return Err(Invalid.into()) };
@@ -165,6 +185,7 @@ impl Fiber {
                 self.bc_defer();
                 if let Some(step) = step { return Ok(Some(step)); }
                 if self.vm.exit_script {
+                    self.bc_end_io();
                     self.work.set(self.work.get().saturating_add(core::mem::take(&mut self.vm.bc.debt)));
                     self.update_status()?;
                     return Ok(None);
@@ -233,9 +254,10 @@ impl Fiber {
                 MARK if i.a == M_STAGE_END => if self.bc_stage_end()? { continue; },
                 MARK => self.bc_mark(i.a)?,
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
-                    (r.phase, r.subst) = (Phase::Ready, false);
+                    self.bc_end_io();
+                    let r = &mut self.vm.bc.run;
+                    (r.phase, r.subst, r.started) = (Phase::Ready, false, false);
                     self.last_arg = r.last.take();
-                    r.started = false;
                 }
                 INVOKE => {
                     self.start_call(&i)?;
@@ -544,6 +566,33 @@ impl Fiber {
         (r.held, r.asm, r.abort) = (None, None, true);
         (r.off, r.param, r.split, r.present, r.open, r.meta) = (0, 0, false, false, false, false);
         Ok(false)
+    }
+
+    fn bc_end_io(&mut self) {
+        if let Some(lease) = self.vm.bc.run.lease.take() {
+            let BcLease { prior, pos, fd0 } = KBox::into_inner(lease);
+            if let Some((f, loaded)) = pos { f.pos.set(f.pos.get().saturating_add(loaded.saturating_sub(self.stdin.len()))); }
+            (self.stdin, self.fds.std[0]) = (prior, fd0);
+        }
+    }
+
+    fn bc_prep_stdin(&mut self, mut prep: KBox<StdinPrep>) -> Result<Option<KBox<Call>>, Fail> {
+        let FdEntry::Input(f) = self.fds.std[0].clone() else { return Ok(Some(KBox::into_inner(prep).call)); };
+        let (total, mut scratch) = (f.buf.borrow().len(), [0u8; BYTE_CHUNK]);
+        while prep.at < total {
+            if self.bc_spent() { self.vm.bc.run.phase = Phase::PrepStdin(prep); return Ok(None); }
+            self.charge_work(1)?;
+            let n = f.buf.borrow().read_at(prep.at, &mut scratch);
+            if n == 0 { break; }
+            prep.buf.try_append(scratch.get(..n).ok_or(Invalid)?)?;
+            prep.at += n as u64;
+        }
+        let StdinPrep { call, buf, .. } = KBox::into_inner(prep);
+        let loaded = buf.len();
+        let (prior, fd0) = (core::mem::replace(&mut self.stdin, buf), core::mem::replace(&mut self.fds.std[0], FdEntry::Stdin));
+        let pos = (!self.fds.grouped()).then_some((f, loaded));
+        self.vm.bc.run.lease = Some(KBox::try_new_in(BcLease { prior, pos, fd0 }, &self.live).map_err(|(_, e)| e)?);
+        Ok(Some(call))
     }
 
     // A glob candidate uses the shared one-shot expansion and suspends on host
