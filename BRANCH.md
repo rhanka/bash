@@ -44,8 +44,9 @@ the report).
 
 ## Feedback Loop
 Slice S5c of SZ-BC2 §6.2, first seam (S5c-1). Rejected before effects: process substitution `<(...)`/`>(...)`
-and the `$(< file)` shorthand (proposed seams S5c-2 and S5c-3), a substitution in command-name position or inside a
-braced expansion, a backslash inside a backquote of a here-doc body, a backslash-newline continuation inside backquotes, and
+and the `$(< file)` shorthand (proposed seams S5c-2 and S5c-3; any command of a substitution body that opens with a
+redirect, such as `$(< f)`, `` `< f` ``, `$(0< f)` or `$(echo a; < f)`, is rejected at compile time), a computed redirect
+target inside a body (`$(echo a > f$i)`), a substitution in command-name position or inside a braced expansion, a backslash inside a backquote of a here-doc body, a backslash-newline continuation inside backquotes, and
 nesting deeper than three levels. Pre-existing and outside this slice: after a here-doc, shipped reports
 `[[: command not found` for a following `[[ ]]` line while the candidate runs it (also on the PR base).
 
