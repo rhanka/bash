@@ -286,7 +286,7 @@ impl Check {
             _ if open => return Err(Invalid),
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
             TEST if (b & 3) == 1 + u32::from(b >> 2 < T_Z) && b >> 2 <= T_ARITH && a.checked_add(b & 3) == Some(slots) => a * 2,
-            REDIRECT if a < 96 && b.checked_add(1) == Some(slots) => b * 2,
+            REDIRECT if a < 208 && b.checked_add(1) == Some(slots) => b * 2,
             ITER if a <= slots => {
                 // The iterator retains its list and pushes one element, popping the list at exhaustion.
                 self.join(b, a * 2)?;
