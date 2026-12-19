@@ -648,7 +648,7 @@ fn review_332_rows_match_or_reject_with_bounded_slices() -> Test {
     let tree = |tail: &[u8]| [tree.as_slice(), b"p='1+1'; ", tail].concat();
     let big = |n: usize, tail: &[u8]| [b"big='".as_slice(), &b"a".repeat(n), b"'; ", tail].concat();
     let err = b"bash: arithmetic expression: syntax error in expression (error token is \"= 2\")\n";
-    let cases: [(&[u8], &[(&str, u64)], i32, &[u8], &[u8]); 9] = [
+    let cases: [(&[u8], &[(&str, u64)], i32, &[u8], &[u8]); 12] = [
         (b"[[ 'a*b' == 'a*''b' ]]", &[("maxStringLength", 3)], 0, b"", b""),
         (b"x='a.'; [[ 'a.b' =~ \"${x}b\" ]]", &[("maxStringLength", 3)], 0, b"", b""),
         (b"((  1 + 2  ))", &[("maxStringLength", 5)], 0, b"", b""),
@@ -658,6 +658,10 @@ fn review_332_rows_match_or_reject_with_bounded_slices() -> Test {
         (&tree(b"echo $(( a + 1 ))"), &[], 0, b"65537\n", b""),
         (&big(2000, b"[[ $big == *a*a*a*a*a*b ]]"), &[], 1, b"", b""),
         (&big(60000, b"[[ $big =~ a.*b ]]"), &[], 1, b"", b""),
+        // Primaries keep their status private; operands see only real effects.
+        (b"false; [[ x && $? == 1 ]]; echo $?", &[], 0, b"0\n", b""),
+        (b"true; [[ '' || $? == 0 ]]; echo $?", &[], 0, b"0\n", b""),
+        (b"false; [[ \"$(exit 7)\" == \"\" && $? == 7 ]]; echo $?", &[], 0, b"0\n", b""),
     ];
     for (script, lim, exit, stdout, stderr) in cases {
         let mut first = None;

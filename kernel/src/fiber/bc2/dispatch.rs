@@ -47,6 +47,8 @@ pub(super) struct Run {
     // Runtime start of each completed static word. Splitting decouples the two counts.
     marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
     open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool, esc: u32, extra: usize,
+    // A condition keeps primary results private until its end publishes the last.
+    truth: i32,
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
@@ -56,7 +58,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, parent: None, cap: None, subst: false, abort: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
     }
 }
@@ -237,6 +239,7 @@ impl Fiber {
                     let rhs = if i.b & 3 == 2 { r.values.pop() } else { None };
                     let l = r.values.pop().ok_or(Invalid)?;
                     r.marks.truncate(i.a as usize);
+                    let prior = self.last_exit;
                     // A regex syntax error has already reported status 2.
                     let ok = match i.b >> 2 {
                         T_ARITH => match self.bc_step(|f| f.eval_arith_cmd_text(&l)) {
@@ -248,11 +251,13 @@ impl Fiber {
                         T_N => Some(!l.is_empty()),
                         op => self.bc_step(|f| f.bc_cond(op, &l, rhs.as_ref().map_or(b"".as_slice(), |v| v.as_slice())))?,
                     };
-                    if let Some(ok) = ok { self.last_exit = i32::from(!ok); }
+                    let r = &mut self.vm.bc.run;
+                    r.truth = ok.map_or(self.last_exit, |ok| i32::from(!ok));
+                    if ok.is_none() { self.last_exit = prior; }
                 }
                 JUMP => next = i.a,
                 JZ | JNZ => {
-                    if (self.last_exit == 0) == (i.op == JZ) { next = i.a; }
+                    if ((if r.cond { r.truth } else { self.last_exit }) == 0) == (i.op == JZ) { next = i.a; }
                 }
                 STATUS => {
                     if i.a == code::ASSIGNED { self.last_arg = None; }
@@ -260,6 +265,7 @@ impl Fiber {
                     let assigned = if r.subst { self.last_exit } else { 0 };
                     (self.last_exit, r.started, r.subst) = (if i.a == code::ASSIGNED { assigned } else { i.a as i32 }, false, false);
                 }
+                NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
                 RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
@@ -321,7 +327,7 @@ impl Fiber {
         }
         // A pattern escapes its quoted pieces, a literal regex all of them.
         if op == M_PAT || op == M_RELIT { (r.esc, r.present) = (op, true); return Ok(()); }
-        if op == M_CEND { (r.started, r.cond) = (false, false); return Ok(()); }
+        if op == M_CEND { (r.started, r.cond, self.last_exit) = (false, false, r.truth); return Ok(()); }
         if op == M_PIPE {
             self.bc_start_pipe()?;
             self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?;

@@ -749,6 +749,8 @@ if (candidate) test("SZ-BC2 S3a review-332 rows match on both cores or reject fi
     ["[[ 'a*b' == 'a*''b' ]]", lim("maxStringLength", 3n)], ["x='a.'; [[ 'a.b' =~ \"${x}b\" ]]", lim("maxStringLength", 3n)],
     ["((  1 + 2  ))", lim("maxStringLength", 5n)], ["(( 1 + = 2 )); echo $?"], ["((1+2)); (( (1) ))"],
     [`big='${"a".repeat(60000)}'; [[ $big =~ a.*b ]]; echo $?`],
+    ["false; [[ x && $? == 1 ]]; echo $?"], ["true; [[ '' || $? == 0 ]]; echo $?"], ["false; [[ \"$(exit 7)\" == \"\" && $? == 7 ]]; echo $?"],
+    ["false; [[ x && ( $? == 1 || x ) && ! $? == 0 ]]; echo $?"], ["foo; [[ a =~ '(' && $? == 4 ]]; echo $?"],
   ]) {
     const want = run(shipped, script, fuels.at(-1), undefined, overrides);
     for (const fuel of fuels) assert.deepEqual(run(candidate, script, fuel, undefined, overrides), want, script);
