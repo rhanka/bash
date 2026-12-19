@@ -4806,8 +4806,19 @@ mod l3_vm_tests {
 
 // The candidate parks PATH lookups on its own call. Reuse the same resolution
 // cache and command services without pushing a legacy execution frame.
+#[cfg(feature = "bc2")] pub(super) enum BcHostRead { Pending(HostReq), Done(u32, KChunks), Err(u32, Code) }
+
 #[cfg(feature = "bc2")]
 impl Fiber {
+    pub(super) fn bc_start_host_read(&mut self, path: KBytes, fd: u32) { self.vm.host_read = Some(HostRead::new(self, path, fd, HostReadKind::Input)); }
+    pub(super) fn bc_step_host_read(&mut self) -> Result<BcHostRead, Fail> {
+        let step = self.step_host_read()?;
+        if let HostReadStep::Pending(req) = step { return Ok(BcHostRead::Pending(req)); }
+        let Some(hr) = self.vm.host_read.take() else { return Err(Fail::Unsupported("invalid shell chunk")); };
+        Ok(match step { HostReadStep::Done => BcHostRead::Done(hr.fd, hr.buf), HostReadStep::Err(c) => BcHostRead::Err(hr.fd, c), _ => BcHostRead::Err(hr.fd, Code::Io) })
+    }
+    pub(super) fn bc_clear_redir_io(&mut self) { (self.vm.host_read, self.vm.read_reply, self.vm.redirect_reply) = (None, None, None); }
+
     pub(super) fn bc_lookup(
         &mut self,
         name: &[u8],

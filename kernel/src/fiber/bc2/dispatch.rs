@@ -62,16 +62,16 @@ pub(super) struct Run {
     // A condition keeps primary results private until its end publishes the last.
     truth: i32, cmp: usize,
     // A substitution's run holds its parent; the parent receives the capture.
-    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
+    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, pub(super) abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
-    undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
+    pub(super) undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, pub(super) rwait: Option<KBox<fdsched::RedirWait>>, lease: Option<KBox<BcLease>>, pub(super) fd0: bool, pub(super) fd0_dup: bool, pub(super) redir_err: bool,
     // An open array literal (ASET..AEND), its cached element list and declare flags.
     pub(super) arr: Option<ArrR>, pub(super) elems: Option<KVec<KBytes>>, pub(super) dflags: u16,
     pub(super) stash: Option<KBox<Stash>>, pub(super) dfail: bool,
     // Active calls; a numeric `return` leaves its function once its own invocation completes.
     calls: KVec<func::CallFrame>, ret: bool,
     // Descriptor undo of each running redirected compound.
-    cundo: KVec<Option<FdUndo>>,
+    pub(super) cundo: KVec<Option<FdUndo>>,
 }
 
 impl Run {
@@ -80,7 +80,7 @@ impl Run {
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
-            undo: None, rd: None, lease: None, fd0: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
+            undo: None, rd: None, rwait: None, lease: None, fd0: false, fd0_dup: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
             calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live) }
     }
 }
@@ -795,7 +795,7 @@ impl Fiber {
         self.bc_restore_fds();
     }
 
-    fn bc_restore_fds(&mut self) {
+    pub(super) fn bc_restore_fds(&mut self) {
         if let Some(undo) = self.vm.bc.run.undo.take() { self.fds.restore(undo); }
     }
 
@@ -818,7 +818,7 @@ impl Fiber {
         Ok(Some(call))
     }
 
-    fn bc_open_fail(&mut self, path: &[u8], code: Code, fd: u32) -> Result<Option<Step>, Fail> {
+    pub(super) fn bc_open_fail(&mut self, path: &[u8], code: Code, fd: u32) -> Result<Option<Step>, Fail> {
         let msg: &[u8] = match code {
             Code::IsDirectory => b": Is a directory\n", Code::NotDirectory => b": Not a directory\n",
             Code::NotFound => b": No such file or directory\n", Code::ReadOnly if fd < 3 => b": Read-only file system\n",
