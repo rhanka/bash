@@ -14,9 +14,10 @@ pub(super) const P_FATAL: u8 = 4;
 /// May fail the command (bad substitution, arithmetic): only an argument or assignment drops it.
 pub(super) const P_ERR: u8 = 8;
 
-fn parse(text: &[u8], live: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<(Ast, WordId)>, Fail> {
+// An argument word also reads braces and globs.
+pub(super) fn parse(text: &[u8], arg: bool, live: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<(Ast, WordId)>, Fail> {
     let mut w = WordId(0);
-    match Ast::parse_word(text, live, work, &mut w) {
+    match if arg { Ast::parse_arg_word(text, live, work, &mut w) } else { Ast::parse_word(text, live, work, &mut w) } {
         Ok(a) => Ok(Some((a, w))),
         Err(syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
         Err(syntax::Error::Work) => Err(Fail::Work),
@@ -64,7 +65,7 @@ pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(
     };
     let mut span = bytes_in(b"$", live)?;
     span.try_extend_from_slice(rest.get(..used).unwrap_or(b""))?;
-    let Some((ast, w)) = parse(&text(&span, quoted, live)?, live, &mut |_| Ok(()))? else { return Ok(None) };
+    let Some((ast, w)) = parse(&text(&span, quoted, live)?, false, live, &mut |_| Ok(()))? else { return Ok(None) };
     let parts = ast.words.get(w.0 as usize).and_then(|w| ast.parts.get(w.parts.range()));
     let single = match parts {
         Some([WordPart::ParamExpand(_)]) => !quoted,
@@ -98,7 +99,7 @@ impl Fiber {
     // in pattern mode for an unquoted pattern operand.
     pub(super) fn bc_pexp(&mut self, span: &[u8], quoted: bool, split: bool, pat: bool) -> Result<Result<KBytes, KVec<Seg>>, Fail> {
         let t = text(span, quoted, &self.live)?;
-        let Some((ast, w)) = parse(&t, &self.live, &mut |u| self.charge_work(u).map_err(drop))? else { return Err(Fail::Unsupported("invalid shell chunk")) };
+        let Some((ast, w)) = parse(&t, false, &self.live, &mut |u| self.charge_work(u).map_err(drop))? else { return Err(Fail::Unsupported("invalid shell chunk")) };
         if split { return Ok(Err(self.eval_fields(&ast, Src::Word(w))?)); }
         let mut ev = self.start_level_word(&ast, Src::Word(w), false, false, if pat { LevelMode::Pattern } else { LevelMode::Scalar })?;
         self.run_sync(&ast, &mut ev)?;
