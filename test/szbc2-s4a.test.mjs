@@ -40,17 +40,17 @@ function execBytes(mod, rawBytes, fuel, overrides = []) {
 
 function diffBytes(rawBytes, label, { allowUnsup = false, overrides = [] } = {}) {
   const base = execBytes(shipped, rawBytes, fuels.at(-1), overrides);
+  let unsup = false;
   for (const fuel of fuels) {
     assert.deepEqual(execBytes(shipped, rawBytes, fuel, overrides), base, `shipped @${fuel}: ${label}`);
     if (!candidate) continue;
     const cur = execBytes(candidate, rawBytes, fuel, overrides);
     if (allowUnsup && cur.stderr === "sh2: unsupported\n") {
       assert.deepEqual([cur.exit, cur.status, cur.stdout.length, cur.calls.length, cur.dirty], [2, "completed", 0, 0, 0], label);
-      return { base, cur, unsup: true };
-    }
-    assert.deepEqual(cur, base, `cand @${fuel}: ${label}`);
+      unsup = true;
+    } else assert.deepEqual(cur, base, `cand @${fuel}: ${label}`);
   }
-  return { base, unsup: false };
+  return { base, unsup };
 }
 
 test("SZ-BC2 S4a quoting forms, continuations, NUL, surrogates and late errors match on both cores", () => {
@@ -75,6 +75,7 @@ test("SZ-BC2 S4a quoting forms, continuations, NUL, surrogates and late errors m
     "foo; echo $'unclosed\\'", "foo; echo $\"unclosed\\\"", "foo; echo ${x:-'abc}", "foo; echo \"$(echo hi\"",
     "foo; echo a\u3000# it's\n echo b", "foo; echo \u{1F600}; fi",
     "echo -n $'" + "\\x41".repeat(512) + "'", "echo " + "a".repeat(600) + "\\\nb",
+    "echo \\$\\\n'a\\' \"$\\\n'a\\'\"",
   ];
   for (const s of exact) diffBytes(enc(s), s);
   for (const raw of [
@@ -84,9 +85,26 @@ test("SZ-BC2 S4a quoting forms, continuations, NUL, surrogates and late errors m
     new Uint8Array([...enc("foo; echo 'a"), 0, ...enc("unclosed")]),
   ]) diffBytes(raw, "raw-bytes");
   for (const v of [1n, 2n, 3n]) diffBytes(enc(": $'\\xF0\\x9F\\x98\\x80'"), `lim=${v}`, { overrides: [{ name: "maxStringLength", value: v }] });
-  for (const s of ["foo; \"set\" -e", "foo; $'s\\x65t' -e", "foo; \\set -u", "foo; e\\nv echo a", "foo; \"sh\" -c hi"]) {
+  for (const s of [
+    "foo; \"set\" -e", "foo; $'s\\x65t' -e", "foo; \\set -u", "foo; e\\nv echo a", "foo; \"sh\" -c hi",
+    "echo $\\\n'a\\'", "x=$\\\n'a\\'", "[[ $\\\n'a\\' == \"a'\" ]] && echo y", "echo $\\\n\\\n'a\\'",
+    "foo; echo $\\\n'a\\'", "foo; echo \"$(echo $\\\n'a\\')\"'b)'",
+  ]) {
     const r = diffBytes(enc(s), s, { allowUnsup: true });
     if (candidate) assert.equal(r.unsup, true, s);
+  }
+  const seed3 = new Uint8Array([...enc("echo -n \\c$\\\n'\\c\\')"), 0xf0, ...enc("$(A")]);
+  assert.equal(diffBytes(seed3, "b1-seed3", { allowUnsup: true }).unsup, Boolean(candidate));
+  for (const snip of ["echo $'a\\''", "echo $\"a $x\"", "echo \"$(echo $'x\\'')\"", "[[ $'a\\nb' == \"a\" ]]"]) {
+    for (let k = 1; k <= snip.length; k++) {
+      const f = fuels[k % fuels.length];
+      for (const s of [snip.slice(0, k), snip.slice(0, k) + "\\\n" + snip.slice(k)]) {
+        if (!candidate) continue;
+        const old = execBytes(shipped, enc(s), f), cur = execBytes(candidate, enc(s), f);
+        if (cur.stderr === "sh2: unsupported\n") assert.deepEqual([cur.exit, cur.status, cur.stdout.length, cur.calls.length, cur.dirty], [2, "completed", 0, 0, 0], s);
+        else assert.deepEqual(cur, old, `sweep @${f}: ${JSON.stringify(s)}`);
+      }
+    }
   }
   const [c, snap] = ["case", "snap"].map(k => JSON.parse(readFileSync(new URL(`./cases/szbc2/quoting.${k}.json`, import.meta.url))));
   c.steps.forEach((step, k) => {

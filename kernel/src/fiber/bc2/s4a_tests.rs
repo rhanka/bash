@@ -45,6 +45,7 @@ fn s4a_quoting_continuations_nul_surrogates_and_late_errors_agree_across_fuels()
         (b"x=$'a\\0b'; [[ \"$x\" == $'a\\0b' ]] && echo ok", 0, b"ok\n"),
         (b"printf '%s' $'\\uD800\\uDFFF\\xED\\xA0\\x80\\xF0\\x9F\\x98\\x80'", 0, b"\xef\xbf\xbd\xef\xbf\xbd\xc3\xad\xc2\xa0\xc2\x80\xf0\x9f\x98\x80"),
         (b"echo \\\xf0\x9f\x98\x80 \\\xc0a a\xe3\x80\x80b", 0, b"\xf0\x9f\x98\x80 \xc0a a\xe3\x80\x80b\n"),
+        (b"echo \\$\\\n'a\\' \"$\\\n'a\\'\"", 0, b"$a\\ $'a\\'\n"),
     ];
     for &(script, exit, want) in cases {
         let mut first = None;
@@ -66,6 +67,11 @@ fn s4a_quoting_continuations_nul_surrogates_and_late_errors_agree_across_fuels()
         (b"foo; \"set\" -e; echo no".as_slice(), b"sh2: unsupported\n"),
         (b"foo; $'s\\x65t' -e".as_slice(), b"sh2: unsupported\n"),
         (b"foo; e\\nv echo a".as_slice(), b"sh2: unsupported\n"),
+        (b"foo; echo $\\\n'a\\'", b"sh2: unsupported\n"),
+        (b"foo; x=$\\\n'a\\'", b"sh2: unsupported\n"),
+        (b"foo; [[ $\\\n'a\\' == \"a'\" ]] && echo y", b"sh2: unsupported\n"),
+        (b"foo; echo $\\\n\\\n'a\\'", b"sh2: unsupported\n"),
+        (b"foo; echo \"$(echo $\\\n'a\\')\"'b)'", b"sh2: unsupported\n"),
     ] {
         for fuel in FUELS {
             let mut f = spawn(script, &[])?;
@@ -90,5 +96,8 @@ fn s4a_quoting_continuations_nul_surrogates_and_late_errors_agree_across_fuels()
             first = Some(seen);
         }
     }
+    let mut p = Pool::new(&Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "pool")?);
+    p.src.try_extend_from_slice(b"ab").map_err(|_| "p")?; p.src_len = 2; p.extra.try_extend_from_slice(b"cd").map_err(|_| "p")?;
+    if p.slice(0, 2) != Some(b"ab") || p.slice(2, 4) != Some(b"cd") || p.slice(1, 3).is_some() { return Err("pool slice"); }
     Ok(())
 }
