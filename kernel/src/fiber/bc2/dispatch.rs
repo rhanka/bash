@@ -1,6 +1,6 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
+use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::param::{Kind, Seg};
@@ -56,6 +56,7 @@ pub(super) struct Run {
     meta: bool,
     asm: Option<Asm>,
     started: bool,
+    cond: bool,
     abort: bool,
     loops: KVec<Loop>,
     prep: Option<StagePrep>,
@@ -66,7 +67,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false, abort: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
     }
 }
@@ -244,6 +245,14 @@ impl Fiber {
                     self.start_call(&i)?;
                     continue;
                 }
+                TEST => {
+                    let base = *r.marks.get(i.a as usize).ok_or(Invalid)?;
+                    if r.values.len() != base + 2 { return Err(Invalid.into()); }
+                    let eq = r.values.get(base) == r.values.get(base + 1);
+                    r.values.truncate(base);
+                    r.marks.truncate(i.a as usize);
+                    (self.last_exit, r.started, r.cond) = (i32::from(!eq), false, false);
+                }
                 JUMP => next = i.a,
                 JZ | JNZ => {
                     if (self.last_exit == 0) == (i.op == JZ) { next = i.a; }
@@ -279,6 +288,11 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op == M_COND {
+            self.bc_count("bash:cmd:ConditionalCommand")?;
+            (self.vm.bc.run.started, self.vm.bc.run.cond) = (true, true);
+            return Ok(());
+        }
         if op == M_PIPE {
             self.bc_start_pipe()?;
             self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?;
@@ -400,7 +414,7 @@ impl Fiber {
                 (r.open, r.start) = (true, r.values.len());
                 let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && self.vm.bc.source.get(i.a as usize - 1) == Some(&b'=');
                 if !r.started { r.started = true; self.bc_count("bash:cmd:SimpleCommand")?; }
-                else if !asg { self.hit_coverage("bash:expansion:word_glob")?; }
+                else if !asg && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
                 if i.op == LIT && i.a == i.b {
                     self.vm.bc.run.split = true;
                     if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }

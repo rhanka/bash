@@ -19,6 +19,7 @@ pub(super) const RETURN: u8 = 15;
 pub(super) const NOT: u8 = 16;
 pub(super) const MARK: u8 = 17;
 pub(super) const STAGE: u8 = 18;
+pub(super) const TEST: u8 = 19;
 
 // MARK operands: compound starts, loop condition ticks, loop status slot and pipelines.
 pub(super) const M_IF: u32 = 0;
@@ -30,6 +31,7 @@ pub(super) const M_STMT: u32 = 7;
 pub(super) const M_PIPE: u32 = 8;
 pub(super) const M_STAGE_END: u32 = 9;
 pub(super) const M_PIPE_END: u32 = 10;
+pub(super) const M_COND: u32 = 11;
 
 // STATUS operand of a bare assignment: status 0 and an unset last argument.
 pub(super) const ASSIGNED: u32 = u32::MAX;
@@ -70,7 +72,7 @@ fn arity(op: u8) -> Result<usize, Fault> {
     match op {
         END_WORD | NOT => Ok(0),
         JUMP | JZ | JNZ | RETURN | STATUS | MARK => Ok(1),
-        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER | STAGE => Ok(2),
+        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER | STAGE | TEST => Ok(2),
         _ => Err(Invalid),
     }
 }
@@ -266,6 +268,7 @@ impl Check {
             }
             _ if open => return Err(Invalid),
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
+            TEST if b == 2 && a.checked_add(b) == Some(slots) => a * 2,
             REDIRECT if a < 64 && b.checked_add(1) == Some(slots) => b * 2,
             ITER if a <= slots => {
                 // The iterator retains its list and pushes one element, popping the list at exhaustion.
@@ -282,7 +285,7 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
-            MARK if a <= M_PIPE_END => depth,
+            MARK if a <= M_COND => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());

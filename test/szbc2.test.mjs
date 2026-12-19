@@ -475,7 +475,7 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
   assert.equal(unsupA.length, 16);
   // Stage B constructs admitted by S2b must match the shipped engine.
-  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith"]);
+  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
     const old = admitted.has(c.id) ? await runCase(inp, { kernel: baseK }) : null;
@@ -511,7 +511,13 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
   compare("x=$((9-1)); echo \"$x\" $((99999999999999999999+1)) $((u-u))", 0, "8 9007199254740992 0\n");
   compare("v=; w=1; x=${u:-d}; echo \"${v:-e}\" \"${w:-f}\" \"$x\" \"${u:-a b}\"; set -- p; echo \"${1:-z}${2:-z}\"", 0, "e 1 d a b\npz\n");
   compare("echo \"$((1+1))\" | cat; x=1 | echo \"${x:-unset}\"", 0, "2\nunset\n");
-  for (const script of ["echo $((2*3))", "echo $((2+))", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo $((a++))", "echo \"${@:-x}\""]) {
+  compare("v=a; [[ a == a ]] && echo y; [[ \"$v\" = b ]] || echo n; [[ $u == \"\" ]]; echo $?; ! [[ a == a ]] | cat; echo $?", 0, "y\nn\n0\n1\n");
+  compare("x=1; [[ \"$x\" == 1 ]]; echo \"$_\"; v='a b'; if [[ \"${u:-x}\" == \"$v\" ]]; then echo t; else echo f; fi", 0, "\nf\n");
+  for (const [value, status, out] of [[1n, 126, ""], [2n, 0, "y\n"]]) {
+    compare("[[ a == a ]] && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
+  }
+  for (const script of ["[[ a == ]]", "[[ a == a* ]]", "[[ -z $v ]]", "[[ a == $p ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
+    "echo $((2*3))", "echo $((2+))", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo $((a++))", "echo \"${@:-x}\""]) {
     if (!candidate) break;
     const r = run(candidate, "foo; " + script, 1n);
     assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);

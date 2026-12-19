@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, ITER, JNZ, JUMP, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
+use code::{Patch, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -70,7 +70,7 @@ pub(super) struct Front {
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, unsupported: bool, expect_eof: u8, err: (u32, u32), stmts: usize,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState,
-    depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool, pub(super) num: bool, ifs: bool,
+    cond: u8, depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool, pub(super) num: bool, ifs: bool,
 }
 // Pending pipeline entry jump, stage start, multi-stage flag and `!` negation.
 #[derive(Default)]
@@ -84,6 +84,9 @@ struct Scan { at: usize, end: usize, run: usize, q: u8, dqe: bool, kind: u8, nam
 const K_ARG: u8 = 0;
 const K_ASG: u8 = 1;
 const K_LIST: u8 = 2;
+// Operands of `[[ a == b ]]`: neither splits nor globs. A pattern admits no unquoted name.
+const K_COND: u8 = 3;
+const K_PAT: u8 = 4;
 
 // Line and pipeline status variables are not maintained by this engine yet.
 fn plain(name: &[u8]) -> bool {
@@ -127,7 +130,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, unsupported: false, expect_eof: 0, err: (0, 0), stmts: 0,
-            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, num: false, ifs: false,
+            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), cond: 0, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, num: false, ifs: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -267,7 +270,7 @@ impl Front {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, code);
         }
-        if flags & W_VAR != 0 && kind != K_ASG { code.emit(LIT, &[start, start])?; }
+        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST) { code.emit(LIT, &[start, start])?; }
         self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, q: 0, dqe: false, kind, name });
         if !self.scan_word(src, code)? { self.pending = Some(tok); }
         Ok(())
@@ -281,6 +284,7 @@ impl Front {
             rem -= 1;
             let b = *src.get(s.at).ok_or(code::Fault::Invalid)?;
             let quoted = s.q == 1;
+            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST);
             if s.q == 2 {
                 if b == b'\'' { emit(code, QUOTED, s.run, s.at)?; (s.q, s.run) = (0, s.at + 1); }
                 s.at += 1;
@@ -308,20 +312,21 @@ impl Front {
                 (b'\\', Some(_)) => { s.run = s.at; s.at += 1; continue; }
                 // Unquoted expansions are limited to values that never glob nor hold separators.
                 (b'$', Some(b'(')) => match arith(rest) {
-                    Some(used) if s.kind != K_LIST => {
-                        self.num |= !quoted && s.kind != K_ASG;
-                        emit(code, if quoted || s.kind == K_ASG { QVAR } else { VAR }, s.at + 1, s.at + 1 + used)?;
+                    // Value errors in a list or a condition are reported with another context.
+                    Some(used) if s.kind <= K_ASG => {
+                        self.num |= split;
+                        emit(code, if split { VAR } else { QVAR }, s.at + 1, s.at + 1 + used)?;
                         (s.dqe, len) = (s.dqe | quoted, 1 + used);
                     }
                     _ => self.unsupported = true,
                 },
                 (b'$', _) => match param(rest) {
                     Some((a, e, used)) if match rest.get(a..e).unwrap_or(b"*") {
-                        b"*" => false, b"@" => quoted && s.kind != K_ASG,
-                        n => quoted || s.kind == K_ASG || matches!(n, b"?" | b"#"),
+                        b"*" => false, b"@" => quoted && (s.kind == K_ARG || s.kind == K_LIST),
+                        n => quoted || s.kind == K_ASG || s.kind == K_COND || matches!(n, b"?" | b"#"),
                     } => {
-                        self.num |= !quoted && s.kind != K_ASG;
-                        emit(code, if quoted || s.kind == K_ASG { QVAR } else { VAR }, s.at + 1 + a, s.at + 1 + e)?;
+                        self.num |= split;
+                        emit(code, if split { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
                         (s.dqe, len) = (s.dqe | quoted, 1 + used);
                     }
                     _ if quoted && rest.first() == Some(&b'"') => { s.run = s.at; s.at += 1; continue; }
@@ -349,6 +354,12 @@ impl Front {
         if text == b"!" {
             self.unsupported |= self.pipe.active;
             self.pipe.neg = !self.pipe.neg;
+            return Ok(Some(()));
+        }
+        if text == b"[[" {
+            self.begin_stage(code)?;
+            code.emit(MARK, &[M_COND])?;
+            self.cond = 1;
             return Ok(Some(()));
         }
         if op == 9 && !matches!(text, b"then" | b"elif" | b"else" | b"fi" | b"do" | b"done") {
@@ -429,6 +440,26 @@ impl Front {
             });
         }
         let header = self.fst != 0;
+        if self.cond != 0 {
+            let Tok::Word { start, end, flags } = tok else { self.unsupported = true; return Ok(None) };
+            let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
+            let bare = flags & (W_QUOTED | W_SPECIAL) == 0;
+            match self.cond {
+                2 => self.unsupported |= !bare || !matches!(text, b"==" | b"="),
+                4 => {
+                    self.unsupported |= !bare || text != b"]]";
+                    code.emit(TEST, &[self.depth, 2])?;
+                    (self.count, self.stmt, self.closed, self.had_cmd, self.word, self.cond) = (self.count + 1, true, true, true, 0, 0);
+                    return Ok(None);
+                }
+                c => {
+                    self.unsupported |= bare && text == b"]]";
+                    self.word(tok, (start, end, flags), if c == 1 { K_COND } else { K_PAT }, (0, 0), src, code)?;
+                }
+            }
+            self.cond += 1;
+            return Ok(None);
+        }
         match tok {
             Tok::Eof(l, c) => {
                 // Only a lone top-level `if` has a known diagnostic at the end.
