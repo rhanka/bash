@@ -63,6 +63,63 @@ impl Fiber {
         Ok(())
     }
 
+    // One literal element: a keyed `[k]=v` (key span) or an auto index (NONE, n).
+    pub(super) fn bc_elem(&mut self, i: &Insn) -> Result<(), Fail> {
+        let (a, value) = {
+            let r = &mut self.vm.bc.run;
+            let base = r.marks.pop().ok_or(Invalid)?;
+            if r.values.len() != base + 1 { return Err(Invalid.into()); }
+            let value = r.values.pop().ok_or(Invalid)?;
+            let a = r.arr.ok_or(Invalid)?;
+            if a.base != base { return Err(Invalid.into()); }
+            (a, value)
+        };
+        let (name, key) = {
+            let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
+            let name = bytes_in(src.get(a.ns as usize..a.ne as usize).ok_or(Invalid)?, &self.live)?;
+            let key = if i.a == u32::MAX {
+                None
+            } else {
+                Some(bytes_in(src.get(i.a as usize..i.b as usize).ok_or(Invalid)?, &self.live)?)
+            };
+            self.vm.bc.source = src;
+            (name, key)
+        };
+        let mut a = a;
+        self.arr_elem_apply(&name, key.as_deref(), i.b as u64, value, &mut a)?;
+        self.vm.bc.run.arr = Some(a);
+        Ok(())
+    }
+
+    // Finalizes a literal: an empty `name=()` still creates the array, and pending
+    // declare flags (attributes, readonly/export/local kind) apply to it.
+    pub(super) fn bc_aend(&mut self, i: &Insn) -> Result<(), Fail> {
+        let (a, flags) = {
+            let r = &mut self.vm.bc.run;
+            let a = r.arr.take().ok_or(Invalid)?;
+            if i.a as usize != a.base || r.values.len() != a.base || r.marks.len() != a.base {
+                return Err(Invalid.into());
+            }
+            (a, core::mem::take(&mut r.dflags))
+        };
+        let name = {
+            let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
+            let name = bytes_in(src.get(a.ns as usize..a.ne as usize).ok_or(Invalid)?, &self.live)?;
+            self.vm.bc.source = src;
+            name
+        };
+        if !a.opened {
+            if self.is_readonly(&name) { return Err(Fail::Readonly(bytes_in(&name, &self.live)?)); }
+            if !a.append {
+                self.arrays.arrays.remove(&name);
+                if let Some(pos) = self.env.position(&name) { drop(self.env.remove_at(pos)); }
+            }
+            if a.assoc { self.arrays.ensure_assoc(&name, &self.live)?; }
+            else { self.arrays.ensure_indexed(&name, &self.live)?; }
+        }
+        self.decl_flags_apply(&name, flags)
+    }
+
     // Stores one literal element, opening (or replacing) the array on the first.
     fn arr_elem_apply(&mut self, name: &[u8], key: Option<&[u8]>, auto: u64, value: KBytes, a: &mut ArrR) -> Result<(), Fail> {
         if self.is_readonly(name) { return Err(Fail::Readonly(bytes_in(name, &self.live)?)); }
@@ -90,6 +147,69 @@ impl Fiber {
                     arr.set_indexed(next, &val, false, cap, &self.live)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    // `name=value`, `name+=value`, `name[sub]=value`: subscript, element 0 of an
+    // existing array, or a scalar (concatenated on append), with attributes applied.
+    pub(super) fn bc_assign(&mut self, name: &[u8], value: KBytes, append: bool) -> Result<(), Fail> {
+        let (base, sub) = match split_sub(name) {
+            Some((b, s)) => (b, Some(s)),
+            None => (name, None),
+        };
+        if self.is_readonly(base) { return Err(Fail::Readonly(bytes_in(base, &self.live)?)); }
+        let val = self.apply_var_attrs(base, value)?;
+        if let Some(sub) = sub {
+            return self.assign_subscript(base, sub, &val, append);
+        }
+        if self.arrays.arrays.contains_key(name) {
+            return self.assign_subscript(name, b"0", &val, append);
+        }
+        let exported = self.opts.allexport || self.arrays.has_attr(name, VarAttrs::EXPORTED)
+            || self.env.get(name).is_some_and(|e| e.exported);
+        if append {
+            let old = self.env.get(name).map(|e| e.value.as_slice()).unwrap_or(b"");
+            let mut joined = KBytes::with_capacity_in(old.len() + val.len(), &self.live)?;
+            joined.try_extend_from_slice(old)?;
+            joined.try_extend_from_slice(&val)?;
+            if utf16_len(&joined) as u64 > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
+            self.env.set(name, &joined, exported)?;
+        } else {
+            self.env.set(name, &val, exported)?;
+        }
+        Ok(())
+    }
+    // Applies the attribute bits of a declare operand or literal to its name.
+    fn decl_flags_apply(&mut self, name: &[u8], flags: u16) -> Result<(), Fail> {
+        let fl = flags & 0xFF;
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        if fl & F_ASSOC != 0 && !self.arrays.arrays.contains_key(name) {
+            if let Some(pos) = self.env.position(name) {
+                let (_, e) = self.env.remove_at(pos);
+                let arr = self.arrays.ensure_assoc(name, &self.live)?;
+                arr.set_assoc(b"0", &e.value, false, cap, &self.live)?;
+            } else {
+                self.arrays.ensure_assoc(name, &self.live)?;
+            }
+        }
+        if fl & F_INDEX != 0 && !self.arrays.arrays.contains_key(name) {
+            if let Some(pos) = self.env.position(name) {
+                let (_, e) = self.env.remove_at(pos);
+                let arr = self.arrays.ensure_indexed(name, &self.live)?;
+                arr.set_indexed(0, &e.value, false, cap, &self.live)?;
+            } else {
+                self.arrays.ensure_indexed(name, &self.live)?;
+            }
+        }
+        for (bit, attr) in [
+            (F_INT, VarAttrs::INTEGER),
+            (F_LOWER, VarAttrs::LOWER),
+            (F_UPPER, VarAttrs::UPPER),
+            (F_READONLY, VarAttrs::READONLY),
+            (F_EXPORT, VarAttrs::EXPORTED),
+        ] {
+            if fl & bit != 0 { self.arrays.set_attr(name, attr, &self.live)?; }
         }
         Ok(())
     }
