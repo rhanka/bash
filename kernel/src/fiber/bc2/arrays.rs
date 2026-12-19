@@ -180,6 +180,56 @@ impl Fiber {
         }
         Ok(())
     }
+
+    // One declare-family operand. The value word was completed for this op.
+    pub(super) fn bc_decl(&mut self, i: &Insn) -> Result<(), Fail> {
+        let (mut flags, value) = {
+            let r = &mut self.vm.bc.run;
+            let base = r.marks.pop().ok_or(Invalid)?;
+            if r.values.len() != base + 1 { return Err(Invalid.into()); }
+            (core::mem::take(&mut r.dflags), r.values.pop().ok_or(Invalid)?)
+        };
+        let name = {
+            let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
+            let name = bytes_in(src.get(i.a as usize..i.b as usize).ok_or(Invalid)?, &self.live)?;
+            self.vm.bc.source = src;
+            name
+        };
+        let kind = ((flags >> KIND_SHIFT) & 3) as u8;
+        // `readonly`/`export` are `declare -r`/`declare -x`: the kind implies the attribute bit.
+        if kind == D_READONLY { flags |= F_READONLY; }
+        if kind == D_EXPORT { flags |= F_EXPORT; }
+        if kind == D_LOCAL {
+            self.write_out(Chan::Stderr, b"bash: local: can only be used in a function\n")?;
+            self.last_exit = 1;
+            return Ok(());
+        }
+        if flags & F_PRINT != 0 {
+            return self.decl_print(&name);
+        }
+        if flags & F_VAL != 0 {
+            // The readonly guard fires before any attribute is set; the bit itself is
+            // applied after the value, so `readonly r=1` assigns and then locks.
+            if self.is_readonly(&name) { return Err(Fail::Readonly(bytes_in(&name, &self.live)?)); }
+            self.decl_flags_apply(&name, flags & !F_READONLY)?;
+            self.bc_assign(&name, value, flags & F_APP != 0)?;
+            if flags & F_READONLY != 0 { self.arrays.set_attr(&name, VarAttrs::READONLY, &self.live)?; }
+        } else {
+            self.decl_flags_apply(&name, flags)?;
+            if kind == D_EXPORT {
+                // `export name` marks an existing scalar exported; arrays are skipped.
+                if !self.arrays.arrays.contains_key(&name[..]) {
+                    if let Some(pos) = self.env.position(&name[..]) {
+                        let (_, e) = self.env.remove_at(pos);
+                        self.env.set(&name[..], &e.value, true)?;
+                    }
+                }
+            }
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
     // Applies the attribute bits of a declare operand or literal to its name.
     fn decl_flags_apply(&mut self, name: &[u8], flags: u16) -> Result<(), Fail> {
         let fl = flags & 0xFF;
@@ -213,4 +263,99 @@ impl Fiber {
         }
         Ok(())
     }
+
+    // `declare -p name` (also `readonly -p`/`export -p`, which print a `declare` line):
+    // one declaration line, or a not-found diagnostic with status 1.
+    fn decl_print(&mut self, name: &[u8]) -> Result<(), Fail> {
+        let prefix: &[u8] = b"declare";
+        let attrs = self.arrays.attrs.get(name).map_or(0, |a| a.0);
+        let mut flags = KBytes::new_in(&self.live);
+        match self.arrays.arrays.get(name) {
+            Some(ShellArray::Assoc(_)) => flags.try_push(b'A')?,
+            Some(ShellArray::Indexed(_)) => flags.try_push(b'a')?,
+            None => {}
+        }
+        for (bit, ch) in [
+            (VarAttrs::INTEGER, b'i'), (VarAttrs::LOWER, b'l'), (VarAttrs::READONLY, b'r'),
+            (VarAttrs::UPPER, b'u'), (VarAttrs::EXPORTED, b'x'),
+        ] {
+            if attrs & bit != 0 { flags.try_push(ch)?; }
+        }
+        let mut line = KBytes::new_in(&self.live);
+        line.try_extend_from_slice(prefix)?;
+        line.try_push(b' ')?;
+        line.try_push(b'-')?;
+        if flags.is_empty() { line.try_push(b'-')?; } else { line.try_extend_from_slice(&flags)?; }
+        line.try_push(b' ')?;
+        line.try_extend_from_slice(name)?;
+        let found = self.arrays.arrays.get(name).map_or_else(
+            || self.env.get(name).is_some() || attrs != 0,
+            |_| true,
+        );
+        if !found {
+            let mut msg = KBytes::new_in(&self.live);
+            msg.try_extend_from_slice(b"bash: ")?;
+            msg.try_extend_from_slice(prefix)?;
+            msg.try_extend_from_slice(b": ")?;
+            msg.try_extend_from_slice(name)?;
+            msg.try_extend_from_slice(b": not found\n")?;
+            self.write_out(Chan::Stderr, &msg)?;
+            self.last_exit = 1;
+            return Ok(());
+        }
+        match self.arrays.arrays.get(name) {
+            Some(ShellArray::Indexed(v)) => {
+                line.try_extend_from_slice(b"=(")?;
+                for (idx, (i, val)) in v.iter().enumerate() {
+                    if idx > 0 { line.try_push(b' ')?; }
+                    line.try_push(b'[')?;
+                    line.try_extend_from_slice(number(*i as i64).bytes())?;
+                    line.try_extend_from_slice(b"]=")?;
+                    push_dq(val, &mut line)?;
+                }
+                line.try_push(b')')?;
+            }
+            Some(ShellArray::Assoc(v)) => {
+                line.try_extend_from_slice(b"=(")?;
+                for (idx, (k, val)) in v.iter().enumerate() {
+                    if idx > 0 { line.try_push(b' ')?; }
+                    line.try_push(b'[')?;
+                    push_sq(k, &mut line)?;
+                    line.try_extend_from_slice(b"]=")?;
+                    push_sq(val, &mut line)?;
+                }
+                line.try_push(b')')?;
+            }
+            None => {
+                if let Some(e) = self.env.get(name) {
+                    line.try_push(b'=')?;
+                    push_dq(&e.value, &mut line)?;
+                }
+            }
+        }
+        line.try_push(b'\n')?;
+
+        self.write_out(Chan::Stdout, &line)?;
+        self.last_exit = 0;
+        Ok(())
+    }
+}
+// Double-quoted `declare -p` value: `"`, `\`, `$` and backtick are backslash-escaped.
+fn push_dq(val: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    out.try_push(b'"')?;
+    for &b in val {
+        if matches!(b, b'"' | b'\\' | b'$' | b'`') { out.try_push(b'\\')?; }
+        out.try_push(b)?;
+    }
+    out.try_push(b'"')?;
+    Ok(())
+}
+// Single-quoted associative key or value.
+fn push_sq(val: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    out.try_push(b'\'')?;
+    for &b in val {
+        if b == b'\'' { out.try_extend_from_slice(b"'\\''")?; } else { out.try_push(b)?; }
+    }
+    out.try_push(b'\'')?;
+    Ok(())
 }
