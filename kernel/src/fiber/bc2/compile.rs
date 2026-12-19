@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, T_ARITH, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -84,6 +84,7 @@ pub(super) struct Front {
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
+    cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
 }
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
@@ -100,6 +101,9 @@ const K_LIST: u8 = 2;
 // Operands of `[[ a == b ]]`: neither splits nor globs. A pattern admits no unquoted name.
 const K_COND: u8 = 3;
 const K_PAT: u8 = 4;
+const K_RE: u8 = 5;
+// Binary condition operators in shared table order; a single `=` compares as `==`.
+const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-le", b"-gt", b"-ge", b"=~", b"="];
 
 // Line and pipeline status variables are not maintained by this engine yet.
 fn plain(name: &[u8]) -> bool {
@@ -138,6 +142,7 @@ impl Front {
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, nest: 0, csite: None, cond: 0,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
+            cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -314,7 +319,9 @@ impl Front {
                 s.at += 1;
                 continue;
             }
-            if !matches!(b, b'"' | b'\\' | b'$' | b'`') && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
+            // A pattern or regex keeps its unquoted operators and a final dollar sign.
+            let lit = s.kind >= K_PAT && !quoted && (matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end));
+            if lit || !matches!(b, b'"' | b'\\' | b'$' | b'`') && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
                 s.at += 1;
                 continue;
             }
@@ -366,12 +373,12 @@ impl Front {
                     }
                     match param(rest) {
                         Some((a, e, used)) if match rest.get(a..e).unwrap_or(b"*") {
-                            n @ (b"@" | b"*") => quoted && s.kind != K_COND && s.kind != K_PAT && (s.kind != K_ASG || n == b"*"),
+                            n @ (b"@" | b"*") => quoted && s.kind < K_COND && (s.kind != K_ASG || n == b"*"),
                             // A split default is not modeled.
                             n if split && n.contains(&b':') => false,
-                            n => s.kind != K_PAT || quoted || matches!(n, b"?" | b"#"),
+                            _ => true,
                         } => {
-                            emit(code, if split { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
+                            emit(code, if split || (s.kind >= K_PAT && !quoted) { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
                             (s.dqe, len) = (s.dqe | quoted, 1 + used);
                         }
                         _ if quoted && rest.first() == Some(&b'"') => { s.run = s.at; s.at += 1; continue; }
@@ -407,7 +414,7 @@ impl Front {
         if text == b"[[" {
             self.begin_stage(code)?;
             code.emit(MARK, &[M_COND])?;
-            self.cond = 1;
+            (self.cond, self.cneg, self.lex.cond) = (1, false, true);
             return Ok(Some(None));
         }
         if op == 9 && !closing {
@@ -509,6 +516,84 @@ impl Front {
         self.scan = Some(s);
         Ok(None)
     }
+    // `[[ ]]` states: 1 operand start, 2 after a left word, 3 and 4 binary and unary
+    // operands, 5 complete primary, 6 closed group. `&&` and `||` jump on status.
+    fn step_cond(&mut self, tok: lex::Tok, src: &[u8], code: &mut Emitter) -> Result<Option<End>, Fail> {
+        use lex::{Tok, OP_SEMI, W_ARITH, W_QUOTED, W_SPECIAL};
+        let unsup = Ok(Some(End::Unsupported));
+        let (start, end, flags, op) = match tok {
+            Tok::Word { start, end, flags, .. } if flags & W_ARITH == 0 => (start, end, flags, false),
+            Tok::Op { start, end, kind, .. } if kind != OP_SEMI => (start, end, 0, true),
+            _ => return unsup,
+        };
+        let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
+        let bare = !op && flags & (W_QUOTED | W_SPECIAL) == 0;
+        let closer = (op && matches!(text, b"&&" | b"||" | b")")) || (bare && text == b"]]");
+        match self.cond {
+            1 if op && text == b"(" && self.clev.len() < syntax::DEPTH_CAP as usize => {
+                self.clev.try_push((self.cand.len(), self.cor.len(), core::mem::take(&mut self.cneg)))?;
+                return Ok(None);
+            }
+            1 if bare && text == b"!" => { self.cneg = !self.cneg; return Ok(None); }
+            1 if bare && matches!(text, b"-z" | b"-n") => {
+                (self.cop, self.pneg, self.cond) = (if text == b"-z" { T_Z } else { T_N }, core::mem::take(&mut self.cneg), 4);
+                return Ok(None);
+            }
+            // Other unary tests, like a bare `]]` or a closer, are outside this grammar.
+            1 if !op && !(bare && (text == b"]]" || text.first() == Some(&b'-'))) => {
+                (self.cop, self.pneg, self.cond) = (T_N, core::mem::take(&mut self.cneg), 2);
+                return self.word(tok, (start, end, flags), K_COND, (0, 0), src, code);
+            }
+            2 if !closer => {
+                let Some(k) = COPS.iter().position(|&o| o == text).filter(|_| flags & W_QUOTED == 0) else { return unsup };
+                (self.cop, self.cond) = (k as u32 % 11, 3);
+                if self.cop <= 1 { code.emit(MARK, &[M_PAT])?; }
+                return Ok(None);
+            }
+            3 | 4 if !op && !(bare && text == b"]]") => {
+                let kind = match self.cop { 0 | 1 => K_PAT, 10 => K_RE, _ => K_COND };
+                // A wholly quoted regex matches literally; another admits no quote, escape or name.
+                if kind == K_RE {
+                    let inner = text.get(1..text.len().saturating_sub(1)).unwrap_or(b"");
+                    if flags & (W_QUOTED | W_SPECIAL) == W_QUOTED || (text.len() > 1 && text.first() == Some(&b'"') && text.last() == Some(&b'"') && !inner.iter().any(|c| b"\"\\`".contains(c))) {
+                        code.emit(MARK, &[M_RELIT])?;
+                    } else if text.iter().enumerate().any(|(k, c)| b"\\'\"~`".contains(c) || (*c == b'$' && k + 1 < text.len())) { return unsup; }
+                }
+                self.cond = 5;
+                return self.word(tok, (start, end, flags), kind, (0, 0), src, code);
+            }
+            2 | 5 | 6 if closer => {}
+            _ => return unsup,
+        }
+        if self.cond != 6 {
+            code.emit(TEST, &[self.depth, if self.cop >= T_Z { 1 } else { 2 } | self.cop << 2])?;
+            self.word = 0;
+            if self.pneg { code.emit(NOT, &[])?; }
+        }
+        let pc = code.pc()?;
+        let (ands, ors, neg) = self.clev.last().copied().unwrap_or((0, 0, false));
+        while self.cand.len() > ands && text != b"&&" { code.patch(self.cand.pop().ok_or(code::Fault::Invalid)?, pc)?; }
+        match text {
+            b"&&" => self.cand.try_push(code.branch(JNZ, 0)?)?,
+            b"||" => self.cor.try_push(code.branch(JZ, 0)?)?,
+            _ => {
+                let root = text == b"]]";
+                if root != self.clev.is_empty() || (root && self.count >= syntax::TOP_STMT_CAP as u32) { return unsup; }
+                while self.cor.len() > ors { code.patch(self.cor.pop().ok_or(code::Fault::Invalid)?, pc)?; }
+                if root {
+                    code.emit(MARK, &[M_CEND])?;
+                    (self.count, self.stmt, self.closed, self.had_cmd, self.cond, self.lex.cond) = (self.count + 1, true, true, true, 0, false);
+                } else {
+                    self.clev.pop();
+                    if neg { code.emit(NOT, &[])?; }
+                    self.cond = 6;
+                }
+                return Ok(None);
+            }
+        }
+        self.cond = 1;
+        Ok(None)
+    }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_LP, OP_RP, OP_SEMI, W_EQ, W_QUOTED, W_SPECIAL};
         if self.err.is_some() {
@@ -516,6 +601,7 @@ impl Front {
         }
         // A substitution body ends at its first closing parenthesis, never at the end of input.
         let tok = match tok {
+            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 => t,
             Tok::Op { kind: OP_RP, line, col, .. } if self.capture => Tok::Eof(line, col),
             Tok::Op { kind: OP_RP, .. } => return Ok(Some(End::Unsupported)),
             Tok::Eof(..) if self.capture => return Ok(Some(End::Unsupported)),
@@ -541,32 +627,7 @@ impl Front {
             };
         }
         let header = self.fst != 0;
-        if self.cond != 0 {
-            let Tok::Word { start, end, flags, .. } = tok else { return Ok(Some(End::Unsupported)) };
-            let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
-            let bare = flags & (W_QUOTED | W_SPECIAL) == 0;
-            match self.cond {
-                2 => {
-                    if !bare || !matches!(text, b"==" | b"=") { return Ok(Some(End::Unsupported)); }
-                    code.emit(MARK, &[M_PAT])?;
-                }
-                4 => {
-                    if !bare || text != b"]]" || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
-                    code.emit(TEST, &[self.depth, 2])?;
-                    code.emit(MARK, &[M_CEND])?;
-                    (self.count, self.stmt, self.closed, self.had_cmd, self.word, self.cond) = (self.count + 1, true, true, true, 0, 0);
-                    return Ok(None);
-                }
-                // An unquoted `!` or unary test operator on the left is outside this grammar.
-                c => {
-                    if bare && (text == b"]]" || (c == 1 && (text == b"!" || (text.len() == 2 && text.first() == Some(&b'-'))))) { return Ok(Some(End::Unsupported)); }
-                    self.cond += 1;
-                    return self.word(tok, (start, end, flags), if c == 1 { K_COND } else { K_PAT }, (0, 0), src, code);
-                }
-            }
-            self.cond += 1;
-            return Ok(None);
-        }
+        if self.cond != 0 { return self.step_cond(tok, src, code); }
         match tok {
             Tok::Eof(l, c) => {
                 if let Some(&top) = self.frames.last() {
