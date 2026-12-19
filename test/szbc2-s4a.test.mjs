@@ -78,6 +78,8 @@ test("SZ-BC2 S4a quoting forms, continuations, NUL, surrogates and late errors m
     "echo \\$\\\n'a\\' \"$\\\n'a\\'\"",
   ];
   for (const s of exact) diffBytes(enc(s), s);
+  // S3b admits `set -u`, quoted or not.
+  if (candidate) assert.equal(diffBytes(enc("foo; \\set -u"), "quoted-set-u", { allowUnsup: true }).unsup, false);
   for (const raw of [
     new Uint8Array([...enc("printf '%s' 'a"), 0, ...enc("b' \"c"), 0, ...enc("d\" a\\"), 0, ...enc("b")]),
     new Uint8Array([...enc("echo \\"), 0xc0, ...enc("a \\"), 0xff, ...enc("b")]),
@@ -86,7 +88,7 @@ test("SZ-BC2 S4a quoting forms, continuations, NUL, surrogates and late errors m
   ]) diffBytes(raw, "raw-bytes");
   for (const v of [1n, 2n, 3n]) diffBytes(enc(": $'\\xF0\\x9F\\x98\\x80'"), `lim=${v}`, { overrides: [{ name: "maxStringLength", value: v }] });
   for (const s of [
-    "foo; \"set\" -e", "foo; $'s\\x65t' -e", "foo; \\set -u", "foo; e\\nv echo a", "foo; \"sh\" -c hi",
+    "foo; \"set\" -e", "foo; $'s\\x65t' -e", "foo; e\\nv echo a", "foo; \"sh\" -c hi",
     "echo $\\\n'a\\'", "x=$\\\n'a\\'", "[[ $\\\n'a\\' == \"a'\" ]] && echo y", "echo $\\\n\\\n'a\\'",
     "foo; echo $\\\n'a\\'", "foo; echo \"$(echo $\\\n'a\\')\"'b)'",
   ]) {
