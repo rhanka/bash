@@ -607,7 +607,8 @@ impl Fiber {
             } else {
                 match name {
                     b"@" | b"*" if i.op == QVAR => Some((false, name == b"*")),
-                    _ => arr_list(name).map(|(_, s)| (true, s)),
+                    _ if matches!(i.op, VAR | QVAR) => arr_list(name).map(|(_, s)| (true, s)),
+                    _ => None,
                 }
             };
             if let Some((is_arr, star0)) = list {

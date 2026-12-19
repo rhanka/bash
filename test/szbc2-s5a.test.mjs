@@ -125,7 +125,7 @@ test("S5a maxArrayElements stops literal builds and subscript sets on both cores
 
 if (candidate) test("S5a part-1 gates lifted by part 2 match shipped at every fuel", () => {
   for (const s of ["a=(1); a+=(3)", "readonly ra=(1 2)", "export ea=(1)", "a=([1/0]=x)", "a=([k]=v)", "a=5; a=(\"$a\" 9)", "m=($a 'y z')", "readonly a=x; a=2 | cat", "readonly a=x; v=$(a=2)", "a=(1); declare -A a", "a=(1); readonly a[0]=2", "export -a a=x",
-    "declare -i n; a=(1)", "declare -A m=(k v)", "a=([5]=x y)", "readonly r=1; readonly r=2", "a=(1); readonly a=x"]) for (const fuel of fuels) assert.deepEqual(exec(candidate, s + "; echo \"$? ${#a[@]} ${a[@]} ${m[@]} $r\"", fuel), exec(shipped, s + "; echo \"$? ${#a[@]} ${a[@]} ${m[@]} $r\"", fuel), s);
+    "declare -i n; a=(1)", "declare -A m=(k v)", "a=([5]=x y)", "readonly r=1; readonly r=2", "a=(1); readonly a=x", "a=(1); echo 'a[*]' \"[@]\" x\"[*]\""]) for (const fuel of fuels) assert.deepEqual(exec(candidate, s + "; echo \"$? ${#a[@]} ${a[@]} ${m[@]} $r\"", fuel), exec(shipped, s + "; echo \"$? ${#a[@]} ${a[@]} ${m[@]} $r\"", fuel), s);
 });
 
 if (candidate) test("S5a unmodelled forms return unsupported before any effect", () => {
