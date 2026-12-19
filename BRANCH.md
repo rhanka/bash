@@ -7,7 +7,7 @@ Port stage D arithmetic and conditions to the candidate engine: `$(( ))` with th
 - Stack `feat/szbc2-s3a` on `origin/feat/szbc2-s2b` (PR #330) in `tmp/szbc2-s3a`. Commit in the local clone. Merge the PR #330 work-accounting fix before delivery if it moved.
 - Keep the default release byte-identical (shipped core gzip delta 0). Select the candidate only at compile time.
 - Use at most 850 changed lines in this slice and 150 per commit, merge commit excluded. Use only Rust, Node and shell.
-- Bounded work per poll, no recursion on input-controlled depth, no panic paths, no `core::fmt`.
+- Bounded work per poll (16 × max(fuel, 16) ticks), no recursion on input-controlled depth, no panic paths, no `core::fmt`.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
