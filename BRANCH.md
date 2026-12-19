@@ -22,6 +22,7 @@ returns `sh2: unsupported` at compile time, before any effect.
   - `test/szbc2-s3b.test.mjs`
   - `test/cases/szbc2-s3b/**`
   - `test/parity/szbc2-s3b.test.mjs`
+  - `test/szbc2.test.mjs` (only rows that expected `sh2: unsupported` for forms this slice admits)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -41,11 +42,12 @@ returns `sh2: unsupported` at compile time, before any effect.
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
+- Shared rows updated in `test/szbc2.test.mjs`: `echo $@`, top-level `set -u`, `${u:-x}`, `${u:=x}`, `${@:-x}`, `${#:-fallback}` and the hand case `a/unsupported-param-default` now run and match the shipped engine; replacement rows keep each rejection test.
 Slice S3b of SZ-BC2 §6, row S3a / S3b. Stop at the last fully tested seam if the slice does not fit, with a measured split proposal.
 
 ## Plan / Todo (lot-based)
-- [ ] BRANCH.md with the slice's allowed paths (first commit).
-- [ ] Compile: braced and special expansions validated at compile time by the shared word parser (one scan step at most, no substitution).
-- [ ] Run: one shared word evaluation per expansion as the crossing step; split, quoted, pattern and scalar contexts.
-- [ ] `set -u`, `${x?}` and `${x=}`: rejected at compile time wherever the shipped error would be contained differently.
-- [ ] Differential tests and fuzz (`test/szbc2-s3b.test.mjs`), oracle snapshots (`test/cases/szbc2-s3b`).
+- [x] BRANCH.md with the slice's allowed paths (first commit).
+- [x] Compile: braced and special expansions validated at compile time by the shared word parser (one scan step at most, no substitution).
+- [x] Run: one shared word evaluation per expansion as the crossing step; split, quoted, pattern and scalar contexts.
+- [x] `set -u`, `${x?}` and `${x=}`: rejected at compile time wherever the shipped error would be contained differently.
+- [x] Differential tests and fuzz (`test/szbc2-s3b.test.mjs`), oracle snapshots (`test/cases/szbc2-s3b`).
