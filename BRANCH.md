@@ -37,6 +37,7 @@ Port stage D arithmetic and conditions to the candidate engine: `$(( ))` with th
   - `test/parity/exclusions.json`
 - **Exception process**:
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
+  - S3a-EX1 `kernel/src/fiber/param.rs`: `push_escaped` becomes `pub(crate)` so the candidate reuses the shared pattern and regex escape. Impact: visibility only, the shipped core stays byte-identical. Rollback: revert the one line and its candidate caller.
 
 ## Feedback Loop
 Slice S3a of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does not fit, with a measured split proposal.

@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_CEND, M_PAT, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -554,10 +554,14 @@ impl Front {
             let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
             let bare = flags & (W_QUOTED | W_SPECIAL) == 0;
             match self.cond {
-                2 => if !bare || !matches!(text, b"==" | b"=") { return Ok(Some(End::Unsupported)); },
+                2 => {
+                    if !bare || !matches!(text, b"==" | b"=") { return Ok(Some(End::Unsupported)); }
+                    code.emit(MARK, &[M_PAT])?;
+                }
                 4 => {
                     if !bare || text != b"]]" || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
                     code.emit(TEST, &[self.depth, 2])?;
+                    code.emit(MARK, &[M_CEND])?;
                     (self.count, self.stmt, self.closed, self.had_cmd, self.word, self.cond) = (self.count + 1, true, true, true, 0, 0);
                     return Ok(None);
                 }

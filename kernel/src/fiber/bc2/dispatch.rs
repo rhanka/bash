@@ -1,9 +1,9 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
-use crate::fiber::param::{Kind, Seg};
+use crate::fiber::param::{push_escaped, Kind, Seg};
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
@@ -46,7 +46,7 @@ pub(super) struct Run {
     values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
     marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
-    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool,
+    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool, esc: u32,
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
@@ -56,7 +56,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, esc: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
     }
 }
@@ -243,11 +243,23 @@ impl Fiber {
                 }
                 TEST => {
                     let base = *r.marks.get(i.a as usize).ok_or(Invalid)?;
-                    if r.values.len() != base + 2 { return Err(Invalid.into()); }
-                    let eq = r.values.get(base) == r.values.get(base + 1);
-                    r.values.truncate(base);
+                    if r.values.len() != base + (i.b & 3) as usize { return Err(Invalid.into()); }
+                    let rhs = if i.b & 3 == 2 { r.values.pop() } else { None };
+                    let l = r.values.pop().ok_or(Invalid)?;
                     r.marks.truncate(i.a as usize);
-                    (self.last_exit, r.started, r.cond) = (i32::from(!eq), false, false);
+                    // A regex syntax error has already reported status 2.
+                    let ok = match i.b >> 2 {
+                        T_ARITH => match self.eval_arith_cmd_text(&l) {
+                            Ok(v) => Some(v != 0.0 && !v.is_nan()),
+                            Err(Fail::Arith(m)) => { self.bc_arith_error(&m, true)?; None }
+                            Err(e) => return Err(e),
+                        },
+                        T_Z => Some(l.is_empty()),
+                        T_N => Some(!l.is_empty()),
+                        op => self.bc_cond(op, &l, rhs.as_ref().map_or(b"".as_slice(), |v| v.as_slice()))?,
+                    };
+                    self.bc_defer();
+                    if let Some(ok) = ok { self.last_exit = i32::from(!ok); }
                 }
                 JUMP => next = i.a,
                 JZ | JNZ => {
@@ -310,11 +322,15 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
-        if op == M_COND {
-            self.bc_count("bash:cmd:ConditionalCommand")?;
+        let r = &mut self.vm.bc.run;
+        if op == M_COND || op == M_ARITH {
+            self.bc_count(if op == M_COND { "bash:cmd:ConditionalCommand" } else { "bash:cmd:ArithmeticCommand" })?;
             (self.vm.bc.run.started, self.vm.bc.run.cond) = (true, true);
             return Ok(());
         }
+        // A pattern escapes its quoted pieces, a literal regex all of them.
+        if op == M_PAT || op == M_RELIT { (r.esc, r.present) = (op, true); return Ok(()); }
+        if op == M_CEND { (r.started, r.cond) = (false, false); return Ok(()); }
         if op == M_PIPE {
             self.bc_start_pipe()?;
             self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?;
@@ -495,7 +511,12 @@ impl Fiber {
         let end = off.saturating_add(BYTE_CHUNK).min(src.len());
         let part = src.get(off..end).ok_or(Invalid)?;
         let out = if r.split { &mut r.segs.last_mut().ok_or(Invalid)?.bytes } else { &mut r.field };
-        out.try_extend_from_slice(part)?;
+        match r.esc {
+            // The shared pattern and regex word escapes.
+            M_PAT if matches!(i.op, QUOTED | QVAR) => push_escaped(out, part, b"*?[]\\()|!^-@+")?,
+            M_RELIT => push_escaped(out, part, b"\\^$.*+?()[]{}|")?,
+            _ => out.try_extend_from_slice(part)?,
+        }
         r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
         if end < src.len() { r.off = end; return Ok(true); }
         (r.off, r.held) = (0, None);
@@ -536,7 +557,7 @@ impl Fiber {
     // An arithmetic error drops the open command: its words are skipped up to
     // its invocation or assignment status, which ends with status 1.
     fn bc_abort(&mut self, msg: &[u8]) -> Result<bool, Fail> {
-        self.bc_arith_error(msg)?;
+        self.bc_arith_error(msg, false)?;
         let r = &mut self.vm.bc.run;
         r.values.truncate(r.start);
         r.segs.clear();
@@ -584,7 +605,7 @@ impl Fiber {
             r.values.try_push(word)?;
         }
         let r = &mut self.vm.bc.run;
-        (r.present, r.open) = (false, false);
+        (r.present, r.open, r.esc) = (false, false, 0);
         // A list still expanding obeys the argument element limit at each field.
         if r.loops.last().is_some_and(|l| l.kind == M_FOR && l.iter == 0 && r.values.len().saturating_sub(l.at) as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS]) {
             return Err(Fail::Arguments);
