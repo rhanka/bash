@@ -11,6 +11,8 @@ pub(super) const P_LIST: u8 = 1;
 pub(super) const P_UNSET: u8 = 2;
 /// May end the script or stage: `?` and `=` operators, arithmetic.
 pub(super) const P_FATAL: u8 = 4;
+/// May fail the command (bad substitution, arithmetic): only an argument or assignment drops it.
+pub(super) const P_ERR: u8 = 8;
 
 fn parse(text: &[u8], live: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<(Ast, WordId)>, Fail> {
     let mut w = WordId(0);
@@ -74,7 +76,7 @@ pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(
     }
     // Arithmetic reads names. Only an assignment can fail on a read-only one.
     let assigns = span.contains(&b'=') || span.windows(2).any(|w| w == b"++" || w == b"--");
-    let mut class = if ast.arith_nodes.is_empty() { 0 } else if assigns { P_UNSET | P_FATAL } else { P_UNSET };
+    let mut class = if ast.arith_nodes.is_empty() { 0 } else if assigns { P_UNSET | P_FATAL | P_ERR } else { P_UNSET | P_ERR };
     for pe in ast.param_expands.iter() {
         let name = ast.bytes(pe.parameter);
         if name.contains(&b'[') { return Ok(None); }
@@ -82,7 +84,8 @@ pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(
         class |= match pe.op {
             Some(ParamOp::DefaultValue { .. } | ParamOp::UseAlternative { .. }) => 0,
             Some(ParamOp::AssignDefault { .. } | ParamOp::ErrorIfUnset { .. }) => P_FATAL,
-            Some(ParamOp::Indirection { .. } | ParamOp::ArrayKeys { .. } | ParamOp::VarNamePrefix { .. }) => P_LIST | P_UNSET,
+            Some(ParamOp::Indirection { .. } | ParamOp::ArrayKeys { .. } | ParamOp::VarNamePrefix { .. }) => P_LIST | P_UNSET | P_ERR,
+            Some(ParamOp::BadSubstitution { .. } | ParamOp::LengthSliceError) => P_ERR,
             _ if matches!(name, b"?" | b"#" | b"@" | b"*") => 0,
             _ => P_UNSET,
         };

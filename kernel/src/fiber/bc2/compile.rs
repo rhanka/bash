@@ -508,10 +508,10 @@ impl Front {
     fn use_var(&mut self) {
         if self.capture || self.cond != 0 || self.pipe.active || !self.frames.is_empty() { self.deep = true; } else { self.pvar = true; }
     }
-    // A list needs a whole unquoted word. A `?` or `=` error ends a stage or substitution
+    // A list needs a whole unquoted word, a command error a command to drop. A `?` or `=` error ends a stage or substitution
     // in the shipped engine, not the script: those are rejected there.
     fn pexp_ok(&mut self, class: u8, quoted: bool, alone: bool, kind: u8) -> bool {
-        if class & pexp::P_LIST != 0 && !(if quoted { kind < K_COND } else { alone || kind == K_ASG }) { return false; }
+        if (class & pexp::P_LIST != 0 && !(if quoted { kind < K_COND } else { alone || kind == K_ASG })) || (class & pexp::P_ERR != 0 && kind > K_ASG) { return false; }
         if class & pexp::P_FATAL != 0 {
             if self.capture || self.pipe.active || self.cond != 0 { return false; }
             self.pfatal = true;
