@@ -277,3 +277,35 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
     }
     Ok(())
 }
+
+// Review rows: unmodeled headers, quoted names, unbounded expansions and stale
+// specials end before effects; admitted rows stay within each slice credit.
+#[test]
+fn review_rows_reject_or_stay_bounded_at_each_fuel() -> Test {
+    let wide = [b"IFS='".as_slice(), &[b':'; 4096], b"'; x=bc; echo $x"].concat();
+    for script in [
+        b"for i in a; echo hi; do echo $i; done".as_slice(), b"for i; do echo $i; done", b"a\"\"=1; echo $?", b"a\\b=1",
+        b"x='/m/*'; echo $x", b"echo \"$*\"", b"IFS=:; echo $?", &wide, b"true && ; echo a", b"echo $LINENO",
+    ] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("review row"); }
+        }
+    }
+    let star = [b"x='*".as_slice(), &[b'a'; 4000], b"'; echo \"$x\" $?"].concat();
+    let want = [b"*".as_slice(), &[b'a'; 4000], b" 0\n"].concat();
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 3] = [
+        (&star, 0, &want, &[]),
+        (b"echo hi; x=1; echo \"[$_]\"", 0, b"hi\n[]\n", &[]),
+        (b"echo a; if", 2, b"", &[]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, overrides)?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != exit || output(&f) != stdout { return Err("review result"); }
+        }
+    }
+    Ok(())
+}
