@@ -54,7 +54,7 @@ function diff(script, overrides = [], allowUnsup = false) {
 }
 
 const exact = [
-  "cat <(echo hi) <(printf 'a\\n\\nb\\n\\n'); echo <(true) <(true)x a<(true); ls -a /dev; ls /dev/fd; echo $?",
+  "cat <(echo hi) <(printf 'a\\n\\nb\\n\\n'); echo <(true) <(true)x; ls -a /dev; ls /dev/fd; echo $?",
   "cat <(ls /dev/fd) <(ls /dev/fd); cat <(cat <(echo in)); echo $(cat <(echo n)) \"$(cat <(echo q))\"",
   "false; echo <(true) $?; cat <(echo a; exit 3); echo $?; x=1; cat <(x=2; echo $x); echo $x",
   "f(){ cat $1; cat $1; return 2; }; f <(echo r); echo $?; g(){ cat \"$@\"; echo <(true); }; g <(echo 1) <(echo 2)",
@@ -72,12 +72,19 @@ const exact = [
   "echo pre; echo x > >(cat)", "echo pre; cat < <(echo a)", "echo pre; echo $(< /dev/null)",
   "echo pre; echo a<(true)b<(true)", "echo pre; x=<(true)", "echo pre; for i in <(true); do :; done",
   "echo pre; <(true)", "echo pre; echo $(echo $(echo $(cat <(echo d))))",
+  // A subshell body is not arithmetic; the shorthand counts as a substitution level (limit sweep below).
+  "echo <((true)); cat <((echo hi)); echo $?; echo hi > f; echo $(echo $(< f)) \"$(cat <(< f cat))\"",
+  // Rejected before any effect: shorthand forms that are not modelled, and words joined to `<(` or `>(`.
+  ...["$(< \"f\")", "$(< 'f')", "$(< \\f)", "$(0< f)", "$(< f;)", "`< f`", "$(< f\n)", "$(< f # c\n)", "$(< a!b)"]
+    .map(t => `echo hi > f; echo hi > a!b; echo "[${t}]"`),
+  "echo hi > é; echo \"[$(< é)]\"", "echo hi > f; cat <<E\n[$(< \"f\")]\nE", "echo pre; cat <(< f)",
+  ...["\"a\"", "'a'", "a=1; echo $a", "x=", "$(echo a)", "\\a", "é", "a", "a>(true)"].map(w => `echo pre; echo ${w}<(true)`),
 ];
 
 test("SZ-BC2 S5c-2 process substitutions and the file shorthand match on both cores at each fuel", () => {
   let unsup = 0;
   for (const s of exact) unsup += diff(s, [], true);
-  if (candidate) assert.equal(unsup, 8);
+  if (candidate) assert.equal(unsup, 29);
 });
 
 test("SZ-BC2 S5c-2 just-bash oracle rows replay on both cores at each fuel", () => {
@@ -93,6 +100,7 @@ test("SZ-BC2 S5c-2 limits trip at the same point on both cores", () => {
   for (const value of [10n, 11n, 12n, 13n, 14n]) diff("echo pre; cat <(echo a) <(echo b) <(echo c); echo post", [{ name: "maxFileDescriptors", value }]);
   const s = "echo pre; cat <(cat <(echo a)) $(cat <(echo b)); echo post";
   for (const value of [0n, 1n, 2n, 3n]) diff(s, [{ name: "maxSubstitutionDepth", value }]);
+  for (const value of [0n, 1n, 2n]) diff("echo hi > f; echo pre; echo $(< f); echo $(echo $(< f)); echo post", [{ name: "maxSubstitutionDepth", value }]);
   for (const value of [1n, 2n, 3n, 4n, 5n, 6n, 7n]) diff("echo pre; cat <(echo a; echo b) <(echo c) | cat; echo post", [{ name: "maxCommandCount", value }]);
   const f = "seq 20 > f; echo abcdefgh > g; echo pre; echo $(< g) \"$(<g)\"; echo $(< f); echo post";
   for (const value of [3n, 7n, 9n, 40n, 60n]) diff(f, [{ name: "maxStringLength", value }]);
