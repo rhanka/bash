@@ -1,0 +1,12 @@
+{
+  "id": "szbc2/s2c1",
+  "title": "Stage C-1 VFS redirections, FD prefixes, pipelines and error diagnostics",
+  "files": {
+    "/d/keep": "k\n"
+  },
+  "steps": [
+    {
+      "script": "echo hi > a; echo bye >> a; cat < a; > a echo ok; cat 0< a; echo x > a y >> e z; cat a; cat e; echo one 1> a; cat a; > a; wc -c < a; printf 'x\\ny\\n' | grep y > a; cat a; nosuch 2> e; echo $?; cat e; cat 2> e < missing; echo $?; cat e; echo x > /d; echo $?; cat < /d; echo $?; cat < missing | echo ok; echo $?; set -o pipefail; cat < missing | echo ok; echo $?; echo hi > \"$(echo a)\"; cat \"${u:-a}\""
+    }
+  ]
+}
