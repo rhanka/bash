@@ -7,7 +7,7 @@ Port stage B control flow to the candidate engine: `$(...)` substitutions, `>`, 
 - Stack `feat/szbc2-s2b` on `origin/feat/szbc2-s2a3` merged with `origin/feat/szbc2-s2a2` (round-1 fixes) in `tmp/szbc2-s2b`. Commit in the local clone.
 - Keep the default release byte-identical (shipped core gzip delta 0). Select the candidate only at compile time.
 - Use at most 900 changed lines in this slice and 150 per commit, merge commit excluded. Use only Rust, Node and shell.
-- Bounded work per poll, no recursion on input-controlled depth, no panic paths, no `core::fmt`.
+- Bounded work per poll (16 × max(fuel, 16) ticks), no recursion on input-controlled depth, no panic paths, no `core::fmt`.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -47,5 +47,9 @@ Slice S2b of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does 
 - [x] Record oracle snapshots for stage B cases and replay them on both cores.
 - [x] Merge the S2a-3 round-2 fixes and resolve every review-330-r1 finding with differential tests across fuel 1, 4096 and max.
   - Aborts skip inline bodies; a capture status stays with its command; `[[ ! ...` and unary left operands are unsupported.
-  - One-shot shared work past a slice end is carried as debt and paid one quantum per poll; the validator checks substitution targets.
+  - The validator checks substitution targets.
+- [x] Resolve review-330-r2: no deferred work debt. A shared one-shot call (arithmetic, shell builtin, glob) runs under a
+  255-tick cap from its own start, so maxWorkUnits trips at one point for every fuel; a call past the cap is unmodelled
+  and returns `sh2: unsupported`. A capped call starts with room for its whole step or on a fresh slice, so a poll
+  spends at most 16 × max(fuel, 16) ticks. Property tests sweep work limits at fuel 1, 7, 4096 and max.
 - [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
