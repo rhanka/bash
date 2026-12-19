@@ -1,0 +1,16 @@
+{
+  "id": "szbc2-s3b/params",
+  "title": "S3b parameter expansion forms, special parameters, field rules and set -u",
+  "steps": [
+    { "script": "x=abc; echo ${x:-d} ${u:-d e} \"${u:-d e}\" ${x:+y} ${u:+y} ${u-w}; echo ${v=5} $v; echo ${w:=a b} \"$w\"" },
+    { "script": "x=abcdef; echo ${#x} ${x:1} ${x:1:2} ${x: -2} ${x::1}; f=a/b/c.tar.gz; echo ${f#*/} ${f##*/} ${f%.*} ${f%%.*}" },
+    { "script": "x='a b a'; echo ${x/a/X} ${x//a/X} ${x/#a/X} ${x/%a/X} \"${x//a/}\"; x=hello; y=WORLD; echo ${x^} ${x^^} ${y,,} ${y,}" },
+    { "script": "x=y; y=z; pa=1; pb=2; echo ${!x} ${!p*}; set -- a b c d e f g h i j k; echo $# $1 ${10} ${11}" },
+    { "script": "set -- 'a b' c; for i in $@; do echo \"[$i]\"; done; for i in \"$@\" $*; do echo \"<$i>\"; done; IFS=:; echo \"$*\"" },
+    { "script": "set -- a b c; echo ${@:2} \"${@:2:1}\" ${*:1:2}; printf '[%s]' \"${@#a}\" \"${@/b/X}\" x; echo; false; echo $? ${?}" },
+    { "script": "x='a  b'; echo ${u:-$x} \"${u:-$x}\"; x=abc; [[ $x == ${x%c}* ]] && echo m; y=${x%c}d; echo \"$y\" pre${x#a}post" },
+    { "script": "set -u; x=1; echo ${x} ${nope:-d} ${nope-d} \"$@\" $#; echo $nope; echo no" },
+    { "script": "x=1; echo ${x?bad}; echo ${y:?no y here}; echo no" },
+    { "script": "echo ${u:=q} \"$u\"; x=abcdef; echo ${x:1/0}; echo $? ${x:$((1+1)):2}" }
+  ]
+}

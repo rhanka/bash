@@ -1,7 +1,7 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
 use super::arrays::{arr_list, ArrR, Stash, F_FIRST};
-use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
@@ -20,7 +20,7 @@ struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 // Saved parent scope for one active isolated pipeline stage.
 struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
-    vals: usize, marks: usize, loops: usize, tearing: bool, left: usize,
+    vals: usize, marks: usize, loops: usize, tearing: bool, left: usize, shell: bool,
 }
 
 // One active multi-stage pipeline and its buffered hand-off between stages.
@@ -385,6 +385,11 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op == M_SUB || op == M_GROUP {
+            self.bc_count(if op == M_SUB { "bash:cmd:Subshell" } else { "bash:cmd:Group" })?;
+            if op == M_SUB { self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?; }
+            return Ok(());
+        }
         let r = &mut self.vm.bc.run;
         if op == M_COND || op == M_ARITH {
             self.bc_count(if op == M_COND { "bash:cmd:ConditionalCommand" } else { "bash:cmd:ArithmeticCommand" })?;
@@ -460,7 +465,7 @@ impl Fiber {
                 let r = &mut self.vm.bc.run;
                 let stage = Stage {
                     env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
-                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), tearing: false, left: 0,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), tearing: false, left: 0, shell: i.a == 2,
                 };
                 let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
                 r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
@@ -482,9 +487,11 @@ impl Fiber {
         while !self.bc_spent() {
             if stage.left == 0 {
                 let Some(pos) = self.env.len().checked_sub(1) else {
-                    let Stage { env, state, prev_exit, exit, has_next, .. } = KBox::into_inner(stage);
+                    let Stage { env, state, prev_exit, exit, has_next, shell, .. } = KBox::into_inner(stage);
                     self.env = env;
                     self.restore_state(state);
+                    // A subshell keeps its status and drops its own pipe entry.
+                    if shell { self.vm.bc.run.pipes.pop(); return Ok(false); }
                     // A substitution stage hands its status to the parent, not to PIPESTATUS.
                     let sub = self.vm.bc.run.parent.is_some() && self.vm.bc.run.pipes.len() == 1;
                     if !sub { self.bc_record_stage(exit)?; }
@@ -594,13 +601,33 @@ impl Fiber {
                 r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
                 let pool = core::mem::replace(&mut m.pool, Pool::new(&self.live));
-                let t = self.vm.bc.run.arr.and_then(|a| pool.slice(a.ns as usize, a.ne as usize));
-                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into())
-                    .and_then(|n| if t == Some(n) { self.arr_view(n, i.op == VAR) } else { self.bc_value(n) });
+                // A quoted argument word takes a list's fields too, like `"$@"`.
+                let r = &self.vm.bc.run;
+                let (split, pat) = (r.split || (i.op == QVAR && r.word_kind == 0 && !r.cond), r.esc == M_PAT && i.op == VAR);
+                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|n| match n.first() {
+                    Some(b'$') => self.bc_step(|f| f.bc_pexp(n, i.op == QVAR, split, pat)),
+                    _ if self.vm.bc.run.arr.and_then(|a| pool.slice(a.ns as usize, a.ne as usize)) == Some(n) => self.arr_view(n, i.op == VAR).map(Ok),
+                    _ => self.bc_value(n).map(Ok),
+                });
                 self.vm.bc.pool = pool;
+                let r = &mut self.vm.bc.run;
                 match v {
-                    Err(Fail::Arith(msg)) => return self.bc_abort(&msg),
-                    v => self.vm.bc.run.held = Some(v?),
+                    Err(f @ (Fail::Arith(_) | Fail::BadSubstitution(_))) => return self.bc_abort(f),
+                    Ok(Err(mut segs)) => {
+                        for s in segs.as_mut_slice() {
+                            let bytes = core::mem::replace(&mut s.bytes, KBytes::new_in(&self.live));
+                            if !r.split {
+                                if s.kind == Kind::Break { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
+                                else { r.field.try_extend_from_slice(&bytes)?; r.present = true; }
+                                continue;
+                            }
+                            r.meta |= s.kind != Kind::Quoted && bytes.iter().any(|c| b"*?[(".contains(c));
+                            r.segs.try_push(Seg { kind: s.kind, bytes })?;
+                        }
+                        return Ok(false);
+                    }
+                    Ok(Ok(v)) => { r.present |= !split && i.op == VAR; r.held = Some(v); }
+                    Err(e) => return Err(e),
                 }
             }
             let m = &mut self.vm.bc;
@@ -671,20 +698,26 @@ impl Fiber {
             None => (span, None),
         };
         if word.is_some() { self.hit_coverage("bash:expansion:default_value")?; }
-        let v = self.scalar(name)?.filter(|v| word.is_none() || !v.is_empty());
+        let v = self.scalar(name)?;
+        if v.is_none() && word.is_none() && self.opts.nounset { return Err(Fail::Nounset(bytes_in(name, &self.live)?)); }
+        let v = v.filter(|v| word.is_none() || !v.is_empty());
         Ok(match (v, word) { (Some(v), _) => v, (None, Some(w)) => bytes_in(w, &self.live)?, _ => KBytes::new_in(&self.live) })
     }
 
     // An arithmetic error drops the open command: its words are skipped up to
     // its invocation or assignment status, which ends with status 1.
-    fn bc_abort(&mut self, msg: &[u8]) -> Result<bool, Fail> {
+    fn bc_abort(&mut self, fail: Fail) -> Result<bool, Fail> {
         self.bc_restore_fds();
         // An open literal leaves its target unchanged.
         if let Some(a) = self.vm.bc.run.arr {
             let name = self.bc_name(a.ns, a.ne)?;
             self.arr_finish(&name, &a, false)?;
         }
-        self.bc_arith_error(msg, false)?;
+        match fail {
+            Fail::BadSubstitution(t) => self.write_error(&t, b"bad substitution")?,
+            Fail::Arith(m) => self.bc_arith_error(&m, false)?,
+            f => return Err(f),
+        }
         let r = &mut self.vm.bc.run;
         r.values.truncate(r.start);
         r.segs.clear();
@@ -698,7 +731,7 @@ impl Fiber {
     // readonly violation ends only its stage, with status 1 (`true`: resume at its end).
     fn bc_cmd_fail(&mut self, res: Result<(), Fail>) -> Result<bool, Fail> {
         match res {
-            Err(Fail::Arith(m)) => self.bc_abort(&m),
+            Err(f @ Fail::Arith(_)) => self.bc_abort(f),
             Err(Fail::Readonly(n)) if self.vm.bc.run.pipes.last().is_some_and(|p| p.stage.is_some()) => {
                 self.bc_end_io();
                 self.write_error(&n, b"readonly variable")?;
@@ -766,12 +799,24 @@ impl Fiber {
     fn bc_redirect(&mut self, i: &Insn) -> Result<Option<Step>, Fail> {
         if let Some(rd) = self.vm.bc.run.rd.take() { return self.bc_read_redir(rd); }
         let (mode, fd) = (i.a >> 4, i.a & 15);
-        if mode > 2 { return Err(Invalid.into()); }
+        if mode > 5 { return Err(Invalid.into()); }
         let r = &mut self.vm.bc.run;
         let base = *r.marks.get(i.b as usize).ok_or(Invalid)?;
         if r.marks.len() != i.b as usize + 1 || r.values.len() != base + 1 { return Err(Invalid.into()); }
         r.marks.pop();
-        let target = r.values.pop().ok_or(Invalid)?;
+        let mut target = r.values.pop().ok_or(Invalid)?;
+        // A here-string gains a newline, a `<<-` body loses its leading tabs; both become input.
+        if mode >= 3 {
+            if mode == 3 { target.try_push(b'\n')?; }
+            if mode == 5 { target = self.bc_strip_tabs(&target)?; }
+            self.bc_step(|f| f.charge_work(target.len() as u64 / BYTE_CHUNK as u64 + 1))?;
+            if target.len() as u64 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] { return Err(Fail::Input); }
+            self.fds.check_cap(fd, false, false, self.shell.lim.vals[array::I_FILE_DESC])?;
+            let mut buf = KChunks::new_in(&self.live);
+            buf.try_append(&target)?;
+            self.bc_install_fd(fd, FdEntry::Input(OpenFile::input_in(buf, false, &self.live)?))?;
+            return Ok(None);
+        }
         if target.len() > 1024 { return Err(Fail::TargetLength); }
         if target.contains(&0) {
             let mut c = KBytes::with_capacity_in(target.len(), &self.live)?;
@@ -897,7 +942,7 @@ impl Fiber {
         };
         let piece = Piece {
             bytes: seg.bytes.get(a.off..).ok_or(Invalid)?, quoted: seg.kind == Kind::Quoted,
-            split: a.split && seg.kind == Kind::Split, separate: seg.kind == Kind::Break, start: a.off == 0,
+            split: a.split && matches!(seg.kind, Kind::Split | Kind::Field), separate: seg.kind == Kind::Break, start: a.off == 0 && seg.kind != Kind::Field,
         };
         a.off += a.fields.add(&ex, values, &a.delims, piece)?;
         if a.off >= seg.bytes.len() { (a.seg, a.off) = (a.seg + 1, 0); }

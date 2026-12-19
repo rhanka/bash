@@ -4874,6 +4874,7 @@ impl Fiber {
 #[cfg(feature = "bc2")]
 impl Fiber {
     pub(super) fn bc_arith_error(&mut self, msg: &[u8], cmd: bool) -> Result<(), Fail> { self.write_arith_error(msg, cmd) }
+    pub(super) fn bc_strip_tabs(&self, text: &[u8]) -> Result<KBytes, Fail> { redir_ops::strip_leading_tabs(text, &self.live) }
 
     // A binary condition by its index in the candidate's operator table.
     pub(super) fn bc_cond(&mut self, op: u32, l: &[u8], r: &[u8]) -> Result<Option<bool>, Fail> {

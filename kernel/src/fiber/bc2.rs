@@ -7,6 +7,7 @@ mod code;
 mod compile;
 mod dispatch;
 mod lex;
+mod pexp;
 mod quote;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
@@ -202,5 +203,7 @@ impl Fiber {
 
 #[cfg(test)]
 mod s4a_tests;
+#[cfg(test)]
+mod s4b_tests;
 #[cfg(test)]
 mod tests;
