@@ -277,7 +277,7 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
         (b"echo a; for", b"Expected NAME, got EOF"),
         (b"echo a; x=1 echo $x", b"sh2: unsupported"),
         (b"echo a; echo $x && ", b"sh2: unsupported"),
-        (b"echo a; for x; do echo; done", b"sh2: unsupported"),
+        (b"echo a; for ((a;b)); do echo; done", b"sh2: unsupported"),
         (b"echo a; echo x$@", b"sh2: unsupported"),
     ] {
         for fuel in [1, 4096, u64::MAX] {
@@ -299,7 +299,7 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
         b"echo a\ncat <<EOF\n'", b"echo `x", b"echo $(echo", b"echo $((1",
         b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
         b"]] && $x\n time time \tdo", b"foo=(a b)",
-        b"for i in a; echo hi; do echo $i; done", b"for i; do echo $i; done",
+        b"for i in a; echo hi; do echo $i; done", b"while true; do break; done",
         b"echo $LINENO", b"echo $PIPESTATUS",
     ];
     for &script in cases {

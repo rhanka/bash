@@ -7,6 +7,8 @@ use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
 use crate::fiber::param::{push_escaped, Kind, Seg};
 use crate::fs::{Code, Kind as FsKind, Ok_, Op};
 
+mod forms;
+
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
 // One open loop: its kind, last body status, iteration count and list cursor.
@@ -283,6 +285,7 @@ impl Fiber {
                     continue;
                 }
                 TEST if matches!(i.b >> 2, 2 | 3) && r.skip_prefix() => continue,
+                TEST if matches!(i.b >> 2, code::T_CASE | code::T_DROP) => self.bc_case_test(&i)?,
                 TEST => {
                     let base = *r.marks.get(i.a as usize).ok_or(Invalid)?;
                     if r.values.len() != base + (i.b & 3) as usize { return Err(Invalid.into()); }
@@ -292,8 +295,8 @@ impl Fiber {
                     let (prior, cut) = (self.last_exit, core::mem::take(&mut r.cmp));
                     // A regex syntax error has already reported status 2.
                     let ok = match i.b >> 2 {
-                        T_ARITH => match self.bc_step(|f| f.eval_arith_cmd_text(&l)) {
-                            Ok(v) => Some(v != 0.0 && !v.is_nan()),
+                        op @ (T_ARITH | code::T_CINIT) => match self.bc_step(|f| f.eval_arith_cmd_text(&l)) {
+                            Ok(v) => Some(op == code::T_CINIT || (v != 0.0 && !v.is_nan())),
                             Err(Fail::Arith(m)) => { self.bc_arith_error(&m, true)?; None }
                             Err(e) => return Err(e),
                         },
@@ -303,7 +306,11 @@ impl Fiber {
                     };
                     let r = &mut self.vm.bc.run;
                     r.truth = ok.map_or(self.last_exit, |ok| i32::from(!ok));
-                    if ok.is_none() { self.last_exit = prior; }
+                    // A C-style for part error leaves its status for the loop exit; a body overwrites it.
+                    if ok.is_none() {
+                        if let Some(l) = r.loops.last_mut().filter(|l| l.kind == code::M_CFOR) { l.status = self.last_exit; }
+                        self.last_exit = prior;
+                    }
                 }
                 JUMP => next = i.a,
                 JZ | JNZ => {
@@ -369,6 +376,7 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op >= code::M_CASE { return self.bc_form_mark(op); }
         if op == M_SUB || op == M_GROUP {
             self.bc_count(if op == M_SUB { "bash:cmd:Subshell" } else { "bash:cmd:Group" })?;
             if op == M_SUB { self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?; }
@@ -402,13 +410,15 @@ impl Fiber {
             M_TOP => {
                 l.iter += 1;
                 if l.iter > self.shell.lim.vals[I_LOOP_ITER] {
-                    return Err(Fail::LoopLimit(if l.kind == 2 { "until" } else { "while" }));
+                    return Err(Fail::LoopLimit(match l.kind { 2 => "until", code::M_CFOR => "for", _ => "while" }));
                 }
             }
             M_SAVE => l.status = self.last_exit,
+            // A C-style for exits from a part with its truth still private.
             M_POP => {
                 self.last_exit = l.status;
                 r.loops.pop();
+                (r.started, r.cond) = (false, false);
             }
             _ => return Err(Invalid.into()),
         }
@@ -546,6 +556,19 @@ impl Fiber {
                 if at > 0 && !star && r.split { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
                 if at > 0 && !star && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
                 r.held = Some(held);
+            } else if i.op == VAR && name == b"@" {
+                // The implicit `for` list: each parameter splits on its own and never globs, so an empty one drops.
+                let r = &mut self.vm.bc.run;
+                if let Some(v) = self.params.get(at) {
+                    if at > 0 { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
+                    let mut bytes = KBytes::new_in(&self.live);
+                    bytes.try_extend_from_slice(v)?;
+                    r.segs.try_push(Seg { kind: Kind::Split, bytes })?;
+                    r.param = at + 1;
+                    if r.param < self.params.len() { return Ok(true); }
+                }
+                r.param = 0;
+                return Ok(false);
             } else if matches!(i.op, VAR | QVAR) {
                 let pool = core::mem::replace(&mut m.pool, Pool::new(&self.live));
                 // A quoted argument word takes a list's fields too, like `"$@"`.
