@@ -1,9 +1,11 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use super::arrays::{arr_list, ArrR};
+use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::param::{Kind, Seg};
+use crate::util::bytes_in;
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
@@ -43,13 +45,15 @@ pub(super) struct Run {
     phase: Phase,
     last: Option<KRc<KBytes>>,
     field: KBytes,
-    values: KVec<KBytes>,
+    pub(super) values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
-    marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
+    pub(super) marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
     open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool,
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
+    // An open array literal (ASET..AEND), its cached element list and declare flags.
+    pub(super) arr: Option<ArrR>, pub(super) elems: Option<KVec<KBytes>>, pub(super) dflags: u16,
 }
 
 impl Run {
@@ -57,7 +61,7 @@ impl Run {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
             present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
-            loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
+            loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live), arr: None, elems: None, dflags: 0 }
     }
 }
 
@@ -130,6 +134,9 @@ impl Fiber {
                     r.field.clear();
                     r.asm = None;
                     (r.off, r.param, r.split, r.present, r.open, r.meta, r.started) = (0, 0, false, false, false, false, false);
+                    r.arr = None;
+                    r.elems = None;
+                    r.dflags = 0;
                     r.pc = pc;
                 }
                 Ok(None)
