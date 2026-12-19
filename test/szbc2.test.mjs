@@ -105,7 +105,7 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
-  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *",
+  for (const script of ["foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *",
     "foo; x=1 echo", "foo; echo $@", "foo; for x; do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
@@ -474,9 +474,11 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
     "a/positional-zero", "a/err-unclosed-quote", "a/err-if-unclosed", "a/err-for-unclosed", "a/err-leading-semicolon"]);
   const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
   assert.equal(unsupA.length, 16);
+  // Stage B constructs admitted by S2b must match the shipped engine.
+  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
-    const old = c.id === "a/unsupported-until" ? await runCase(inp, { kernel: baseK }) : null;
+    const old = admitted.has(c.id) ? await runCase(inp, { kernel: baseK }) : null;
     for (const [f, k] of candKs) {
       const cur = await runCase(inp, { kernel: k });
       if (old) assert.deepEqual(cur, old, `${c.id} @${f}`);
@@ -499,4 +501,9 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   }
   assert.equal(weighted, 2000);
   assert.ok(matched >= 1335, `matched ${matched}`);
+});
+
+test("SZ-BC2 S2b stage B rows match on both cores", () => {
+  compare("echo -n hi; echo -e 'a\\tb'; echo -E 'a\\tb'; echo -ne 'x\\ny'", 0, "hia\tb\na\\tb\nx\ny");
+  compare("x=-n; echo \"$x\" a; echo -- -n; echo '-n' x; echo -nn y; echo -e '\\x41\\0101'; echo -e 'a\\c' b; echo", 0, "a-- -n\nx-nn y\nAA\na\n");
 });

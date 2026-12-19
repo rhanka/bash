@@ -356,3 +356,24 @@ fn pipelines_isolate_stages_propagate_errors_and_clean_up_on_cancel() -> Test {
         || f.vm.bc.chunk.is_some() { return Err("pipe cleanup"); }
     Ok(())
 }
+
+// Stage B rows: echo flags, then each later seam, agree at all four fuels.
+#[test]
+fn stage_b_rows_agree_at_every_slice() -> Test {
+    let cases: &[(&[u8], i32, &[u8])] = &[
+        (b"echo -n hi; echo -e 'a\\tb'; echo -E 'a\\tb'; echo -ne 'x\\ny'", 0, b"hia\tb\na\\tb\nx\ny"),
+        (b"x=-n; echo \"$x\" a; echo -- -n; echo -nn y", 0, b"a-- -n\n-nn y\n"),
+    ];
+    for &(script, exit, stdout) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("stage b result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("stage b slice"); }
+            first = Some(seen);
+        }
+    }
+    Ok(())
+}

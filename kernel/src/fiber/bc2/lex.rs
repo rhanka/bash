@@ -3,7 +3,7 @@
 use super::*;
 use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
-pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_DASH: u8 = 8; pub(super) const W_VAR: u8 = 16;
+pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_VAR: u8 = 16;
 pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_DSEMI: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_REDIR: u8 = 6;
 #[derive(Clone, Copy)]
 pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8 } }
@@ -77,7 +77,6 @@ impl Lex {
                     Some(c) if c == top => {
                         if top == b'\'' && self.nest.len() == 1 && self.flags & W_SPECIAL == 0 {
                             self.seg_e = self.at;
-                            if self.seg_s < self.seg_e && src.get(self.seg_s) == Some(&b'-') { self.flags |= W_DASH; }
                         }
                         self.nest.pop(); self.adv(src, &mut rem);
                         if top == b'\'' && self.nest.is_empty() {
@@ -122,7 +121,7 @@ impl Lex {
                 (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'(') => return Err(LexErr::Unsupported),
                 (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'{') => { (self.flags, self.ident) = (self.flags | W_SPECIAL | W_VAR, false); self.push(b'}')?; self.adv2(src, &mut rem); }
                 (_, Some(c)) => {
-                    if self.at == self.tok_s { if c == b'-' { self.flags |= W_DASH; } self.ident = syntax::ident_start(c); }
+                    if self.at == self.tok_s { self.ident = syntax::ident_start(c); }
                     else if c == b'=' && self.flags & W_EQ == 0 { if self.ident { self.flags |= W_EQ; } }
                     else if self.flags & W_EQ == 0 { self.ident &= syntax::ident_byte(c); }
                     if matches!(c, b'*' | b'?' | b'[' | b'$' | b'~' | b'{' | b'}') { self.flags |= W_SPECIAL; }

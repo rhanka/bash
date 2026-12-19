@@ -68,7 +68,7 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, unsupported: bool, expect_eof: u8, err: (u32, u32), stmts: usize,
+    frames: KVec<u8>, word: usize, had_cmd: bool, unsupported: bool, expect_eof: u8, err: (u32, u32), stmts: usize,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool, pub(super) num: bool, ifs: bool,
 }
@@ -106,7 +106,7 @@ impl Front {
         Self {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, unsupported: false, expect_eof: 0, err: (0, 0), stmts: 0,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, unsupported: false, expect_eof: 0, err: (0, 0), stmts: 0,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, num: false, ifs: false,
         }
     }
@@ -205,7 +205,7 @@ impl Front {
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
             else { code.emit(STATUS, &[code::ASSIGNED])?; }
         }
-        (self.word, self.echo_cmd, self.asg) = (0, false, false); Ok(())
+        (self.word, self.asg) = (0, false); Ok(())
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<(), Fail> {
         self.flush_cmd(code)?;
@@ -387,7 +387,7 @@ impl Front {
         Ok(if self.unsupported { Some(End::Unsupported) } else { end })
     }
     fn step_inner(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        use lex::{Tok, OP_BIN, OP_LP, OP_SEMI, W_DASH, W_EQ, W_QUOTED, W_SPECIAL};
+        use lex::{Tok, OP_BIN, OP_LP, OP_SEMI, W_EQ, W_QUOTED, W_SPECIAL};
         if self.scan.is_some() {
             if !self.scan_word(src, code)? { self.pending = Some(tok); }
             return Ok(None);
@@ -474,11 +474,10 @@ impl Front {
                     return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, code).map(|_| None);
                 }
                 if self.word == 0 {
-                    self.echo_cmd = text == b"echo" && !shell.is_custom(text);
                     let bad_builtin = !shell.is_custom(text) && Fiber::bc_is_builtin(text)
                         && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit");
                     self.unsupported |= self.asg || (flags & W_SPECIAL != 0 && text != b"[") || text.contains(&b'/') || bad_builtin;
-                } else if self.word == 1 && self.echo_cmd && flags & W_DASH != 0 { self.unsupported = true; }
+                }
                 self.word(tok, (start, end, flags), K_ARG, (0, 0), src, code)?;
             }
         }
