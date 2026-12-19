@@ -151,12 +151,6 @@ impl Fiber {
 impl Fiber {
     #[inline(never)]
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
-        let res = self.bc_run();
-        if core::mem::take(&mut self.vm.bc.over) { return Ok(Some(self.unsupported())); }
-        res
-    }
-
-    fn bc_run(&mut self) -> Result<Option<Step>, Fail> {
         if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
         loop {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }

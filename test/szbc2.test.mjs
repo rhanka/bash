@@ -430,7 +430,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   for (let i = 0; i < 400; i++) if (!checkDiff(list(3), [1n, 4096n, fuels.at(-1)][i % 3]).unsup) ran++;
   assert.ok(ran > 200, String(ran));
   // Review 330: aborts skip inline bodies, capture statuses stay with their command, `[[ ! ...` is rejected.
-  // A one-shot shared call past its step cap (long arithmetic, 2,000 arguments) is unmodelled.
+  // A one-shot shared call past one slice (long arithmetic, 2,000 arguments) completes.
   const long = "1" + "+1".repeat(2000);
   for (const [script, ok] of [
     ["echo $((08+1)) \"$(echo one; echo two)\"", 1], ["echo $((08+1)) \"$(echo one; foo)\"", 1],
@@ -441,8 +441,8 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     ["[[ x = a\\* ]] || [[ $(echo a) = \"\" ]] | x=\"a b\"; echo $?", 1],
     ["if for i in \"$(echo p)\"; do [[ a=b = $# ]]; done; then echo A; else if v=a; then echo THEN; else echo ELSE; fi; fi", 1],
     ["[[ \"!\" == ! ]]; echo $?; [[ a == ! ]]; echo $?; [[ \\! == '!' ]]; echo $?", 1],
-    ["a='1+1+1+1+1+1'; echo $((a+1))", 1], [`a='${long}'; echo $((a+1))`, 0], [`a=b; b='${long}'; echo $((a+1))`, 0],
-    ["set --" + " x".repeat(20) + "; echo $#", 1], ["set --" + " x".repeat(2000) + "; echo $#", 0], ["false | true; [[ a == a ]]; set; v=$(false | true); set", 1],
+    ["a='1+1+1+1+1+1'; echo $((a+1))", 1], [`a='${long}'; echo $((a+1))`, 1], [`a=b; b='${long}'; echo $((a+1))`, 1],
+    ["set --" + " x".repeat(20) + "; echo $#", 1], ["set --" + " x".repeat(2000) + "; echo $#", 1], ["false | true; [[ a == a ]]; set; v=$(false | true); set", 1],
     ["[[ ! == a ]]; echo $?", 0], ["[[ ! == ! ]]; echo $?", 0], ["[[ -n == a ]]; echo $?", 0], ["set -- p; echo \"[${#:-fallback}]\"", 0],
   ]) {
     for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).unsup, !ok, script);
@@ -684,4 +684,40 @@ if (candidate) test("SZ-BC2 S2b work limits trip at one point for every fuel on 
     }
   }
   assert.ok(tripped > set.size, String(tripped));
+});
+
+// Review 330 round 3: a shared call past one slice (arithmetic, set, test, glob) runs to
+// completion after earlier effects, as shipped: status, streams, host calls and VFS changes.
+if (candidate) test("SZ-BC2 S2b long shared calls complete after effects on both cores", () => {
+  const dir = { kind: "directory", size: 0n, mode: 0o755, mtimeMs: 0n, dev: 1n, ino: 1n };
+  const names = Array.from({ length: 400 }, (_, k) => enc("f" + k));
+  const exec = (mod, script, fuel) => {
+    const { fiber, vfs } = spawn(mod, script);
+    vfs.op({ tag: "mkdir", val: { path: enc("/d"), recursive: false, mode: undefined } });
+    for (const n of names) vfs.op({ tag: "write-file", val: { path: enc("/d/" + dec(n)), data: new Uint8Array(0), offset: 0n, truncate: true } });
+    vfs.takeDirty(); vfs.mountHost(enc("/m"), 7);
+    const calls = [];
+    let step = fiber.run(fuel);
+    for (let i = 0; i < 200000 && step.tag !== "done"; i++) {
+      if (step.tag === "out-of-fuel") { fiber.takeTrace(1 << 16); fiber.takeCoverage(1 << 16); step = fiber.run(fuel); continue; }
+      const { epoch, req } = step.val;
+      calls.push(req.tag);
+      if (req.tag === "custom-command") fiber.pushCallData(epoch, "stdout", enc("kept"));
+      step = fiber.resume(epoch, req.tag === "custom-command" ? { tag: "command-exit", val: 0 } : { tag: "fs", val: req.val.ops.map(({ tag }) =>
+        tag === "read-dir" ? { tag: "ok", val: { tag: "entries", val: names.map(name => ({ name, kind: "file" })) } }
+        : tag === "stat" || tag === "lstat" ? { tag: "ok", val: { tag: "info", val: dir } } : { tag: "ok", val: { tag: "none" } }) });
+    }
+    assert.equal(step.tag, "done", script);
+    const { exitCode, status, limitName } = step.val; return { exitCode, status, limitName, calls, dirty: vfs.takeDirty().length, out: dec(fiber.takeStdout(1 << 20)), err: dec(fiber.takeStderr(65536)) };
+  };
+  const xs = " x".repeat(300), long = "1" + "+1".repeat(2000), big = "x".repeat(32768);
+  for (const script of [
+    `echo before; set --${" x".repeat(256)}; echo $#`, `a='${long}'; echo before; echo $((a+1))`, `echo before; test '${big}' = '${big}'; echo $?`,
+    "echo before; x='/d/*'; echo $x", names.map((_, k) => `v${k}=1; `).join("") + "set", `x='${"a".repeat(70000)}'; set`,
+    `foo; set --${xs}; echo $#`, `a='${long}'; echo "$(foo)" $((a+1))`, `foo | set --${xs}; echo $?`, `touch /f; set --${xs}; echo $#`, "x='/m/*'; echo $x",
+  ]) {
+    const want = exec(shipped, script, fuels.at(-1));
+    assert.equal(want.exitCode, 0, script);
+    for (const fuel of fuels) assert.deepEqual(exec(candidate, script, fuel), want, `${script.slice(0, 60)} @${fuel}`);
+  }
 });
