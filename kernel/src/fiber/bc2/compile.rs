@@ -70,7 +70,7 @@ pub(super) struct Front {
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, unsupported: bool, expect_eof: u8, err: (u32, u32), stmts: usize,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState,
-    child: Option<KBox<Front>>, capture: bool, csite: Option<Patch>, cond: u8, depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool, pub(super) num: bool, ifs: bool,
+    child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8, depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool, pub(super) num: bool, ifs: bool,
 }
 // Pending pipeline entry jump, stage start, multi-stage flag and `!` negation.
 #[derive(Default)]
@@ -130,7 +130,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, unsupported: false, expect_eof: 0, err: (0, 0), stmts: 0,
-            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), child: None, capture: false, csite: None, cond: 0, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, num: false, ifs: false,
+            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), child: None, capture: false, nest: 0, csite: None, cond: 0, depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false, num: false, ifs: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -318,13 +318,13 @@ impl Front {
                         emit(code, if split { VAR } else { QVAR }, s.at + 1, s.at + 1 + used)?;
                         (s.dqe, len) = (s.dqe | quoted, 1 + used);
                     }
-                    // A substitution body compiles inline, one level deep, before its capture.
-                    None if !self.capture && rest.get(1) != Some(&b'(') && (quoted || matches!(s.kind, K_ASG | K_COND)) => {
+                    // A substitution body compiles inline, at most three levels deep, before its capture.
+                    None if self.nest < 3 && rest.get(1) != Some(&b'(') && (quoted || matches!(s.kind, K_ASG | K_COND)) => {
                         emit(code, QUOTED, s.at, s.at)?;
                         self.csite = Some(code.branch(CHILD, 0)?);
                         let live = self.frames.budget();
                         let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
-                        (c.capture, c.stage, c.lex.at, s.dqe) = (true, 2, s.at + 2, s.dqe | quoted);
+                        (c.capture, c.nest, c.stage, c.lex.at, s.dqe) = (true, self.nest + 1, 2, s.at + 2, s.dqe | quoted);
                         (self.child, self.scan) = (Some(c), Some(s));
                         return Ok(false);
                     }

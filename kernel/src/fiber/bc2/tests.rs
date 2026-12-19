@@ -367,6 +367,7 @@ fn stage_b_rows_agree_at_every_slice() -> Test {
         (b"a=b; b=3; x=$((a+1)); echo \"$x\"; a='1 2'; echo $((a+1)) && echo y || echo n; echo $?", 0, b"4\nn\n0\n"),
         (b"v=a; [[ a == a ]] && echo y; [[ \"$v\" = b ]] || echo n; [[ $u == \"\" ]]; echo $?; ! [[ a == a ]] | cat; echo $?", 0, b"y\nn\n0\n1\n"),
         (b"v=$(false); echo $?; x=1; v=$(x=2; echo \"$x\"; exit 3); echo \"$x$v\" $?; echo \"[$(printf 'a\\n\\n')]$(echo b | cat)\"", 0, b"1\n12 3\n[a]b\n"),
+        (b"v=\"$(echo \"a$(echo \"b$(echo c; exit 4)\" $?)\")\"; echo \"$v\" $?; echo \"[$(echo \"$(false | echo in)\")]\"", 0, b"abc 4 0\n[in]\n"),
         (b"v=; w=1; x=${u:-d}; echo \"${v:-e}\" \"${w:-f}\" \"$x\" \"${u:-a b}\"; set -- p; echo \"${1:-z}${2:-z}\"", 0, b"e 1 d a b\npz\n"),
     ];
     for &(script, exit, stdout) in cases {
