@@ -13,7 +13,7 @@ restore scope on every unwind. Every construct the candidate does not model retu
 - Stack `feat/szbc2-s5a` on `origin/feat/szbc2-s2b` (PR #330, stage B). Commit in the local clone `tmp/lane-clone`.
 - Keep the default release byte-identical (shipped core gzip delta 0). Select the candidate only at compile time (`--features bc2`).
 - Use at most 900 changed lines in this slice and 150 per commit, merge commit excluded. Use only Rust, Node and shell.
-- Bounded work per poll, no recursion on input-controlled depth, no panic paths, no `core::fmt`.
+- Bounded work per poll (16 × max(fuel, 16) ticks), no recursion on input-controlled depth, no panic paths, no `core::fmt`.
 - New engine code goes in a new module `kernel/src/fiber/bc2/arrays.rs` where possible, so the parallel S2c-1 redirection lane merges cleanly.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -51,7 +51,10 @@ restore scope on every unwind. Every construct the candidate does not model retu
 Slice S5a of SZ-BC2 §6, row S5a. Stop at the last fully tested seam if the slice does not fit, with a measured split proposal.
 
 ## Plan / Todo (lot-based)
-- [ ] BRANCH.md with the slice's allowed paths (first commit).
+- [x] BRANCH.md with the slice's allowed paths (first commit).
+- [x] Merge the `origin/feat/szbc2-s2b` base fixes; review-330-r2: a shared one-shot call (arithmetic, shell builtin, glob,
+  subscript assignment, array element fetch) runs under a 255-tick cap from its own start via `bc_step`, no deferred debt;
+  a call past the cap is unmodelled and returns `sh2: unsupported`. Property tests sweep work limits at fuel 1, 7, 4096 and max.
 - [ ] Oracle probes: record just-bash snapshots for array literal, subscript assign, `@`/`*`/`#` expansions, empty fields, declare/local/readonly/export, stage/substitution scope isolation.
 - [ ] Compiler: `name=(...)` literal lowering, `name[sub]=` assignment words, `${name[sub]}` / `${name[@]}` / `${name[*]}` / `${#...}` spans, declare-family command names.
 - [ ] Dispatch: `ASET` op with `maxArrayElements` check, array `@`/`*` element expansion in `bc_piece`, `#` length spans, abort handling for subscript errors.

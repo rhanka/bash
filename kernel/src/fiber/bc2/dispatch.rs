@@ -151,28 +151,33 @@ impl Fiber {
 impl Fiber {
     #[inline(never)]
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
+        let res = self.bc_run();
+        if core::mem::take(&mut self.vm.bc.over) { return Ok(Some(self.unsupported())); }
+        res
+    }
+
+    fn bc_run(&mut self) -> Result<Option<Step>, Fail> {
         if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
         loop {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
-            // Work a one-shot shared call did past the slice end is paid first, one quantum per poll.
-            if m.debt > 0 {
-                let pay = m.debt.min(m.end.saturating_sub(self.work.get()));
-                m.debt -= pay;
-                self.charge_work(pay)?;
-                continue;
-            }
             let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
-            if matches!(m.run.phase, Phase::Lookup(_)) {
+            // A shared one-shot call waits for room. Yielding here charges nothing.
+            let (r, call) = (&m.run, matches!(m.run.phase, Phase::Lookup(_)));
+            let step = call || (!r.abort && match i.op {
+                VAR | QVAR => r.off == 0 && r.held.is_none() && m.source.get(i.a as usize..).is_some_and(|s| s.starts_with(b"((")),
+                END_WORD => r.split && r.meta && !self.opts.noglob,
+                _ => false,
+            });
+            if step && !self.bc_room() { return Ok(Some(Step::OutOfFuel)); }
+            let m = &mut self.vm.bc;
+            if call {
                 let Phase::Lookup(call) = core::mem::replace(&mut m.run.phase, Phase::Waiting)
                     else { return Err(Invalid.into()) };
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
                 // this instruction parked. The shared driver resumes active frames.
-                let step = self.poll_call(call)?;
-                self.bc_defer();
-                if let Some(step) = step { return Ok(Some(step)); }
+                if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
                 if self.vm.exit_script {
-                    self.work.set(self.work.get().saturating_add(core::mem::take(&mut self.vm.bc.debt)));
                     self.update_status()?;
                     return Ok(None);
                 }
@@ -574,9 +579,7 @@ impl Fiber {
     // A name, `((a+b))` or `name:-word`, the only spans the compiler emits.
     fn bc_value(&mut self, span: &[u8]) -> Result<KBytes, Fail> {
         if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) {
-            let v = self.eval_arith_text(e);
-            if matches!(v, Ok(_) | Err(Fail::Arith(_))) { self.bc_defer(); }
-            return v;
+            return self.bc_step(|f| f.eval_arith_text(e));
         }
         if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
         // `${#name}` is a length; a bare `$#` stays the positional count via `scalar`.
@@ -594,15 +597,6 @@ impl Fiber {
         if word.is_some() { self.hit_coverage("bash:expansion:default_value")?; }
         let v = self.scalar(name)?.filter(|v| word.is_none() || !v.is_empty());
         Ok(match (v, word) { (Some(v), _) => v, (None, Some(w)) => bytes_in(w, &self.live)?, _ => KBytes::new_in(&self.live) })
-    }
-
-    // Moves the work a one-shot shared call did past the slice end into the debt paid before the next instruction.
-    fn bc_defer(&mut self) {
-        let (w, m) = (self.work.get(), &mut self.vm.bc);
-        if w > m.end {
-            m.debt = m.debt.saturating_add(w - m.end);
-            self.work.set(m.end);
-        }
     }
 
     // An arithmetic error drops the open command: its words are skipped up to
@@ -628,7 +622,7 @@ impl Fiber {
             let mut asm = r.asm.take();
             if r.meta && !self.opts.noglob {
                 let (mark, len) = (self.vm.glob_ops, values.len());
-                match self.finish_fields(&Ast::new_in(&self.live), &segs, &mut values, false) {
+                match self.bc_step(|f| f.finish_fields(&Ast::new_in(&f.live), &segs, &mut values, false)) {
                     Err(Fail::GlobHost) => {
                         self.vm.glob_ops = mark;
                         values.truncate(len);
