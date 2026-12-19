@@ -614,10 +614,11 @@ fn work_limits_trip_at_one_point_for_every_fuel() -> Test {
     let tree: std::vec::Vec<u8> = (b'a'..b'o').flat_map(|c| [c, b'=', b'\'', c + 1, b'+', c + 1, b'\'', b';', b' ']).collect();
     let tree = [tree.as_slice(), b"o='1+1'; echo $((a+1))"].concat();
     let set = |n: usize| [b"set --".as_slice(), &b" x".repeat(n), b"; echo $#"].concat();
-    let scripts: [&[u8]; 8] = [
+    let scripts: [&[u8]; 9] = [
         b"a=4; echo $((a+1)) $((a-9)); [[ $a == 4 ]] && echo y", b"set -- a b c; echo $#; test a = a -a b = b; echo $?",
         b"foo; v=$(echo x; foo); echo \"$v\" \"${u:-d}\" $?", b"for i in 1 2 3; do echo $((i+1)) | cat; done; set -o pipefail; false | true; echo $?",
         b"echo $((08+1)) \"$(echo one)\"; echo $?; exit 3", &set(40), &tree, &set(300),
+        b"x=3; (( x * 2 > 4 )) && [[ $x -eq 3 && ab == a* && ab =~ ^a. ]]; echo $?",
     ];
     for script in scripts {
         let total = { let mut f = spawn(script, &[])?; finish(&mut f, u64::MAX)?; f.work.get() };
@@ -634,6 +635,51 @@ fn work_limits_trip_at_one_point_for_every_fuel() -> Test {
         let mut f = spawn(script, &[])?;
         let unsup = finish(&mut f, 1)?.exit == 2 && f.stderr_chunk(64) == b"sh2: unsupported\n";
         if unsup != (script.len() > 140) { return Err("step cap"); }
+    }
+    Ok(())
+}
+
+// Review 332: command-like and blank-run `(( ))` bodies and `-z`/`-n` before a binary
+// operator reject first; operand escapes and `(( ))` bodies escape the string cap;
+// arithmetic, pattern and regex tests run under the one-shot step cap.
+#[test]
+fn review_332_rows_match_or_reject_with_bounded_slices() -> Test {
+    let tree: std::vec::Vec<u8> = (b'a'..b'p').flat_map(|c| [c, b'=', b'\'', c + 1, b'+', c + 1, b'\'', b';', b' ']).collect();
+    let tree = |tail: &[u8]| [tree.as_slice(), b"p='1+1'; ", tail].concat();
+    let big = |n: usize, tail: &[u8]| [b"big='".as_slice(), &b"a".repeat(n), b"'; ", tail].concat();
+    let err = b"bash: arithmetic expression: syntax error in expression (error token is \"= 2\")\n";
+    let cases: [(&[u8], &[(&str, u64)], i32, &[u8], &[u8]); 9] = [
+        (b"[[ 'a*b' == 'a*''b' ]]", &[("maxStringLength", 3)], 0, b"", b""),
+        (b"x='a.'; [[ 'a.b' =~ \"${x}b\" ]]", &[("maxStringLength", 3)], 0, b"", b""),
+        (b"((  1 + 2  ))", &[("maxStringLength", 5)], 0, b"", b""),
+        (b"(( 1 + = 2 )); echo $?", &[], 0, b"1\n", err),
+        (&tree(b"(( a + 1 ))"), &[], 2, b"", b"sh2: unsupported\n"),
+        (&tree(b"[[ a -eq 0 ]]"), &[], 2, b"", b"sh2: unsupported\n"),
+        (&tree(b"echo $(( a + 1 ))"), &[], 2, b"", b"sh2: unsupported\n"),
+        (&big(2000, b"[[ $big == *a*a*a*a*a*b ]]"), &[], 2, b"", b"sh2: unsupported\n"),
+        (&big(60000, b"[[ $big =~ a.*b ]]"), &[], 1, b"", b""),
+    ];
+    for (script, lim, exit, stdout, stderr) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, lim)?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.stderr_chunk(256).to_vec(), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout || seen.2 != stderr { return Err("r332 result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("r332 slice"); }
+            first = Some(seen);
+        }
+    }
+    for script in [
+        b"((echo hi))".as_slice(), b"(( (echo hi) ))", b"(( ! echo hi ))", b"(( echo a && echo b ))", b"(( 1 2 ))", b"(( a b ))",
+        b"((  /= 1 +   2 ))", b"(( 1\t+\t=\t2 ))", b"(( 1 #2 ))", b"[[ -n == ]]", b"[[ -z == ]]", b"[[ -n != ]]", b"[[ -z = ]]",
+        b"[[ -n -eq ]]", b"[[ -n -nt ]]", b"[[ -n -ef ]]", b"[[ -n == && a ]]", b"[[ ( -n == ) ]]", b"[[ -z == || a ]]", b"[[ ! -n == ]]",
+    ] {
+        for fuel in FUELS {
+            let mut f = spawn(&[b"echo a; ".as_slice(), script].concat(), &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("r332 unsup"); }
+        }
     }
     Ok(())
 }
