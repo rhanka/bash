@@ -65,8 +65,15 @@ impl Front {
         self.pop_frame().map(|_| None)
     }
     // `return` leaves its body through inline compounds only, never a stage or a subshell,
-    // and `exit` stays out of bodies: both would cross the caller's stage.
+    // and `exit` stays out of bodies: both would cross the caller's stage. An `exit` leaves
+    // the compounds up to its subshell, so none of them takes a redirect.
     pub(super) fn body_cmd_ok(&mut self, text: &[u8]) -> bool {
+        if text == b"exit" {
+            for (k, o) in self.frames.iter().zip(self.opens.iter_mut()).rev() {
+                if *k == 0 { break; }
+                o.esc |= 2;
+            }
+        }
         if self.fdepth == 0 || text != b"return" { return self.fdepth == 0 || text != b"exit"; }
         if self.capture || self.pipe.active { return false; }
         for (k, o) in self.frames.iter().zip(self.opens.iter_mut()).rev() {
@@ -110,6 +117,25 @@ impl Front {
         while let Some(&(i, c, _)) = self.jumps.get(k) {
             if i == idx && c == cont { code.patch(self.jumps.swap_remove(k).2, pc)?; } else { k += 1; }
         }
+        Ok(())
+    }
+}
+
+// A redirected compound: its body ends with a restore and a skip; the entry evaluates the
+// redirects, saves them and jumps to the body. The pipeline entry jump lands on the entry.
+impl Front {
+    // Not after a definition, a condition, a compound with an escaping jump or a later stage.
+    pub(super) fn cred_bad(&self) -> bool { self.closed && (!self.cok || self.pipe.active) }
+    pub(super) fn cred_open(&mut self, code: &mut Emitter) -> Result<(), Fail> {
+        code.emit(MARK, &[code::M_RREST])?;
+        self.cskip = Some(code.branch(JUMP, 0)?);
+        self.cent = code.pc()?;
+        Ok(code.emit(MARK, &[code::M_RENTRY])?)
+    }
+    pub(super) fn cred_close(&mut self, code: &mut Emitter) -> Result<(), Fail> {
+        code.emit(code::RSAVE, &[self.pipe.start])?;
+        code.patch(self.cskip.take().ok_or(code::Fault::Invalid)?, code.pc()?)?;
+        (self.pipe.start, self.has_redir, self.gjmp) = (self.cent, false, true);
         Ok(())
     }
 }

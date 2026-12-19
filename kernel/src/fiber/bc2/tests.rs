@@ -621,7 +621,7 @@ fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
         b"foo; echo hi > /dev/null", b"foo; cat < /dev/zero", b"echo a; f=/dev/null; echo hi > \"$f\"",
         b"echo a > /o; f=/dev/null; echo hi > \"$f\"", b"f=/dev/null; echo hi > /o > \"$f\"", b"echo a; echo hi > \"$(echo /o)\"",
         b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi 1>&2",
-        b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a", b"foo; f() { echo a; } > /a; f"] {
+        b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a | cat", b"foo; f() { echo a; } > /a; f"] {
         for fuel in [1, u64::MAX] {
             let mut f = spawn(script, &[])?; f.shell.root.mount_host(b"/m", 7).map_err(|_| "mount")?;
             let r = finish(&mut f, fuel)?;

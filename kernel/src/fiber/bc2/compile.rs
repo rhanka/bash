@@ -103,6 +103,8 @@ pub(super) struct Front {
     pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
     // Definition state, name and body depth; loop jump kind and count, pending jumps, an escaping compound.
     fdef: u8, fname: (u32, u32), fdepth: u8, fsites: u8, lj: u8, ln: u32, jumps: KVec<(usize, bool, Patch)>, gjmp: bool,
+    // A closed compound that admits redirects, the pending skip over its redirect entry and that entry.
+    cok: bool, cskip: Option<Patch>, cent: u32,
 }
 // Normalizer here-docs: source delimiter spans with tab stripping, the head, a body line in progress
 // with its deferred tabs, matched delimiter bytes and mismatch, verbatim operand bytes, a line begun outside quotes.
@@ -225,7 +227,7 @@ impl Front {
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
-            fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false,
+            fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, cok: false, cskip: None, cent: 0,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -355,11 +357,11 @@ impl Front {
         Ok(None)
     }
     fn pop_frame(&mut self) -> Result<Open, Fail> {
-        self.frames.pop();
+        self.cok = self.frames.pop() != Some(func::F_BODY);
         self.count += 1;
         (self.closed, self.had_cmd, self.stmt) = (true, true, true);
         let mut o = self.opens.pop().ok_or(code::Fault::Invalid)?;
-        self.gjmp = o.esc & 1 != 0;
+        (self.gjmp, self.cok) = (o.esc & 1 != 0, self.cok && o.esc == 0);
         self.pipe = core::mem::take(&mut o.pipe);
         self.sc = o.sc.take();
         Ok(o)
@@ -397,7 +399,7 @@ impl Front {
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
-        (self.pvar, self.pfatal, self.gjmp) = (false, false, false);
+        (self.pvar, self.pfatal, self.gjmp, self.cok) = (false, false, false, false);
         let ran = self.pipe.active || self.pipe.jump.is_some();
         if !ran {
             return Ok(self.pipe.neg.then_some(End::Unsupported));
@@ -890,6 +892,7 @@ impl Front {
         if let Some(&k @ 6..=11) = self.frames.last() { return self.case_tok(k, tok, src, shell, code); }
         if !header && !self.redirs.is_empty() && matches!(tok, Tok::Eof(..) | Tok::Newline(..) | Tok::Op { kind: OP_SEMI | OP_BIN | OP_RP | lex::OP_CASE, .. }) {
             if let Some(&(mode_fd, op_end, start, end, flags)) = self.redirs.get(self.redir_idx) {
+                if self.redir_idx == 0 && self.closed { self.cred_open(code)?; }
                 self.redir_idx += 1;
                 code.emit(QUOTED, &[op_end, op_end])?;
                 let kind = match mode_fd >> 4 { 3 => K_HERE, 4 | 5 => K_BODY, _ => K_REDIR };
@@ -899,6 +902,7 @@ impl Front {
             }
             self.redirs.clear();
             self.redir_idx = 0;
+            if self.cskip.is_some() { self.cred_close(code)?; }
         }
         match tok {
             Tok::Eof(l, c) => {
@@ -931,7 +935,7 @@ impl Front {
             Tok::Op { kind, start, end, line, col } => {
                 let op = src.slice(start as usize, end as usize);
                 if kind == OP_REDIR {
-                    if header || self.closed || self.lj != 0 { return Ok(Some(End::Unsupported)); }
+                    if header || self.cred_bad() || self.lj != 0 { return Ok(Some(End::Unsupported)); }
                     if !self.had_cmd { self.begin_stage(code)?; self.had_cmd = true; }
                     let (mode, def) = match op {
                         Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0),
@@ -987,7 +991,7 @@ impl Front {
                     return Ok(None);
                 }
                 if flags & W_IO != 0 {
-                    if header || self.closed { return Ok(Some(End::Unsupported)); }
+                    if header || self.cred_bad() { return Ok(Some(End::Unsupported)); }
                     let Some(fd) = crate::util::parse_u64(text).filter(|&v| v < 16) else { return Ok(Some(End::Unsupported)); };
                     self.redir_fd = Some(fd as u32);
                     return Ok(None);
