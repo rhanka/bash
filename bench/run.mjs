@@ -590,7 +590,7 @@ export function renderMarkdown(r, work) {
   const open = r.openBreaches ?? r.decision?.openBreaches ?? [];
   const openLines = open.length === 0 ? ["Open breaches (G1 must close): none."]
     : ["Open breaches (G1 must close):", ...open.map((b) =>
-      `- ${b.metric}: ours ${fmt(b.ours)} vs base ${fmt(b.base)}, ref ${fmt(b.ref)}, ratio to just-bash ${b.ratio?.toFixed(3)} (cap ${b.ratioCap}), absolute target ${b.absolute ?? "set at G-0"}, ceiling ${b.ceiling === undefined || b.ceiling === null ? "unpinned (OD15)" : fmt(b.ceiling)}${Number.isFinite(b.noiseMarginRel) ? `, breach-row noise margin ${(b.noiseMarginRel * 100).toFixed(1)}%` : ""}`)];
+      `- ${b.metric}: ours ${fmt(b.ours)} vs base ${fmt(b.base)}, ref ${fmt(b.ref)}, ratio to just-bash ${b.ratio?.toFixed(3)} (cap ${b.ratioCap}), absolute target ${b.absolute ?? "set at G-0"}, ceiling ${b.ceiling === undefined || b.ceiling === null ? "unpinned (OD15)" : fmt(b.ceiling)}${Number.isFinite(b.noiseMarginRel) ? `, breach-row noise margin ${(b.noiseMarginRel * 100).toFixed(1)}%${b.noiseMarginRel >= localGate.NOISE_CEILING_REL ? ` (clamped to the hard ${(localGate.NOISE_CEILING_REL * 100).toFixed(1)}% ceiling)` : ""}` : ""}`)];
   // Noise rows (rule (a)): shipped artifacts byte-identical to base, so the row's
   // base-vs-PR delta is a pure timing delta and cannot fail the job.
   const noiseRows = r.noise ?? r.decision?.noise ?? [];

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkValidity, decideMetric, decideSpeed, isOpenBreachExcess, isRegression, median, noiseMarginRel, p95, relSpread } from "../bench/speed-gate.mjs";
+import { checkValidity, decideMetric, decideSpeed, isOpenBreachExcess, isRegression, marginClamped, median, NOISE_CEILING_REL, noiseMarginRel, p95, relSpread } from "../bench/speed-gate.mjs";
 import { METRICS, OPEN_BREACH_CEILING } from "../bench/workloads.mjs";
 
 test("median and nearest-rank p95 match the L2 harness convention", () => {
@@ -246,7 +246,7 @@ test("the open-breach ceiling is exported and pinned per metric", () => {
   for (const v of Object.values(OPEN_BREACH_CEILING)) assert.ok(v === null || Number.isFinite(v), String(v));
 });
 
-test("relSpread and noiseMarginRel: measured spread, 5% fixed floor, fail-never-zero", () => {
+test("relSpread and noiseMarginRel: measured spread, 5% floor, 10% hard ceiling, fail-never-zero", () => {
   assert.equal(relSpread([10, 10, 10, 12]), 0.2); // (p95 12 - median 10) / 10
   assert.equal(relSpread([1, 2, 3, 4]), 0.6); // (p95 4 - median 2.5) / 2.5
   assert.equal(relSpread([]), null);
@@ -255,9 +255,17 @@ test("relSpread and noiseMarginRel: measured spread, 5% fixed floor, fail-never-
   assert.equal(relSpread("nope"), null);
   assert.equal(noiseMarginRel(null, null), 0.05); // missing spreads degrade to the floor
   assert.equal(noiseMarginRel(0.01, 0.02), 0.05); // the 5% floor wins over quiet samples
-  assert.equal(noiseMarginRel(0.12, 0.09), 0.12); // the larger of the two runs' spread
-  assert.equal(noiseMarginRel(0.09, 0.12), 0.12);
-  assert.equal(noiseMarginRel(undefined, 0.3), 0.3);
+  assert.equal(noiseMarginRel(0.08, 0.02), 0.08); // below the ceiling the larger spread passes through
+  assert.equal(noiseMarginRel(0.09, 0.12), NOISE_CEILING_REL); // 12% is clamped to the 10% ceiling
+  assert.equal(noiseMarginRel(undefined, 0.3), NOISE_CEILING_REL); // an arbitrarily noisy run is bounded
+  assert.equal(noiseMarginRel(0.10, 0.05), 0.10); // exactly at the ceiling
+  assert.equal(noiseMarginRel(1.5, 5), NOISE_CEILING_REL); // no unbounded growth from a noisy run
+  assert.equal(NOISE_CEILING_REL, 0.10);
+  assert.equal(marginClamped(0.25, 0.10), true);
+  assert.equal(marginClamped(1.5, null), true);
+  assert.equal(marginClamped(0.10, 0.05), false); // at the ceiling is not a clamp
+  assert.equal(marginClamped(0.08, 0.02), false);
+  assert.equal(marginClamped(null, null), false);
 });
 
 // M4_sed-shaped cap: ratio 0.11, absolute 8 ms, ms floor; ref 87.5 ms (inside the
@@ -311,23 +319,53 @@ test("rule (b): a real +20% breach-row regression still fails; a +3% timing delt
 });
 
 test("rule (b): the breach-row margin follows the measured spread, not just the 5% floor", () => {
-  // spreads 12% (base) / 9% (ours) → margin 12% of 20.352 = 2.44224 ms.
-  const spread = { baseSpread: 0.12, oursSpread: 0.09 };
-  const inside = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.10, spread) }, SED_CAPS); // +2.035 ms < 2.44224
+  // spreads 8% (base) / 6% (ours), below the 10% ceiling → margin 8% of 20.352 = 1.62816 ms.
+  const spread = { baseSpread: 0.08, oursSpread: 0.06 };
+  const inside = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.07, spread) }, SED_CAPS); // +1.42464 ms < 1.62816: spread 8% excuses +7%
   assert.equal(inside.metrics.M4_sed.verdict, "open breach");
   assert.equal(inside.verdict, "pass");
-  assert.match(inside.metrics.M4_sed.reason, /12\.0% of 20\.352/);
-  const outside = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.15, spread) }, SED_CAPS); // +3.053 ms > 2.44224
+  assert.match(inside.metrics.M4_sed.reason, /8\.0% of 20\.352/);
+  const outside = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.09, spread) }, SED_CAPS); // +1.83168 ms > 1.62816
   assert.equal(outside.metrics.M4_sed.verdict, "fail");
   assert.equal(outside.verdict, "fail");
-  assert.match(outside.metrics.M4_sed.reason, /spreads: base 12\.0%, ours 9\.0%/);
+  assert.match(outside.metrics.M4_sed.reason, /spreads: base 8\.0%, ours 6\.0%/);
   // A quieter run (spread 2%) falls back to the 5% floor, so +6% fails.
   const quiet = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.06, { baseSpread: 0.02, oursSpread: 0.01 }) }, SED_CAPS);
   assert.equal(quiet.metrics.M4_sed.verdict, "fail");
   assert.match(quiet.metrics.M4_sed.reason, /5\.0% of 20\.352/);
   // isOpenBreachExcess carries the same margin (limit = pinned ceiling when set).
-  assert.equal(isOpenBreachExcess(22.79, SED_BASE, "ms", SED_BASE, 0.12, 0.09), false); // +2.438 < 2.44224
-  assert.equal(isOpenBreachExcess(22.8, SED_BASE, "ms", SED_BASE, 0.12, 0.09), true); // +2.448 > 2.44224
+  assert.equal(isOpenBreachExcess(SED_BASE * 1.07, SED_BASE, "ms", SED_BASE, 0.08, 0.06), false); // +1.42464 < 1.62816
+  assert.equal(isOpenBreachExcess(SED_BASE * 1.09, SED_BASE, "ms", SED_BASE, 0.08, 0.06), true); // +1.83168 > 1.62816
+});
+
+test("rule (b): the noise margin has a hard 10% ceiling — a very noisy run cannot excuse a big regression", () => {
+  // Review B1: spreads 25% (base) / 10% (ours) clamp the margin to 10% of 20.352
+  // = 2.0352 ms, so +25% (+5.088 ms) still fails; the clamp is stated in the reason.
+  const noisy = { baseSpread: 0.25, oursSpread: 0.10 };
+  const big = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.25, noisy) }, SED_CAPS);
+  assert.equal(big.metrics.M4_sed.verdict, "fail");
+  assert.equal(big.verdict, "fail");
+  assert.equal(big.metrics.M4_sed.noise.marginRel, 0.10);
+  assert.match(big.metrics.M4_sed.reason, /10\.0% of 20\.352/);
+  assert.match(big.metrics.M4_sed.reason, /clamped to the 10\.0% ceiling/);
+  assert.match(big.metrics.M4_sed.reason, /spreads: base 25\.0%, ours 10\.0%/);
+  // The review's demonstrated rows: +20% at spreads 25%/10%, and 2x/5x at 150% spreads, all fail now.
+  const twenty = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.20, noisy) }, SED_CAPS);
+  assert.equal(twenty.metrics.M4_sed.verdict, "fail");
+  for (const factor of [2, 5]) {
+    const huge = decideSpeed({ M4_sed: sedRow(SED_BASE * factor, { baseSpread: 1.5, oursSpread: 1.5 }) }, SED_CAPS);
+    assert.equal(huge.metrics.M4_sed.verdict, "fail", `${factor}x regression must fail whatever the spread`);
+    assert.equal(huge.metrics.M4_sed.noise.marginRel, NOISE_CEILING_REL);
+    assert.match(huge.metrics.M4_sed.reason, /clamped to the 10\.0% ceiling/);
+  }
+  // A delta above the ceiling fails even against a pinned-ceiling limit.
+  assert.equal(isOpenBreachExcess(SED_BASE * 1.25, SED_BASE, "ms", SED_BASE, 0.25, 0.10), true);
+  // ...while a delta inside the clamped margin still does not (spread 8% excuses +7%).
+  const excused = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.07, { baseSpread: 0.08, oursSpread: 0.08 }) }, SED_CAPS);
+  assert.equal(excused.metrics.M4_sed.verdict, "open breach");
+  assert.equal(excused.metrics.M4_sed.noise.marginRel, 0.08);
+  assert.equal(excused.verdict, "pass");
+  assert.doesNotMatch(excused.metrics.M4_sed.reason, /clamped/);
 });
 
 test("noise rows never fail the table and are reported with their margin", () => {

@@ -7,7 +7,8 @@ Make the bench job's B2 judge (bench/b2.mjs, bench/speed-gate.mjs) robust to run
 byte-identical between base and PR, a breach row cannot fail on a pure timing delta — it is
 reported as noise; (b) otherwise a breach-row regression must exceed a noise margin derived from
 the measured spread of the samples already collected (max of a 5% fixed floor and the larger of
-the two runs' relative spread), stated in the output. Every cap vs just-bash (ratioCap, absolute,
+the two runs' relative spread, clamped to a hard 10% ceiling so a noisy run can never excuse an
+arbitrarily large regression), stated in the output. Every cap vs just-bash (ratioCap, absolute,
 FLOOR, OPEN_BREACH_CEILING) is unchanged.
 
 ## Scope / Guardrails

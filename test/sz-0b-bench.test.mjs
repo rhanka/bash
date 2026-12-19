@@ -617,6 +617,9 @@ test("the summary states artifact identity and the noise rows with their margin"
   assert.match(md, /byte-identical to base: yes/);
   assert.match(md, /Open breaches \(G1 must close\):/);
   assert.match(md, /- M2: ours 0\.236 vs base 0\.237.*breach-row noise margin 5\.0%/);
+  // A margin pinned at the hard ceiling says so in the rendered output.
+  assert.match(renderMarkdown({ ...r, openBreaches: [{ ...decision.openBreaches[0], noiseMarginRel: 0.10 }] }, { METRICS }),
+    /- M2: ours 0\.236 vs base 0\.237.*breach-row noise margin 10\.0% \(clamped to the hard 10\.0% ceiling\)/);
   assert.match(md, /Noise rows \(byte-identical shipped artifacts, timing delta only\):/);
   assert.match(md, /- M3a: ours 0\.071 vs base 0\.070, ref 0\.420, ratio to just-bash 0\.169 \(cap 0\.2\), absolute target 0\.07, noise margin 5\.0%/);
   assert.match(renderMarkdown({ ...r, artifactsIdentical: undefined }, { METRICS }), /byte-identical to base: unknown/);

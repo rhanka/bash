@@ -29,12 +29,27 @@ export function relSpread(xs) {
  * a breach-row regression must exceed 5 % of the comparison limit. */
 export const NOISE_FLOOR_REL = 0.05;
 
-/** Relative noise margin of a base-vs-PR comparison: max(NOISE_FLOOR_REL, the
- * larger of the two runs' relative sample spread). Missing spreads degrade to
- * the fixed floor, never to zero. */
+/** Fixed relative CEILING of the breach-row noise margin: a very noisy run can
+ * never excuse a regression larger than 10 % of the comparison limit, so
+ * margin = min(NOISE_CEILING_REL, max(NOISE_FLOOR_REL, spreads)). A regression
+ * above the ceiling always fails, whatever the measured spread. */
+export const NOISE_CEILING_REL = 0.10;
+
+/** Relative noise margin of a base-vs-PR comparison, bounded both ways:
+ * min(NOISE_CEILING_REL, max(NOISE_FLOOR_REL, the larger of the two runs'
+ * relative sample spread)) — margin = min(ceiling, max(floor, spread)).
+ * Missing spreads degrade to the fixed floor, never to zero; an arbitrarily
+ * noisy run is clamped to the fixed ceiling, never unbounded. */
 export function noiseMarginRel(baseSpread = null, oursSpread = null) {
   const spreads = [baseSpread, oursSpread].filter(Number.isFinite);
-  return Math.max(NOISE_FLOOR_REL, ...spreads);
+  return Math.min(NOISE_CEILING_REL, Math.max(NOISE_FLOOR_REL, ...spreads));
+}
+
+/** True when a measured spread exceeds NOISE_CEILING_REL, i.e. noiseMarginRel
+ * returned the ceiling because of the clamp. Stated in the reason output so
+ * a clamped margin is visible, never silent. */
+export function marginClamped(baseSpread = null, oursSpread = null) {
+  return [baseSpread, oursSpread].some((s) => Number.isFinite(s) && s > NOISE_CEILING_REL);
 }
 
 const FLOOR = Object.freeze({ subMs: 0.02, ms: 0.5, mem: 1000000 });
@@ -61,9 +76,11 @@ export function isRegression(ours, baseMedian, baseP95, floor) {
  * the second one. Equality is not an excess. Fails closed on a non-finite
  * `ours` (NaN, null, undefined), a missing fallback base or an unknown floor.
  * Noise-robust (Annex H runner noise): the excess must exceed the noise margin
- * max(FLOOR[floor], marginRel * limit), where marginRel is max(5 %, the larger
- * of the two runs' relative p95-median sample spread) — a pure timing delta
- * inside the measured spread is not a regression. */
+ * max(FLOOR[floor], marginRel * limit), where marginRel is the bounded noise
+ * margin min(10 % ceiling, max(5 % floor, the larger of the two runs' relative
+ * p95-median sample spread)) — a pure timing delta inside the measured spread
+ * is not a regression, but a noisy run cannot push the margin past the 10 %
+ * ceiling, so a regression above it always fails. */
 export function isOpenBreachExcess(ours, base, floor, ceiling = null, baseSpread = null, oursSpread = null) {
   if (!Number.isFinite(ours) || !(floor in FLOOR)) return true;
   const limit = Number.isFinite(ceiling) ? ceiling : base;
@@ -94,8 +111,10 @@ export function checkValidity(ref, recorded) {
  *  (b) otherwise a breach-row regression (vs the pinned ceiling, or the moving
  *      base when unpinned) must exceed the noise margin
  *      max(FLOOR[floor], noiseMarginRel(baseSpread, oursSpread) * limit), stated
- *      in the reason; smaller deltas stay open breaches. Every cap vs
- *      just-bash (ratioCap, absolute, FLOOR, ceiling) is unchanged. */
+ *      in the reason; smaller deltas stay open breaches. noiseMarginRel is
+ *      bounded: min(10 % ceiling, max(5 % floor, the two spreads)), so a
+ *      regression above the 10 % ceiling always fails whatever the spread.
+ *      Every cap vs just-bash (ratioCap, absolute, FLOOR, ceiling) is unchanged. */
 export function decideMetric({ ours, ref, base, baseP95, cap, ceiling = null, identical = false, baseSpread = null, oursSpread = null }) {
   if (ours === null || ours === undefined) return { verdict: "na", reason: cap.naReason ?? "not measured in this slice" };
   if (cap.provisional) return { verdict: "provisional", reason: "provisional 0.50x; absolute frozen at G-0 (OD14)" };
@@ -128,6 +147,9 @@ export function decideMetric({ ours, ref, base, baseP95, cap, ceiling = null, id
   const oursCapBreach = oursRatioBreach || oursAbsBreach;
   const marginRel = noiseMarginRel(baseSpread, oursSpread);
   const fmtPct = (x) => Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : "n/a";
+  // Stated when the clamp binds, so a margin pinned at the ceiling is visible.
+  const clampNote = marginClamped(baseSpread, oursSpread)
+    ? `, clamped to the ${fmtPct(NOISE_CEILING_REL)} ceiling` : "";
   // Deterministic reason numbers (float artifacts like 1.0176000000000002 trimmed).
   const num = (x) => Number.isFinite(x) ? String(Math.round(x * 1e6) / 1e6) : String(x);
   if (oursCapBreach && finiteBase) {
@@ -156,12 +178,12 @@ export function decideMetric({ ours, ref, base, baseP95, cap, ceiling = null, id
       if (excess) {
         return {
           verdict: "fail", ratio, checks, noise: { marginRel, limit, growth, margin },
-          reason: `open breach growing: ours ${ours} exceeds ${limitDesc} by ${num(growth)}, beyond the noise margin ${num(margin)} = max(FLOOR[${cap.floor}], ${fmtPct(marginRel)} of ${limit}) (spreads: base ${fmtPct(baseSpread)}, ours ${fmtPct(oursSpread)})`,
+          reason: `open breach growing: ours ${ours} exceeds ${limitDesc} by ${num(growth)}, beyond the noise margin ${num(margin)} = max(FLOOR[${cap.floor}], ${fmtPct(marginRel)} of ${limit}) (spreads: base ${fmtPct(baseSpread)}, ours ${fmtPct(oursSpread)}${clampNote})`,
         };
       }
       return {
         verdict: "open breach", ratio, checks, openBreach: true, noise: { marginRel, limit, growth, margin },
-        reason: `open breach (G1 must close): ours ${ours} and base ${base} breach the cap (ref ${ref}, ratio ${ratio.toFixed(3)} vs ${cap.ratioCap}, absolute ${cap.absolute}), growth ${num(growth)} within the noise margin ${num(margin)} (${fmtPct(marginRel)} of ${limit}, FLOOR[${cap.floor}] ${FLOOR[cap.floor] ?? "n/a"})`,
+        reason: `open breach (G1 must close): ours ${ours} and base ${base} breach the cap (ref ${ref}, ratio ${ratio.toFixed(3)} vs ${cap.ratioCap}, absolute ${cap.absolute}), growth ${num(growth)} within the noise margin ${num(margin)} (${fmtPct(marginRel)} of ${limit}, FLOOR[${cap.floor}] ${FLOOR[cap.floor] ?? "n/a"}${clampNote})`,
       };
     }
   }
