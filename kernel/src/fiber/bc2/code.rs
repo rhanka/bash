@@ -262,6 +262,9 @@ impl Check {
             // An inline substitution runs its body from depth zero to the stage end at `b`.
             // Its capture return resumes ten bytes later at the parent depth.
             CHILD if a == CAPTURE => {
+                let at = b.checked_add(5).ok_or(Invalid)?;
+                let (end, ret) = (decode(&self.code.bytes, b)?, decode(&self.code.bytes, at)?);
+                if (end.op, end.a, end.next, ret.op, ret.a) != (MARK, M_STAGE_END, at, RETURN, CAPTURE) { return Err(Invalid); }
                 self.join(b, 0)?;
                 self.join(b.checked_add(10).ok_or(Invalid)?, depth)?;
                 0

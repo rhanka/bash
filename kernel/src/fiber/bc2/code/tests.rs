@@ -150,17 +150,20 @@ fn every_successor_and_return_must_be_provable() -> Test {
 fn child_requires_the_declared_domain_and_return_destination() -> Test {
     let live = budget(1 << 20)?;
     // The body leaves depth zero at its stage end; the capture resumes at the parent depth.
-    for (kind, end, body, ret) in [(CAPTURE, 14, 0, CAPTURE), (EXIT, 14, 0, CAPTURE), (CAPTURE, 9, 0, CAPTURE), (CAPTURE, 14, 1, CAPTURE), (CAPTURE, 14, 0, EXIT)] {
+    // The target must be the stage end mark followed by the capture return.
+    let ok = (CAPTURE, 14, 0, M_STAGE_END, CAPTURE);
+    for (kind, end, body, mark, ret) in [ok, (EXIT, 14, 0, M_STAGE_END, CAPTURE), (CAPTURE, 9, 0, M_STAGE_END, CAPTURE),
+        (CAPTURE, 14, 1, M_STAGE_END, CAPTURE), (CAPTURE, 14, 0, M_STAGE_END, EXIT), (CAPTURE, 14, 0, M_STMT, CAPTURE)] {
         let mut e = Emitter::new(&live);
         e.emit(CHILD, &[kind, end])?;
         if body == 0 { e.emit(STATUS, &[0])?; } else { e.emit(LIT, &[0, 1])?; }
-        e.emit(MARK, &[M_STAGE_END])?;
+        e.emit(MARK, &[mark])?;
         e.emit(RETURN, &[ret])?;
         e.emit(QVAR, &[0, 1])?;
         e.emit(END_WORD, &[])?;
         e.emit(SET, &[0, 1])?;
         e.emit(RETURN, &[EXIT])?;
-        let valid = (kind, end, body) == (CAPTURE, 14, 0);
+        let valid = (kind, end, body, mark, ret) == ok;
         if validate(e, ROOT, 1).is_ok() != valid { return Err("child signature"); }
     }
     let capture = Entry { result: CAPTURE, ..ROOT };
