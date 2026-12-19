@@ -1,4 +1,4 @@
-//! Process substitution `<(...)` files under `/dev/fd`.
+//! Process substitution `<(...)` files under `/dev/fd` and the `$(< file)` shorthand.
 use super::*;
 
 fn fd_path(fd: u32) -> [u8; 10] {
@@ -50,4 +50,28 @@ impl Fiber {
         }
     }
 
+    // `$(< file)` reads a VFS file in one step; a missing or unreadable file is silent, status 1.
+    pub(super) fn bc_shorthand(&mut self, name: &[u8]) -> Result<KBytes, Fail> {
+        let (mut out, status) = self.bc_step(|f| {
+            f.charge_work(1 + ((f.cwd.len() + name.len()) / BYTE_CHUNK) as u64)?;
+            let root = &f.shell.root;
+            let path = root.resolve(&f.cwd, name).ok();
+            let size = path.as_deref().and_then(|p| match root.op(Op::Stat(p)) {
+                Ok(Ok_::Info(st)) if st.kind == FsKind::File => Some(st.size),
+                _ => None,
+            });
+            let (Some(path), Some(size)) = (path, size) else { return Ok((KBytes::new_in(&f.live), 1)) };
+            if size > f.shell.lim.vals[crate::limits::I_INPUT_BYTES] { return Err(Fail::Input); }
+            if size > f.shell.lim.vals[I_STRING_LENGTH].saturating_mul(4) { return Err(Fail::StringLength); }
+            f.charge_work(1 + size / BYTE_CHUNK as u64)?;
+            Ok(match root.op(Op::ReadFile { path: &path, offset: 0, len: size as u32 }) {
+                Ok(Ok_::Data(data)) => (bytes_in(&data, &f.live)?, 0),
+                _ => (KBytes::new_in(&f.live), 1),
+            })
+        })?;
+        out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+        if syntax::utf16_len(&out) > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
+        (self.last_exit, self.vm.bc.run.subst) = (status, true);
+        Ok(out)
+    }
 }

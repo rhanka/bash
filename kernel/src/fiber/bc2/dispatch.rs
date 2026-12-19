@@ -684,6 +684,7 @@ impl Fiber {
             return self.bc_step(|f| f.eval_arith_text(e));
         }
         if matches!(span.first(), Some(b'(' | b'`')) { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
+        if let Some(name) = span.strip_prefix(b"<") { return self.bc_shorthand(name.trim_ascii_start()); }
         let (name, word) = match span.iter().position(|&c| c == b':') {
             Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
             None => (span, None),

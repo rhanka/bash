@@ -4,6 +4,7 @@ use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF
 
 mod forms;
 mod func;
+mod proc;
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -95,7 +96,7 @@ pub(super) struct Front {
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
-    child: Option<KBox<Front>>, capture: bool, eof: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
+    child: Option<KBox<Front>>, capture: bool, eof: bool, wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
@@ -222,7 +223,7 @@ impl Front {
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
-            child: None, capture: false, eof: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
+            child: None, capture: false, eof: false, wd: KBytes::new_in(live), nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
@@ -568,7 +569,16 @@ impl Front {
                                 self.use_var();
                                 (s.dqe, len) = (s.dqe | quoted, 1 + used);
                             }
-                            None if rest.get(1) != Some(&b'(') && self.subst_ok(s.kind, quoted) => return self.open_child(s, (s.at + 2, s.end), false, false, code),
+                            None if rest.get(1) != Some(&b'(') && self.subst_ok(s.kind, quoted) => match proc::shorthand(rest) {
+                                Some((lt, e, close)) => {
+                                    let t = src.slice(s.at + 2 + lt, s.at + 1 + e).ok_or(code::Fault::Invalid)?.trim_ascii_start();
+                                    if proc::shorthand_bad(t, shell, &self.wd) { return Ok(Err(End::Unsupported)); }
+                                    if !split { emit(code, QUOTED, s.at, s.at)?; }
+                                    emit(code, if split { VAR } else { QVAR }, s.at + 1 + lt, s.at + 1 + e)?;
+                                    (s.dqe, len) = (s.dqe | quoted, 2 + close);
+                                }
+                                None => return self.open_child(s, (s.at + 2, s.end), false, false, code),
+                            },
                             _ => return Ok(Err(End::Unsupported)),
                         }
                         s.at += len;
@@ -866,6 +876,7 @@ impl Front {
     }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &mut Pool, shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_EQ, W_IO, W_QUOTED, W_SPECIAL};
+        if self.wd.is_empty() { self.wd.try_extend_from_slice(cwd)?; }
         if self.err.is_some() {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
         }
