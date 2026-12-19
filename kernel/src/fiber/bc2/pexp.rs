@@ -84,7 +84,8 @@ pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(
         class |= match pe.op {
             Some(ParamOp::DefaultValue { .. } | ParamOp::UseAlternative { .. }) => 0,
             Some(ParamOp::AssignDefault { .. } | ParamOp::ErrorIfUnset { .. }) => P_FATAL,
-            Some(ParamOp::Indirection { .. } | ParamOp::ArrayKeys { .. } | ParamOp::VarNamePrefix { .. }) => P_LIST | P_UNSET | P_ERR,
+            Some(ParamOp::ArrayKeys { .. }) => return Ok(None), // Unmodelled with S5a arrays.
+            Some(ParamOp::Indirection { .. } | ParamOp::VarNamePrefix { .. }) => P_LIST | P_UNSET | P_ERR,
             Some(ParamOp::BadSubstitution { .. } | ParamOp::LengthSliceError) => P_ERR,
             _ if matches!(name, b"?" | b"#" | b"@" | b"*") => 0,
             _ => P_UNSET,

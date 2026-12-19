@@ -94,7 +94,7 @@ test("S3b errors: set -u, ? and = operators, bad substitutions and arithmetic ma
 if (candidate) test("S3b unmodelled forms return unsupported before any effect", () => {
   const rows = ["echo a; echo ${x:-$(echo no)}", "echo a; echo ${x:-`echo no`}", "echo a; echo x$@y", "echo a; echo ${x?} | cat",
     "echo a; z=$(echo ${u:=v})", "echo a; [[ -n ${@} ]]", "set -u; echo a; for i in 1; do echo $nope; done", "set -u; echo a; echo $x | cat",
-    "set -u; echo a; v=$(echo $x)", "set -u; echo a; [[ -n $x ]]", "echo a; if true; then echo $x; fi; set -u", "echo a; echo ${a[0]}", "echo a; echo ${x:-{a,b}}"];
+    "set -u; echo a; v=$(echo $x)", "set -u; echo a; [[ -n $x ]]", "echo a; if true; then echo $x; fi; set -u", "echo a; echo ${x:-{a,b}}"];
   for (const s of rows) for (const fuel of [1n, 4096n, fuels.at(-1)]) {
     const r = exec(candidate, s, fuel);
     assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err, r.dirty], [2, "completed", "", [], "sh2: unsupported\n", 0], s);
