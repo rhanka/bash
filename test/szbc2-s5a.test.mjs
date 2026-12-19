@@ -57,13 +57,14 @@ function compare(script, status, stdout, overrides) {
 test("S5a arrays, subscript assignment, expansions and attribute scopes match on both cores", () => {
   compare("a=(1 2 3); echo \"${a[@]}\"; echo \"${#a[@]}\"; echo \"${a[0]}${a[2]}\"", 0, "1 2 3\n3\n13\n"); compare("a=(1 'b c' ''); echo \"${#a[@]}\"; for i in \"${a[@]}\"; do echo \"[$i]\"; done", 0, "3\n[1]\n[b c]\n[]\n");
   compare("a=([3]=x [1]=y); echo \"${a[@]} ${#a[@]} ${a[1]} ${a[3]}\"", 0, "y x 2 y x\n"); compare("a[0]=p; a[2]=q; echo \"${a[@]} ${#a[@]}\"", 0, "p q 2\n");
-  compare("a=(1 2); a[1]=9; a+=(3); echo \"${a[@]} ${#a[@]}\"", 0, "1 9 3 3\n"); compare("a=(ab cde); echo \"${#a[1]} ${#a} ${#a[@]}\"", 0, "3 2 2\n");
+  compare("a=(1 2); a[1]=9; a[2]=3; echo \"${a[@]} ${#a[@]}\"", 0, "1 9 3 3\n"); compare("a=(ab cde); echo \"${#a[1]} ${#a} ${#a[@]}\"", 0, "3 2 2\n");
   compare("a=(1 2); a[-1]=x; echo \"${a[@]}\"; a=(ab cde); echo \"${#a[-1]}\"", 0, "1 x\n3\n"); compare("echo \"[${a[@]}] [${a[*]}]\"; a=(x); unset a; echo \"[${a[@]}]\"", 0, "[] []\n[]\n");
   compare("a=('x y' z); echo ${a[@]}; echo \"${a[*]}\"; echo \"${a[@]}\"", 0, "x y z\nx y z\nx y z\n"); compare("a=(1 2); b=\"${a[@]}\"; echo \"$b\"; [[ \"${a[@]}\" == \"1 2\" ]]; echo $?", 0, "1 2\n0\n");
   compare("declare -A m=([k]='v v' [z]=''); echo \"${m[k]}|${m[z]}|${#m[@]}\"; m[k]=w; echo \"${m[k]}\"", 0, "v v||2\nw\n"); compare("declare -a a=(1 2); echo \"${a[1]}\"; a[0]=z; echo \"${a[@]}\"", 0, "2\nz 2\n");
   compare("a=(1); a=(2) | echo \"${a[@]}\"; v=$(a=(3); echo \"${a[@]}\"); echo \"$v ${a[@]}\"", 0, "1\n3 1\n"); compare("readonly r=1; echo $r", 0, "1\n");
   compare("readonly r=1; r=2; echo never", 1, ""); compare("local x=1; echo after", 0, "after\n");
   compare("export e=1; echo $e; declare -i n=5; echo \"$n\" | cat; echo \"$n\"", 0, "1\n5\n5\n"); compare("readonly u=1; unset u; echo \"after $?\"", 0, "after 1\n");
+  compare("a=(1 2); a+=3; b=(4); echo \"${a[@]} ${b[@]}\"; s=7; t=1; export s", 0, "3 2 4\n"); compare("a[-1]=x; echo $?; k=1/0; a[k]=x; echo $?; declare -i n=1/0; echo $?", 0, "1\n1\n1\n");
   compare("a=(1 2); unset a; echo \"[${a[@]}]\" $?", 0, "[] 0\n"); compare("x=1; declare -a x; echo $x; declare -A y; echo \"[${y[@]}]\" $?", 0, "1\n[] 0\n");
 });
 
@@ -139,7 +140,11 @@ if (candidate) test("S5a unmodelled forms return unsupported before any effect",
   const rows = ["echo \"${a[@]:0:2}\"", "a=(1); echo \"${a[@]:1}\"", "echo \"${a[*]:1:2}\"", "declare", "readonly", "export",
     "declare -p", "declare -p a", "readonly -p", "local", "declare -n x", "a=(1); unset a[0]", "a=(1 2); unset a[-1]", "echo \"${!a[@]}\"", "echo \"${a[@]//x/y}\"",
     "a=(1 2); a=([0]=x [1]=\"${a[1]}\")", "a=([n=1]=x \"$n\")", "a=([i++]=x)", "a=(1); a=([a]=x)", "a=([0]=\"$(set)\")",
-    "a=5; a=(9 \"$(echo $a)$a\")", "a=5; b=1; a=(7 \"$a$b\")", "a=5; a=(7 \"$a\"$a)", "a=5; a=(7 ${a}${a[0]})"];
+    "a=5; a=(9 \"$(echo $a)$a\")", "a=5; b=1; a=(7 \"$a$b\")", "a=5; a=(7 \"$a\"$a)", "a=5; a=(7 ${a}${a[0]})",
+    // Part-1 gates, modelled by part 2: wrong output vs shipped otherwise (review-338 F1-F8).
+    "a=(1); a+=(3)", "readonly ra=(1 2)", "export ea=(1)", "a=([1/0]=x)", "a=([k]=v)", "a=5; a=(\"$a\" 9)", "m=($a 'y z')", "readonly a=x; a=2 | cat",
+    "readonly a=x; v=$(a=2)", "a=(1); declare -A a", "a=(1); readonly a[0]=2", "export -a a=x", "declare -i n; a=(1)", "declare -A m=(k v)", "a=([5]=x y)",
+    "readonly r=1; readonly r=2", "a=(1); readonly a=x"];
   for (const s of rows) for (const fuel of [1n, 4096n, fuels.at(-1)]) {
     const r = exec(candidate, s, fuel);
     assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err, r.dirty],

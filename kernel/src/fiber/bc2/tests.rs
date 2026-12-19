@@ -673,7 +673,7 @@ fn stage_d_rows_agree_at_every_slice_or_reject() -> Test {
 fn s5a_arrays_and_attributes_smoke() -> Test {
     let cases: &[(&[u8], i32, &[u8], &[u8])] = &[
         (b"a=(1 2 3); echo \"${a[@]}\"; echo \"${#a[@]}\"; echo \"${a[0]}${a[2]}\"", 0, b"1 2 3\n3\n13\n", b""),
-        (b"a=([3]=x [1]=y); a[0]=p; a+=(q); echo \"${a[@]} ${#a}\"", 0, b"p y x q 1\n", b""),
+        (b"a=([3]=x [1]=y); a[0]=p; a[4]=q; echo \"${a[@]} ${#a}\"", 0, b"p y x q 1\n", b""),
         (b"declare -A m=([k]='v v' [z]=''); echo \"${m[k]}|${m[z]}|${#m[@]}\"", 0, b"v v||2\n", b""),
         (b"a=(1); a=(2) | echo \"${a[@]}\"; v=$(a=(3); echo \"${a[@]}\"); echo \"${a[@]} $v\"", 0, b"1\n1 3\n", b""),
         (b"readonly r=1; r=2; echo never", 1, b"", b"bash: r: readonly variable\n"),

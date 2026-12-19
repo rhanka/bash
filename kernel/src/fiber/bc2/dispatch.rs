@@ -250,6 +250,7 @@ impl Fiber {
                     let value = r.values.pop().ok_or(Invalid)?;
                     let name = bytes_in(self.vm.bc.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
                     // Subscript arithmetic and value copies are one-shot shared calls.
+                    // A subscript or integer arithmetic error is a status-1 command error.
                     let res = self.bc_step(|f| f.bc_assign(&name, value, i.op == APND));
                     if self.bc_cmd_fail(res)? { continue; }
                 }
