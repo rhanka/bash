@@ -1,13 +1,8 @@
 # SZ-BC2 S5a — Arrays and attribute scopes in the candidate engine
 
 ## Objective
-Complete arrays and attribute scopes in the bc2 candidate: indexed and associative arrays
-(`a=(...)` literals, `a[i]=w` subscript assignment, `${a[i]}`, `${a[@]}`, `${a[*]}`,
-`${#a}`, `${#a[i]}`, `${#a[@]}`), and the `declare`/`typeset`/`local`/`readonly`/`export`
-attributes with their scoping through the existing stage save/restore. Check
-`maxArrayElements` on every array build and expansion, keep empty fields distinct, and
-restore scope on every unwind. Every construct the candidate does not model returns
-`sh2: unsupported`; invalid scripts give the shipped diagnostic.
+Complete arrays and attribute scopes in the bc2 candidate: indexed and associative arrays (`a=(...)`, `a[i]=w`, `${a[i]}`, `${a[@]}`, `${a[*]}`, `${#a}`, `${#a[i]}`, `${#a[@]}`), and the `declare`/`typeset`/`local`/`readonly`/`export` attributes with their scoping through the existing stage save/restore.
+Check `maxArrayElements` on every array build and expansion, keep empty fields distinct, and restore scope on every unwind. Every construct the candidate does not model returns `sh2: unsupported` at compile time; invalid scripts give the shipped diagnostic.
 
 ## Scope / Guardrails
 - Stack `feat/szbc2-s5a` on `origin/feat/szbc2-s2b` (PR #330, stage B). Commit in the local clone `tmp/lane-clone`.
@@ -52,13 +47,10 @@ Slice S5a of SZ-BC2 §6, row S5a. Stop at the last fully tested seam if the slic
 
 ## Plan / Todo (lot-based)
 - [x] BRANCH.md with the slice's allowed paths (first commit).
-- [x] Merge the `origin/feat/szbc2-s2b` base fixes (review-330 r1/r2/r3): every shared one-shot call (arithmetic, builtin,
-  glob, subscript assignment, `#` length) runs under a 255-tick cap from its own start via `bc_step` and completes as the
-  one crossing step `s_last` of SZ-BC2 §3.2 #4; past the cap is unmodelled.
-- [x] Arrays, subscript assignment, `@`/`*`/`#` expansions and declare/local/readonly/export attributes in bc2 (`arrays.rs`),
-  with `maxArrayElements` on every build and expansion and scope restore on every unwind; `-p` listings reject at compile time.
+- [x] Merge the `origin/feat/szbc2-s2b` base fixes (review-330 r1/r2/r3): every shared one-shot call, subscript assignment and `#` length included, runs to completion through `bc_step` as the one crossing step.
+- [x] Arrays, subscript assignment, `@`/`*`/`#` expansions and declare/local/readonly/export attributes in bc2 (`arrays.rs`), with `maxArrayElements` on every build and expansion and scope restore on every unwind; `-p` listings reject at compile time.
 - [x] Rust bc2 tests and differential node tests (status/stdout/stderr/env, fuels 1/7/4096/max) plus a random fuzz.
-- [ ] Oracle case + snapshots + parity test; rebuild, verify shipped gzip delta 0 and R4 delta; REPORT.md and bundle.
+- [x] Oracle case + snapshots + parity test; shipped core byte-identical to the base (gzip delta 0), R4 delta 0.
 - [x] Merge the S2a-2 round-1 fixes and keep the S2a-3 pipeline proofs green under the unsupported contract.
 - [ ] Lower and execute stage B constructs seam by seam, each with kernel tests and differential rows.
 - [x] Record oracle snapshots for stage B cases and replay them on both cores.
