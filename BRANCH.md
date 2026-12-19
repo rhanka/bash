@@ -62,3 +62,7 @@ Slice S5a of SZ-BC2 §6, row S5a. Stop at the last fully tested seam if the slic
   one crossing step `s_last` of SZ-BC2 §3.2 #4, so a poll spends at most 16 × max(fuel, 16) ticks plus s_last and
   maxWorkUnits trips at one point for every fuel. Differential rows cover calls past one slice after prior effects.
 - [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
+- [x] Resolve review-334-r1 (B1 element-0 append, B2 readonly/export literals, B3 subscript arithmetic errors) and the
+  literal divergences found while testing: literals are staged (indexed) or built in place with rollback (associative),
+  words keep all their fields, associative words pair, declare conversions and statuses match shipped. Keys with a
+  side effect and keyed words that read the target are rejected at compile time. Rows run at fuels 1/7/4096/max.
