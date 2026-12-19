@@ -4873,5 +4873,12 @@ impl Fiber {
 
 #[cfg(feature = "bc2")]
 impl Fiber {
-    pub(super) fn bc_arith_error(&mut self, msg: &[u8]) -> Result<(), Fail> { self.write_arith_error(msg, false) }
+    pub(super) fn bc_arith_error(&mut self, msg: &[u8], cmd: bool) -> Result<(), Fail> { self.write_arith_error(msg, cmd) }
+
+    // A binary condition by its index in the candidate's operator table.
+    pub(super) fn bc_cond(&mut self, op: u32, l: &[u8], r: &[u8]) -> Result<Option<bool>, Fail> {
+        use super::syntax::CondBinOp::*;
+        let ops = [StrEq, StrNe, StrLt, StrGt, Eq, Ne, Lt, Le, Gt, Ge, RegexMatch];
+        self.eval_cond_binary(*ops.get(op as usize).ok_or(Fail::Unsupported("invalid shell chunk"))?, l, r)
+    }
 }

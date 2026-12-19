@@ -577,6 +577,37 @@ fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
     Ok(())
 }
 
+// Stage D: arithmetic precedence and short circuit, `(( ))` statuses and errors, and
+// `[[ ]]` logic, patterns and regex agree at every slice; unmodelled forms reject first.
+#[test]
+fn stage_d_rows_agree_at_every_slice_or_reject() -> Test {
+    let cases: &[(&[u8], i32, &[u8])] = &[
+        (b"a=5; echo $(( 1 + 2 * 3 )) $(( 2**3**2 )) $(( a > 3 ? a * 2 : 0 )) $(( a += 2, a << 1 )) $a", 0, b"7 512 10 14 7\n"),
+        (b"x=0; (( x++ || x++ )); echo $x $?; echo $(( 0 && y++ )) $(( 1 || (y=5) )); (( 0 )); echo $?", 0, b"2 0\n0 1\n1\n"),
+        (b"echo $(( 1 / 0 )) x; echo $?; (( 5 % 0 )); echo $?; (( 08 == 1 )); echo $?", 0, b"1\n1\n1\n"),
+        (b"i=0; while (( i < 3 )); do echo $i; (( i++ )); done; ! (( i - 3 )) && echo t", 0, b"0\n1\n2\nt\n"),
+        (b"[[ a < b && 3 -lt 10 ]]; echo $?; [[ ( a == b || c == c ) && ! ( d == e ) ]]; echo $?; [[ -z '' && -n x ]]; echo $?", 0, b"0\n0\n0\n"),
+        (b"p='a?c'; [[ abc == $p ]]; echo $?; [[ abc == \"$p\" ]]; echo $?; [[ abc =~ ^a.c$ ]]; echo $?; [[ a.c =~ 'a.c' ]]; echo $?", 0, b"0\n1\n0\n0\n"),
+    ];
+    for &(script, exit, stdout) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("stage d result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("stage d slice"); }
+            first = Some(seen);
+        }
+    }
+    for script in [b"(( $x ))".as_slice(), b"echo ((1))", b"(( 1 )) x", b"[[ a == b ) ]]", b"[[ x =~ (a) ]]", b"[[ -f x ]]", b"echo $(( LINENO ))"] {
+        let mut f = spawn(&[b"echo a; ".as_slice(), script].concat(), &[])?;
+        let r = finish(&mut f, 1)?;
+        if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("stage d unsup"); }
+    }
+    Ok(())
+}
+
 // Every maxWorkUnits value trips at one point for every fuel: same streams, limit,
 // ticks, command starts and host exchanges. Long one-shot calls complete.
 #[test]
@@ -584,10 +615,11 @@ fn work_limits_trip_at_one_point_for_every_fuel() -> Test {
     let tree: std::vec::Vec<u8> = (b'a'..b'o').flat_map(|c| [c, b'=', b'\'', c + 1, b'+', c + 1, b'\'', b';', b' ']).collect();
     let tree = [tree.as_slice(), b"o='1+1'; echo $((a+1))"].concat();
     let set = |n: usize| [b"set --".as_slice(), &b" x".repeat(n), b"; echo $#"].concat();
-    let scripts: [&[u8]; 8] = [
+    let scripts: [&[u8]; 9] = [
         b"a=4; echo $((a+1)) $((a-9)); [[ $a == 4 ]] && echo y", b"set -- a b c; echo $#; test a = a -a b = b; echo $?",
         b"foo; v=$(echo x; foo); echo \"$v\" \"${u:-d}\" $?", b"for i in 1 2 3; do echo $((i+1)) | cat; done; set -o pipefail; false | true; echo $?",
         b"echo $((08+1)) \"$(echo one)\"; echo $?; exit 3", &set(40), &tree, &set(300),
+        b"x=3; (( x * 2 > 4 )) && [[ $x -eq 3 && ab == a* && ab =~ ^a. ]]; echo $?",
     ];
     for script in scripts {
         let total = { let mut f = spawn(script, &[])?; finish(&mut f, u64::MAX)?; f.work.get() };
@@ -603,6 +635,60 @@ fn work_limits_trip_at_one_point_for_every_fuel() -> Test {
         }
         let mut f = spawn(script, &[])?;
         if finish(&mut f, 1)?.exit == 2 { return Err("step"); }
+    }
+    Ok(())
+}
+
+// Review 332: command-like and blank-run `(( ))` bodies and `-z`/`-n` before a binary
+// operator reject first; operand escapes and `(( ))` bodies escape the string cap;
+// long arithmetic, pattern and regex tests complete as one crossing step.
+#[test]
+fn review_332_rows_match_or_reject_with_bounded_slices() -> Test {
+    let tree: std::vec::Vec<u8> = (b'a'..b'p').flat_map(|c| [c, b'=', b'\'', c + 1, b'+', c + 1, b'\'', b';', b' ']).collect();
+    let tree = |tail: &[u8]| [tree.as_slice(), b"p='1+1'; ", tail].concat();
+    let big = |n: usize, tail: &[u8]| [b"big='".as_slice(), &b"a".repeat(n), b"'; ", tail].concat();
+    let err = b"bash: arithmetic expression: syntax error in expression (error token is \"= 2\")\n";
+    let long = [b"a='".as_slice(), &"\u{e9}x".repeat(30000).into_bytes(), b"'; "].concat();
+    let cases: [(&[u8], &[(&str, u64)], i32, &[u8], &[u8]); 14] = [
+        (b"[[ 'a*b' == 'a*''b' ]]", &[("maxStringLength", 3)], 0, b"", b""),
+        (b"x='a.'; [[ 'a.b' =~ \"${x}b\" ]]", &[("maxStringLength", 3)], 0, b"", b""),
+        (b"((  1 + 2  ))", &[("maxStringLength", 5)], 0, b"", b""),
+        (b"(( 1 + = 2 )); echo $?", &[], 0, b"1\n", err),
+        (&tree(b"(( a + 1 ))"), &[], 0, b"", b""),
+        (&tree(b"[[ a -eq 0 ]]"), &[], 1, b"", b""),
+        (&tree(b"echo $(( a + 1 ))"), &[], 0, b"65537\n", b""),
+        (&big(2000, b"[[ $big == *a*a*a*a*a*b ]]"), &[], 1, b"", b""),
+        (&big(60000, b"[[ $big =~ a.*b ]]"), &[], 1, b"", b""),
+        // Primaries keep their status private; operands see only real effects.
+        (b"false; [[ x && $? == 1 ]]; echo $?", &[], 0, b"0\n", b""),
+        (b"true; [[ '' || $? == 0 ]]; echo $?", &[], 0, b"0\n", b""),
+        (b"false; [[ \"$(exit 7)\" == \"\" && $? == 7 ]]; echo $?", &[], 0, b"0\n", b""),
+        // A long common prefix is compared one chunk per tick.
+        (&[long.as_slice(), b"[[ $a < ${a}y ]]; echo $?; [[ ${a}y < $a ]]"].concat(), &[], 1, b"0\n", b""),
+        (&[long.as_slice(), "[[ ${a}\u{e9} > ${a}x ]]".as_bytes()].concat(), &[], 0, b"", b""),
+    ];
+    for (script, lim, exit, stdout, stderr) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, lim)?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.stderr_chunk(256).to_vec(), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout || seen.2 != stderr { return Err("r332 result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("r332 slice"); }
+            first = Some(seen);
+        }
+    }
+    for script in [
+        b"((echo hi))".as_slice(), b"(( (echo hi) ))", b"(( ! echo hi ))", b"(( echo a && echo b ))", b"(( 1 2 ))", b"(( a b ))",
+        b"((  /= 1 +   2 ))", b"(( 1\t+\t=\t2 ))", b"(( 1 #2 ))", b"[[ -n == ]]", b"[[ -z == ]]", b"[[ -n != ]]", b"[[ -z = ]]",
+        b"[[ -n -eq ]]", b"[[ -n -nt ]]", b"[[ -n -ef ]]", b"[[ -n == && a ]]", b"[[ ( -n == ) ]]", b"[[ -z == || a ]]", b"[[ ! -n == ]]",
+        [b"[[ a =~ ".as_slice(), &b"a".repeat(129), b" ]]"].concat().as_slice(), [b"[[ a".as_slice(), &b" && a".repeat(129), b" ]]"].concat().as_slice(),
+    ] {
+        for fuel in FUELS {
+            let mut f = spawn(&[b"echo a; ".as_slice(), script].concat(), &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("r332 unsup"); }
+        }
     }
     Ok(())
 }

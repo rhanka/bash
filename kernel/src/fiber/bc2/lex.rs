@@ -3,8 +3,8 @@
 use super::*;
 use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
-pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_VAR: u8 = 16;
-pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5;
+pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32;
+pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6;
 #[derive(Clone, Copy)]
 pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
 pub(super) enum LexErr { Mem(MemError), Unsupported, Syntax { line: u32, col: u32, msg: &'static [u8] } }
@@ -20,9 +20,39 @@ pub(super) fn step_end(bytes: &[u8], at: usize) -> usize {
     end
 }
 fn is_delim(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>') }
-fn op_match(r: &[u8]) -> Result<Option<(u8, usize)>, LexErr> {
+// The end of an arithmetic body before its closing `))`: at most one scan step of
+// operators, digits and names, never a quote, expansion or line or position variable.
+pub(super) fn arith_end(b: &[u8]) -> Option<usize> {
+    let mut depth = 0u32;
+    for (k, &c) in b.iter().enumerate().take(SCAN_STEP) {
+        match c {
+            b')' if depth == 0 => {
+                let mut names = b.get(..k)?.split(|c| !c.is_ascii_alphanumeric() && *c != b'_');
+                return (b.get(k + 1) == Some(&b')') && names.all(|w| !matches!(w, b"LINENO" | b"PIPESTATUS"))).then_some(k);
+            }
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ if c.is_ascii_alphanumeric() || b" \t_+-*/%<>=!&|^~?:,#".contains(&c) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+// An arithmetic command body the shipped lexer reads otherwise: two words apart
+// (nested subshells), a comment, or blank runs it would join with one space.
+fn arith_cmd_odd(b: &[u8]) -> bool {
+    let (b, mut st) = (b.trim_ascii(), 0u8);
+    b.windows(2).any(|w| w[0] == b'\t' || (w[0] == b' ' && matches!(w[1], b' ' | b'#'))) || b.first() == Some(&b'#')
+        || b.iter().any(|&c| {
+            st = match c { _ if syntax::ident_byte(c) => if st == 2 { return true } else { 1 }, b' ' if st > 0 => 2, _ => 0 };
+            false
+        })
+}
+// Inside `[[ ]]` a single `<` or `>` compares strings.
+fn op_match(r: &[u8], cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
     let (a, b) = (r.first().copied().unwrap_or(0), r.get(1).copied().unwrap_or(0));
     Ok(match (a, b) {
+        (b'<' | b'>', c) if cond && !matches!(c, b'<' | b'>' | b'(' | b'&' | b'|') => Some((OP_CMP, 1)),
         (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'<', _) | (b'>', _) | (b'(', b'(') => return Err(LexErr::Unsupported),
         (b';', _) => Some((OP_SEMI, 1)),
         (b'&', b'&') => Some((OP_BIN, 2)),
@@ -37,12 +67,12 @@ fn op_match(r: &[u8]) -> Result<Option<(u8, usize)>, LexErr> {
 
 pub(super) struct Lex {
     pub(super) at: usize, pub(super) line: u32, pub(super) col: u32, pub(super) count: usize,
-    mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8, ident: bool, nest: KVec<(u8, u32)>,
+    mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8, ident: bool, nest: KVec<(u8, u32)>, pub(super) cond: bool,
 }
 
 impl Lex {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { at: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, tok_l: 1, tok_c: 1, flags: 0, ident: false, nest: KVec::new_in(live) }
+        Self { at: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, tok_l: 1, tok_c: 1, flags: 0, ident: false, nest: KVec::new_in(live), cond: false }
     }
     fn adv(&mut self, src: &[u8], rem: &mut usize) {
         let s = self.at;
@@ -108,7 +138,17 @@ impl Lex {
                 (0, Some(b'\\')) if src.get(self.at + 1) == Some(&b'\n') => self.adv2(src, &mut rem),
                 (0, Some(b'#')) => self.mode = 1,
                 (0, Some(b'\n')) => { self.adv(src, &mut rem); return self.emit(Tok::Newline); }
-                (0, Some(_)) => if let Some((kind, len)) = op_match(src.get(self.at..).unwrap_or(b""))? {
+                // An arithmetic command is one token: its ASCII body fits one scan step.
+                (0, Some(b'(')) if !self.cond && src.get(self.at + 1) == Some(&b'(') => {
+                    let body = src.get(self.at + 2..).unwrap_or(b"");
+                    let k = arith_end(body).ok_or(LexErr::Unsupported)?;
+                    let end = self.at + 4 + k;
+                    if src.get(end).is_some_and(|&c| !is_delim(c)) || arith_cmd_odd(body.get(..k).unwrap_or(b"")) { return Err(LexErr::Unsupported); }
+                    let (start, line, col) = (self.at as u32, self.line, self.col);
+                    while self.at < end { self.adv(src, &mut rem); }
+                    return self.emit(Tok::Word { start, end: end as u32, flags: W_SPECIAL | W_ARITH, line, col });
+                }
+                (0, Some(_)) => if let Some((kind, len)) = op_match(src.get(self.at..).unwrap_or(b""), self.cond)? {
                     let (start, line, col) = (self.at as u32, self.line, self.col);
                     for _ in 0..len { self.adv(src, &mut rem); }
                     return self.emit(Tok::Op { kind, start, end: self.at as u32, line, col });
