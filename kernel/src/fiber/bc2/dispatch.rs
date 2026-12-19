@@ -1,7 +1,7 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
 use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
-use crate::fiber::array::I_LOOP_ITER;
+use crate::fiber::array::{I_LOOP_ITER, I_SUBST_DEPTH};
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
 use crate::fiber::param::{push_escaped, Kind, Seg};
@@ -346,6 +346,10 @@ impl Fiber {
                 }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
                     let pc = r.pc;
+                    // Each enclosing capture holds its parent: the depth is that chain, at most three.
+                    let (mut depth, mut up, cap) = (0u64, r.parent.as_deref(), self.shell.lim.vals[I_SUBST_DEPTH]);
+                    while let Some(p) = up { (depth, up) = (depth + 1, p.parent.as_deref()); }
+                    if depth >= cap { return Err(Fail::SubstDepth { proc: false, cap }); }
                     let parent = core::mem::replace(r, Run::new(&self.live));
                     let r = &mut self.vm.bc.run;
                     (r.parent, r.pc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc);
