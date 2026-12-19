@@ -211,7 +211,7 @@ impl Fiber {
             self.bc_count(COVER.get(op as usize).ok_or(Invalid)?)?;
             let r = &mut self.vm.bc.run;
             r.started = op == M_FOR;
-            if op != M_IF { r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: 0 })?; }
+            if op != M_IF { r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: r.values.len() })?; }
             return Ok(());
         }
         // Only a completed top-level statement publishes its status variable.
@@ -276,8 +276,12 @@ impl Fiber {
                 m.run.segs.try_push(Seg { kind, bytes: KBytes::new_in(&self.live) })?;
             } else {
                 m.run.present |= matches!(i.op, QUOTED | QVAR);
-                let total = m.run.field.len().checked_add(len).ok_or(Fail::StringLength)?;
-                if total as u64 > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
+                // UTF-16 units never exceed bytes: count them only past the byte limit.
+                let lim = self.shell.lim.vals[I_STRING_LENGTH];
+                if m.run.field.len().saturating_add(len) as u64 > lim {
+                    let piece = match &m.run.held { Some(v) => v.as_slice(), None => m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)? };
+                    if syntax::utf16_len(&m.run.field).saturating_add(syntax::utf16_len(piece)) > lim { return Err(Fail::StringLength); }
+                }
             }
         }
         let m = &mut self.vm.bc;
@@ -319,6 +323,10 @@ impl Fiber {
         }
         let r = &mut self.vm.bc.run;
         (r.present, r.open) = (false, false);
+        // A list still expanding obeys the argument element limit at each field.
+        if r.loops.last().is_some_and(|l| l.kind == M_FOR && l.iter == 0 && r.values.len().saturating_sub(l.at) as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS]) {
+            return Err(Fail::Arguments);
+        }
         r.marks.try_push(r.start)?;
         Ok(true)
     }
