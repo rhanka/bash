@@ -1,6 +1,6 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_FOR, M_IF, M_POP, M_SAVE, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STATUS, VAR};
+use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::param::{Kind, Seg};
@@ -9,6 +9,18 @@ const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "ba
 
 // One open loop: its kind, last body status, iteration count and list cursor.
 struct Loop { kind: u32, status: i32, iter: u64, at: usize }
+
+// Resumable snapshot of parent env and state cost before entering a stage.
+struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
+
+// Saved parent scope for one active isolated pipeline stage.
+struct Stage {
+    env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
+    vals: usize, marks: usize, loops: usize, tearing: bool, left: usize,
+}
+
+// One active multi-stage pipeline and its buffered hand-off between stages.
+struct Pipe { input: Option<KChunks>, stage: Option<KBox<Stage>> }
 
 // Field assembly of a split word, resumed one piece per tick.
 struct Asm { fields: Fields, delims: Delimiters, ready: bool, split: bool, seg: usize, off: usize }
@@ -35,13 +47,15 @@ pub(super) struct Run {
     // Runtime start of each completed static word. Splitting decouples the two counts.
     marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
     open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, loops: KVec<Loop>,
+    prep: Option<StagePrep>, pipes: KVec<Pipe>,
 }
 
 impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false, loops: KVec::new_in(live) }
+            present: false, open: false, start: 0, meta: false, asm: None, started: false,
+            loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
     }
 }
 
@@ -100,7 +114,25 @@ impl Fiber {
             }
             Some(Flow::Next) => Ok(None),
             Some(Flow::Yield) if self.has_active_cmd() => Ok(Some(Step::OutOfFuel)),
-            Some(Flow::Exit) => Ok(Some(self.unsupported())),
+            Some(Flow::Exit) if self.vm.exit_script => {
+                if let Some(stage) = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()) {
+                    let (pc, vals, marks, loops) = (stage.end_pc, stage.vals, stage.marks, stage.loops);
+                    self.vm.exit_script = false;
+                    let r = &mut self.vm.bc.run;
+                    r.phase = Phase::Ready;
+                    r.last = None;
+                    r.values.truncate(vals);
+                    r.marks.truncate(marks);
+                    r.loops.truncate(loops);
+                    r.segs.clear();
+                    r.field.clear();
+                    r.asm = None;
+                    (r.off, r.param, r.split, r.present, r.open, r.meta, r.started) = (0, 0, false, false, false, false, false);
+                    r.pc = pc;
+                }
+                Ok(None)
+            }
+            Some(Flow::Exit) => Err(Invalid.into()),
             Some(Flow::Fail(f)) => Err(f),
             _ => Err(Invalid.into()),
         }
@@ -121,14 +153,25 @@ impl Fiber {
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
                 // this instruction parked. The shared driver resumes active frames.
                 if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
+                if self.vm.exit_script {
+                    self.update_status()?;
+                    return Ok(None);
+                }
                 continue;
             }
-            self.charge_work(1)?;
+            // Resuming stage snapshot/teardown charges its own ticks.
+            let r = &self.vm.bc.run;
+            let resume_stage = (i.op == STAGE && r.prep.is_some())
+                || (i.op == MARK && i.a == M_STAGE_END && r.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.tearing));
+            if !resume_stage { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
             let mut next = i.next;
             match i.op {
                 LIT | QUOTED | VAR | QVAR => if self.bc_piece(&i)? { continue; },
-                END_WORD => if !self.bc_end_word()? { continue; },
+                END_WORD => if !self.bc_end_word()? {
+                    if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
+                    continue;
+                },
                 SET => {
                     let base = r.marks.pop().ok_or(Invalid)?;
                     if r.values.len() != base + 1 { return Err(Invalid.into()); }
@@ -142,7 +185,7 @@ impl Fiber {
                     done?;
                 }
                 ITER => {
-                    let base = *r.marks.get(i.a as usize).ok_or(Invalid)?;
+                    let base = r.marks.get(i.a as usize).copied().unwrap_or(r.values.len());
                     let l = r.loops.last_mut().ok_or(Invalid)?;
                     l.at = l.at.max(base);
                     r.started = false;
@@ -159,6 +202,8 @@ impl Fiber {
                         next = i.b;
                     }
                 }
+                STAGE => if self.bc_stage_start(&i)? { continue; },
+                MARK if i.a == M_STAGE_END => if self.bc_stage_end()? { continue; },
                 MARK => self.bc_mark(i.a)?,
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
                     r.phase = Phase::Ready;
@@ -204,6 +249,17 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op == M_PIPE {
+            self.bc_start_pipe()?;
+            self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?;
+            return Ok(());
+        }
+        if op == M_PIPE_END || op == M_PIPE_ONE {
+            if op == M_PIPE_END { self.vm.bc.run.pipes.pop().ok_or(Invalid)?; }
+            self.bc_finish_pipe(if op == M_PIPE_END { 2 } else { 1 })?;
+            self.vm.bc.run.started = false;
+            return Ok(());
+        }
         let r = &mut self.vm.bc.run;
         let l = r.loops.last_mut().ok_or(Invalid)?;
         match op {
@@ -221,6 +277,85 @@ impl Fiber {
             _ => return Err(Invalid.into()),
         }
         Ok(())
+    }
+
+    // Snapshots parent env and state cost incrementally before entering a stage.
+    fn bc_stage_start(&mut self, i: &Insn) -> Result<bool, Fail> {
+        let mut prep = match self.vm.bc.run.prep.take() {
+            Some(p) => p,
+            None => {
+                let mut env = Env::new_in(&self.live);
+                env.reserve_entries(self.env.len())?;
+                StagePrep { env, left: 0, state_ticks: self.state_cost(), copied: false }
+            }
+        };
+        while !self.bc_spent() {
+            if !prep.copied {
+                if prep.left == 0 {
+                    let Some((name, _)) = self.env.entry(prep.env.len()) else { prep.copied = true; continue; };
+                    prep.left = Self::name_work(name.bytes().len(), prep.env.len(), 2);
+                }
+                self.charge_work(1)?;
+                prep.left = prep.left.saturating_sub(BYTE_CHUNK);
+                if prep.left == 0 {
+                    let Some((name, entry)) = self.env.entry(prep.env.len()) else { return Err(Invalid.into()); };
+                    prep.env.insert_shared(name, entry.clone())?;
+                }
+            } else if prep.state_ticks > 0 {
+                self.charge_work(1)?;
+                prep.state_ticks -= 1;
+            } else {
+                let has_next = i.a & 1 != 0;
+                let input = self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.input.take();
+                let state = self.save_state()?;
+                self.bc_setup_stage(input, has_next)?;
+                let prior_env = core::mem::replace(&mut self.env, prep.env);
+                let r = &mut self.vm.bc.run;
+                let stage = Stage {
+                    env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), tearing: false, left: 0,
+                };
+                let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
+                r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
+                r.started = false;
+                return Ok(false);
+            }
+        }
+        self.vm.bc.run.prep = Some(prep);
+        Ok(true)
+    }
+
+    // Tears down an isolated stage env one chunk per tick, then hands off its pipe buffer.
+    fn bc_stage_end(&mut self) -> Result<bool, Fail> {
+        let mut stage = self.vm.bc.run.pipes.last_mut().and_then(|p| p.stage.take()).ok_or(Invalid)?;
+        if !stage.tearing {
+            stage.tearing = true;
+            stage.exit = self.last_exit;
+        }
+        while !self.bc_spent() {
+            if stage.left == 0 {
+                let Some(pos) = self.env.len().checked_sub(1) else {
+                    let Stage { env, state, prev_exit, exit, has_next, .. } = KBox::into_inner(stage);
+                    self.env = env;
+                    self.restore_state(state);
+                    self.bc_record_stage(exit)?;
+                    if has_next {
+                        let buf = self.vm.pipes.pop().ok_or(Invalid)?;
+                        self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.input = Some(buf);
+                        self.last_exit = prev_exit;
+                    }
+                    self.vm.bc.run.started = false;
+                    return Ok(false);
+                };
+                let Some((name, _)) = self.env.entry(pos) else { return Err(Invalid.into()); };
+                stage.left = Self::name_work(name.bytes().len(), self.env.len(), 1);
+            }
+            self.charge_work(1)?;
+            stage.left = stage.left.saturating_sub(BYTE_CHUNK);
+            if stage.left == 0 { drop(self.env.pop()); }
+        }
+        self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
+        Ok(true)
     }
 
     // A piece fetches its value once, then copies one block per tick into the
@@ -244,13 +379,22 @@ impl Fiber {
             }
             let m = &mut self.vm.bc;
             let name = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
-            if i.op == QVAR && name == b"@" {
-                let Some(v) = self.params.get(at) else { return Ok(false) };
-                let v = bytes_in(v, &self.live)?;
+            if i.op == QVAR && matches!(name, b"@" | b"*") {
+                let star = name == b"*";
+                let Some(v) = self.params.get(at) else {
+                    if !star { return Ok(false); }
+                    let r = &mut self.vm.bc.run;
+                    if r.split { r.segs.try_push(Seg { kind: Kind::Quoted, bytes: KBytes::new_in(&self.live) })?; }
+                    else { r.present = true; }
+                    return Ok(false);
+                };
+                let mut held = KBytes::new_in(&self.live);
+                if at > 0 && star { held.try_extend_from_slice(self.ifs_sep())?; }
+                held.try_extend_from_slice(v)?;
                 let r = &mut self.vm.bc.run;
-                if at > 0 && r.split { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
-                if at > 0 && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
-                r.held = Some(v);
+                if at > 0 && !star && r.split { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
+                if at > 0 && !star && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
+                r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
                 let src = core::mem::replace(&mut m.source, KBytes::new_in(&self.live));
                 let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.scalar(n));
@@ -283,7 +427,7 @@ impl Fiber {
         r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
         if end < src.len() { r.off = end; return Ok(true); }
         (r.off, r.held) = (0, None);
-        if i.op == QVAR && src_is_at(&m.source, i) {
+        if i.op == QVAR && src_is_pos(&m.source, i) {
             r.param = at + 1;
             if r.param < self.params.len() { return Ok(true); }
             r.param = 0;
@@ -291,19 +435,38 @@ impl Fiber {
         Ok(false)
     }
 
-    // A glob candidate uses the shared one-shot expansion. Otherwise fields are
-    // assembled one piece per tick. Returns false while the word is incomplete.
+    // A glob candidate uses the shared one-shot expansion and suspends on host
+    // mounts. Otherwise fields and IFS delimiters load one chunk per tick.
     fn bc_end_word(&mut self) -> Result<bool, Fail> {
         let r = &mut self.vm.bc.run;
         if r.split {
             let segs = core::mem::replace(&mut r.segs, KVec::new_in(&self.live));
             let mut values = core::mem::replace(&mut r.values, KVec::new_in(&self.live));
             let mut asm = r.asm.take();
-            let done = if r.meta { self.finish_fields(&Ast::new_in(&self.live), &segs, &mut values, false).map(|_| true) }
-                else { self.bc_assemble(&mut asm, &segs, &mut values) };
+            if r.meta && !self.opts.noglob {
+                let (mark, len) = (self.vm.glob_ops, values.len());
+                match self.finish_fields(&Ast::new_in(&self.live), &segs, &mut values, false) {
+                    Err(Fail::GlobHost) => {
+                        self.vm.glob_ops = mark;
+                        values.truncate(len);
+                        let r = &mut self.vm.bc.run;
+                        (r.values, r.segs) = (values, segs);
+                        return Ok(false);
+                    }
+                    res => {
+                        self.vm.glob_cache.clear();
+                        let r = &mut self.vm.bc.run;
+                        r.values = values;
+                        res?;
+                    }
+                }
+            } else {
+                let done = self.bc_assemble(&mut asm, &segs, &mut values);
+                let r = &mut self.vm.bc.run;
+                r.values = values;
+                if !done? { (r.segs, r.asm) = (segs, asm); return Ok(false); }
+            }
             let r = &mut self.vm.bc.run;
-            r.values = values;
-            if !done? { (r.segs, r.asm) = (segs, asm); return Ok(false); }
             (r.split, r.meta) = (false, false);
         } else if r.present || !r.field.is_empty() {
             let word = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
@@ -353,6 +516,6 @@ impl Fiber {
     }
 }
 
-fn src_is_at(source: &[u8], i: &Insn) -> bool {
-    source.get(i.a as usize..i.b as usize) == Some(b"@")
+fn src_is_pos(source: &[u8], i: &Insn) -> bool {
+    matches!(source.get(i.a as usize..i.b as usize), Some(b"@" | b"*"))
 }

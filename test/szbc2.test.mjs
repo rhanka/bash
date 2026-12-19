@@ -10,14 +10,14 @@ const shipped = load(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.u
 const candidate = process.env.SZBC2_CORE && load(process.env.SZBC2_CORE);
 const fuels = [1n, 7n, 4096n, (1n << 64n) - 1n];
 
-function spawn(module, script, overrides = []) {
+function spawn(module, script, overrides = [], grants = { customCommands: true, hostFs: true }) {
   let engine;
   const hooks = internal({ onEngine: e => { engine = e; } });
   hooks.kernel.module = module;
   new Bash({ [INTERNAL]: hooks });
   const vfs = engine.Vfs.create(1000000n);
   const shell = engine.Shell.create(vfs, {
-    limits: { profile: "contain", overrides }, grants: { customCommands: true, hostFs: true },
+    limits: { profile: "contain", overrides }, grants,
     customCommands: ["foo"], env: [], defaultLayout: false, trace: true, coverage: true,
   });
   const fiber = engine.Fiber.spawn(shell, undefined, {
@@ -106,7 +106,7 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
   for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *",
-    "foo; x=1 echo", "foo; echo $@", "foo; for x in; do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o"]) {
+    "foo; x=1 echo", "foo; echo $@", "foo; for x; do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
     assert.equal(step.calls.length, 0);
@@ -260,38 +260,46 @@ if (candidate) test("SZ-BC2 S1b polls native commands with long and short stdin 
 });
 
 test("SZ-BC2 S2a-2 words, lists, branches and loops match on both cores", () => {
-  compare("x='a  b'; echo \"$x\" \"${x}c\" \"${x}\" $? a$#", 0, "a  b a  bc a  b 0 a0\n");
-  compare('x=; echo "" "$x" "a$x"', 0, "  a\n");
-  compare("x='*'; echo \"$x\"; y='a b'; for i in \"$y\" b; do echo \"$i\"; done", 0, "*\na b\nb\n");
+  compare("x='a  b'; echo $x \"$x\" ${x}c \"${x}\"", 0, "a b a  b a bc a  b\n");
+  compare('x=; echo "" $x "$x" a$x', 0, "  a\n");
+  compare("IFS=:; x=a::b; for i in $x; do echo \"[$i]\"; done; echo $?", 0, "[a]\n[]\n[b]\n0\n");
+  compare("x='*'; echo \"$x\"; y='a b'; for i in \"$y\" $y; do echo $i; done", 0, "*\na b\na\nb\n");
   compare("false && echo a || echo b; true || echo c; echo $?", 0, "b\n0\n");
   compare("foo && echo yes || echo no", 0, "keptno\n");
   compare("if false; then echo a; elif cat /none; then echo b; else echo c; fi; if false; then echo d; fi; echo $?", 0, "c\n0\n");
-  compare("i=; for n in 1 2 3; do i=$i$n; done; echo \"$i\"; while false; do echo; done; echo $?", 0, "123\n0\n");
+  compare("i=; for n in 1 2 3; do i=$i$n; done; echo $i; while false; do echo; done; echo $?", 0, "123\n0\n");
   compare("false; for n in a b; do false; done; echo $?; until true; do echo; done; echo \"$#\" \"$@\"", 0, "1\n0\n");
-  compare("if true\nthen\n  for i in a \\\n b\n  do echo \"$i\"; done\nfi", 0, "a\nb\n");
-  compare("x=1; x=$x$x; x=\"$x\"'-'$x; echo \"$x\" a\\ b \"q\\$x\\\"\" \\$x", 0, "11-11 a b q$x\" $x\n");
-  compare("x=" + "y".repeat(4000) + "' z'; echo \"$x\"", 0, "y".repeat(4000) + " z\n");
+  compare("if true\nthen\n  for i in a \\\n b\n  do echo $i; done\nfi", 0, "a\nb\n");
+  compare("x=1; x=$x$x; x=\"$x\"'-'$x; echo $x a\\ b \"q\\$x\\\"\" \\$x", 0, "11-11 a b q$x\" $x\n");
+  compare("x=" + "y".repeat(4000) + "' z'; echo $x", 0, "y".repeat(4000) + " z\n");
   const loops = [{ name: "maxLoopIterations", value: 3n }];
   compare("while true; do echo; done", 126, "\n\n\n", undefined, loops);
   compare("for i in a b c d; do echo \"$i\"; done", 126, "", undefined, [{ name: "maxArrayElements", value: 2n }]);
   compare("x='\u00e9\u00e9\u00e9'; echo \"$x\"", 0, "\u00e9\u00e9\u00e9\n", undefined, [{ name: "maxStringLength", value: 4n }]);
-  compare("for i in a b c d; do echo \"$i\"; done", 126, "a\nb\nc\n", undefined, loops);
-  for (const [value, status, out] of [[3n, 126, "1\n2\n"], [4n, 0, "1\n2\n3\n"]]) compare("for i in 1 2 3; do echo \"$i\"; done", status, out, undefined, [{ name: "maxCommandCount", value }]);
+  compare("for i in a b c d; do echo $i; done", 126, "a\nb\nc\n", undefined, loops);
+  for (const [value, status, out] of [[3n, 126, "1\n2\n"], [4n, 0, "1\n2\n3\n"]]) {
+    compare("for i in 1 2 3; do echo $i; done", status, out, undefined, [{ name: "maxCommandCount", value }]);
+  }
+  for (const s of ["if true; then fi", "for x in a; do done", "if true; then echo; else echo; else echo; fi", "while true; do echo", "for"]) {
+    assert.equal(compare("foo; " + s, 2, "").calls.length, 0);
+  }
 });
 
-if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz agree or return unsupported", () => {
+if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return unsupported", () => {
   const exec = (mod, script, fuel = fuels.at(-1), ifs) => {
     const { fiber, vfs } = spawn(mod, script);
-    let calls = 0, step = fiber.run(fuel);
+    const calls = [];
+    let step = fiber.run(fuel);
     for (let i = 0; i < 20000 && step.tag !== "done"; i++) {
       if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
-      calls++;
+      calls.push(step.val.req.tag === "custom-command" ? step.val.req.val.args.map(dec) : step.val.req.tag);
       if (ifs) fiber.assignVariable(step.val.epoch, enc("IFS"), enc(ifs), undefined);
       step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
     }
     assert.equal(step.tag, "done");
     const r = {
       exit: step.val.exitCode, status: step.val.status, calls, dirty: vfs.takeDirty().length,
+      env: step.val.env.map(v => `${dec(v.name)}=${dec(v.value)}`),
       out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)),
     };
     fiber[Symbol.dispose]?.();
@@ -305,7 +313,7 @@ if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz ag
       assert.equal(cur.exit, 2, script);
       assert.equal(cur.status, "completed", script);
       assert.equal(cur.out, "", script);
-      assert.equal(cur.calls, 0, script);
+      assert.equal(cur.calls.length, 0, script);
       assert.equal(cur.dirty, 0, script);
       return { old, cur, unsup: true };
     }
@@ -317,9 +325,22 @@ if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz ag
     "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
     "{> { do", "]] && $x\n time time \tdo", "foo=(a b)", "echo $'a\\''",
     "for i; do echo $i; done", "for i\ndo echo $i; done", "a\"\"=1; echo $?", "a''=1; echo $?", "a\"b\"=1; echo $?",
-    "a\\b=1; echo $?", "b=c; a${b}=1; echo $?", "x='/m/*'; echo $x", "x='*'; echo $x", "true && ; echo a",
+    "a\\b=1; echo $?", "b=c; a${b}=1; echo $?", "true && ; echo a",
     "until true; do echo; done until true; do echo; done", "echo $LINENO\necho $LINENO", "for i in 1 2; do\necho $LINENO\ndone",
-    "echo hi; x=; for i in $x; do echo $i; done; echo \"[$_]\"", "echo \"$*\"",
+    "timeout 1 echo a", "echo a | timeout 1 cat", "timeout 1 foo", "env echo a", "env A=1 echo a", "env -i echo a", "env a b",
+    "echo a | xargs echo", "echo \"a b\" | xargs -n 1", "bash -c \"echo a\"", "sh -c \"echo a\"", "echo \"echo a\" | sh",
+    "sh -c \"exit 3\"; echo $?", "bash a b", "'time' echo a",
+    "set -e; false; echo no", "set -o errexit; true | false; echo no", "set -o pipefail -e; false | true; echo no",
+    "set -u; echo $nope; echo after", "set -x; echo hi | cat", "set -v; echo a", "set -n; echo a", "'set' -e", "set -o",
+    "false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", "false | true; true; echo \"[$PIPESTATUS]\"",
+    "true|true; echo; echo $PIPESTATUS", "false | true; printf '%s\\n' $PIPESTATUS",
+    "echo | ;", "echo | ; echo b", "true|;", "x=1||;", "cat|;", "echo a |\n;", "if true; then echo | ; fi",
+    "if echo | ; then echo; fi", "! !;", "! !",
+    "x=A; echo $x\\\ny", "xy=B; x=A; echo $x\\\ny", "xy=B; x=A; echo $x\\\n\\\ny",
+    "xy=B; x=A; echo $x\\\ny | cat", "xy=B; x=A; for i in $x\\\ny; do echo $i; done",
+    "xy=B; x=A; z=$x\\\ny; echo $z", "xy=B; x=A; foo $x\\\ny", "echo $x\\\nbx=1 then",
+    "x=; echo a $x\\\n b", "x=1; echo a $x\\\n b", "echo a $x$y\\\n b $x$y\\\n",
+    "echo a $x$x\\\n b", "xy=B; x=A; echo \"$x\\\ny\"", "x=A; echo $x" + "a".repeat(200) + "\\\ny",
   ]) {
     for (const fuel of [1n, 4096n, fuels.at(-1)]) {
       const { old, unsup } = checkDiff(script, fuel);
@@ -343,13 +364,24 @@ if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz ag
   ]) {
     for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).old.exit, 2, script);
   }
-  for (const script of ["echo hi; x=1; echo \"[$_]\"", "echo a; if", "echo a; (", "x='\u00e9\u00e9'; echo \"$x\" $?",
+  for (const script of [
+    "echo hi; x=1; echo \"[$_]\"", "echo a; if", "echo a; (", "x='\u00e9\u00e9'; echo \"$x\" $?",
     "for i in a b; do echo \"$i\" && false || echo $?; done; echo $#",
-    "echo 'a\nb' x", "echo \"a\nb\" x", "echo \"\\\n\" \"a\\\nb\"", "echo \"a\nb\" # comment",
+    "echo \"$*\" x", "for i in \"$*\"; do echo \"[$i]\"; done", "foo \"$*\"", "printf '[%s]' \"$*\"; echo",
+    "echo a; set", "x=1; set", "true; set | cat", "false | true; true; set", "false | true; set",
+    "echo 'a\nb' x", "echo \"a\nb\" x", "echo \"\\\n\" \"a\\\nb\"", "echo \"a\nb\" # cmt",
     "for i in 'a\nb' c; do echo \"[$i]\"; done", "for i in \"a\nb\" c; do echo \"[$i]\"; done",
-    "IFS=:; echo $?", "for IFS in '" + ":".repeat(4096) + "'; do echo $? $#; done",
-    "for IFS in '" + ":".repeat(8192) + "'; do echo $?; done"]) {
-    for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).unsup, false, script);
+    "echo | for i in \"\"; do y=2; echo $_; done", "IFS=:; echo $?", "echo a\\\nb",
+    `for IFS in '${":".repeat(4096)}'; do echo $? $#; done`, `for IFS in '${":".repeat(8192)}'; do echo $?; done`,
+    "true &&\n y=1", "x=1 &&\n y=2", "false ||\n y=1", "true ||\n y=1", "false &&\n y=1",
+    "true &&\n set -o pipefail", "echo a &&\n set -- a b", "true | cat &&\n y=1",
+    "true || true &&\n y=1", "! true ||\n y=1", "true &&\n\n y=1",
+  ]) {
+    for (const fuel of [1n, 4096n, fuels.at(-1)]) {
+      const r = checkDiff(script, fuel);
+      assert.equal(r.unsup, false, script);
+      if (script === "true &&\n y=1") assert.deepEqual(r.cur.env, ["y=1", "?=0"]);
+    }
   }
   // A custom command leaves a long IFS: the next split words still agree.
   const host = "foo; echo $? $#; for i in a; do echo $?; done", ifs = ":".repeat(4096);
@@ -372,27 +404,159 @@ if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz ag
     checkDiff(s, i < 60 ? 1n : fuels.at(-1));
   }
   const grammar = [
-    "if", "then", "elif", "else", "fi", "while", "until", "for", "i", "in", "do", "done", ";", "\n", "&&", "||",
-    "echo", "true", "false", "foo", "x=1", "x=$x$?", "\"$x\"", "$x", "$?", "\"$@\"", "\"$*\"", "a", "'b c'",
-    "a\\b=1", "a\"\"=1", "$LINENO", "\"$_\"", "IFS=:", "'a\n  b'", "\"a\n\tb\"", "\"\\\n\"", "# c",
+    "if", "then", "elif", "else", "fi", "while", "until", "for", "i", "in", "do", "done", ";", "\n", "|", "!", "&&", "||",
+    "echo", "true", "false", "foo", "set", "set -e", "set -o pipefail", "env", "sh", "timeout", "xargs",
+    "x=1", "x=$x$?", "\"$x\"", "$x", "$?", "\"$@\"", "\"$*\"", "a", "'b c'", "'a\n  b'", "\"a\n\tb\"", "\"\\\n\"", "# c",
+    "a\\b=1", "a\"\"=1", "$LINENO", "$PIPESTATUS", "\"$_\"", "IFS=:", "$x\\\ny", "\"$x\\\ny\"", "$x\\\n b", "&&\n", "||\n",
   ];
-  for (let i = 0; i < 800; i++) {
+  for (let i = 0; i < 1000; i++) {
     let s = "";
     for (let j = 0, n = 2 + Math.floor(rng() * 10); j < n; j++) s += (j ? " " : "") + grammar[Math.floor(rng() * grammar.length)];
     checkDiff(s, [1n, 4096n, fuels.at(-1)][i % 3]);
   }
-  // Valid nested scripts: most must run on the candidate and match the shipped engine.
+  // Valid nested scripts with pipelines, negation, set and "$*": most must run and match shipped.
   const pick = a => a[Math.floor(rng() * a.length)];
-  const cmd = () => pick(["echo a", "true", "false", "foo", "x=$x$?", "echo \"$x\" $?", "echo \"$_\"", "cat /none", "x=1", "echo 'a\n b' c", "echo \"$x\n\" $?"]);
-  const list = d => { let t = stmt(d); while (rng() < 0.4) t += pick([" && ", " || ", "; ", "\n"]) + stmt(d); return t; };
+  const cmd = () => pick(["echo a", "true", "false", "foo", "x=$x$?", "echo \"$x\" $?", "echo \"$_\"", "echo \"$*\" x", "cat /none", "x=1", "set -- a b", "echo 'a\n b' c", "echo \"$x\n\" $?"]);
+  const pipe = d => { let t = (rng() < 0.2 ? "! " : "") + stmt(d); if (rng() < 0.35) t += " | " + pick(["cat", "wc -l", "echo ok"]); return t; };
+  const list = d => { let t = pipe(d); while (rng() < 0.4) t += pick([" && ", " || ", " &&\n ", " ||\n ", "; ", "\n"]) + pipe(d); return t; };
   const stmt = d => {
     const r = d > 0 ? rng() : 0;
     if (r < 0.55) return cmd();
     if (r < 0.75) return `if ${list(d - 1)}; then ${list(d - 1)};${rng() < 0.5 ? ` elif ${cmd()}; then ${list(d - 1)};` : ""}${rng() < 0.5 ? ` else ${list(d - 1)};` : ""} fi`;
-    if (r < 0.9) return `for ${pick(["i", "IFS"])} in a "b c" 'd\n e'; do ${list(d - 1)}; done`;
+    if (r < 0.9) return `for ${pick(["i", "IFS"])} in a "b c" 'd\n e' "$*"; do ${list(d - 1)}; done`;
     return `${pick(["while false", "until true", "while cat /none"])}; do ${list(d - 1)}; done`;
   };
   let ran = 0;
-  for (let i = 0; i < 300; i++) if (!checkDiff(list(3), [1n, 4096n, fuels.at(-1)][i % 3]).unsup) ran++;
-  assert.ok(ran > 150, String(ran));
+  for (let i = 0; i < 400; i++) if (!checkDiff(list(3), [1n, 4096n, fuels.at(-1)][i % 3]).unsup) ran++;
+  assert.ok(ran > 200, String(ran));
+});
+
+test("SZ-BC2 S2a-3 pipelines, isolated stages, builtins and mounted I/O match on both cores", () => {
+  compare("echo hi | cat", 0, "hi\n");
+  compare("printf 'a\\nb\\n' | cat | wc -l", 0, "2\n");
+  compare('echo "" | cat', 0, "\n");
+  compare("false | true; echo $?; set -o pipefail; false | true; echo $?", 0, "0\n1\n");
+  compare("! false; echo $?; ! true | false; echo $?", 0, "0\n0\n");
+  compare("x=1; x=2 | echo $x; echo $x", 0, "1\n1\n");
+  compare("set -- a b; set -- c | echo $#; echo $# $1 $2", 0, "2\n2 a b\n");
+  compare("exit 3 | echo ok; echo $?; if true; then exit 4; echo no; fi | cat; echo $?", 0, "ok\n0\n0\n");
+  compare("exit 5; echo never", 5, "");
+  compare("v=1; while [ \"$v\" = 1 ]; do echo once; v=0; done; for w in; do echo never; done; echo after", 0, "once\nafter\n");
+  compare("foo | cat", 0, "kept");
+  compare("nosuchcmd", 127, "");
+  const r = compare("echo aaaaaaaaaaaa | cat", 126, "", undefined, [{ name: "maxOutputSize", value: 8n }]);
+  assert.equal(r.result.limitName, "maxOutputSize");
+  const runLs = (mod, fuel) => {
+    const { fiber, vfs } = spawn(mod, "ls /m");
+    vfs.mountHost(enc("/m"), 7);
+    const dir = { kind: "directory", size: 0n, mode: 0o755, mtimeMs: 0n, dev: 1n, ino: 1n };
+    const file = { kind: "file", size: 1n, mode: 0o644, mtimeMs: 0n, dev: 1n, ino: 2n };
+    let step = fiber.run(fuel), n = 0;
+    for (; n < 200 && step.tag !== "done"; n++) {
+      if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
+      const { epoch, req } = step.val;
+      assert.equal(req.tag, "fs-batch");
+      if (mod === candidate) assert.throws(() => fiber.resume(epoch, { tag: "fs", val: [{ tag: "ok", val: { tag: "flag", val: true } }] }), { code: "bad-state" });
+      const replies = req.val.ops.map(({ tag }) => tag === "stat" || tag === "lstat"
+        ? { tag: "ok", val: { tag: "info", val: dir } }
+        : tag === "real-path" ? { tag: "ok", val: { tag: "path", val: enc("/m") } }
+        : tag === "read-dir-plus"
+          ? { tag: "ok", val: { tag: "entries-plus", val: [{ name: enc("b"), info: file }, { name: enc("a"), info: file }] } }
+          : { tag: "ok", val: { tag: "entries", val: [{ name: enc("b"), kind: "file" }, { name: enc("a"), kind: "file" }] } });
+      step = fiber.resume(epoch, { tag: "fs", val: replies });
+    }
+    assert.equal(step.tag, "done");
+    return { exit: step.val.exitCode, out: dec(fiber.takeStdout(1024)), err: dec(fiber.takeStderr(1024)) };
+  };
+  const expLs = runLs(shipped, fuels.at(-1));
+  assert.deepEqual(expLs, { exit: 0, out: "a\nb\n", err: "" });
+  for (const fuel of fuels) {
+    assert.deepEqual(runLs(shipped, fuel), expLs);
+    if (candidate) assert.deepEqual(runLs(candidate, fuel), expLs);
+  }
+  const runHost = (mod, script, fuel) => {
+    const grants = { customCommands: true, hostFs: true, realClock: true, realSleep: true, network: true };
+    const { fiber, vfs } = spawn(mod, script, [], grants);
+    vfs.mountHost(enc("/m"), 7);
+    const dir = { kind: "directory", size: 0n, mode: 0o755, mtimeMs: 0n, dev: 1n, ino: 1n };
+    const file = { kind: "file", size: 1n, mode: 0o644, mtimeMs: 0n, dev: 1n, ino: 2n };
+    let step = fiber.run(fuel);
+    for (let n = 0; n < 400 && step.tag !== "done"; n++) {
+      if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
+      const { epoch, req } = step.val;
+      let reply;
+      if (req.tag === "clock" || req.tag === "trace-clock") reply = { tag: "clock", val: { wallMs: 1700000000000n, monotonicNs: 1n } };
+      else if (req.tag === "sleep") reply = { tag: "completed" };
+      else if (req.tag === "fetch") reply = { tag: "fetched", val: { status: 200, statusText: "OK", url: "http://example.com", headers: [], redirectChain: [] } };
+      else reply = { tag: "fs", val: req.val.ops.map(({ tag }) => tag === "stat" || tag === "lstat"
+        ? { tag: "ok", val: { tag: "info", val: dir } }
+        : tag === "walk" ? { tag: "ok", val: { tag: "entries-plus", val: [{ path: enc("/m/d/f"), info: file }] } }
+        : tag === "read-dir" ? { tag: "ok", val: { tag: "entries", val: [{ name: enc("f1"), kind: "file" }] } }
+        : { tag: "ok", val: { tag: "none" } }) };
+      if (req.tag === "fetch") fiber.pushCallData(epoch, "body", enc("ok"));
+      step = fiber.resume(epoch, reply);
+    }
+    assert.equal(step.tag, "done");
+    return { exit: step.val.exitCode, out: dec(fiber.takeStdout(4096)), err: dec(fiber.takeStderr(4096)) };
+  };
+  for (const script of ["chmod -R 755 /m/d", "x='/m/*'; echo $x", "date +%s | cat", "sleep 1", "curl -s http://example.com"]) {
+    const exp = runHost(shipped, script, fuels.at(-1));
+    assert.equal(exp.exit, 0, script);
+    for (const fuel of [1n, 4096n, fuels.at(-1)]) {
+      assert.deepEqual(runHost(shipped, script, fuel), exp, script);
+      if (candidate) assert.deepEqual(runHost(candidate, script, fuel), exp, script);
+    }
+  }
+});
+
+if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated sets agree on both cores", async () => {
+  const { loadSet, inputOf } = await import("../proto/bc/tools/case.mjs");
+  const { runCase, rejects } = await import("../proto/bc/tools/run.mjs");
+  const { scripts } = await import("../proto/bc/tools/generate.mjs");
+  const { instantiate } = await import("../dist/js/kernel/kernel.js");
+  const withFuel = (module, fuel) => ({
+    module,
+    instantiate: (m, imports) => {
+      const inst = instantiate(m, imports);
+      const run = inst.engine.Fiber.prototype.run;
+      inst.engine.Fiber.prototype.run = function (n) { return run.call(this, n === 0n ? n : fuel); };
+      return inst;
+    },
+  });
+  const baseK = withFuel(shipped, fuels.at(-1));
+  const candKs = fuels.map(f => [f, withFuel(candidate, f)]);
+  const handA = loadSet(new URL("../proto/bc/corpus/hand/a.jsonl", import.meta.url));
+  assert.equal(handA.length, 40);
+  for (const c of handA) {
+    const inp = inputOf(c);
+    const old = await runCase(inp, { kernel: baseK });
+    for (const [f, k] of candKs) assert.deepEqual(await runCase(inp, { kernel: k }), old, `${c.id} @${f}`);
+  }
+  const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
+  assert.equal(unsupA.length, 16);
+  for (const c of unsupA) {
+    const inp = inputOf(c);
+    const old = c.id === "a/unsupported-until" ? await runCase(inp, { kernel: baseK }) : null;
+    for (const [f, k] of candKs) {
+      const cur = await runCase(inp, { kernel: k });
+      if (old) assert.deepEqual(cur, old, `${c.id} @${f}`);
+      else {
+        assert.ok(rejects(cur), `${c.id} @${f}: ${JSON.stringify(cur)}`);
+        assert.equal(cur.out, "", c.id);
+        assert.equal(cur.hreq, undefined, c.id);
+        assert.equal(cur.hread, undefined, c.id);
+        assert.deepEqual(cur.host ?? {}, {}, c.id);
+      }
+    }
+  }
+  const { scripts: gen } = scripts("A", 2000);
+  const counts = new Map();
+  for (const { script } of gen) counts.set(script, (counts.get(script) ?? 0) + 1);
+  let weighted = 0;
+  for (const [script, n] of counts) {
+    const old = await runCase({ script }, { kernel: baseK });
+    for (const [f, k] of candKs) assert.deepEqual(await runCase({ script }, { kernel: k }), old, `${script} @${f}`);
+    weighted += n;
+  }
+  assert.equal(weighted, 2000);
 });

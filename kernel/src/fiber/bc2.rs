@@ -8,12 +8,20 @@ mod dispatch;
 mod lex;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
+const REQ_FS: u8 = 1;
+const REQ_DONE: u8 = 2;
+const REQ_CLOCK: u8 = 3;
+const REQ_FETCH: u8 = 4;
+const REQ_DATA: u8 = 5;
+const REQ_CUSTOM: u8 = 6;
+
 pub(super) struct Machine {
     pub(super) source: KBytes,
-    front: compile::Front,
+    pub(super) front: compile::Front,
     run: dispatch::Run,
     end: u64,
-    fs_len: usize,
+    req_kind: u8,
+    fs_ops: KVec<(u8, u32)>,
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<Chunk>,
@@ -23,9 +31,33 @@ impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             source: KBytes::new_in(live), front: compile::Front::new(live),
-            run: dispatch::Run::new(live), end: 0, fs_len: 0,
+            run: dispatch::Run::new(live), end: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None,
         }
+    }
+}
+
+fn batch_tag(op: &crate::fs::BatchOp) -> (u8, u32) {
+    use crate::fs::BatchOp::*;
+    match op {
+        Stat(_) | Lstat(_) => (1, 0),
+        Exists(_) => (2, 0),
+        ReadLink(_) | RealPath(_) => (3, 0),
+        ReadDir(_) => (4, 0),
+        ReadDirPlus(_) | Walk { .. } => (5, 0),
+        AllPaths => (6, 0),
+        ReadFile { len, .. } => (7, *len),
+        _ => (0, 0),
+    }
+}
+
+fn batch_ok_matches(tag: u8, cap: u32, ok: &BatchOk<'_>) -> bool {
+    match (tag, ok) {
+        (0, BatchOk::None) | (1, BatchOk::Info(_)) | (2, BatchOk::Flag(_))
+        | (3, BatchOk::Path(_)) | (4, BatchOk::Entries(_))
+        | (5, BatchOk::EntriesPlus(_)) | (6, BatchOk::Paths(_)) => true,
+        (7, BatchOk::Data(bytes)) => bytes.len() <= cap as usize,
+        _ => false,
     }
 }
 
@@ -58,7 +90,20 @@ impl Fiber {
     pub(super) fn arm_request(&mut self, request: &HostReq) -> Result<(), Fail> {
         if self.epoch == u64::MAX { return Err(Fail::Work); }
         self.charge_work(1)?;
-        if let HostReq::FsBatch { ops, .. } = request { self.vm.bc.fs_len = ops.len(); }
+        self.vm.bc.fs_ops.clear();
+        self.vm.bc.req_kind = match request {
+            HostReq::FsBatch { ops, .. } => {
+                for op in ops.iter() { self.vm.bc.fs_ops.try_push(batch_tag(op))?; }
+                REQ_FS
+            }
+            HostReq::LazyFile(_) | HostReq::Sleep(_) => REQ_DONE,
+            HostReq::Clock | HostReq::TraceClock => REQ_CLOCK,
+            HostReq::FetchCall { .. } => REQ_FETCH,
+            #[cfg(feature = "test-commands")]
+            HostReq::Fetch { .. } => REQ_FETCH,
+            HostReq::Entropy(_) => REQ_DATA,
+            HostReq::Custom { .. } => REQ_CUSTOM,
+        };
         Ok(())
     }
 
@@ -75,24 +120,28 @@ impl Fiber {
     }
 
     pub(super) fn check_reply(&self, pending: Pending, outcome: &Outcome<'_>) -> Result<(), CallError> {
-        if matches!(pending, Pending::Kernel | Pending::ResolveStat) {
-            match outcome {
-                Outcome::Fs(list) if list.len() == self.vm.bc.fs_len => {
-                    let slot = list.len().checked_sub(1).ok_or(CallError::BadState)?;
-                    match (pending, list.at(slot)) {
-                        (_, Some(Err(_))) | (Pending::ResolveStat, Some(Ok(BatchOk::Info(_)))) => {}
-                        (Pending::Kernel, Some(Ok(BatchOk::Data(bytes)))) if bytes.len() <= BYTE_CHUNK => {}
-                        _ => return Err(CallError::BadState),
-                    }
-                }
-                Outcome::Denied | Outcome::LimitExceeded(_) => {}
-                _ => return Err(CallError::BadState),
+        if matches!(outcome, Outcome::Denied | Outcome::LimitExceeded(_)) { return Ok(()); }
+        let ok = match (pending, self.vm.bc.req_kind, outcome) {
+            (Pending::Kernel | Pending::ResolveStat | Pending::Glob, REQ_FS, Outcome::Fs(list))
+                if list.len() == self.vm.bc.fs_ops.len() =>
+            {
+                self.vm.bc.fs_ops.iter().enumerate().all(|(idx, &(tag, cap))| match list.at(idx) {
+                    Some(Err(_)) => true,
+                    Some(Ok(val)) => batch_ok_matches(tag, cap, &val),
+                    None => false,
+                })
             }
-        }
-        if matches!(pending, Pending::Custom) && !matches!(outcome, Outcome::CommandExit(_)
-            | Outcome::Denied | Outcome::Failed(_) | Outcome::LimitExceeded(_)) {
-            return Err(CallError::BadState);
-        }
+            (Pending::Kernel, REQ_FS, Outcome::Failed(_)) => true,
+            (Pending::Kernel, REQ_DONE, Outcome::Completed | Outcome::Failed(_)) => true,
+            (Pending::Kernel, REQ_CLOCK, Outcome::Clock { .. } | Outcome::Failed(_)) => true,
+            (Pending::Kernel, REQ_FETCH, Outcome::FetchReply(_) | Outcome::FetchError(_)) => true,
+            #[cfg(feature = "test-commands")]
+            (Pending::Kernel, REQ_FETCH, Outcome::Fetched(_) | Outcome::NetFailed(_)) => true,
+            (Pending::Kernel, REQ_DATA, Outcome::Data(_)) => true,
+            (Pending::Custom, REQ_CUSTOM, Outcome::CommandExit(_) | Outcome::Failed(_)) => true,
+            _ => false,
+        };
+        if !ok { return Err(CallError::BadState); }
         Ok(())
     }
 

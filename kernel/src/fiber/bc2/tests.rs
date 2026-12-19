@@ -205,23 +205,24 @@ fn output(f: &Fiber) -> std::vec::Vec<u8> {
 // fuel, with no slice above its 16-tick credit, including 4 KiB split values.
 #[test]
 fn words_lists_branches_and_loops_agree_at_every_slice() -> Test {
-    let long = [b"x=".as_slice(), &[b'y'; 4000], b"' z'; echo \"$x\" \"$x\""].concat();
+    let long = [b"x=".as_slice(), &[b'y'; 4000], b"' z'; echo $x \"$x\""].concat();
     let want = [&[b'y'; 4000][..], b" z ", &[b'y'; 4000], b" z\n"].concat();
     let star = [b"x='*".as_slice(), &[b'a'; 4000], b"'; echo \"$x\" $?"].concat();
     let want2 = [b"*".as_slice(), &[b'a'; 4000], b" 0\n"].concat();
     let (c4, c8) = [4096, 8192].map(|n| [b"for IFS in '".as_slice(), &std::vec![b':'; n], b"'; do echo $? $#; done"].concat()).into();
-    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 24] = [
-        (b"x='a  b'; echo \"$x\" \"${x}c\" $? a$#", 0, b"a  b a  bc 0 a0\n", &[]),
-        (b"x=; echo \"\" \"$x\" \"a$x\"", 0, b"  a\n", &[]),
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 25] = [
+        (b"x='a  b'; echo $x \"$x\" ${x}c", 0, b"a b a  b a bc\n", &[]),
+        (b"x=; echo \"\" $x \"$x\" a$x", 0, b"  a\n", &[]),
+        (b"IFS=:; x=a::b; for i in $x; do echo \"[$i]\"; done; echo $?", 0, b"[a]\n[]\n[b]\n0\n", &[]),
         (b"false && echo a || echo b; true || echo c; echo $?", 0, b"b\n0\n", &[]),
         (b"if false; then echo a; elif cat /none; then echo b; else echo c; fi; if false; then echo d; fi; echo $?", 0, b"c\n0\n", &[]),
-        (b"i=; for n in 1 2 3; do i=$i$n; done; echo \"$i\"; while false; do echo; done; echo $?", 0, b"123\n0\n", &[]),
+        (b"i=; for n in 1 2 3; do i=$i$n; done; echo $i; while false; do echo; done; echo $?", 0, b"123\n0\n", &[]),
         (b"until true; do echo; done; echo \"$#\" \"$@\"", 0, b"0\n", &[]),
         (&long, 0, &want, &[]),
         (b"while true; do echo; done", 126, b"\n\n\n", &[("maxLoopIterations", 3)]),
-        (b"for i in a b c d; do echo \"$i\"; done", 126, b"a\nb\nc\n", &[("maxLoopIterations", 3)]),
-        (b"for i in 1 2 3; do echo \"$i\"; done", 126, b"1\n2\n", &[("maxCommandCount", 3)]),
-        (b"for i in 1 2 3; do echo \"$i\"; done", 0, b"1\n2\n3\n", &[("maxCommandCount", 4)]),
+        (b"for i in a b c d; do echo $i; done", 126, b"a\nb\nc\n", &[("maxLoopIterations", 3)]),
+        (b"for i in 1 2 3; do echo $i; done", 126, b"1\n2\n", &[("maxCommandCount", 3)]),
+        (b"for i in 1 2 3; do echo $i; done", 0, b"1\n2\n3\n", &[("maxCommandCount", 4)]),
         // Review rows: multiline quoted words and long IFS values from every source.
         (&star, 0, &want2, &[]), (b"foo; echo $? $#", 0, b"0 0\n", &[]), (b"IFS=:; echo $?", 0, b"0\n", &[]), (&c4, 0, b"0 0\n", &[]),
         (&c8, 0, b"0 0\n", &[]), (b"echo 'a\nb' x", 0, b"a\nb x\n", &[]), (b"echo \"a\nb\" x", 0, b"a\nb x\n", &[]),
@@ -246,7 +247,7 @@ fn words_lists_branches_and_loops_agree_at_every_slice() -> Test {
 // Quoted positional lists keep one field per parameter, joined only at their edges.
 #[test]
 fn positional_lists_keep_empty_fields_and_edges() -> Test {
-    let script = b"echo \"$#\" \"$@\" \"x$@y\" \"$2\"; for p in \"$@\"; do echo \"[$p]\"; done; for p in \"$@\"x; do echo \"<$p>\"; done";
+    let script = b"echo \"$#\" \"$@\" \"x$@y\" \"$*\" $1 \"$2\"; for p in \"$@\"; do echo \"[$p]\"; done; for p in \"$@\"x; do echo \"<$p>\"; done; IFS=:; x=\"$*\"; echo \"$x\"";
     for fuel in FUELS {
         let mut f = spawn(script, &[])?;
         for p in [b"a b".as_slice(), b"", b"c"] {
@@ -254,7 +255,33 @@ fn positional_lists_keep_empty_fields_and_edges() -> Test {
             f.params.try_push(v).map_err(|_| "params")?;
         }
         let r = finish(&mut f, fuel)?;
-        if r.exit != 0 || output(&f) != b"3 a b  c xa b  cy \n[a b]\n[]\n[c]\n<a b>\n<>\n<cx>\n" { return Err("positional"); }
+        if r.exit != 0 || output(&f) != b"3 a b  c xa b  cy a b  c a b \n[a b]\n[]\n[c]\n<a b>\n<>\n<cx>\na b::c\n" { return Err("positional"); }
+    }
+    Ok(())
+}
+
+// Rejected or malformed control flow leaves no command start or output.
+#[test]
+fn control_flow_errors_and_rejections_precede_effects() -> Test {
+    for (script, err) in [
+        (b"echo a; if true; then fi".as_slice(), b"near unexpected token `fi'".as_slice()),
+        (b"echo a; for x in a; do done", b"near unexpected token `done'"),
+        (b"echo a; if true; then echo; else echo; else echo; fi", b"Expected FI, got ELSE"),
+        (b"echo a; while true; do echo", b"Expected DONE, got EOF"),
+        (b"echo a; for", b"Expected NAME, got EOF"),
+        (b"echo a; x=1 echo $x", b"sh2: unsupported"),
+        (b"echo a; echo $x && ", b"sh2: unsupported"),
+        (b"echo a; for x; do echo; done", b"sh2: unsupported"),
+        (b"echo a; echo $@", b"sh2: unsupported"),
+    ] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let stderr = f.stderr_chunk(128);
+            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty() || !stderr.windows(err.len()).any(|w| w == err) {
+                return Err("control err");
+            }
+        }
     }
     Ok(())
 }
@@ -264,9 +291,10 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
     let cases: &[&[u8]] = &[
         b"f() { echo a; }; f", b"foo() { echo a; }; foo", b"cat <<EOF\n it's\nEOF",
         b"echo a\ncat <<EOF\n'\nEOF", b"echo `x", b"echo $(echo", b"echo $((1",
-        b"echo <(x", b"echo ${abc", b"if true; then echo a", b"for i in a; do echo $i",
-        b"for", b"foo ( )", b"<<<\"`` `", b"{> { do", b"]] && $x\n time time \tdo",
-        b"echo a\xe3\x80\x80# it's\n echo b", b"foo=(a b)", b"echo $'a\\''",
+        b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
+        b"]] && $x\n time time \tdo", b"echo a\xe3\x80\x80# it's\n echo b", b"foo=(a b)", b"echo $'a\\''",
+        b"for i in a; echo hi; do echo $i; done", b"for i; do echo $i; done", b"a\"\"=1; echo $?",
+        b"a\\b=1", b"echo $LINENO", b"echo $PIPESTATUS",
     ];
     for &script in cases {
         for fuel in [1, u64::MAX] {
@@ -286,20 +314,163 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
     Ok(())
 }
 
-// Review rows: unmodeled headers, quoted names, unbounded expansions and stale
-// specials end before effects.
+// Isolated stages, buffered pipes, negation, Stage A builtins and pipeline cleanup
+// must agree across all four fuels without slice overruns.
 #[test]
-fn review_rows_reject_or_stay_bounded_at_each_fuel() -> Test {
-    let wide = [b"IFS='".as_slice(), &[b':'; 4096], b"'; x=bc; echo $x"].concat();
-    for script in [
-        b"for i in a; echo hi; do echo $i; done".as_slice(), b"for i; do echo $i; done", b"a\"\"=1; echo $?", b"a\\b=1",
-        b"x='/m/*'; echo $x", b"echo \"$*\"", &wide, b"true && ; echo a", b"echo $LINENO",
+fn pipelines_isolate_stages_propagate_errors_and_clean_up_on_cancel() -> Test {
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 14] = [
+        (b"echo hi | cat", 0, b"hi\n", &[]),
+        (b"printf 'a\\nb\\n' | cat | wc -l", 0, b"2\n", &[]),
+        (b"false | true; echo $?", 0, b"0\n", &[]),
+        (b"set -o pipefail; false | true; echo $?", 0, b"1\n", &[]),
+        (b"! false; echo $?; ! true | false; echo $?", 0, b"0\n0\n", &[]),
+        (b"x=1; x=2 | echo $x; echo $x", 0, b"1\n1\n", &[]),
+        (b"set -- a b; set -- c | echo $#; echo $# $1 $2", 0, b"2\n2 a b\n", &[]),
+        (b"exit 3 | echo ok; echo $?", 0, b"ok\n0\n", &[]),
+        (b"if true; then exit 4; echo no; fi | cat; echo $?", 0, b"0\n", &[]),
+        (b"exit 3; echo no", 3, b"", &[]),
+        (b"v=1; while [ \"$v\" = 1 ]; do echo once; v=0; done", 0, b"once\n", &[]),
+        (b"for w in; do echo never; done; echo after", 0, b"after\n", &[]),
+        (b"nosuchcmd", 127, b"", &[]),
+        (b"echo aaaaaaaaaaaa | cat", 126, b"", &[("maxOutputSize", 8)]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, overrides)?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("pipe result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("pipe slice"); }
+            first = Some(seen);
+        }
+    }
+    let mut big = std::vec::Vec::from(&b"echo "[..]);
+    big.extend(core::iter::repeat_n(b'z', 8192));
+    big.extend_from_slice(b" | cat | cat");
+    let mut f = spawn(&big, &[])?;
+    let mut saw_pipe = false;
+    for _ in 0..2000 {
+        if !matches!(f.run(1), Step::OutOfFuel) { return Err("did not yield"); }
+        if !f.vm.pipes.is_empty() { saw_pipe = true; break; }
+    }
+    if !saw_pipe { return Err("no pipe buffer"); }
+    let r = f.cancel(CancelReason::Aborted);
+    if r.status != Status::Aborted || !f.vm.pipes.is_empty() || f.active.is_some()
+        || f.vm.bc.chunk.is_some() { return Err("pipe cleanup"); }
+    Ok(())
+}
+
+#[test]
+fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
+    let unsup: &[&[u8]] = &[
+        b"timeout 1 echo a", b"echo a | timeout 1 cat", b"timeout 1 foo",
+        b"env echo a", b"env A=1 echo a", b"env -i echo a", b"env a b",
+        b"echo a | xargs echo", b"echo \"a b\" | xargs -n 1",
+        b"bash -c \"echo a\"", b"sh -c \"echo a\"", b"echo \"echo a\" | sh", b"bash a b", b"'time' echo a",
+        b"set -e; false; echo no", b"set -o errexit; true | false; echo no",
+        b"set -o pipefail -e; false | true; echo no", b"set -u; echo $nope; echo after",
+        b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"set -o", b"x=-e; set $x",
+        b"false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", b"PIPESTATUS=1; set",
+        b"echo | ;", b"echo | ; echo b", b"true|;", b"x=1||;", b"cat|;", b"echo a |\n;",
+        b"if true; then echo | ; fi", b"if echo | ; then echo; fi", b"! !;", b"! !", b"true && ; echo a",
+        b"x=A; echo $x\\\ny", b"xy=B; x=A; echo $x\\\ny", b"xy=B; x=A; echo $x\\\n\\\ny",
+        b"xy=B; x=A; echo $x\\\ny | cat", b"xy=B; x=A; for i in $x\\\ny; do echo $i; done",
+        b"xy=B; x=A; z=$x\\\ny; echo $z", b"xy=B; x=A; foo $x\\\ny", b"echo $x\\\nbx=1 then",
+        b"x=; echo a $x\\\n b", b"x=1; echo a $x\\\n b", b"echo a $x$y\\\n b $x$y\\\n",
+        b"echo a $x$x\\\n b", b"xy=B; x=A; echo \"$x\\\ny\"",
+    ];
+    for &script in unsup {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty()
+                || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("r329 unsup"); }
+        }
+    }
+    let long_ifs = [b"for IFS in '".as_slice(), &[b':'; 4096], b"'; do echo $?; done"].concat();
+    let ok_cases: [(&[u8], i32, &[u8]); 8] = [
+        (b"echo \"$*\" x", 0, b" x\n"),
+        (b"for i in \"$*\"; do echo \"[$i]\"; done", 0, b"[]\n"),
+        (b"printf '[%s]' \"$*\"; echo", 0, b"[]\n"),
+        (b"set -o pipefail -- -e; printf '%s\\n' \"$1\"", 0, b"-e\n"),
+        (b"echo 'a\nb' x", 0, b"a\nb x\n"),
+        (b"echo \"a\nb\" x", 0, b"a\nb x\n"),
+        (b"for i in 'a\nb' c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n"),
+        (&long_ifs, 0, b"0\n"),
+    ];
+    for (script, exit, want) in ok_cases {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != exit || output(&f) != want { return Err("r329 ok"); }
+        }
+    }
+    for (script, want) in [
+        (b"echo a; set".as_slice(), b"PIPESTATUS=([0]=\"0\")\n".as_slice()),
+        (b"x=1; set", b"PIPESTATUS=([0]=\"0\")\n"),
+        (b"true; set | cat", b"PIPESTATUS=([0]=\"0\")\n"),
+        (b"false | true; true; set", b"PIPESTATUS=([0]=\"0\")\n"),
+        (b"false | true; set", b"PIPESTATUS=([0]=\"1\" [1]=\"0\")\n"),
     ] {
         for fuel in [1, 4096, u64::MAX] {
             let mut f = spawn(script, &[])?;
             let r = finish(&mut f, fuel)?;
-            if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("review row"); }
+            let out = output(&f);
+            if r.exit != 0 || !out.windows(want.len()).any(|w| w == want) { return Err("pipestatus"); }
         }
     }
+    for (script, want) in [
+        (b"true &&\n y=1".as_slice(), &[b"y".as_slice(), b"?"][..]),
+        (b"x=1 &&\n y=2", &[b"x", b"y", b"?"]),
+        (b"false ||\n y=1", &[b"y", b"?"]),
+        (b"true ||\n y=1", &[b"?"]),
+        (b"true | cat &&\n y=1", &[b"y", b"?"]),
+        (b"true || true &&\n y=1", &[b"y", b"?"]),
+        (b"! true ||\n y=1", &[b"y", b"?"]),
+        (b"true &&\n set -o pipefail", &[b"SHELLOPTS", b"?"]),
+    ] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let keys: std::vec::Vec<&[u8]> = (0..r.env.len()).filter_map(|i| r.env.entry(i).map(|(k, _)| k.bytes())).collect();
+            if r.exit != 0 || keys != want { return Err("env order"); }
+        }
+    }
+    let mut f = spawn(b"echo a", &[])?;
+    let mut ops = KVec::new_in(&f.live);
+    ops.try_push(crate::fs::BatchOp::Walk { root: KBytes::new_in(&f.live), max_depth: 2, max_entries: 8 }).map_err(|_| "push")?;
+    f.arm_request(&HostReq::FsBatch { mount_id: 1, ops }).map_err(|_| "arm walk")?;
+    struct EmptyE;
+    impl<'a> crate::fs::BatchList<'a, (&'a [u8], crate::fs::HostStat)> for EmptyE { fn len(&self) -> usize { 0 } fn at(&'a self, _: usize) -> Option<(&'a [u8], crate::fs::HostStat)> { None } }
+    struct EmptyP;
+    impl<'a> crate::fs::BatchList<'a, &'a [u8]> for EmptyP { fn len(&self) -> usize { 0 } fn at(&'a self, _: usize) -> Option<&'a [u8]> { None } }
+    struct OneWalk(bool);
+    impl<'a> crate::fs::BatchList<'a, crate::fs::BatchResult<'a>> for OneWalk {
+        fn len(&self) -> usize { 1 }
+        fn at(&'a self, _: usize) -> Option<crate::fs::BatchResult<'a>> {
+            Some(Ok(if self.0 { crate::fs::BatchOk::EntriesPlus(&EmptyE) } else { crate::fs::BatchOk::Paths(&EmptyP) }))
+        }
+    }
+    if f.check_reply(Pending::Kernel, &Outcome::Fs(&OneWalk(true))).is_err()
+        || f.check_reply(Pending::Kernel, &Outcome::Fs(&OneWalk(false))).is_ok() { return Err("walk tag"); }
+    let mut two = KVec::new_in(&f.live);
+    two.try_push(crate::fs::BatchOp::Exists(KBytes::new_in(&f.live))).map_err(|_| "push")?;
+    two.try_push(crate::fs::BatchOp::Chmod { path: KBytes::new_in(&f.live), mode: 0o644 }).map_err(|_| "push")?;
+    f.arm_request(&HostReq::FsBatch { mount_id: 1, ops: two }).map_err(|_| "arm two")?;
+    struct TwoSlot(bool);
+    impl<'a> crate::fs::BatchList<'a, crate::fs::BatchResult<'a>> for TwoSlot {
+        fn len(&self) -> usize { 2 }
+        fn at(&'a self, i: usize) -> Option<crate::fs::BatchResult<'a>> {
+            Some(Ok(if i == 0 { if self.0 { crate::fs::BatchOk::Flag(true) } else { crate::fs::BatchOk::None } } else { crate::fs::BatchOk::None }))
+        }
+    }
+    if f.check_reply(Pending::Kernel, &Outcome::Fs(&TwoSlot(true))).is_err()
+        || f.check_reply(Pending::Kernel, &Outcome::Fs(&TwoSlot(false))).is_ok() { return Err("slot 0"); }
+    f.arm_request(&HostReq::Clock).map_err(|_| "arm clock")?;
+    if f.check_reply(Pending::Kernel, &Outcome::Clock { wall_ms: 0, monotonic_ns: 0 }).is_err()
+        || f.check_reply(Pending::Kernel, &Outcome::Completed).is_ok() { return Err("clock"); }
+    f.arm_request(&HostReq::Sleep(1)).map_err(|_| "arm sleep")?;
+    if f.check_reply(Pending::Kernel, &Outcome::Completed).is_err() { return Err("sleep"); }
     Ok(())
 }

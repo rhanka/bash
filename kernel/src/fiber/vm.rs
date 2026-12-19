@@ -193,7 +193,7 @@ pub(super) struct Vm {
     pub pipes: KVec<KChunks>,
     pub(super) redirect_reply: Option<Result<(), Code>>,
     pub(super) io: FdIo,
-    exit_script: bool,
+    pub(super) exit_script: bool,
     pub(super) early_exit: bool,
     pub(super) report_initial_env: bool,
     pub(super) initial_env_from_shell: bool,
@@ -484,7 +484,7 @@ struct SubshellEnd {
 }
 
 /// Shell state a subshell or pipeline stage changes without affecting its parent.
-struct ShellState {
+pub(super) struct ShellState {
     arrays: ArrayStore,
     opts: ShellOpts,
     shopt: ShoptOpts,
@@ -1755,8 +1755,8 @@ impl Fiber {
 
     /// Copies the state a subshell or pipeline stage may change, and gives the child its own
     /// `BASHPID`.
-    fn save_state(&mut self) -> Result<ShellState, Fail> {
-        self.charge_work(self.state_cost())?;
+    pub(super) fn save_state(&mut self) -> Result<ShellState, Fail> {
+        #[cfg(not(feature = "bc2"))] self.charge_work(self.state_cost())?;
         let params = self.clone_bytes(&self.params)?;
         let mut functions = KMap::new_in(&self.live);
         for (k, v) in self.vm.functions.iter() {
@@ -1803,7 +1803,7 @@ impl Fiber {
 
     /// Work units of copying the saved state: one per element, key, name or variable, plus one per
     /// `BYTE_CHUNK` bytes, so a large array cannot make every stage or subshell free to copy.
-    fn state_cost(&self) -> u64 {
+    pub(super) fn state_cost(&self) -> u64 {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
         for b in self.dirs.iter().chain(self.params.iter()) {
@@ -1832,7 +1832,7 @@ impl Fiber {
         cost
     }
 
-    fn restore_state(&mut self, s: ShellState) {
+    pub(super) fn restore_state(&mut self, s: ShellState) {
         self.arrays = s.arrays;
         self.opts = s.opts;
         self.shopt = s.shopt;
@@ -4814,6 +4814,11 @@ impl Fiber {
         args: &mut KVec<KBytes>,
         search: &mut PathSearch,
     ) -> Result<Option<Flow>, Fail> {
+        if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit") {
+            let flow = self.run_builtin_io(name, args)?;
+            if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
+            return Ok(flow);
+        }
         if let Some(cached) = self.vm.nested_cache.take() {
             search.resolve_cache = Some(cached);
         }
@@ -4836,6 +4841,8 @@ impl Fiber {
         self.invoke_resolved(false, target, name, argv, None).map(Some)
     }
 
+    pub(super) fn bc_is_builtin(name: &[u8]) -> bool { builtins::lookup(name).is_some() }
+
     pub(super) fn bc_builtin_hit(&mut self, name: &[u8]) -> Result<(), Fail> {
         if self.shell.coverage {
             if let Some(id) = builtins::lookup(name) {
@@ -4843,5 +4850,23 @@ impl Fiber {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn bc_start_pipe(&mut self) -> Result<(), Fail> {
+        self.vm.opt.errexit_safe = false;
+        self.traps.clear_err_fired();
+        Ok(self.vm.opt.pipe_starts.try_push(self.vm.opt.pipe_vals.len() as u32)?)
+    }
+
+    pub(super) fn bc_finish_pipe(&mut self, kind: u8) -> Result<(), Fail> {
+        self.finish_pipeline_end(kind, false, false, false).map(|_| ())
+    }
+
+    pub(super) fn bc_setup_stage(&mut self, input: Option<KChunks>, next: bool) -> Result<(), Fail> {
+        self.setup_stage_fds(input, next, false)
+    }
+
+    pub(super) fn bc_record_stage(&mut self, exit: i32) -> Result<(), Fail> {
+        self.record_stage_exit(exit, false)
     }
 }

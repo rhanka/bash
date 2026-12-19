@@ -1,0 +1,15 @@
+{
+  "id": "szbc2/pipelines",
+  "title": "Isolated pipeline stages, negation, Stage A builtins and error propagation",
+  "steps": [
+    {
+      "script": "printf 'a\\nb\\n' | cat | wc -l; echo \"\" | cat; false | true; echo $?; ! false; echo $?; ! true | false; echo $?"
+    },
+    {
+      "script": "x=1; x=2 | echo $x; echo $x; set -- a b; set -- c | echo $#; echo $# $1 $2; v=1; while [ \"$v\" = 1 ]; do echo once; v=0; done; for w in; do echo never; done; echo after"
+    },
+    {
+      "script": "exit 3 | echo ok; echo $?; if true; then exit 4; echo no; fi | cat; echo $?; set -o pipefail; false | true; echo $?; nosuchcmd"
+    }
+  ]
+}
