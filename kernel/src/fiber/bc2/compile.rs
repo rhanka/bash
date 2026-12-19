@@ -655,7 +655,7 @@ impl Front {
                 }
                 if !self.had_cmd { self.begin_stage(code)?; }
                 self.had_cmd = true;
-                if self.word == 0 && flags & (W_EQ | W_QUOTED) == W_EQ {
+                if self.word == 0 && flags & W_EQ != 0 {
                     let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
                     let name = src.slice(start as usize, eq as usize).unwrap_or(b"");
                     if !syntax::identifier(name) || matches!(name, b"LINENO" | b"PIPESTATUS") { return Ok(Some(End::Unsupported)); }
