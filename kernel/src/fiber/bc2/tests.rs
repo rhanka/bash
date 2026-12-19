@@ -520,3 +520,52 @@ fn stage_b_rows_agree_at_every_slice() -> Test {
     if !inside || r.status != Status::Aborted || !f.vm.pipes.is_empty() || f.active.is_some() { return Err("capture cleanup"); }
     Ok(())
 }
+
+// Review 330: an arithmetic abort skips inline bodies, a capture status stays with its
+// command, `[[ ! ...` is rejected and one-shot shared work never crosses a slice.
+#[test]
+fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
+    let long = [b"a='1".as_slice(), &b"+1".repeat(2000), b"'"].concat();
+    let arith = [long.as_slice(), b"; echo $((a+1))"].concat();
+    let chain = [b"a=b; b".as_slice(), long.get(1..).unwrap_or(b""), b"; echo $((a+1))"].concat();
+    let args = |n: usize| [b"set --".as_slice(), &b" x".repeat(n), b"; echo $#"].concat();
+    let (few, many) = (args(20), args(2000));
+    let cases: [(&[u8], i32, &[u8]); 17] = [
+        (b"echo $((08+1)) \"$(echo one; echo two)\"", 1, b""),
+        (b"a=$((08+1)) b=\"$(echo one)\"; echo \"$a:$b\" $?", 0, b": 1\n"),
+        (b"for i in x y; do echo $((08+1)) \"$(echo a)\"; echo \"$i\"; done", 0, b"x\ny\n"),
+        (b"echo \"$((08+1))$(echo boom)\"; echo $?", 0, b"1\n"),
+        (b"[[ \"$(exit 3)\" == x ]]; a=1; echo $?", 0, b"0\n"),
+        (b"if [[ \"$(exit 3)\" == x ]]; then echo y; else a=1; fi; echo $?", 0, b"0\n"),
+        (b"for i in \"$(exit 3)\"; do a=1; done; echo $?", 0, b"0\n"),
+        (b"echo \"$(exit 3)\" $((08+1)); a=1; echo $?", 0, b"0\n"),
+        (b"a=$(exit 3) b=$((08+1)); c=1; echo $?", 0, b"0\n"),
+        (b"[[ x = a\\* ]] || [[ $(echo a) = \"\" ]] | x=\"a b\"; echo $?", 0, b"0\n"),
+        (b"if for i in \"$(echo p)\"; do [[ a=b = $# ]]; done; then echo A; else if v=a; then echo T; else echo E; fi; fi", 0, b"T\n"),
+        (b"[[ \"!\" == ! ]]; echo $?; [[ a == ! ]]; echo $?", 0, b"0\n1\n"),
+        (b"a='1+1+1+1+1+1'; echo $((a+1))", 0, b"7\n"),
+        (&arith, 0, b"2002\n"),
+        (&chain, 0, b"2002\n"),
+        (&few, 0, b"20\n"),
+        (&many, 0, b"2000\n"),
+    ];
+    for (script, exit, stdout) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("r330 result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("r330 slice"); }
+            first = Some(seen);
+        }
+    }
+    for script in [b"[[ ! == a ]]; echo $?".as_slice(), b"[[ ! == ! ]]", b"[[ -n == a ]]", b"set -- p; echo \"[${#:-f}]\""] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("r330 unsup"); }
+        }
+    }
+    Ok(())
+}
