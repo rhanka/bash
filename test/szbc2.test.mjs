@@ -681,13 +681,12 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
   }
   if (!candidate) return;
   for (const [s, ov] of [
-    ["foo; echo hi > /m/f", []], ["foo; echo hi >> /m/f", []], ["foo; cat < /m/f", []], ["echo a; f=/m/x; echo hi > \"$f\"", []],
-    ["foo; echo hi > /dev/null", []], ["foo; echo hi > /dev/stdout", []], ["foo; cat < /dev/zero", []],
-    ["echo a; f=/dev/null; echo hi > \"$f\"", []], ["echo a > /zz; f=/dev/null; echo hi > \"$f\"", []],
+    // S2c-2 admits literal device, host-mount and descriptor targets (test/szbc2-s2c2.test.mjs).
+    ["echo a; f=/m/x; echo hi > \"$f\"", []], ["echo a; f=/dev/null; echo hi > \"$f\"", []], ["echo a > /zz; f=/dev/null; echo hi > \"$f\"", []],
     ["f=/dev/null; echo hi > /a > \"$f\"", []], ["echo a; echo hi > \"$(echo /a)\"", []],
     ["echo a; echo hi > \"${u:-/m/x}\"", []], ["echo a; echo hi > \"$(echo /dev/null)\"", []],
     ["[ -f /a ] 1> \"$x\"", []], ["[ -f /a ] 1> \"$x\"", [{ name: "maxArrayElements", value: 2n }]],
-    ["foo; echo hi 1>&2", []], ["foo; echo hi &> /a", []], ["foo; echo hi >| /a", []], ["foo; cat <> /a", []],
+    ["foo; echo hi 0<&3", []], ["foo; echo hi >&$f", []],
     ["foo; cat <<EOF; echo\nhi\nEOF", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
     ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo *", []],
     ["foo; if true; then echo a; fi > /a", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; }; f", []],
