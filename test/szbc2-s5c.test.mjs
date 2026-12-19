@@ -1,0 +1,134 @@
+// S5c differential tests (shipped vs candidate) and random fuzz for command substitutions and backquotes.
+// Run with SZBC2_CORE pointing to the unbundled private --features bc2 core.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Bash, INTERNAL, dec, enc, internal } from "./kt.mjs";
+
+const load = path => new WebAssembly.Module(readFileSync(path));
+const shipped = load(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url));
+const candidate = process.env.SZBC2_CORE && load(process.env.SZBC2_CORE);
+const fuels = [1n, 7n, 4096n, (1n << 64n) - 1n];
+
+function exec(mod, script, fuel, overrides = []) {
+  let engine;
+  const hooks = internal({ onEngine: e => { engine = e; } });
+  hooks.kernel.module = mod;
+  new Bash({ [INTERNAL]: hooks });
+  const vfs = engine.Vfs.create(1000000n);
+  const shell = engine.Shell.create(vfs, {
+    limits: { profile: "contain", overrides }, grants: { customCommands: true, hostFs: true },
+    customCommands: ["foo"], env: [], defaultLayout: false, trace: true, coverage: true,
+  });
+  const fiber = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false });
+  const calls = [];
+  let step = fiber.run(fuel);
+  for (let i = 0; i < 100000 && step.tag !== "done"; i++) {
+    if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
+    calls.push(step.val.req.tag);
+    step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
+  }
+  assert.equal(step.tag, "done", script);
+  const out = {
+    exit: step.val.exitCode, status: step.val.status, limit: step.val.limitName, calls, dirty: vfs.takeDirty().length,
+    env: step.val.env.map(v => `${dec(v.name)}=${dec(v.value)}`), stdout: dec(fiber.takeStdout(65536)), stderr: dec(fiber.takeStderr(65536)),
+  };
+  fiber[Symbol.dispose]?.(); vfs[Symbol.dispose]?.();
+  return out;
+}
+
+// Returns true when the candidate rejected the script, which must happen before any effect.
+function diff(script, overrides = [], allowUnsup = false) {
+  const base = exec(shipped, script, fuels.at(-1), overrides);
+  let unsup = false;
+  for (const fuel of fuels) {
+    assert.deepEqual(exec(shipped, script, fuel, overrides), base, `shipped @${fuel}: ${script}`);
+    if (!candidate) continue;
+    const cur = exec(candidate, script, fuel, overrides);
+    if (allowUnsup && cur.stderr === "sh2: unsupported\n") {
+      assert.deepEqual([cur.exit, cur.stdout, cur.calls.length, cur.dirty], [2, "", 0, 0], script);
+      unsup = true;
+    } else assert.deepEqual(cur, base, `cand @${fuel}: ${script}`);
+  }
+  return unsup;
+}
+
+const exact = [
+  "echo $(echo a  b) x$(printf 'a\\n\\nb\\n\\n')y; echo a $(true) b; echo \"a$(echo)b\" a$(echo)b; echo $(echo -n '')x",
+  "touch a1 a2; echo $(echo 'a*') \"$(echo 'a*')\" `echo 'a?'`; for i in $(echo 1 2) `echo 3`; do echo $i; done",
+  "echo `echo a` \"`echo b`\"`echo c`; x=`echo a  b`; echo \"$x\" `echo \"a  b\"` \"`echo \"a  b\"`\"; echo ``x \"``\"y",
+  "x=1; echo `echo \\$x` `echo \\`echo n\\`` \"`echo \\\"q\\\"`\" `echo \\\"q\\\"` `echo \\\\\\\\` `echo '\\n'` `printf 'a\\tb'`",
+  "echo `echo $(echo m)` $(echo `echo n`) $(echo `echo \\`echo deep\\``) \"$(echo \"$(echo \"$(echo i)\")\")\"",
+  "echo `echo a;\necho b` `cat <<E\nx\nE\n` `(echo sub)` `{ echo grp; }` `echo a # c` `echo é`ü",
+  "cat <<E\na `echo b` $(echo c)\nE\ncat <<< `echo hs`; [[ `echo a` == a ]] && echo y; [[ $(echo b) == \"`echo b`\" ]] && echo z",
+  "case `echo a` in a) echo A;; esac; case $(echo b) in b) echo B;; esac; x=1; echo $(x=2; echo $x) $x",
+  "echo $(exit 3) $?; x=`exit 4`; echo $?; echo `exit 5`$?; echo $(false) $?; v=`false`; echo $?",
+  "x=$(false) y=$(true); echo $?; x=$(true) y=$(false); echo $?; echo $(echo a; exit 3; echo no) $?",
+  "IFS=x; echo $(echo axbxc) \"$(echo axb)\"; IFS=; echo $(echo 'a b'); IFS=' '; set -- $(echo p q); echo $# $2",
+  "echo $(echo $((1/0))) after; echo $?; x=$(echo $((1/0))); echo $? \"$x\"; echo `echo $((1/0))` z",
+  "echo x > f; echo $(cat < f) \"`cat <f`\"; echo $(echo a > o) \"$(echo b >> o)\"; cat o; echo $(cat < f > g); cat g",
+  "x=$(cat < /nofile); echo $? \"$x\"; echo $(echo a > /nodir/x; echo $?) $?; echo $(echo a 2> e); cat e",
+  "echo $(cat <<E\nhd\nE\n); y=$(cat <<< \"$(echo in)\"); echo $y; echo $(echo a; echo b > o; echo c); cat o",
+  "echo $(echo a > o) | cat; cat o; for i in 1 2; do echo $(echo $i >> o); done; cat o; echo $(echo a >o )",
+  "f(){ echo fn$1; }; echo $(f 1) `f 2`; echo $(f > o); cat o; echo $({ echo g; } > o); cat o; echo $(if true; then echo t; fi > o); cat o",
+  "echo $(foo) `foo` \"$(foo)\"; echo $(echo abc | cat | cat); echo in | echo $(cat); echo $(cat) <<< in",
+  "echo $(for i in 1 2; do echo $i; done) `while false; do :; done; echo w`; echo `echo a` > o; cat o",
+  "readonly r=1; echo $(r=2; echo in) after", "echo pre; `echo ls`", "echo `echo )`", "echo `", "echo pre; cat <(echo a)",
+  "echo pre; echo x > >(cat)", "echo pre; echo $(echo $(echo $(echo $(echo d))))", "echo $(echo `echo `)",
+  "echo pre; cat <<E\na `echo \\$b`\nE", "echo `echo a\\\nb`", "x=1; echo ${x:-`echo d`}",
+];
+
+test("SZ-BC2 S5c command substitutions and backquotes match on both cores at each fuel", () => {
+  let unsup = 0;
+  for (const s of exact) unsup += diff(s, [], true);
+  // Only the stated rejections: an unmodelled builtin in a body, a command name, an unclosed or malformed body,
+  // process substitutions, a fourth level, a backslash in a here-doc backquote, a continued backquote line, and
+  // a backquote inside a braced expansion.
+  if (candidate) assert.equal(unsup, 10);
+});
+
+test("SZ-BC2 S5c limits trip at the same point on both cores", () => {
+  const s = "echo pre; echo $(echo a; echo b) `echo c`; x=\"$(echo a \"$(echo b `echo c`)\")\"; echo \"$x\" post";
+  for (const value of [0n, 1n, 2n, 3n]) diff(s, [{ name: "maxSubstitutionDepth", value }]);
+  for (const value of [1n, 2n, 3n, 4n, 5n, 6n, 8n]) diff(s, [{ name: "maxCommandCount", value }]);
+  for (const value of [3n, 6n, 9n, 20n]) diff("echo $(echo abcdefgh) `echo 12345678`; echo post", [{ name: "maxStringLength", value }]);
+  for (const value of [2n, 5n, 12n]) diff("echo $(echo abcdefgh) `echo 12345678`; echo post", [{ name: "maxOutputSize", value }]);
+});
+
+test("SZ-BC2 S5c long substitution runs complete at each fuel", () => {
+  diff("n=0; while [ $n -lt 120 ]; do n=$(echo $((n+1))); done; echo $n `printf '%0300d' 0 | wc -c`");
+  diff(`x="$(printf '%05000d' 0)"; echo \${#x} $(echo "$x" | wc -c)`);
+});
+
+test("SZ-BC2 S5c random substitution fuzz matches or rejects before effects", () => {
+  let seed = 0x5c5c;
+  const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const pick = a => a[rnd(a.length)];
+  const leaf = () => pick(["echo a b", "printf 'x\\n\\n'", "true", "false", "exit 2", "echo 'a*'", "cat o", "echo q > o",
+    "foo", "echo $?", "echo -n", "printf ' a  b '", "x=3", "echo $x", "cat <<< hs"]);
+  const body = d => d > 1 || rnd(3) ? leaf() : `${leaf()}; echo ${subst(d + 1)}`;
+  const subst = d => {
+    const b = body(d);
+    switch (rnd(4)) {
+      case 0: return `\`${b.replaceAll("\\", "\\\\").replaceAll("`", "\\`").replaceAll("$", "\\$")}\``;
+      case 1: return `"$(${b})"`;
+      default: return `$(${b})`;
+    }
+  };
+  const stmt = () => {
+    switch (rnd(7)) {
+      case 0: return `x=${subst(0)}`;
+      case 1: return `for i in ${subst(0)} z; do echo "[$i]"; done`;
+      case 2: return `[[ ${subst(0)} == ${pick(["a", "x", "''"])} ]]; echo $?`;
+      case 3: return `case ${subst(0)} in a*) echo A;; *) echo O;; esac`;
+      case 4: return `cat <<< ${subst(0)}`;
+      default: return `echo ${subst(0)} ${pick(["", "$?", subst(0)])}`;
+    }
+  };
+  let ran = 0;
+  for (let i = 0; i < 300; i++) {
+    const s = "touch a1 a2; " + [0, 1, 2].map(() => stmt() + pick(["; ", "\n"])).join("") + "echo $? \"$x\"";
+    if (!diff(s, [{ name: "maxCommandCount", value: 60n }], true)) ran++;
+  }
+  if (candidate) assert.ok(ran > 200, `${ran} executed`);
+});
