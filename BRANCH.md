@@ -42,8 +42,10 @@ Port stage B control flow to the candidate engine: `$(...)` substitutions, `>`, 
 Slice S2b of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does not fit, with a measured split proposal.
 
 ## Plan / Todo (lot-based)
-- [ ] Merge the S2a-2 round-1 fixes and keep the S2a-3 pipeline proofs green under the unsupported contract.
+- [x] Merge the S2a-2 round-1 fixes and keep the S2a-3 pipeline proofs green under the unsupported contract.
 - [ ] Lower and execute stage B constructs seam by seam, each with kernel tests and differential rows.
-- [ ] Record oracle snapshots for stage B cases and replay them on both cores.
-- [ ] Merge the S2a-3 round-2 fixes and resolve every review-330-r1 finding with differential tests across fuel 1, 4096 and max.
-- [ ] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
+- [x] Record oracle snapshots for stage B cases and replay them on both cores.
+- [x] Merge the S2a-3 round-2 fixes and resolve every review-330-r1 finding with differential tests across fuel 1, 4096 and max.
+  - Aborts skip inline bodies; a capture status stays with its command; `[[ ! ...` and unary left operands are unsupported.
+  - One-shot shared work past a slice end is carried as debt and paid one quantum per poll; the validator checks substitution targets.
+- [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
