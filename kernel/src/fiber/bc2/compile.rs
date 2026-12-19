@@ -561,9 +561,9 @@ impl Front {
                     (self.count, self.stmt, self.closed, self.had_cmd, self.word, self.cond) = (self.count + 1, true, true, true, 0, 0);
                     return Ok(None);
                 }
-                // An unquoted `!` operand is the negation operator, outside this grammar.
+                // An unquoted `!` or unary test operator on the left is outside this grammar.
                 c => {
-                    if bare && (text == b"]]" || (c == 1 && text == b"!")) { return Ok(Some(End::Unsupported)); }
+                    if bare && (text == b"]]" || (c == 1 && (text == b"!" || (text.len() == 2 && text.first() == Some(&b'-'))))) { return Ok(Some(End::Unsupported)); }
                     self.cond += 1;
                     return self.word(tok, (start, end, flags), if c == 1 { K_COND } else { K_PAT }, (0, 0), src, code);
                 }
