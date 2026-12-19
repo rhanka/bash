@@ -3,12 +3,12 @@
 use super::*;
 use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
-pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32;
-pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6;
+pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_IO: u8 = 8; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32;
+pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_REDIR: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6;
 const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1;
 
 #[derive(Clone, Copy)]
-pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
+pub(super) enum Tok { Eof(u32, u32), Newline(u32, u32), Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
 pub(super) enum LexErr { Mem(MemError), Unsupported, Syntax { line: u32, col: u32, msg: &'static [u8] } }
 impl From<MemError> for LexErr { fn from(e: MemError) -> Self { Self::Mem(e) } }
 
@@ -57,12 +57,15 @@ fn arith_cmd_odd(b: &[u8]) -> bool {
 fn op_match(a: u8, b: u8, cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
     Ok(match (a, b) {
         (b'<' | b'>', c) if cond && !matches!(c, b'<' | b'>' | b'(' | b'&' | b'|') => Some((OP_CMP, 1)),
-        (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'<', _) | (b'>', _) | (b'(', b'(') => return Err(LexErr::Unsupported),
+        (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'(', b'(')
+        | (b'<', b'<' | b'&' | b'>' | b'(') | (b'>', b'&' | b'|' | b'(') => return Err(LexErr::Unsupported),
         (b';', _) => Some((OP_SEMI, 1)),
         (b'&', b'&') => Some((OP_BIN, 2)),
         (b'&', _) => return Err(LexErr::Unsupported),
         (b'|', b'|') => Some((OP_BIN, 2)),
         (b'|', _) => Some((OP_BIN, 1)),
+        (b'>', b'>') => Some((OP_REDIR, 2)),
+        (b'>' | b'<', _) => Some((OP_REDIR, 1)),
         (b'(', _) => Some((OP_LP, 1)),
         (b')', _) => Some((OP_RP, 1)),
         _ => None,
@@ -197,7 +200,7 @@ impl Lex {
                 (1, Some(b'\n')) => self.mode = 0,
                 (0, Some(b'\\')) if next == Some(b'\n') => self.adv2(pool, &mut rem, false)?,
                 (0, Some(b'#')) => self.mode = 1,
-                (0, Some(b'\n')) => { self.adv(pool, &mut rem, false)?; return self.emit(Tok::Newline); }
+                (0, Some(b'\n')) => { let (l, c) = (self.line, self.col); self.adv(pool, &mut rem, false)?; return self.emit(Tok::Newline(l, c)); }
                 // An arithmetic command is one token: its ASCII body fits one scan step.
                 (0, Some(b'(')) if !self.cond && next == Some(b'(') => {
                     let body = pool.slice((self.at + 2).min(self.end), self.end).unwrap_or(b"");
@@ -214,7 +217,17 @@ impl Lex {
                     return self.emit(Tok::Op { kind, start, end: self.at as u32, line, col });
                 } else { (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.ident, self.prev_dollar, self.mode) = (self.at, self.at, self.at, self.line, self.col, 0, false, false, 2); },
                 (_, None) => return self.end_word(pool),
-                (_, Some(c)) if is_delim(c) => return self.end_word(pool),
+                (_, Some(c)) if is_delim(c) => {
+                    if !self.cond && matches!(c, b'<' | b'>') {
+                        let raw = pool.slice(self.tok_s, self.at).unwrap_or(b"");
+                        if self.pooled { return Err(LexErr::Unsupported); }
+                        if self.flags == 0 && !raw.is_empty() && raw.iter().all(u8::is_ascii_digit) { self.flags |= W_IO; }
+                        else if self.flags & W_QUOTED == 0 && raw.strip_prefix(b"{").and_then(|s| s.strip_suffix(b"}")).is_some_and(syntax::identifier) {
+                            return Err(LexErr::Unsupported);
+                        }
+                    }
+                    return self.end_word(pool);
+                }
                 (_, Some(b'`')) => return Err(LexErr::Unsupported),
                 (_, Some(b'\\')) if next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
                 (_, Some(b'\\')) => { (self.flags, self.ident, self.prev_dollar) = (self.flags | W_QUOTED | W_SPECIAL, false, false); self.adv2(pool, &mut rem, true)?; }

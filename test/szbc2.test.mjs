@@ -626,6 +626,84 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
   }
 });
 
+test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections match on both cores", () => {
+  const execVfs = (mod, script, fuel, cancelAt = 0, overrides = []) => {
+    const { fiber, vfs } = spawn(mod, script, overrides);
+    vfs.op({ tag: "mkdir", val: { path: enc("/d"), recursive: true } });
+    for (const [p, b] of [["/in", "hello\nworld\n"], ["/big", "z".repeat(4096) + "\n"]])
+      vfs.op({ tag: "write-file", val: { path: enc(p), data: enc(b), offset: undefined, truncate: true, mode: undefined, mtimeMs: undefined } });
+    vfs.mountHost(enc("/m"), 7); vfs.takeDirty();
+    const calls = []; let step = fiber.run(fuel);
+    for (let i = 0; i < 30000 && step.tag !== "done"; i++) {
+      if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
+      const { epoch, req } = step.val;
+      calls.push(req.tag === "custom-command" ? Number(req.val.inputLen) : req.tag);
+      if (req.tag === "custom-command") fiber.pushCallData(epoch, "stdout", enc("FOO\n"));
+      if (cancelAt && calls.length === cancelAt) { step = { tag: "done", val: fiber.cancel("aborted") }; break; }
+      step = fiber.resume(epoch, { tag: "command-exit", val: 0 });
+    }
+    assert.equal(step.tag, "done", script);
+    const dirty = vfs.takeDirty().map(p => dec(p.path)).sort();
+    const files = Object.fromEntries(dirty.map(p => { try { const r = vfs.op({ tag: "read-file", val: { path: enc(p), offset: 0n, len: 65536 } }); return [p, r.tag === "ok" && r.val.tag === "data" ? dec(r.val.val) : r.tag]; } catch (e) { return [p, "err:" + e.code]; } }));
+    const res = { exit: step.val.exitCode, status: step.val.status, limit: step.val.limitName, out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)), calls, dirty, files, env: step.val.env.map(v => `${dec(v.name)}=${dec(v.value)}`), cov: [...fiber.takeCoverage(4096)] };
+    fiber[Symbol.dispose]?.(); vfs[Symbol.dispose]?.(); return res;
+  };
+  for (const [script, cancelAt, ov] of [
+    ["echo hi > /a; echo bye >> /a; cat < /a; > /a echo ok; echo x > /a y >> /b z; cat /a; cat /b", 0, []],
+    ["echo old > /f; echo hi > /f \"$(cat /f)\"; cat /f; nosuch 2> /e; echo $?; cat /e; cat 2> /e < /no; echo $?; cat /e", 0, []],
+    ["x=$(exit 2) > /a; echo $?; x=$(exit 2) < /in; echo $?; echo hi; > /a; echo \"[$_]\"", 0, []],
+    ["cat < /no | echo ok; echo $?; set -o pipefail; cat < /no | echo ok; echo $?; exit 3 > /a | cat; echo $?", 0, []],
+    ["echo hi 1< /in; echo $?; echo hi 0> /a; cat /a; echo hi 3> /a; echo $?; echo hi > /d; echo $?; cat < /d; echo $?", 0, []],
+    ["echo hi > /a; (", 0, []], ["echo $((08+1)) > /never; echo $?", 0, []], ["echo hi >", 0, []], ["echo hi > ;", 0, []], ["echo hi >\n", 0, []],
+    ["foo < /in > /o; cat /o", 0, []], ["foo < /in > /o; foo > /o2", 1, []], ["cat < /big > /o; wc -c < /o", 0, []],
+    ["echo hi > " + "x".repeat(1025), 0, []], ["cat < /in", 0, [{ name: "maxInputBytes", value: 4n }]],
+    ["echo hi 3> /a", 0, [{ name: "maxFileDescriptors", value: 0n }]], ["printf aaaa > /a; echo aaaaaaaaaa", 0, [{ name: "maxOutputSize", value: 8n }]],
+    ["echo hi > '$f'; cat '$f'; echo ok > \"\\$g\"; cat \"\\$g\"", 0, []],
+    // Review-331 B1: hard-limit ordering before redirections (and N3 coverage parity).
+    ["echo hi > /f", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["echo a b c > /f; cat /f", 0, [{ name: "maxArrayElements", value: 1n }]],
+    ["echo a b c > /f; cat /f", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["echo a > /f b c", 0, [{ name: "maxArrayElements", value: 1n }]],
+    ["echo a > /f b c", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["echo a b > /f; cat /f", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["cat < /in > /f; cat /f", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["cat < /in", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["nosuch > /f", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["> /f", 0, [{ name: "maxArrayElements", value: 0n }]],
+    ["[ -f /a ] 1> \"\"", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["[ -f /a ] 1> .", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["exit 3 2>> /a 1> .\n[ -f /a ] 2< . || wc -c 2>/b 2< /in; echo done", 0, [{ name: "maxArrayElements", value: 2n }]],
+    ["echo a b c", 0, [{ name: "maxArrayElements", value: 1n }]],
+  ]) {
+    const exp = execVfs(shipped, script, fuels.at(-1), cancelAt, ov);
+    for (const fuel of fuels) { assert.deepEqual(execVfs(shipped, script, fuel, cancelAt, ov), exp, script); if (candidate) assert.deepEqual(execVfs(candidate, script, fuel, cancelAt, ov), exp, `${script} @${fuel}`); }
+  }
+  if (!candidate) return;
+  for (const [s, ov] of [
+    ["foo; echo hi > /m/f", []], ["foo; echo hi >> /m/f", []], ["foo; cat < /m/f", []], ["echo a; f=/m/x; echo hi > \"$f\"", []],
+    ["foo; echo hi > /dev/null", []], ["foo; echo hi > /dev/stdout", []], ["foo; cat < /dev/zero", []],
+    ["echo a; f=/dev/null; echo hi > \"$f\"", []], ["echo a > /zz; f=/dev/null; echo hi > \"$f\"", []],
+    ["f=/dev/null; echo hi > /a > \"$f\"", []], ["echo a; echo hi > \"$(echo /a)\"", []],
+    ["echo a; echo hi > \"${u:-/m/x}\"", []], ["echo a; echo hi > \"$(echo /dev/null)\"", []],
+    ["[ -f /a ] 1> \"$x\"", []], ["[ -f /a ] 1> \"$x\"", [{ name: "maxArrayElements", value: 2n }]],
+    ["foo; echo hi 1>&2", []], ["foo; echo hi &> /a", []], ["foo; echo hi >| /a", []], ["foo; cat <> /a", []],
+    ["foo; cat <<< hi", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
+    ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo *", []],
+    ["foo; if true; then echo a; fi > /a", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; }; f", []],
+  ])
+    for (const fuel of fuels) assert.deepEqual([execVfs(candidate, s, fuel, 0, ov)].map(c => [c.exit, c.err, c.out, c.calls.length, c.dirty.length])[0], [2, "sh2: unsupported\n", "", 0, 0], `${s} @${fuel}`);
+  let seed = 0x52c1a5a5, ran = 0;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296), pick = a => a[Math.floor(rng() * a.length)];
+  const red = () => pick([">", ">>", "<", "1>", "2>", "2>>", "0<", "3>", "0>", "1<"]) + " " + pick(["/a", "/b", "/e", "/in", "/no", "/d", "'/a'", "\"/b\"", "\"$(echo /a)\"", "\"${u:-/b}\"", "/m/x", "/dev/null"]);
+  for (let i = 0; i < 120; i++) {
+    const s = pick(["echo a", "cat", "foo", "nosuch", "x=$(exit 2)", "echo $((08+1))", ""]) + " " + red() + (rng() < 0.5 ? " " + red() : "") + (rng() < 0.35 ? " | cat" : "") + "; echo $?";
+    const fuel = fuels[i % 4], cur = execVfs(candidate, s, fuel);
+    if (cur.err === "sh2: unsupported\n") assert.deepEqual([cur.exit, cur.out, cur.calls.length, cur.dirty.length], [2, "", 0, 0], s);
+    else { assert.deepEqual(cur, execVfs(shipped, s, fuels.at(-1)), `${s} @${fuel}`); ran++; }
+  }
+  assert.ok(ran > 60, String(ran));
+});
+
 test("SZ-BC2 S3a arithmetic and condition rows match on both cores", () => {
   const [c, snap] = ["case", "snap"].map(k => JSON.parse(readFileSync(new URL(`./cases/szbc2/staged.${k}.json`, import.meta.url))));
   c.steps.forEach((step, k) => compare(step.script, snap.steps[k].exitCode, snap.steps[k].stdout));
