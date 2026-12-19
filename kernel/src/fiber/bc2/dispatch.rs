@@ -33,18 +33,8 @@ pub(super) struct Run {
     field: KBytes,
     values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
-    marks: KVec<usize>,
-    segs: KVec<Seg>,
-    held: Option<KBytes>,
-    param: usize,
-    split: bool,
-    present: bool,
-    open: bool,
-    start: usize,
-    meta: bool,
-    asm: Option<Asm>,
-    started: bool,
-    loops: KVec<Loop>,
+    marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
+    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, loops: KVec<Loop>,
 }
 
 impl Run {
@@ -133,9 +123,7 @@ impl Fiber {
                 if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
                 continue;
             }
-            // Opening a split word charges for its delimiter load instead.
-            let r = &self.vm.bc.run;
-            if i.op != END_WORD || !r.split || r.asm.is_some() { self.charge_work(1)?; }
+            self.charge_work(1)?;
             let r = &mut self.vm.bc.run;
             let mut next = i.next;
             match i.op {
@@ -334,7 +322,6 @@ impl Fiber {
     fn bc_assemble(&self, asm: &mut Option<Asm>, segs: &[Seg], values: &mut KVec<KBytes>) -> Result<bool, Fail> {
         let ast = Ast::new_in(&self.live);
         let ex = Expander { fiber: self, ast: &ast };
-        let open = asm.is_none();
         let a = match asm {
             Some(a) => a,
             None => {
@@ -344,15 +331,11 @@ impl Fiber {
                 asm.insert(Asm { fields, delims: Delimiters::new(), ready: false, split, seg: 0, off: 0 })
             }
         };
-        // One delimiter chunk per tick: a one-tick credit makes the shared
-        // loader stop after a single chunk. The opening tick is charged here.
+        // One delimiter chunk per tick: a one-tick credit makes the shared loader stop after a single chunk.
         if !a.ready {
-            let saved = (self.fuel.get(), self.fuel_credit.get());
-            (self.fuel.set(0), self.fuel_credit.set(1));
+            let saved = (self.fuel.replace(0), self.fuel_credit.replace(1));
             let done = a.delims.prepare(&ex);
-            let used = self.fuel_credit.get() == 0;
             (self.fuel.set(saved.0), self.fuel_credit.set(saved.1));
-            if used && open { self.charge_work(1)?; }
             a.ready = done?;
             if !a.ready { return Ok(false); }
         }

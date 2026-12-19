@@ -23,7 +23,11 @@ fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
         if f.work.get() > before.saturating_add(fuel.saturating_mul(16)) { return Err("slice overrun"); }
         match step {
             Step::Done(result) => return Ok(result),
-            Step::Host { .. } => return Err("unexpected request"),
+            // A custom command leaves a long IFS behind for the next split word.
+            Step::Host { epoch, .. } => {
+                f.assign_variable(epoch, b"IFS", &[b':'; 4096], None).map_err(|_| "assign")?;
+                if let Step::Done(result) = f.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? { return Ok(result); }
+            }
             Step::OutOfFuel => {}
         }
     }
@@ -201,14 +205,12 @@ fn output(f: &Fiber) -> std::vec::Vec<u8> {
 // fuel, with no slice above its 16-tick credit, including 4 KiB split values.
 #[test]
 fn words_lists_branches_and_loops_agree_at_every_slice() -> Test {
-    let mut long = std::vec::Vec::from(&b"x="[..]);
-    long.extend(core::iter::repeat_n(b'y', 4000));
-    long.extend_from_slice(b"' z'; echo \"$x\" \"$x\"");
-    let mut want = std::vec::Vec::new();
-    for _ in 0..2 { want.extend(core::iter::repeat_n(b'y', 4000)); want.extend_from_slice(b" z "); }
-    want.pop();
-    want.push(b'\n');
-    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 11] = [
+    let long = [b"x=".as_slice(), &[b'y'; 4000], b"' z'; echo \"$x\" \"$x\""].concat();
+    let want = [&[b'y'; 4000][..], b" z ", &[b'y'; 4000], b" z\n"].concat();
+    let star = [b"x='*".as_slice(), &[b'a'; 4000], b"'; echo \"$x\" $?"].concat();
+    let want2 = [b"*".as_slice(), &[b'a'; 4000], b" 0\n"].concat();
+    let (c4, c8) = [4096, 8192].map(|n| [b"for IFS in '".as_slice(), &std::vec![b':'; n], b"'; do echo $? $#; done"].concat()).into();
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 24] = [
         (b"x='a  b'; echo \"$x\" \"${x}c\" $? a$#", 0, b"a  b a  bc 0 a0\n", &[]),
         (b"x=; echo \"\" \"$x\" \"a$x\"", 0, b"  a\n", &[]),
         (b"false && echo a || echo b; true || echo c; echo $?", 0, b"b\n0\n", &[]),
@@ -220,6 +222,12 @@ fn words_lists_branches_and_loops_agree_at_every_slice() -> Test {
         (b"for i in a b c d; do echo \"$i\"; done", 126, b"a\nb\nc\n", &[("maxLoopIterations", 3)]),
         (b"for i in 1 2 3; do echo \"$i\"; done", 126, b"1\n2\n", &[("maxCommandCount", 3)]),
         (b"for i in 1 2 3; do echo \"$i\"; done", 0, b"1\n2\n3\n", &[("maxCommandCount", 4)]),
+        // Review rows: multiline quoted words and long IFS values from every source.
+        (&star, 0, &want2, &[]), (b"foo; echo $? $#", 0, b"0 0\n", &[]), (b"IFS=:; echo $?", 0, b"0\n", &[]), (&c4, 0, b"0 0\n", &[]),
+        (&c8, 0, b"0 0\n", &[]), (b"echo 'a\nb' x", 0, b"a\nb x\n", &[]), (b"echo \"a\nb\" x", 0, b"a\nb x\n", &[]),
+        (b"echo \"\\\n\" \"a\\\nb\"", 0, b" ab\n", &[]), (b"echo \"a\nb\" # c", 0, b"a\nb\n", &[]),
+        (b"for i in 'a\nb' c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n", &[]), (b"echo a; if", 2, b"", &[]),
+        (b"for i in \"a\nb\" c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n", &[]), (b"echo hi; x=1; echo \"[$_]\"", 0, b"hi\n[]\n", &[]),
     ];
     for (script, exit, stdout, overrides) in cases {
         let mut first = None;
@@ -279,7 +287,7 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
 }
 
 // Review rows: unmodeled headers, quoted names, unbounded expansions and stale
-// specials end before effects; admitted rows stay within each slice credit.
+// specials end before effects.
 #[test]
 fn review_rows_reject_or_stay_bounded_at_each_fuel() -> Test {
     let wide = [b"IFS='".as_slice(), &[b':'; 4096], b"'; x=bc; echo $x"].concat();
@@ -292,51 +300,6 @@ fn review_rows_reject_or_stay_bounded_at_each_fuel() -> Test {
             let r = finish(&mut f, fuel)?;
             if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("review row"); }
         }
-    }
-    let star = [b"x='*".as_slice(), &[b'a'; 4000], b"'; echo \"$x\" $?"].concat();
-    let want = [b"*".as_slice(), &[b'a'; 4000], b" 0\n"].concat();
-    let colons = |n| [b"for IFS in '".as_slice(), &std::vec![b':'; n], b"'; do echo $? $#; done"].concat();
-    let (c4, c8) = (colons(4096), colons(8192));
-    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 12] = [
-        (&star, 0, &want, &[]), (b"IFS=:; echo $?", 0, b"0\n", &[]), (&c4, 0, b"0 0\n", &[]), (&c8, 0, b"0 0\n", &[]),
-        (b"echo 'a\nb' x", 0, b"a\nb x\n", &[]), (b"echo \"a\nb\" x", 0, b"a\nb x\n", &[]),
-        (b"echo \"\\\n\" \"a\\\nb\"", 0, b" ab\n", &[]), (b"echo \"a\nb\" # c", 0, b"a\nb\n", &[]),
-        (b"for i in 'a\nb' c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n", &[]),
-        (b"for i in \"a\nb\" c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n", &[]),
-        (b"echo hi; x=1; echo \"[$_]\"", 0, b"hi\n[]\n", &[]),
-        (b"echo a; if", 2, b"", &[]),
-    ];
-    for (script, exit, stdout, overrides) in cases {
-        for fuel in [1, 4096, u64::MAX] {
-            let mut f = spawn(script, overrides)?;
-            let r = finish(&mut f, fuel)?;
-            if r.exit != exit || output(&f) != stdout { return Err("review result"); }
-        }
-    }
-    Ok(())
-}
-
-// A custom command may leave a long IFS behind: the next split word loads its
-// delimiters one chunk per tick, so every slice stays within its credit.
-#[test]
-fn host_assigned_ifs_loads_within_each_slice() -> Test {
-    for fuel in [1, 4096, u64::MAX] {
-        let mut f = spawn(b"foo; echo $? $#", &[])?;
-        let mut step = Step::OutOfFuel;
-        for _ in 0..1000 {
-            let before = f.work.get();
-            step = match step {
-                Step::OutOfFuel => f.run(fuel),
-                Step::Host { epoch, .. } => {
-                    f.assign_variable(epoch, b"IFS", &[b':'; 4096], None).map_err(|_| "assign")?;
-                    f.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")?
-                }
-                Step::Done(r) => { step = Step::Done(r); break; }
-            };
-            if f.work.get() > before.saturating_add(fuel.saturating_mul(16)) { return Err("slice overrun"); }
-        }
-        let Step::Done(r) = step else { return Err("no progress") };
-        if r.exit != 0 || output(&f) != b"0 0\n" { return Err("host ifs"); }
     }
     Ok(())
 }

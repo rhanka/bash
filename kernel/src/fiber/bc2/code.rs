@@ -20,12 +20,8 @@ pub(super) const NOT: u8 = 16;
 pub(super) const MARK: u8 = 17;
 
 // MARK operands: compound starts, loop condition ticks and the loop status slot.
-pub(super) const M_IF: u32 = 0;
-pub(super) const M_FOR: u32 = 3;
-pub(super) const M_TOP: u32 = 4;
-pub(super) const M_SAVE: u32 = 5;
-pub(super) const M_POP: u32 = 6;
-pub(super) const M_STMT: u32 = 7;
+pub(super) const M_IF: u32 = 0; pub(super) const M_FOR: u32 = 3; pub(super) const M_TOP: u32 = 4;
+pub(super) const M_SAVE: u32 = 5; pub(super) const M_POP: u32 = 6; pub(super) const M_STMT: u32 = 7;
 
 // STATUS operand of a bare assignment: status 0 and an unset last argument.
 pub(super) const ASSIGNED: u32 = u32::MAX;
