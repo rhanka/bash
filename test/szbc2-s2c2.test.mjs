@@ -120,6 +120,9 @@ export const rows = [
   "foo > /m/out; cat /m/out; foo >&2; foo 2>&1 >/dev/null | cat; foo < /m/f; foo <> /m/f > /dev/null; echo $?",
   "echo hi > /m/f > /m/g; cat /m/f /m/g; echo a 2>/m/e > /dev/stderr; cat /m/e; echo b > /m/f 1>&2; cat /m/f",
   "if true; then echo a > /m/i; fi; cat /m/i; while false; do :; done > /dev/null; { echo g; } 2>&1; echo $?",
+  "if true; then echo x; fi > /dev/null; echo $?; { echo a; } >&2; for i in 1 2; do echo $i; done > /m/f; cat /m/f; { cat; cat; } < /m/f",
+  "{ echo a; nosuch; } &> /m/g; cat /m/g; { cat; } <> /in; { cat; } <&0 <<< q; { echo a >&3; } 3>&1; { echo a; } >&-; echo $?",
+  "f() { echo in; echo err >&2; }; f 2>&1 >/dev/null | cat; f &> /m/h; cat /m/h; f > /dev/stderr 2>/m/e; cat /m/e",
   "echo a 0<&3", "echo a >&$x", "echo a > $f", "cat 0<&5-", "x=/m/f; echo a > $x", "echo a 0>&4",
   "echo a >&", "echo a &>", "echo a <>", "cat <&", "echo a >|",
 ];
@@ -127,8 +130,8 @@ export const rows = [
 test("SZ-BC2 S2c-2 device, host-mount and descriptor redirections match on both cores at each fuel", () => {
   let unsup = 0;
   for (const s of rows) unsup += diff(s, [], true);
-  // Only fd 0 duplications from a descriptor above 2, dynamic targets and the redirected compound.
-  if (candidate) assert.equal(unsup, 7);
+  // Only fd 0 duplications from a descriptor above 2 and dynamic targets.
+  if (candidate) assert.equal(unsup, 6);
 });
 
 test("SZ-BC2 S2c-2 limits trip at the same point on both cores", () => {
