@@ -43,7 +43,10 @@ Port stage D arithmetic and conditions to the candidate engine: `$(( ))` with th
 Slice S3a of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does not fit, with a measured split proposal.
 
 ## Plan / Todo (lot-based)
-- [ ] Lex `((`, `[[` operators and widen `$(( ))` to every operator the shared evaluator accepts.
-- [ ] Lower `(( ))` and `[[ ]]` with short-circuit jumps, patterns and `=~`; kernel tests per seam.
-- [ ] Record oracle snapshots for stage D cases and replay them on both cores at every fuel, with a stage D fuzz.
-- [ ] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
+- [x] Lex `((`, `[[` operators and widen `$(( ))` to every operator the shared evaluator accepts.
+- [x] Lower `(( ))` and `[[ ]]` with short-circuit jumps, patterns and `=~`; kernel tests per seam.
+- [x] Record oracle snapshots for stage D cases and replay them on both cores at every fuel, with a stage D fuzz.
+- [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
+- [x] Merge the PR #330 work-accounting fix: `TEST` arithmetic, pattern, integer and regex calls run under `bc_step`.
+- [x] Resolve review-332-r1: command-like or blank-run `(( ))` bodies and `-z`/`-n` before a binary operator are
+  unsupported; pattern escapes and `(( ))` bodies escape `maxStringLength`; rows replay shipped vs candidate at fuel 1, 7, 4096 and max.

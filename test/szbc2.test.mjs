@@ -739,3 +739,37 @@ if (candidate) test("SZ-BC2 S2b work limits trip at one point for every fuel on 
   }
   assert.ok(tripped > set.size, String(tripped));
 });
+
+// Review 332: each row on shipped and candidate at fuel 1, 7, 4096 and max (status, streams,
+// VFS, trace and coverage). Rejected rows stop before any effect.
+if (candidate) test("SZ-BC2 S3a review-332 rows match on both cores or reject first", () => {
+  const tree = tail => "abcdefghijklmno".split("").map((c, k) => `${c}='${"bcdefghijklmnop"[k]}+${"bcdefghijklmnop"[k]}'; `).join("") + "p='1+1'; " + tail;
+  const lim = (name, value) => [{ name, value }];
+  for (const [script, overrides] of [
+    ["[[ 'a*b' == 'a*''b' ]]", lim("maxStringLength", 3n)], ["x='a.'; [[ 'a.b' =~ \"${x}b\" ]]", lim("maxStringLength", 3n)],
+    ["((  1 + 2  ))", lim("maxStringLength", 5n)], ["(( 1 + = 2 )); echo $?"], ["((1+2)); (( (1) ))"],
+    [`big='${"a".repeat(60000)}'; [[ $big =~ a.*b ]]; echo $?`],
+  ]) {
+    const want = run(shipped, script, fuels.at(-1), undefined, overrides);
+    for (const fuel of fuels) assert.deepEqual(run(candidate, script, fuel, undefined, overrides), want, script);
+  }
+  for (const script of [
+    "((echo hi))", "(( (echo hi) ))", "(( ! echo hi ))", "(( echo a && echo b ))", "(( 1 2 ))", "(( a b ))",
+    "((  /= 1 +   2 ))", "(( 1\t+\t=\t2 ))", "(( 1 #2 ))", "[[ -n == ]]", "[[ -z == ]]", "[[ -n != ]]", "[[ -z != ]]",
+    "[[ -n = ]]", "[[ -z = ]]", "[[ -n -eq ]]", "[[ -z -eq ]]", "[[ -n -ne ]]", "[[ -n -lt ]]", "[[ -n -le ]]", "[[ -n -gt ]]",
+    "[[ -n -ge ]]", "[[ -n -nt ]]", "[[ -n -ot ]]", "[[ -n -ef ]]", "[[ -n == && a ]]", "[[ ( -n == ) ]]", "[[ -z == || a ]]", "[[ ! -n == ]]",
+  ]) {
+    run(shipped, "foo; " + script, 1n);
+    for (const fuel of fuels) {
+      const r = run(candidate, "foo; " + script, fuel);
+      assert.deepEqual([r.result.exitCode, dec(r.err), dec(r.out), r.calls.length, r.dirty.length], [2, "sh2: unsupported\n", "", 0, 0], script);
+    }
+  }
+  // Arithmetic, pattern and regex tests past the one-shot step cap are unmodelled at every fuel.
+  for (const script of [tree("(( a + 1 ))"), tree("[[ a -eq 0 ]]"), tree("echo $(( a + 1 ))"), `big='${"a".repeat(2000)}'; [[ $big == *a*a*a*a*a*b ]]`]) {
+    for (const fuel of fuels) {
+      const r = run(candidate, script, fuel);
+      assert.deepEqual([r.result.exitCode, dec(r.err), dec(r.out), r.calls.length, r.dirty.length], [2, "sh2: unsupported\n", "", 0, 0], script);
+    }
+  }
+});
