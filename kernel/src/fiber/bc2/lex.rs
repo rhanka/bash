@@ -86,6 +86,7 @@ impl Lex {
     }
     fn push(&mut self, close: u8) -> Result<(), LexErr> {
         if self.nest.len() >= DEPTH_CAP as usize { return Err(LexErr::Unsupported); }
+        self.prev_dollar = false;
         if close == Q_PAREN { (self.paren_ws, self.paren_cmt) = (true, false); }
         Ok(self.nest.try_push((close, self.line))?)
     }
@@ -132,11 +133,11 @@ impl Lex {
                         Q_DQ => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `\"'" },
                         _ => LexErr::Unsupported,
                     }),
-                    Some(b'\'') if top == Q_ANSIC => { self.nest.pop(); self.adv(pool, &mut rem, true)?; }
+                    Some(b'\'') if top == Q_ANSIC => { self.nest.pop(); self.prev_dollar = false; self.adv(pool, &mut rem, true)?; }
                     Some(b'\\') if top == Q_ANSIC => self.adv2(pool, &mut rem, true)?,
                     Some(c) if c == top => {
                         if top == Q_SQ && self.nest.len() == 1 && self.flags & W_SPECIAL == 0 { self.seg_e = self.at; }
-                        self.nest.pop(); self.adv(pool, &mut rem, true)?;
+                        self.nest.pop(); self.prev_dollar = false; self.adv(pool, &mut rem, true)?;
                         if top == Q_PAREN { self.paren_ws = false; }
                         if top == Q_SQ && self.nest.is_empty() {
                             if self.byte(pool, self.at).is_none_or(is_delim) { return self.end_word(pool); }
@@ -145,7 +146,7 @@ impl Lex {
                     }
                     Some(b'`') if top != Q_SQ && top != Q_ANSIC => return Err(LexErr::Unsupported),
                     Some(b'\\') if top != Q_SQ && top != Q_ANSIC && next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
-                    Some(b'\\') if top != Q_SQ && top != Q_ANSIC => { if top == Q_PAREN { self.paren_ws = false; } self.adv2(pool, &mut rem, true)?; }
+                    Some(b'\\') if top != Q_SQ && top != Q_ANSIC => { if top == Q_PAREN { self.paren_ws = false; } self.prev_dollar = false; self.adv2(pool, &mut rem, true)?; }
                     Some(b'$') if top == Q_DQ && matches!(next, Some(b'(' | b'{')) => { self.push(if next == Some(b'(') { Q_PAREN } else { Q_BRACE })?; self.adv2(pool, &mut rem, true)?; }
                     Some(b'$') if matches!(top, Q_PAREN | Q_BRACE) && matches!(next, Some(b'\'' | b'"' | b'(' | b'{')) => {
                         let c = match next { Some(b'\'') => Q_ANSIC, Some(b'"') => Q_DQ, Some(b'(') => Q_PAREN, _ => Q_BRACE };
@@ -154,9 +155,9 @@ impl Lex {
                     }
                     Some(b'(') if top == Q_PAREN => { self.push(Q_PAREN)?; self.adv(pool, &mut rem, true)?; }
                     Some(b'{') if top == Q_BRACE => { self.push(Q_BRACE)?; self.adv(pool, &mut rem, true)?; }
-                    Some(c @ (b'\'' | b'"')) if matches!(top, Q_PAREN | Q_BRACE) => { if top == Q_PAREN { self.paren_ws = false; } self.push(c)?; self.adv(pool, &mut rem, true)?; }
+                    Some(c @ (b'\'' | b'"')) if matches!(top, Q_PAREN | Q_BRACE) => { if c == b'\'' && self.prev_dollar { return Err(LexErr::Unsupported); } if top == Q_PAREN { self.paren_ws = false; } self.push(c)?; self.adv(pool, &mut rem, true)?; }
                     Some(b'#') if top == Q_PAREN && self.paren_ws => { self.paren_cmt = true; self.adv(pool, &mut rem, true)?; }
-                    Some(c) => { if top == Q_PAREN { self.paren_ws = is_delim(c); } self.adv(pool, &mut rem, true)?; }
+                    Some(c) => { if top == Q_PAREN { (self.paren_ws, self.prev_dollar) = (is_delim(c), c == b'$'); } else if top == Q_BRACE { self.prev_dollar = c == b'$'; } self.adv(pool, &mut rem, true)?; }
                 }
                 continue;
             }
@@ -179,6 +180,7 @@ impl Lex {
                 (_, Some(b'\\')) => { (self.flags, self.ident, self.prev_dollar) = (self.flags | W_QUOTED | W_SPECIAL, false, false); self.adv2(pool, &mut rem, true)?; }
                 // A quote, escape or expansion before `=` makes the word a command name.
                 (_, Some(c @ (b'\'' | b'"'))) => {
+                    if c == b'\'' && self.prev_dollar { return Err(LexErr::Unsupported); }
                     if c != b'\'' || self.at > self.tok_s || self.pooled { self.flags |= W_SPECIAL; }
                     (self.flags, self.ident, self.prev_dollar) = (self.flags | W_QUOTED, false, false);
                     self.push(c)?; self.adv(pool, &mut rem, true)?;

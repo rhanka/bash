@@ -334,6 +334,7 @@ impl Front {
         while rem > 0 && s.at < s.end {
             rem -= 1;
             if s.q == 4 {
+                if s.ansic_end >= s.end { return Ok(Err(End::Unsupported)); }
                 let b = src.byte(s.ansic_end).ok_or(code::Fault::Invalid)?;
                 if b == b'\\' && s.ansic_end + 1 < s.end { s.ansic_end += 2; }
                 else if b == b'\'' { (s.q, s.run) = (3, src.extra.len()); }
@@ -441,6 +442,7 @@ impl Front {
             s.run = s.at;
         }
         if s.at < s.end { self.scan = Some(s); return Ok(Ok(false)); }
+        if s.q != 0 { return Ok(Err(End::Unsupported)); }
         if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
         if let Some(end) = self.fin(s.kind, s.name, shell, code)? { return Ok(Err(end)); }
         Ok(Ok(true))
