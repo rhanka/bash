@@ -429,6 +429,42 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   let ran = 0;
   for (let i = 0; i < 400; i++) if (!checkDiff(list(3), [1n, 4096n, fuels.at(-1)][i % 3]).unsup) ran++;
   assert.ok(ran > 200, String(ran));
+  // Review 330: aborts skip inline bodies, capture statuses stay with their command, `[[ ! ...` is rejected.
+  const long = "1" + "+1".repeat(2000);
+  for (const [script, ok] of [
+    ["echo $((08+1)) \"$(echo one; echo two)\"", 1], ["echo $((08+1)) \"$(echo one; foo)\"", 1],
+    ["a=$((08+1)) b=\"$(echo one)\"; echo \"$a:$b\" $?", 1], ["for i in x y; do echo $((08+1)) \"$(echo a)\"; echo \"$i\"; done", 1],
+    ["echo \"$((08+1))$(echo boom)\"; echo $?", 1], ["[[ \"$(exit 3)\" == x ]]; a=1; echo $?", 1],
+    ["if [[ \"$(exit 3)\" == x ]]; then echo y; else a=1; fi; echo $?", 1], ["for i in \"$(exit 3)\"; do a=1; done; echo $?", 1],
+    ["echo \"$(exit 3)\" $((08+1)); a=1; echo $?", 1], ["a=$(exit 3) b=$((08+1)); c=1; echo $?", 1],
+    ["[[ x = a\\* ]] || [[ $(echo a) = \"\" ]] | x=\"a b\"; echo $?", 1],
+    ["if for i in \"$(echo p)\"; do [[ a=b = $# ]]; done; then echo A; else if v=a; then echo THEN; else echo ELSE; fi; fi", 1],
+    ["[[ \"!\" == ! ]]; echo $?; [[ a == ! ]]; echo $?; [[ \\! == '!' ]]; echo $?", 1],
+    ["a='1+1+1+1+1+1'; echo $((a+1))", 1], [`a='${long}'; echo $((a+1))`, 1], [`a=b; b='${long}'; echo $((a+1))`, 1],
+    ["set --" + " x".repeat(20) + "; echo $#", 1], ["set --" + " x".repeat(2000) + "; echo $#", 1], ["false | true; [[ a == a ]]; set; v=$(false | true); set", 1],
+    ["[[ ! == a ]]; echo $?", 0], ["[[ ! == ! ]]; echo $?", 0], ["[[ -n == a ]]; echo $?", 0], ["set -- p; echo \"[${#:-fallback}]\"", 0],
+  ]) {
+    for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).unsup, !ok, script);
+  }
+  // Stage B fuzz: aborts, substitutions, conditions and defaults around bare assignments.
+  const bpart = () => pick(["$((08+1))", "$((a+1))", "\"$(exit 3)\"", "\"$(echo a; echo b)\"", "\"$(foo)\"", "\"${u:-d}\"", "a", "$?"]);
+  const bcmd = () => pick([
+    () => "echo " + bpart() + " " + bpart(), () => "v=" + pick(["$(exit 2)", "$((08+1))", "$((a-1))", "\"$(echo x)\"", "1"]),
+    () => "a=" + pick(["1", "b", "x"]) + " v=" + bpart(), () => `[[ ${bpart()} == ${pick(["a", "x", "\"\""])} ]]`, () => "echo -n " + bpart(),
+  ])();
+  const bstmt = d => {
+    const r = d > 0 ? rng() : 0;
+    if (r < 0.6) return bcmd() + (rng() < 0.2 ? " | cat" : "");
+    if (r < 0.8) return `if ${bstmt(d - 1)}; then ${bstmt(d - 1)}; else ${bstmt(d - 1)}; fi`;
+    return `for i in ${bpart()} b; do ${bstmt(d - 1)}; done`;
+  };
+  let bran = 0;
+  for (let i = 0; i < 600; i++) {
+    let t = bstmt(2);
+    while (rng() < 0.5) t += pick(["; ", " && ", " || ", "\n"]) + bstmt(2);
+    if (!checkDiff(t + "; echo $?", [1n, 4096n, fuels.at(-1)][i % 3]).unsup) bran++;
+  }
+  assert.ok(bran > 300, String(bran));
 });
 
 test("SZ-BC2 S2a-3 pipelines, isolated stages, builtins and mounted I/O match on both cores", () => {
@@ -564,6 +600,11 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
 });
 
 test("SZ-BC2 S2b stage B rows match on both cores", () => {
+  // The recorded just-bash snapshots replay on both cores at every fuel.
+  for (const name of ["stageb", "review330"]) {
+    const [c, snap] = ["case", "snap"].map(k => JSON.parse(readFileSync(new URL(`./cases/szbc2/${name}.${k}.json`, import.meta.url))));
+    c.steps.forEach((step, k) => compare(step.script, snap.steps[k].exitCode, snap.steps[k].stdout));
+  }
   compare("echo -n hi; echo -e 'a\\tb'; echo -E 'a\\tb'; echo -ne 'x\\ny'", 0, "hia\tb\na\\tb\nx\ny");
   compare("x=-n; echo \"$x\" a; echo -- -n; echo '-n' x; echo -nn y; echo -e '\\x41\\0101'; echo -e 'a\\c' b; echo", 0, "a-- -n\nx-nn y\nAA\na\n");
   compare("a=4; echo $((2+3)) $((7-2)) $((a+1)) \"$((a - 10))x\"; echo $((0+0)) $? $((08+1)); echo $?", 0, "5 5 5 -6x\n1\n");
