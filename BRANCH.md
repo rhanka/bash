@@ -40,6 +40,10 @@ Slice S5b (`spec/lots/SZ-BC2.md` §6, row S5a / S5b / S5c): in the candidate eng
 ## Feedback Loop
 Slice S5b of SZ-BC2 §6. Brace words with substitutions, arithmetic, tilde or non-plain parameters, brace words longer than one scan step, mixed-case letter ranges in a `for` list, glob options (`shopt`, `set -f`) and tilde stay rejected with `sh2: unsupported` before effects.
 
+## Integration with S5a (PR #334) and S2c-2 (PR #344)
+`feat/szbc2-s2c2` (which already merges `feat/szbc2-s5a`) is merged into this branch (merge commit only, both sides kept). Their scope joins the allowed paths: `kernel/src/fiber/vm.rs` (one `#[cfg(feature = "bc2")]` module declaration), `test/szbc2-s2c2.test.mjs`, `test/szbc2-s5a.test.mjs`, `test/cases/szbc2-s2c2/**`, `test/cases/szbc2-s5a/**`, `test/parity/szbc2-s2c2.test.mjs`, `test/parity/szbc2-s5a.test.mjs`.
+Mark values: `M_DECL` (S5a) keeps 27, `M_GLOB`/`M_BRACE` move to 28/29; the code check still rejects a bare `M_DECL`. Array literal elements keep glob and brace bytes rejected at compile time.
+
 ## Plan / Todo (lot-based)
 - [ ] Lexer glob and brace flags, `M_GLOB` and `M_BRACE` marks, brace words through the shared parser and brace expansion.
 - [ ] Rust tests, `test/szbc2-s5b.test.mjs` differential, limits, work-limit fuel invariance and fuzz.
