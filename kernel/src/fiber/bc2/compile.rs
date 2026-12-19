@@ -2,6 +2,8 @@
 use super::*;
 use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 
+mod forms;
+
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
     let start = left.iter().rposition(|b| b & 0xC0 != 0x80);
@@ -129,7 +131,8 @@ impl NormHd {
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
 // One open compound: pending false branch, outer `&&`/`||` site, end patch base, loop head, for header and outer pipe.
 #[derive(Default)]
-struct Open { site: Option<Patch>, sc: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState }
+// A C-style for keeps its step span in `name`; a case keeps its pending `;&` jump in `fall`.
+struct Open { site: Option<Patch>, sc: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState, cfor: bool, fall: Option<Patch> }
 // A word scan in progress: cursor, pending run, ANSI-C end/state, quote mode and destination.
 #[derive(Clone, Copy)]
 struct Scan { at: usize, end: usize, run: usize, ansic_end: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32), ansi: quote::AnsiRun }
@@ -598,6 +601,8 @@ impl Front {
             return Ok(Some(None));
         }
         if text == b"{" { return self.open(1, code).map(Some); }
+        if text == b"case" { return self.case_open(code).map(Some); }
+        if text == b"esac" && top == Some(12) { return self.case_close(12, code).map(Some); }
         if text == b"}" && top == Some(1) {
             if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(Some(End::Unsupported))); }
             return self.close(code).map(|()| Some(None));
@@ -792,7 +797,7 @@ impl Front {
         }
         // A substitution body ends at its first closing parenthesis, never at the end of input.
         let tok = match tok {
-            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || self.frames.last() == Some(&0) => t,
+            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
             Tok::Op { kind: OP_RP, line, col, .. } if self.capture => Tok::Eof(line, col),
             Tok::Op { kind: OP_RP, .. } => return Ok(Some(End::Unsupported)),
             Tok::Eof(..) if self.capture => return Ok(Some(End::Unsupported)),
@@ -834,7 +839,8 @@ impl Front {
         if self.redir_fd.is_some() && !matches!(tok, Tok::Op { kind: OP_REDIR, .. }) { return Ok(Some(End::Unsupported)); }
         let header = self.fst != 0;
         if self.cond != 0 { return self.step_cond(tok, src, shell, code); }
-        if !header && !self.redirs.is_empty() && matches!(tok, Tok::Eof(..) | Tok::Newline(..) | Tok::Op { kind: OP_SEMI | OP_BIN | OP_RP, .. }) {
+        if let Some(&k @ 6..=11) = self.frames.last() { return self.case_tok(k, tok, src, shell, code); }
+        if !header && !self.redirs.is_empty() && matches!(tok, Tok::Eof(..) | Tok::Newline(..) | Tok::Op { kind: OP_SEMI | OP_BIN | OP_RP | lex::OP_CASE, .. }) {
             if let Some(&(mode_fd, op_end, start, end, flags)) = self.redirs.get(self.redir_idx) {
                 self.redir_idx += 1;
                 code.emit(QUOTED, &[op_end, op_end])?;
@@ -850,6 +856,7 @@ impl Front {
             Tok::Eof(l, c) => {
                 if let Some(&top) = self.frames.last() {
                     if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(End::Unsupported)); }
+                    if top == 12 { return Ok(Some(End::Syntax(l, c, forms::ESAC_EOF))); }
                     let body = self.word > 0 || self.asg || self.has_redir || self.opens.last().is_some_and(|o| o.n != self.count);
                     if self.fst == 2 || self.fst == 3 { return Ok(Some(End::Unsupported)); }
                     return Ok(Some(End::Syntax(l, c, match top {
@@ -908,6 +915,7 @@ impl Front {
                         self.had_cmd = false;
                     }
                     OP_BIN => return Ok(Some(End::Unsupported)),
+                    lex::OP_CASE if self.frames.last() == Some(&12) => return self.case_term(op.unwrap_or(b""), code),
                     lex::OP_CASE => return Ok(Some(End::Unsupported)),
                     OP_LP if !self.had_cmd => if let Some(e) = self.open(0, code)? { return Ok(Some(e)); },
                     OP_RP => {
