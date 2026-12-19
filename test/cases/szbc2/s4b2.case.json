@@ -1,0 +1,18 @@
+{
+  "id": "szbc2/s4b2",
+  "title": "S4b-2 case terminators, implicit for lists, C-style for and closing words after compounds",
+  "steps": [
+    {
+      "script": "for w in a b zz ''; do case $w in a) echo A;& b) echo B;;& *) echo s;; esac; done; false; case x in x) echo $?;; esac; case q in x) ;; esac; echo $?; case a in (b|a) echo m;;& *) echo n;; esac"
+    },
+    {
+      "script": "p='a*'; case 'a*' in \"$p\") echo lit;; esac; case abc in $p) echo glob;; esac | cat; case a in\na)\necho x\n;;\nesac\ncase a in esac; echo $?; case a in a) case b in b) echo n; esac;; esac; case a in a) (echo s) esac"
+    },
+    {
+      "script": "set -- p q; for x; do echo $x; done; for y do echo $y; done; for z\nin a; do echo $z; done; for (( i = 0 ; i < 3 ; i++ )); do echo $i; done; echo $?; for ((i=0,j=0;i<2;i++,j+=2)); do echo $i$j; done"
+    },
+    {
+      "script": "if (false) then :; else echo f; fi; { (echo g) }; while (false) do :; done; if true; then if true; then echo h; fi fi; ( for ((;;)); do echo a; exit 3; done ); echo $?"
+    }
+  ]
+}
