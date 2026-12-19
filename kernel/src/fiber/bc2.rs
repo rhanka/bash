@@ -214,3 +214,5 @@ mod tests;
 mod s4b3_tests;
 #[cfg(test)]
 mod s5c_tests;
+#[cfg(test)]
+mod s5c2_tests;
