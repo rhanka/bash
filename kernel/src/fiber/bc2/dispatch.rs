@@ -183,11 +183,7 @@ impl Fiber {
             }
             Some(Flow::Next) => Ok(None),
             Some(Flow::Yield) if self.has_active_cmd() => Ok(Some(Step::OutOfFuel)),
-            Some(Flow::Exit) if self.vm.exit_script => {
-                self.bc_end_io();
-                if self.bc_stage_unwind() { self.vm.exit_script = false; }
-                Ok(None)
-            }
+            Some(Flow::Exit) if self.vm.exit_script => Ok(None),
             Some(Flow::Exit) => Err(Invalid.into()),
             Some(Flow::Fail(f)) => Err(f),
             _ => Err(Invalid.into()),
@@ -200,6 +196,12 @@ impl Fiber {
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
         if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
         loop {
+            if self.vm.io.has_pending_writes() { if let Some(step) = self.bc_flush_host_writes()? { return Ok(Some(step)); } }
+            if self.vm.exit_script {
+                self.bc_end_io();
+                if self.bc_stage_unwind() { self.vm.exit_script = false; continue; }
+                self.bc_unwind_fds(0, 0); self.update_status()?; return Ok(None);
+            }
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
             let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
@@ -215,17 +217,12 @@ impl Fiber {
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
                 // this instruction parked. The shared driver resumes active frames.
                 if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
-                if self.vm.exit_script {
-                    self.bc_end_io();
-                    self.update_status()?;
-                    return Ok(None);
-                }
                 continue;
             }
-            // Resuming stage snapshot/teardown or chunked VFS reads charges its own ticks.
+            // Resuming stage snapshot/teardown or chunked VFS/host reads charges its own ticks.
             let r = &self.vm.bc.run;
             let resume_stage = (matches!(i.op, STAGE | CHILD) && r.prep.is_some())
-                || (i.op == REDIRECT && r.rd.is_some())
+                || (i.op == REDIRECT && (r.rd.is_some() || r.rwait.is_some()))
                 || (i.op == MARK && i.a == M_STAGE_END && r.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.tearing));
             if !resume_stage { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
@@ -247,7 +244,7 @@ impl Fiber {
                     if i.op == STATUS && i.a == code::ASSIGNED && r.redir_err { self.last_arg = None; }
                     self.bc_restore_fds();
                     let r = &mut self.vm.bc.run;
-                    (r.abort, r.started, r.subst, r.fd0, r.redir_err, self.last_exit) = (false, false, false, false, false, 1);
+                    (r.abort, r.started, r.subst, r.fd0, r.fd0_dup, r.redir_err, self.last_exit) = (false, false, false, false, false, false, 1);
                 }
                 self.vm.bc.run.pc = next;
                 continue;
@@ -297,7 +294,7 @@ impl Fiber {
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
                     self.bc_end_io();
                     let r = &mut self.vm.bc.run;
-                    (r.phase, r.subst, r.started, r.fd0, r.redir_err) = (Phase::Ready, false, false, false, false);
+                    (r.phase, r.subst, r.started, r.fd0, r.fd0_dup, r.redir_err) = (Phase::Ready, false, false, false, false, false);
                     self.last_arg = r.last.take();
                     if core::mem::take(&mut r.ret) { self.bc_leave()?; continue; }
                 }
@@ -345,7 +342,7 @@ impl Fiber {
                     // a decl-only command keeps the status its DECL op already set.
                     let assigned = if r.fd0 { 0 } else if r.subst { self.last_exit } else { 0 };
                     let st = if i.a == code::ASSIGNED { assigned } else if i.a == code::KEEP { self.last_exit } else { i.a as i32 };
-                    (self.last_exit, r.started, r.subst, r.fd0, r.redir_err) = (st, false, false, false, false);
+                    (self.last_exit, r.started, r.subst, r.fd0, r.fd0_dup, r.redir_err) = (st, false, false, false, false, false);
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
@@ -354,9 +351,11 @@ impl Fiber {
                 code::DEF => self.bc_define(&i)?,
                 code::BRK => next = self.bc_jump(&i)?,
                 code::RSAVE => {
+                    self.bc_compound_stdin_mode();
+                    let r = &mut self.vm.bc.run;
                     let u = r.undo.take();
                     r.cundo.try_push(u)?;
-                    (r.started, r.fd0, r.redir_err, next) = (false, false, false, i.a);
+                    (r.started, r.fd0, r.fd0_dup, r.redir_err, next) = (false, false, false, false, i.a);
                 }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
                     self.bc_enter_subst()?;
@@ -772,12 +771,13 @@ impl Fiber {
             Fail::Arith(m) => self.bc_arith_error(&m, false)?,
             f => return Err(f),
         }
+        self.bc_clear_redir_io();
         let r = &mut self.vm.bc.run;
         r.values.truncate(r.start);
         r.segs.clear();
         r.field.clear();
-        (r.held, r.asm, r.rd, r.abort, r.arr, r.elems) = (None, None, None, true, None, None);
-        (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.redir_err, r.dflags) = (0, 0, false, false, false, false, false, false, 0);
+        (r.held, r.asm, r.rd, r.rwait, r.abort, r.arr, r.elems) = (None, None, None, None, true, None, None);
+        (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.fd0_dup, r.redir_err, r.dflags) = (0, 0, false, false, false, false, false, false, false, 0);
         Ok(false)
     }
 
@@ -840,25 +840,17 @@ impl Fiber {
         (self.vm.bc.run.abort, self.vm.bc.run.redir_err) = (true, true); Ok(None)
     }
 
-    fn bc_install_fd(&mut self, fd: u32, entry: FdEntry) -> Result<(), Fail> {
-        let undo = self.vm.bc.run.undo.get_or_insert_with(|| FdUndo::new_in(&self.live, None));
-        self.fds.set(fd, entry, false, undo)?;
-        if fd == 0 {
-            if undo.prior_stdin.is_none() { undo.prior_stdin = Some((self.fds.input, None)); }
-            (self.fds.input, self.vm.bc.run.fd0) = (StdinMode::Descriptor, true);
-        }
-        Ok(())
-    }
-
     fn bc_redirect(&mut self, i: &Insn) -> Result<Option<Step>, Fail> {
+        if let Some(wait) = self.vm.bc.run.rwait.take() { return self.bc_resume_redir_wait(wait); }
         if let Some(rd) = self.vm.bc.run.rd.take() { return self.bc_read_redir(rd); }
         let (mode, fd) = (i.a >> 4, i.a & 15);
-        if mode > 5 { return Err(Invalid.into()); }
+        if mode > 7 { return Err(Invalid.into()); }
         let r = &mut self.vm.bc.run;
         let base = *r.marks.get(i.b as usize).ok_or(Invalid)?;
         if r.marks.len() != i.b as usize + 1 || r.values.len() != base + 1 { return Err(Invalid.into()); }
         r.marks.pop();
         let mut target = r.values.pop().ok_or(Invalid)?;
+        if mode >= 6 { return self.bc_redirect_dup(fd, mode == 7, &target); }
         // A here-string gains a newline, a `<<-` body loses its leading tabs; both become input.
         if mode >= 3 {
             if mode == 3 { target.try_push(b'\n')?; }
@@ -868,7 +860,7 @@ impl Fiber {
             self.fds.check_cap(fd, false, false, self.shell.lim.vals[array::I_FILE_DESC])?;
             let mut buf = KChunks::new_in(&self.live);
             buf.try_append(&target)?;
-            self.bc_install_fd(fd, FdEntry::Input(OpenFile::input_in(buf, false, &self.live)?))?;
+            self.bc_install_fd_dup(fd, FdEntry::Input(OpenFile::input_in(buf, false, &self.live)?), false)?;
             return Ok(None);
         }
         if target.len() > 1024 { return Err(Fail::TargetLength); }
@@ -882,9 +874,12 @@ impl Fiber {
         self.bc_step(|f| f.charge_work((cwd_len + target.len()) as u64 / BYTE_CHUNK as u64 + 1))?;
         let cwd = if target.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
         let Ok(path) = self.shell.root.resolve(cwd, &target) else { return self.bc_open_fail(&target, Code::NotFound, 0); };
-        // Compile admits literal VFS targets only, and cwd and noclobber are fixed for a run: never taken.
-        if path.starts_with(b"/dev/") || self.shell.root.resolve_host_mount(&path).is_some() || (self.opts.noclobber && mode == 0) { return Err(Invalid.into()); }
+        if path.starts_with(b"/dev/") || (self.opts.noclobber && mode == 0) { return Err(Invalid.into()); }
         self.fds.check_cap(fd, false, false, self.shell.lim.vals[array::I_FILE_DESC])?;
+        if self.shell.root.resolve_host_mount(&path).is_some() {
+            return if mode == 2 { self.bc_redirect_host_read(path, target, fd) }
+                else { self.bc_redirect_host_open(path, target, fd, mode == 1) };
+        }
         if mode == 2 {
             let size = match self.shell.root.op(Op::Stat(&path)) {
                 Ok(Ok_::Info(st)) if st.kind == FsKind::File => st.size,
@@ -896,7 +891,7 @@ impl Fiber {
             return self.bc_read_redir(rd);
         }
         match self.shell.root.op(Op::WriteFile { path: &path, data: b"", offset: None, truncate: mode == 0, mode: None, mtime_ms: None }) {
-            Ok(_) => self.bc_install_fd(fd, FdEntry::Output(OpenFile::new_in(path, KChunks::new_in(&self.live), mode == 1, false, false, false, &self.live)?))?,
+            Ok(_) => self.bc_install_fd_dup(fd, FdEntry::Output(OpenFile::new_in(path, KChunks::new_in(&self.live), mode == 1, false, false, false, &self.live)?), false)?,
             Err(code) => return self.bc_open_fail(&target, code, fd),
         }
         Ok(None)
@@ -913,7 +908,7 @@ impl Fiber {
             }
         }
         let RedirRead { fd, buf, .. } = KBox::into_inner(rd);
-        self.bc_install_fd(fd, FdEntry::Input(OpenFile::input_in(buf, false, &self.live)?))?;
+        self.bc_install_fd_dup(fd, FdEntry::Input(OpenFile::input_in(buf, false, &self.live)?), false)?;
         Ok(None)
     }
 

@@ -3,7 +3,7 @@
 use super::*;
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
 use crate::fs::Code;
-use crate::util::bytes_in;
+use crate::util::{bytes_in, parse_u64};
 
 pub(super) enum RedirWait {
     HostOpen { path: KBytes, target: KBytes, fd: u32, append: bool },
@@ -70,6 +70,35 @@ impl Fiber {
         }
     }
 
+    fn bc_close_fd(&mut self, fd: u32) -> Result<(), Fail> {
+        let undo = self.vm.bc.run.undo.get_or_insert_with(|| FdUndo::new_in(&self.live, None));
+        self.fds.close(fd, false, undo)?;
+        if fd == 0 {
+            if undo.prior_stdin.is_none() { undo.prior_stdin = Some((self.fds.input, None)); }
+            (self.fds.input, self.vm.bc.run.fd0, self.vm.bc.run.fd0_dup) = (StdinMode::Descriptor, true, false);
+        }
+        Ok(())
+    }
+
+    pub(super) fn bc_redirect_dup(&mut self, fd: u32, is_in: bool, target: &[u8]) -> Result<Option<Step>, Fail> {
+        if target == b"-" { self.bc_close_fd(fd)?; return Ok(None); }
+        let (digits, is_move) = match target.strip_suffix(b"-") { Some(d) if !d.is_empty() => (d, true), _ => (target, false) };
+        let src = parse_u64(digits).filter(|&v| v < u32::MAX as u64).map(|v| v as u32);
+        let entry = src.and_then(|s| self.fds.get(s).cloned()).filter(|e| if is_in { e.is_readable() } else { e.is_writable() });
+        let (Some(src), Some(entry)) = (src, entry) else {
+            let mut out = bytes_in(b"bash: ", &self.live)?;
+            out.try_extend_from_slice(digits)?; out.try_extend_from_slice(b": Bad file descriptor\n")?;
+            let w = self.write_out(Chan::Stderr, &out); self.bc_restore_fds(); w?;
+            (self.vm.bc.run.abort, self.vm.bc.run.redir_err) = (true, true);
+            return Ok(None);
+        };
+        self.fds.check_cap(fd, is_move && src >= 3 && src != fd, false, self.shell.lim.vals[array::I_FILE_DESC])?;
+        if fd == 0 && src == 0 && self.fds.grouped() { return Ok(None); }
+        self.bc_install_fd_dup(fd, entry, fd == 0 && src >= 3)?;
+        if is_move && src != fd { self.bc_close_fd(src)?; }
+        Ok(None)
+    }
+
     pub(super) fn bc_install_fd_dup(&mut self, fd: u32, entry: FdEntry, dup: bool) -> Result<(), Fail> {
         let undo = self.vm.bc.run.undo.get_or_insert_with(|| FdUndo::new_in(&self.live, None));
         self.fds.set(fd, entry, false, undo)?;
@@ -79,6 +108,13 @@ impl Fiber {
             (self.vm.bc.run.fd0, self.vm.bc.run.fd0_dup) = (true, dup);
         }
         Ok(())
+    }
+
+    pub(super) fn bc_compound_stdin_mode(&mut self) {
+        if !self.vm.bc.run.fd0 { return; }
+        let saved = match &self.fds.std[0] { FdEntry::Input(f) if self.vm.bc.run.fd0_dup => Some(f.group_pos.replace(f.pos.get())), _ => None };
+        if let Some(Some((_, cur))) = self.vm.bc.run.undo.as_mut().map(|u| &mut u.prior_stdin) { *cur = saved; }
+        self.fds.input = if saved.is_some() { StdinMode::Group } else { StdinMode::Stream };
     }
 
     pub(super) fn bc_pop_cundo(&mut self, to: usize) {
