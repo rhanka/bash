@@ -555,7 +555,9 @@ impl Front {
             3 | 4 if !op && !(bare && text == b"]]") => {
                 let kind = match self.cop { 0 | 1 => K_PAT, 10 => K_RE, _ => K_COND };
                 // A wholly quoted regex matches literally; another admits no quote, escape or name.
+                // Classification scans at most one scan step.
                 if kind == K_RE {
+                    if text.len() > lex::SCAN_STEP { return unsup; }
                     let inner = text.get(1..text.len().saturating_sub(1)).unwrap_or(b"");
                     if flags & (W_QUOTED | W_SPECIAL) == W_QUOTED || (text.len() > 1 && text.first() == Some(&b'"') && text.last() == Some(&b'"') && !inner.iter().any(|c| b"\"\\`".contains(c))) {
                         code.emit(MARK, &[M_RELIT])?;
@@ -575,6 +577,8 @@ impl Front {
         let pc = code.pc()?;
         let (ands, ors, neg) = self.clev.last().copied().unwrap_or((0, 0, false));
         while self.cand.len() > ands && text != b"&&" { code.patch(self.cand.pop().ok_or(code::Fault::Invalid)?, pc)?; }
+        // Pending branch sites stay under one scan step, so each patch run is bounded.
+        if self.cand.len() + self.cor.len() >= lex::SCAN_STEP { return unsup; }
         match text {
             b"&&" => self.cand.try_push(code.branch(JNZ, 0)?)?,
             b"||" => self.cor.try_push(code.branch(JZ, 0)?)?,

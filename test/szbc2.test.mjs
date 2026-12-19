@@ -761,6 +761,7 @@ if (candidate) test("SZ-BC2 S3a review-332 rows match on both cores or reject fi
     "((  /= 1 +   2 ))", "(( 1\t+\t=\t2 ))", "(( 1 #2 ))", "[[ -n == ]]", "[[ -z == ]]", "[[ -n != ]]", "[[ -z != ]]",
     "[[ -n = ]]", "[[ -z = ]]", "[[ -n -eq ]]", "[[ -z -eq ]]", "[[ -n -ne ]]", "[[ -n -lt ]]", "[[ -n -le ]]", "[[ -n -gt ]]",
     "[[ -n -ge ]]", "[[ -n -nt ]]", "[[ -n -ot ]]", "[[ -n -ef ]]", "[[ -n == && a ]]", "[[ ( -n == ) ]]", "[[ -z == || a ]]", "[[ ! -n == ]]",
+    `[[ a =~ ${"a".repeat(129)} ]]`, `[[ a${" && a".repeat(129)} ]]`, `[[ a${" || a".repeat(129)} ]]`,
   ]) {
     run(shipped, "foo; " + script, 1n);
     for (const fuel of fuels) {

@@ -682,6 +682,7 @@ fn review_332_rows_match_or_reject_with_bounded_slices() -> Test {
         b"((echo hi))".as_slice(), b"(( (echo hi) ))", b"(( ! echo hi ))", b"(( echo a && echo b ))", b"(( 1 2 ))", b"(( a b ))",
         b"((  /= 1 +   2 ))", b"(( 1\t+\t=\t2 ))", b"(( 1 #2 ))", b"[[ -n == ]]", b"[[ -z == ]]", b"[[ -n != ]]", b"[[ -z = ]]",
         b"[[ -n -eq ]]", b"[[ -n -nt ]]", b"[[ -n -ef ]]", b"[[ -n == && a ]]", b"[[ ( -n == ) ]]", b"[[ -z == || a ]]", b"[[ ! -n == ]]",
+        [b"[[ a =~ ".as_slice(), &b"a".repeat(129), b" ]]"].concat().as_slice(), [b"[[ a".as_slice(), &b" && a".repeat(129), b" ]]"].concat().as_slice(),
     ] {
         for fuel in FUELS {
             let mut f = spawn(&[b"echo a; ".as_slice(), script].concat(), &[])?;
