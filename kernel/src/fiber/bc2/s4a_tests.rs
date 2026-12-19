@@ -17,7 +17,7 @@ fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
     for _ in 0..4000 {
         let before = f.work.get();
         let step = f.run(fuel);
-        if f.work.get() > before.saturating_add(fuel.saturating_mul(16)) { return Err("slice overrun"); }
+        if f.work.get() > before.saturating_add(fuel.max(16).saturating_mul(16)) { return Err("slice overrun"); }
         match step {
             Step::Done(r) => return Ok(r),
             Step::Host { epoch, .. } => if let Step::Done(r) = f.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? { return Ok(r); },

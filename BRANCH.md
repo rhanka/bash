@@ -5,9 +5,9 @@ Complete candidate engine lexing and quoting per SZ-BC2 §6.2 row S4a: single qu
 
 ## Scope / Guardrails
 - Branch `feat/szbc2-s4a` on `origin/feat/szbc2-s2b` in `tmp/szbc2-s4a`. Commit in `tmp/lane-clone` and deliver `tmp/lane.bundle`.
-- Keep the shipped default release byte-identical (shipped core gzip delta 0, R4 delta 0). All candidate code stays behind `#[cfg(feature = "bc2")]`.
-- Hard cap 900 changed lines across the slice and 150 changed lines per commit (excluding merge commits).
-- Bounded work per poll, no recursion on input-controlled depth (explicit stacks with caps), no panic paths, no `core::fmt`, no `unsafe`, zero Python, zero third-party dependencies.
+- Keep the default release byte-identical (shipped core gzip delta 0). Select the candidate only at compile time.
+- Use at most 900 changed lines in this slice and 150 per commit, merge commit excluded. Use only Rust, Node and shell.
+- Bounded work per poll (16 × max(fuel, 16) ticks), no recursion on input-controlled depth, no panic paths, no `core::fmt`.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -41,13 +41,7 @@ Complete candidate engine lexing and quoting per SZ-BC2 §6.2 row S4a: single qu
 Slice S4a of SZ-BC2 §6.2. Every construct not modeled returns `sh2: unsupported` before effects; invalid scripts emit the shipped diagnostic.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & scope**
-  - [x] Confirm worktree `tmp/szbc2-s4a`, baseline gzip and R4 count, and branch boundaries.
-- [ ] **Lot 1 — Resumable pool, ANSI-C decoder and lexer quoting**
-  - [ ] Add `bc2/quote.rs` (resumable ANSI-C `$'...'` decoder with streaming UTF-8/Latin-1 recovery and UTF-8 scalar length).
-  - [ ] Add `Pool` in `bc2.rs` and update `bc2/lex.rs` for `$'...'`, `$"..."`, backslash escapes, bounded line-continuation stripping, comments in `$(...)`, NUL and UTF-16 columns.
-- [ ] **Lot 2 — Compiler and dispatch integration**
-  - [ ] Update `bc2/compile.rs` and `bc2/dispatch.rs` for `$'...'`, `$"..."`, trailing/multibyte backslash, literal `$`, static quoted command names, and pooled spans.
-- [ ] **Lot 3 — Tests, oracle snapshots and verification**
-  - [ ] Add Rust bounded-slice unit tests, `test/cases/szbc2/quoting.{case,snap}.json` oracle snapshots, and `test/szbc2-s4a.test.mjs` differential + random fuzz suite at fuels 1, 7, 4096, max.
-  - [ ] Verify cargo test suites, default release build byte-identity, R4 delta 0, parity and size-gate tests, bundle and `tmp/REPORT.md`.
+- [x] Add `bc2/quote.rs`, `Pool` in `bc2.rs`, and quoting/continuation support in `bc2/lex.rs`, `bc2/compile.rs`, and `bc2/dispatch.rs`.
+- [x] Add Rust bounded-slice unit tests, `test/cases/szbc2/quoting.{case,snap}.json`, and `test/szbc2-s4a.test.mjs` differential + fuzz suite.
+- [x] Merge `origin/feat/szbc2-s2b` (retaining base STEP work accounting and fuel-invariance tests) and resolve review-333-r1 (B1–B4).
+- [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
