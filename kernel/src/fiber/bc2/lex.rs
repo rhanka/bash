@@ -38,6 +38,16 @@ pub(super) fn arith_end(b: &[u8]) -> Option<usize> {
     }
     None
 }
+// An arithmetic command body the shipped lexer reads otherwise: two words apart
+// (nested subshells), a comment, or blank runs it would join with one space.
+fn arith_cmd_odd(b: &[u8]) -> bool {
+    let (b, mut st) = (b.trim_ascii(), 0u8);
+    b.windows(2).any(|w| w[0] == b'\t' || (w[0] == b' ' && matches!(w[1], b' ' | b'#'))) || b.first() == Some(&b'#')
+        || b.iter().any(|&c| {
+            st = match c { _ if syntax::ident_byte(c) => if st == 2 { return true } else { 1 }, b' ' if st > 0 => 2, _ => 0 };
+            false
+        })
+}
 // Inside `[[ ]]` a single `<` or `>` compares strings.
 fn op_match(r: &[u8], cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
     let (a, b) = (r.first().copied().unwrap_or(0), r.get(1).copied().unwrap_or(0));
@@ -130,8 +140,10 @@ impl Lex {
                 (0, Some(b'\n')) => { self.adv(src, &mut rem); return self.emit(Tok::Newline); }
                 // An arithmetic command is one token: its ASCII body fits one scan step.
                 (0, Some(b'(')) if !self.cond && src.get(self.at + 1) == Some(&b'(') => {
-                    let end = self.at + 4 + arith_end(src.get(self.at + 2..).unwrap_or(b"")).ok_or(LexErr::Unsupported)?;
-                    if src.get(end).is_some_and(|&c| !is_delim(c)) { return Err(LexErr::Unsupported); }
+                    let body = src.get(self.at + 2..).unwrap_or(b"");
+                    let k = arith_end(body).ok_or(LexErr::Unsupported)?;
+                    let end = self.at + 4 + k;
+                    if src.get(end).is_some_and(|&c| !is_delim(c)) || arith_cmd_odd(body.get(..k).unwrap_or(b"")) { return Err(LexErr::Unsupported); }
                     let (start, line, col) = (self.at as u32, self.line, self.col);
                     while self.at < end { self.adv(src, &mut rem); }
                     return self.emit(Tok::Word { start, end: end as u32, flags: W_SPECIAL | W_ARITH, line, col });

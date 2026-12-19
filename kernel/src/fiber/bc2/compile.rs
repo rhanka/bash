@@ -690,13 +690,14 @@ impl Front {
             Tok::Word { start, end, flags, line, col } => {
                 let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
                 let bare = flags & (W_QUOTED | W_SPECIAL | W_EQ) == 0;
-                // An arithmetic command stands alone: its body, without trailing blanks, is one quoted word.
+                // An arithmetic command stands alone: its body, without outer blanks, is one quoted word.
                 if flags & lex::W_ARITH != 0 {
                     if header || self.had_cmd || self.closed || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
                     self.begin_stage(code)?;
                     code.emit(MARK, &[M_ARITH])?;
-                    let body = src.get(start as usize + 2..end as usize - 2).unwrap_or(b"").trim_ascii_end();
-                    code.emit(QUOTED, &[start + 2, start + 2 + body.len() as u32])?;
+                    let raw = src.get(start as usize + 2..end as usize - 2).unwrap_or(b"");
+                    let at = start + 2 + (raw.len() - raw.trim_ascii_start().len()) as u32;
+                    code.emit(QUOTED, &[at, at + raw.trim_ascii().len() as u32])?;
                     code.emit(END_WORD, &[])?;
                     code.emit(TEST, &[self.depth, 1 | T_ARITH << 2])?;
                     code.emit(MARK, &[M_CEND])?;
