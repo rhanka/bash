@@ -552,17 +552,7 @@ impl Front {
                                 self.use_var();
                                 (s.dqe, len) = (s.dqe | quoted, 1 + used);
                             }
-                            // A substitution body compiles inline, at most three levels deep, before its capture.
-                            None if self.nest < 3 && rest.get(1) != Some(&b'(') && (quoted || matches!(s.kind, K_ASG | K_COND | K_HERE)) => {
-                                emit(code, QUOTED, s.at, s.at)?;
-                                self.csite = Some(code.branch(CHILD, 0)?);
-                                let live = self.frames.budget();
-                                let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
-                                (c.capture, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, self.nest + 1, 2, s.at + 2, s.end, s.dqe | quoted);
-                                (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
-                                (self.child, self.scan) = (Some(c), Some(s));
-                                return Ok(Ok(false));
-                            }
+                            None if rest.get(1) != Some(&b'(') && self.subst_ok(s.kind, quoted) => return self.open_child(s, quoted, split, false, code),
                             _ => return Ok(Err(End::Unsupported)),
                         }
                         s.at += len;
@@ -589,6 +579,7 @@ impl Front {
                         },
                     }
                 }
+                (b'`', _) if s.kind != K_CMD && self.subst_ok(s.kind, quoted) => return self.open_child(s, quoted, split, true, code),
                 _ => return Ok(Err(End::Unsupported)),
             }
             s.at += len;
@@ -599,6 +590,22 @@ impl Front {
         if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
         if let Some(end) = self.fin(s.kind, s.name, shell, code)? { return Ok(Err(end)); }
         Ok(Ok(true))
+    }
+    // A substitution body compiles inline, at most three levels deep, before its capture.
+    // An unquoted one splits and globs in an argument or a `for` list; a command name is never one.
+    fn subst_ok(&self, kind: u8, quoted: bool) -> bool {
+        self.nest < 3 && kind != K_REDIR && (quoted || matches!(kind, K_ARG | K_ASG | K_LIST | K_COND | K_HERE))
+    }
+    fn open_child(&mut self, mut s: Scan, quoted: bool, split: bool, tick: bool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
+        // A split word is already open: an empty quote would keep an empty capture as a field.
+        if !split { code.emit(QUOTED, &[s.at as u32, s.at as u32])?; }
+        self.csite = Some(code.branch(CHILD, 0)?);
+        let live = self.frames.budget();
+        let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
+        (c.capture, c.nest, c.stage, c.lex.at, c.lex.end, c.lex.bq, s.dqe) = (true, self.nest + 1, 2, s.at + 2 - usize::from(tick), s.end, tick, s.dqe | quoted);
+        (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
+        (self.child, self.scan) = (Some(c), Some(s));
+        Ok(Ok(false))
     }
     // A possible unbound variable outside a plain top-level command would be contained
     // otherwise by the shipped engine: rejected at the end when `set -u` may be on.
@@ -750,7 +757,10 @@ impl Front {
         self.child = None;
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
-        code.emit(QVAR, &[s.at as u32 + 1, at as u32])?;
+        // A backquote span keeps its quotes and skips the closing one; a split capture is a variable piece.
+        let tick = src.byte(s.at) == Some(b'`');
+        let (a, at) = if tick { (s.at, at + 1) } else { (s.at + 1, at) };
+        code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) { VAR } else { QVAR }, &[a as u32, at as u32])?;
         (s.at, s.run) = (at, at);
         self.scan = Some(s);
         Ok(None)
@@ -848,9 +858,9 @@ impl Front {
         // A substitution body ends at its first closing parenthesis, never at the end of input.
         let tok = match tok {
             t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
-            Tok::Op { kind: OP_RP, line, col, .. } if self.capture => Tok::Eof(line, col),
+            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && !self.lex.bq => Tok::Eof(line, col),
             Tok::Op { kind: OP_RP, .. } => return Ok(Some(End::Unsupported)),
-            Tok::Eof(..) if self.capture => return Ok(Some(End::Unsupported)),
+            Tok::Eof(..) if self.capture && !self.lex.bq => return Ok(Some(End::Unsupported)),
             t => t,
         };
         if self.child.is_some() {
