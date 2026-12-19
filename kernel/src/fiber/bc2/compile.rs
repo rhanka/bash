@@ -6,13 +6,39 @@ use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM
 fn has_ident(text: &[u8], name: &[u8]) -> bool {
     text.split(|&c| !(c == b'_' || c.is_ascii_alphanumeric())).any(|t| t == name)
 }
-// Part 1 admits a literal word with an expansion only as one double-quoted field that neither
-// lists nor reads the literal target; part 2 stages literals. A 64-bit name hash for the gates.
-fn elem_ok(v: &[u8], target: &[u8]) -> bool {
-    let dq = v.strip_prefix(b"\"").and_then(|s| s.strip_suffix(b"\"")).filter(|s| !s.contains(&b'"'));
-    !v.iter().any(|b| b"$`".contains(b)) || dq.is_some_and(|s| !s.windows(2).any(|w| w == b"@]" || w == b"$@") && !has_ident(s, target) && !has_ident(s, b"set"))
+
+// A word reading the literal target by a plain `$name`/`${name}` expands on the
+// literal being built: it may not mix that with other expansions or quoting.
+fn plain_target_mix(text: &[u8], name: &[u8]) -> bool {
+    let (mut dq, mut sq, mut esc, mut plain, mut other, mut sub, mut open) = (false, false, false, 0u8, false, 0u32, false);
+    for (i, &c) in text.iter().enumerate() {
+        if esc { esc = false; continue; }
+        // A substitution body runs on the old value; its opening parenthesis is skipped.
+        if sub > 0 && core::mem::take(&mut open) { continue; }
+        if sub > 0 {
+            match c { b'(' => sub += 1, b')' => sub -= 1, b'\\' => esc = true, _ => {} }
+            continue;
+        }
+        match c {
+            b'$' if !sq && text.get(i + 1) == Some(&b'(') => (other, sub, open) = (true, 1, true),
+            b'\\' if !sq => esc = true,
+            b'\'' if !dq => sq = !sq,
+            b'"' if !sq => dq = !dq,
+            b'`' if !sq => other = true,
+            b'$' if !sq => {
+                let rest = text.get(i + 1..).unwrap_or(b"");
+                let (body, br) = match rest.strip_prefix(b"{") { Some(b) => (b, true), None => (rest, false) };
+                let after = body.get(name.len());
+                if body.starts_with(name) && (if br { after == Some(&b'}') } else { !after.is_some_and(|&b| b == b'_' || b.is_ascii_alphanumeric()) }) {
+                    plain |= if dq { 2 } else { 1 };
+                } else { other = true; }
+            }
+            _ => {}
+        }
+    }
+    // An unbalanced body is not tracked further.
+    has_ident(text, name) && (sub > 0 || (plain != 0 && (other || plain == 3)))
 }
-fn nbit(n: &[u8]) -> u64 { 1 << (n.iter().fold(7u32, |h, &c| h.wrapping_mul(31).wrapping_add(u32::from(c))) & 63) }
 
 mod forms;
 mod func;
@@ -112,8 +138,6 @@ pub(super) struct Front {
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
     arr: Option<ArrLit>, decl: Option<DeclSt>,
-    // Part-1 gates (S_* bits, readonly/export operand count, array and readonly/export name hashes).
-    seen: u8, rox: u8, made: u64, rov: u64,
     // Unbound-variable and fatal expansion bookkeeping: see `use_var` and `pexp_ok`.
     pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
     // Definition state, name and body depth; loop jump kind and count, pending jumps, an escaping compound.
@@ -149,14 +173,13 @@ impl NormHd {
         Ok(self.tabs <= lex::SCAN_STEP)
     }
 }
-const S_RO: u8 = 1; const S_STG: u8 = 2; const S_ATTR: u8 = 4; const S_LIT: u8 = 8; const S_ASSOC: u8 = 16; const S_AUTO: u8 = 32; const S_KEY: u8 = 64;
 // An open `name=(...)` literal: slots base, first element word and append flag.
 #[derive(Clone, Copy)]
 struct ArrLit { base: u32, w0: usize, ns: u32, ne: u32 }
 // A declare-family command in progress: kind, attribute flags, option state and arg count.
 #[derive(Clone, Copy)]
 struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32 }
-use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
+use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
@@ -292,7 +315,7 @@ impl Front {
             child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
-            arr: None, decl: None, seen: 0, rox: 0, made: 0, rov: 0,
+            arr: None, decl: None,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
             fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, cok: false, cskip: None, cent: 0,
@@ -440,8 +463,6 @@ impl Front {
         let n = self.count;
         if let Some(e) = self.push_frame(k)? { return Ok(Some(e)); }
         code.emit(MARK, &[if k == 0 { M_SUB } else { M_GROUP }])?;
-        // A subshell is an isolated stage for the part-1 readonly gate.
-        if k == 0 { self.seen |= S_STG; }
         let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
         o.n = n;
         if k == 0 { o.site = Some(code.branch(STAGE, 2)?); }
@@ -468,12 +489,11 @@ impl Front {
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt, self.pipe.simple) = (self.count + 1, true, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
-            else if self.asg || decl.is_none() {
-                let local = decl.is_some_and(|d| d.kind == D_LOCAL);
-                code.emit(STATUS, &[if local { 1 } else { code::ASSIGNED }])?;
+            else if decl.is_none() {
+                code.emit(STATUS, &[code::ASSIGNED])?;
             } else {
-                // A decl-only command carries the status its DECL op set (0, or 1 for
-                // a not-found `declare -p` / a `local` outside a function).
+                // A decl-only command carries the status its DECL and AEND ops set (0, or
+                // 1 after a failed operand or a `local` outside a function).
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
@@ -548,7 +568,7 @@ impl Front {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, shell, code);
         }
-        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST || kind == K_ELEM) { code.emit(LIT, &[start, start])?; }
+        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST || (kind == K_ELEM && name.0 == u32::MAX)) { code.emit(LIT, &[start, start])?; }
         self.scan = Some(Scan { beg: start as usize, at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: u8::from(kind == K_BODY), dqe: false, kind, name, ansi: quote::AnsiRun::default() });
         match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
@@ -561,6 +581,8 @@ impl Front {
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         let emit = |code: &mut Emitter, op: u8, a: usize, b: usize| code.emit(op, &[a as u32, b as u32]);
         let mut rem = lex::SCAN_STEP;
+        // A keyed literal value is one field, like an assignment value.
+        let keyed = s.kind == K_ELEM && s.name.0 != u32::MAX;
         while rem > 0 && s.at < s.end {
             rem -= 1;
             if s.q == 4 {
@@ -589,7 +611,7 @@ impl Front {
             }
             let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
             let quoted = s.q == 1;
-            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST || s.kind == K_ELEM);
+            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST || (s.kind == K_ELEM && !keyed));
             if s.q == 2 {
                 if b == b'\'' { emit(code, QUOTED, s.run, s.at)?; (s.q, s.run) = (0, s.at + 1); }
                 else if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
@@ -663,7 +685,7 @@ impl Front {
                         let n = rest.get(a..e).unwrap_or(b"*");
                         let arr = if n.first() == Some(&b'#') { arr_list(n.get(1..).unwrap_or(n)) } else { arr_list(n) };
                         let ok = match n {
-                            b"@" | b"*" => quoted && s.kind < K_COND && (s.kind != K_ASG || n == b"*"),
+                            b"@" | b"*" => quoted && s.kind < K_COND && ((s.kind != K_ASG && !keyed) || n == b"*"),
                             _ if arr.is_some() => s.kind < K_PAT,
                             // A split default is not modeled.
                             _ if split && n.contains(&b':') => false,
@@ -674,12 +696,13 @@ impl Front {
                     match p {
                         Some((a, e, used, arr, true)) => {
                             // A list span joins outside argument and list contexts.
-                            let join_ctx = arr && matches!(s.kind, K_ASG | K_COND);
+                            let join_ctx = arr && (matches!(s.kind, K_ASG | K_COND) || keyed);
                             emit(code, if split || join_ctx || (s.kind >= K_PAT && !quoted) { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
                             if rest.get(a..e).is_some_and(|n| !matches!(n, b"?" | b"#" | b"@" | b"*") && !n.contains(&b':')) { self.use_var(); }
                             (s.dqe, len) = (s.dqe | quoted, 1 + used);
                         }
                         Some((.., true, false)) => return Ok(Err(End::Unsupported)),
+                        _ if keyed => return Ok(Err(End::Unsupported)),
                         _ => match pexp::admit(rest, quoted, self.frames.budget())? {
                             Some((used, class)) if self.pexp_ok(class, quoted, split && s.beg == s.at && s.at + 1 + used == s.end, s.kind) => {
                                 emit(code, if quoted { QVAR } else { VAR }, s.at, s.at + 1 + used)?;
@@ -739,14 +762,6 @@ impl Front {
         let ns = start;
         let ne = start + base.len() as u32;
         d.args += 1;
-        // Subscript operands, typed re-declarations and readonly/export with -a/-A are part 2.
-        let (typed, ro, bit) = (d.flags & (F_ASSOC | F_INDEX) != 0, matches!(d.kind, D_READONLY | D_EXPORT), nbit(base));
-        if base.contains(&b'[') || (typed && (ro || self.capture || !self.opens.is_empty() || self.made & bit != 0)) { return Ok(Some(End::Unsupported)); }
-        if typed { self.made |= bit; }
-        if d.kind == D_READONLY || d.flags & F_READONLY != 0 { self.seen |= S_RO; }
-        if d.flags & (F_INT | F_LOWER | F_UPPER) != 0 { self.seen |= S_ATTR; }
-        if d.flags & F_ASSOC != 0 { self.seen |= S_ASSOC; }
-        if ro && eq.is_some() { (self.rov, self.rox) = (self.rov | bit, self.rox.saturating_add(if self.opens.is_empty() { 1 } else { 2 })); }
         if d.kind == D_LOCAL {
             // The leading DECL already reported `local` outside a function; the
             // operands themselves have no effect.
@@ -755,6 +770,7 @@ impl Front {
         }
         let mut fl = d.flags | (u16::from(d.kind) << KIND_SHIFT);
         if append { fl |= F_APP; }
+        if d.args == 1 { fl |= F_FIRST; }
         self.decl = Some(d);
         match eq {
             Some(rel) => {
@@ -762,8 +778,6 @@ impl Front {
                 fl |= F_VAL;
                 code.emit(MARK, &[pack_decl(fl)])?;
                 if eq + 1 == end && src.byte(end as usize) == Some(b'(') {
-                    if append || d.kind != D_DECLARE || d.flags & (F_READONLY | F_EXPORT) != 0 { return Ok(Some(End::Unsupported)); }
-                    (self.seen, self.made) = (self.seen | S_LIT, self.made | bit);
                     code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
                     self.arr = Some(ArrLit { base: self.depth, w0: self.word, ns, ne });
                     self.asg = true;
@@ -926,10 +940,9 @@ impl Front {
         }
         if c.lex.at > end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
-        let (at, cs) = (c.lex.at, (c.seen, c.rox, c.made, c.rov));
+        let at = c.lex.at;
         (self.deep, self.nounset, self.fsites) = (self.deep | c.deep, self.nounset | c.nounset, c.fsites);
         self.child = None;
-        (self.seen, self.rox, self.made, self.rov) = (self.seen | cs.0 | S_STG, self.rox.saturating_add(cs.1), self.made | cs.2, self.rov | cs.3);
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
         code.emit(QVAR, &[s.at as u32 + 1, at as u32])?;
@@ -1059,22 +1072,23 @@ impl Front {
                     let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
                     let a = self.arr.ok_or(code::Fault::Invalid)?;
                     if flags & (lex::W_QUOTED | lex::W_SPECIAL) != lex::W_QUOTED && text.first() == Some(&b'[') {
+                        // An indexed literal is staged, and its keyed words run in order on
+                        // the old value: a key or value that reads the target, or a key with
+                        // a side effect, would see another state than shipped.
+                        let target = src.slice(a.ns as usize, a.ne as usize).unwrap_or(b"");
                         let keyed = text.iter().position(|&b| b == b']').filter(|&c| c >= 2)
                             .filter(|&c| text.get(c + 1) == Some(&b'='))
                             .filter(|&c| {
-                                let k = text.get(1..c).unwrap_or(b"");
-                                let assoc = self.decl.is_some_and(|d| d.flags & F_ASSOC != 0);
-                                (k.len() <= 9 && k.iter().all(u8::is_ascii_digit) || assoc && syntax::identifier(k))
-                                    && elem_ok(text.get(c + 2..).unwrap_or(b""), src.slice(a.ns as usize, a.ne as usize).unwrap_or(b""))
+                                let (k, v) = (text.get(1..c).unwrap_or(b""), text.get(c + 2..).unwrap_or(b""));
+                                k.len() <= 64 && !k.iter().any(|b| b"[]=".contains(b)) && !k.windows(2).any(|w| w == b"++" || w == b"--")
+                                    && !has_ident(k, target) && !(v.iter().any(|b| b"$`".contains(b)) && (has_ident(v, target) || has_ident(v, b"set")))
                             });
                         let Some(close) = keyed else { return Ok(Some(End::Unsupported)); };
-                        self.seen |= S_KEY;
                         let veq = start + close as u32 + 1;
                         code.emit(QUOTED, &[veq + 1, veq + 1])?;
                         return self.word(tok, (veq + 1, end, flags), K_ELEM, (start + 1, start + close as u32), src, shell, code);
                     }
-                    if !elem_ok(text, src.slice(a.ns as usize, a.ne as usize).unwrap_or(b"")) { return Ok(Some(End::Unsupported)); }
-                    self.seen |= S_AUTO;
+                    if plain_target_mix(text, src.slice(a.ns as usize, a.ne as usize).unwrap_or(b"")) { return Ok(Some(End::Unsupported)); }
                     let idx = self.word.checked_sub(a.w0).ok_or(code::Fault::Invalid)?;
                     self.word(tok, (start, end, flags), K_ELEM, (u32::MAX, u32::try_from(idx).map_err(|_| Fail::Arguments)?), src, shell, code)
                 }
@@ -1137,12 +1151,6 @@ impl Front {
                 }
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
-                // Readonly in a stage or substitution, attributes on literals, associative pairs, mixed keys,
-                // repeated readonly/export operands and readonly/export beside an array are part 2.
-                let g = |m: u8| self.seen & m == m;
-                if !self.capture && (g(S_RO | S_STG) || g(S_ATTR | S_LIT) || g(S_ASSOC | S_AUTO) || g(S_KEY | S_AUTO) || (g(S_RO) && self.rox > 1) || self.made & self.rov != 0) {
-                    return Ok(Some(End::Unsupported));
-                }
                 if self.deep && self.nounset && !self.capture { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
@@ -1179,7 +1187,6 @@ impl Front {
                         return Ok(Some(End::Unsupported));
                     }
                     OP_BIN if self.had_cmd && op == Some(b"|") => {
-                        self.seen |= S_STG;
                         if self.pfatal || self.lj != 0 || self.gjmp { return Ok(Some(End::Unsupported)); }
                         self.deep |= self.pvar;
                         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -1304,13 +1311,8 @@ impl Front {
                     // identifier before `=`); a variable in the lhs keeps it a command word.
                     let aw = assign_word(text, start).filter(|_| flags & W_EQ != 0 || flags & W_VAR == 0);
                     if let Some((ns, ne, eq, append)) = aw {
-                        // A subscript or a literal makes the name an array (part-1 gates).
-                        let base = src.slice(ns as usize, ne as usize).unwrap_or(b"");
-                        let lit = eq + 1 == end && src.byte(end as usize) == Some(b'(');
-                        if lit || base.contains(&b'[') { (self.seen, self.made) = (self.seen | if lit { S_LIT } else { 0 }, self.made | nbit(split_sub(base).map_or(base, |(b, _)| b))); }
-                        if lit {
+                        if eq + 1 == end && src.byte(end as usize) == Some(b'(') {
                             // `name=(...)` / `name+=(...)`: an array literal.
-                            if append { return Ok(Some(End::Unsupported)); }
                             code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
                             self.arr = Some(ArrLit { base: self.depth, w0: self.word, ns, ne });
                             self.asg = true;
