@@ -476,6 +476,67 @@ impl Front {
         self.fin(s.kind, s.name, code)?;
         Ok(Ok(true))
     }
+    // Closes `name=(...)`: the elements were lowered to ELEM ops, AEND finalizes.
+    fn close_arr(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        let a = self.arr.take().ok_or(code::Fault::Invalid)?;
+        code.emit(AEND, &[a.base])?;
+        self.word = a.w0;
+        self.asg = true;
+        self.had_cmd = true;
+        Ok(None)
+    }
+    // One operand of a declare-family command: an option word, or `name[=value]`.
+    fn decl_word(&mut self, tok: lex::Tok, w: (u32, u32, u8), text: &[u8], src: &[u8], code: &mut Emitter) -> Result<Option<End>, Fail> {
+        use lex::W_VAR;
+        let (start, end, flags) = w;
+        let mut d = self.decl.ok_or(code::Fault::Invalid)?;
+        if !d.opts && text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
+            if text == b"--" { d.opts = true; self.decl = Some(d); return Ok(None); }
+            if text.first() == Some(&b'+') { self.decl = Some(d); return Ok(None); }
+            for &f in &text[1..] {
+                let bit = match f {
+                    b'a' => F_INDEX, b'A' => F_ASSOC, b'i' => F_INT, b'l' => F_LOWER, b'u' => F_UPPER,
+                    b'r' => F_READONLY, b'x' => F_EXPORT, b'p' => F_PRINT, b'g' => 0,
+                    _ => return Ok(Some(End::Unsupported)),
+                };
+                d.flags |= bit;
+            }
+            self.decl = Some(d);
+            return Ok(None);
+        }
+        if flags & W_VAR != 0 { return Ok(Some(End::Unsupported)); }
+        let eq = text.iter().position(|&b| b == b'=');
+        let lhs = text.get(..eq.unwrap_or(text.len())).unwrap_or(b"");
+        let Some((base, append)) = assign_lhs(lhs) else { return Ok(Some(End::Unsupported)) };
+        let ns = start;
+        let ne = start + base.len() as u32;
+        d.args += 1;
+        let mut fl = d.flags | (u16::from(d.kind) << KIND_SHIFT);
+        if append { fl |= F_APP; }
+        self.decl = Some(d);
+        match eq {
+            Some(rel) => {
+                let eq = start + rel as u32;
+                fl |= F_VAL;
+                code.emit(MARK, &[pack_decl(fl)])?;
+                if eq + 1 == end && src.get(end as usize) == Some(&b'(') {
+                    code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
+                    self.arr = Some(ArrLit { base: self.depth, w0: self.word });
+                    self.asg = true;
+                    return Ok(None);
+                }
+                code.emit(QUOTED, &[eq + 1, eq + 1])?;
+                self.word(tok, (eq + 1, end, flags), K_DECL, (ns, ne), src, code)
+            }
+            None => {
+                code.emit(MARK, &[pack_decl(fl)])?;
+                code.emit(QUOTED, &[end, end])?;
+                code.emit(END_WORD, &[])?;
+                code.emit(DECL, &[ns, ne])?;
+                Ok(None)
+            }
+        }
+    }
     fn close_ends(&mut self, base: usize, code: &mut Emitter) -> Result<(), Fail> {
         let pc = code.pc()?;
         while self.ends.len() > base { code.patch(self.ends.pop().ok_or(code::Fault::Invalid)?, pc)?; }
@@ -598,14 +659,15 @@ impl Front {
         Ok(None)
     }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        use lex::{Tok, OP_BIN, OP_LP, OP_RP, OP_SEMI, W_EQ, W_QUOTED, W_SPECIAL};
+        use lex::{Tok, OP_BIN, OP_LP, OP_RP, OP_SEMI, W_EQ, W_QUOTED, W_SPECIAL, W_VAR};
         if self.err.is_some() {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
         }
-        // A substitution body ends at its first closing parenthesis, never at the end of input.
+        // A substitution body ends at its first closing parenthesis, never at the end of
+        // input — but a `)` that closes an open array literal belongs to the literal.
         let tok = match tok {
-            Tok::Op { kind: OP_RP, line, col, .. } if self.capture => Tok::Eof(line, col),
-            Tok::Op { kind: OP_RP, .. } => return Ok(Some(End::Unsupported)),
+            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() => Tok::Eof(line, col),
+            Tok::Op { kind: OP_RP, .. } if self.arr.is_none() => return Ok(Some(End::Unsupported)),
             Tok::Eof(..) if self.capture => return Ok(Some(End::Unsupported)),
             t => t,
         };
@@ -626,6 +688,33 @@ impl Front {
                 Ok(false) => { self.pending = Some(tok); Ok(None) }
                 Ok(true) => Ok(None),
                 Err(e) => Ok(Some(e)),
+            };
+        }
+        // Inside `name=(...)`: words are element values, `[k]=v` sets a key.
+        if self.arr.is_some() {
+            return match tok {
+                Tok::Op { kind: OP_LP, .. } => Ok(None),
+                Tok::Op { kind: OP_RP, .. } => self.close_arr(code),
+                Tok::Newline => Ok(None),
+                Tok::Word { start, end, flags, .. } => {
+                    let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
+                    if flags & lex::W_QUOTED == 0 && text.first() == Some(&b'[') {
+                        let keyed = text.iter().position(|&b| b == b']').filter(|&c| c >= 2)
+                            .filter(|&c| text.get(c + 1) == Some(&b'='))
+                            .filter(|&c| {
+                                let k = text.get(1..c).unwrap_or(b"");
+                                k.len() <= 64 && !k.contains(&b'[') && !k.contains(&b']')
+                            });
+                        let Some(close) = keyed else { return Ok(Some(End::Unsupported)); };
+                        let veq = start + close as u32 + 1;
+                        code.emit(QUOTED, &[veq + 1, veq + 1])?;
+                        return self.word(tok, (veq + 1, end, flags), K_ELEM, (start + 1, start + close as u32), src, code);
+                    }
+                    let a = self.arr.ok_or(code::Fault::Invalid)?;
+                    let idx = self.word.checked_sub(a.w0).ok_or(code::Fault::Invalid)?;
+                    self.word(tok, (start, end, flags), K_ELEM, (u32::MAX, u32::try_from(idx).map_err(|_| Fail::Arguments)?), src, code)
+                }
+                _ => Ok(Some(End::Unsupported)),
             };
         }
         let header = self.fst != 0;
@@ -653,6 +742,7 @@ impl Front {
         }
         match tok {
             Tok::Eof(l, c) => {
+                if self.arr.is_some() { return Ok(Some(End::Syntax(l, c, EOF_MSGS[0]))); }
                 if let Some(&top) = self.frames.last() {
                     if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(End::Unsupported)); }
                     let body = self.word > 0 || self.asg || self.opens.last().is_some_and(|o| o.n != self.count);
@@ -729,19 +819,43 @@ impl Front {
                 }
                 if !self.had_cmd { self.begin_stage(code)?; }
                 self.had_cmd = true;
-                if self.word == 0 && flags & (W_EQ | W_QUOTED) == W_EQ {
-                    let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
-                    let name = src.get(start as usize..eq as usize).unwrap_or(b"");
-                    if !syntax::identifier(name) || matches!(name, b"LINENO" | b"PIPESTATUS") { return Ok(Some(End::Unsupported)); }
-                    code.emit(QUOTED, &[eq + 1, eq + 1])?;
-                    self.asg = true;
-                    return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, code);
+                if self.decl.is_some() {
+                    return self.decl_word(tok, (start, end, flags), text, src, code);
+                }
+                if self.word == 0 && flags & W_QUOTED == 0 && matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local") {
+                    let kind = match text {
+                        b"readonly" => D_READONLY,
+                        b"export" => D_EXPORT,
+                        b"local" => D_LOCAL,
+                        _ => D_DECLARE,
+                    };
+                    self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0 });
+                    return Ok(None);
+                }
+                if self.word == 0 && flags & W_QUOTED == 0 {
+                    // `name[sub]=` and `name+=` carry no W_EQ (the subscript or `+` clears the
+                    // identifier before `=`); a variable in the lhs keeps it a command word.
+                    let aw = assign_word(text, start).filter(|_| flags & W_EQ != 0 || flags & W_VAR == 0);
+                    if let Some((ns, ne, eq, append)) = aw {
+                        if eq + 1 == end && src.get(end as usize) == Some(&b'(') {
+                            // `name=(...)` / `name+=(...)`: an array literal.
+                            code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
+                            self.arr = Some(ArrLit { base: self.depth, w0: self.word });
+                            self.asg = true;
+                            return Ok(None);
+                        }
+                        code.emit(QUOTED, &[eq + 1, eq + 1])?;
+                        self.asg = true;
+                        return self.word(tok, (eq + 1, end, flags), if append { K_APND } else { K_ASG }, (ns, ne), src, code);
+                    }
+                    // A malformed `name=` lhs is unsupported, never a command word.
+                    if flags & W_EQ != 0 { return Ok(Some(End::Unsupported)); }
                 }
                 if self.word == 0 {
                     let custom = shell.is_custom(text);
                     self.set_st = u8::from(text == b"set");
                     let bad_builtin = !custom && Fiber::bc_is_builtin(text)
-                        && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit");
+                        && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset");
                     let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
                     if self.asg || (flags & W_SPECIAL != 0 && text != b"[") || text.contains(&b'/') || bad_builtin || bad_nested {
                         return Ok(Some(End::Unsupported));
