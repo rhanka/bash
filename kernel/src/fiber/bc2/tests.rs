@@ -298,9 +298,9 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
         b"f() { echo a; }; f", b"foo() { echo a; }; foo", b"cat <<EOF\n it's\nEOF",
         b"echo a\ncat <<EOF\n'\nEOF", b"echo `x", b"echo $(echo", b"echo $((1",
         b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
-        b"]] && $x\n time time \tdo", b"echo a\xe3\x80\x80# it's\n echo b", b"echo $'a\\''",
-        b"for i in a; echo hi; do echo $i; done", b"for i; do echo $i; done", b"a\"\"=1; echo $?",
-        b"a\\b=1", b"echo $LINENO", b"echo $PIPESTATUS",
+        b"]] && $x\n time time \tdo",
+        b"for i in a; echo hi; do echo $i; done", b"for i; do echo $i; done",
+        b"echo $LINENO", b"echo $PIPESTATUS",
     ];
     for &script in cases {
         for fuel in [1, u64::MAX] {
@@ -380,11 +380,6 @@ fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
         b"false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", b"PIPESTATUS=1; set",
         b"echo | ;", b"echo | ; echo b", b"true|;", b"x=1||;", b"cat|;", b"echo a |\n;",
         b"if true; then echo | ; fi", b"if echo | ; then echo; fi", b"! !;", b"! !", b"true && ; echo a",
-        b"x=A; echo $x\\\ny", b"xy=B; x=A; echo $x\\\ny", b"xy=B; x=A; echo $x\\\n\\\ny",
-        b"xy=B; x=A; echo $x\\\ny | cat", b"xy=B; x=A; for i in $x\\\ny; do echo $i; done",
-        b"xy=B; x=A; z=$x\\\ny; echo $z", b"xy=B; x=A; foo $x\\\ny", b"echo $x\\\nbx=1 then",
-        b"x=; echo a $x\\\n b", b"x=1; echo a $x\\\n b", b"echo a $x$y\\\n b $x$y\\\n",
-        b"echo a $x$x\\\n b", b"xy=B; x=A; echo \"$x\\\ny\"",
     ];
     for &script in unsup {
         for fuel in [1, 4096, u64::MAX] {
@@ -577,6 +572,102 @@ fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
     Ok(())
 }
 
+#[test]
+fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
+    use crate::fs::{Ok_, Op};
+    let big = [b"echo ".as_slice(), &[b'z'; 8192], b" | cat > /o"].concat();
+    let long_lit = [b"echo hi > \"".as_slice(), &[b'a'; 1500], b"\""].concat();
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 21] = [
+        (b"echo hi > /a; echo bye >> /a; cat < /a; > /a echo ok; echo x > /a y >> /b z; cat 0< /a; cat 0< /b", 0, b"hi\nbye\nx y z\n", &[]),
+        (b"nosuch 2> /e; cat /e; cat 2> /e < /no; echo $?; cat /e", 0, b"bash: nosuch: command not found\n1\nbash: /no: No such file or directory\n", &[]),
+        (b"x=$(exit 2) > /a; echo $?; x=$(exit 2) < /a; echo $?; echo hi; > /a; echo \"[$_]\"", 0, b"2\n0\nhi\n[]\n", &[]),
+        (b"echo hi > /a > \"/b\"; cat /a; cat /b; echo hi 1< /a; echo $?; echo hi 3> /a; echo $?; echo ok > '/$f'; cat '/$f'", 0, b"hi\n1\nhi\n0\nok\n", &[]),
+        (b"exit 3 > /a | cat; echo $?; cat < /no | echo ok; echo $?; set -o pipefail; cat < /no | echo ok; echo $?", 0, b"0\nok\n0\nok\n1\n", &[]),
+        (b"echo $((08+1)) > /no; cat /no; echo $?", 0, b"1\n", &[]), (b"echo hi > /d; echo $?; cat < /d; echo $?; echo hi > /no; (", 2, b"", &[]),
+        (b"echo hi >", 2, b"", &[]), (b"cat < /big > /o", 0, b"", &[]), (&big, 0, b"", &[]), (&long_lit, 126, b"", &[]),
+        (b"echo hi 3> /o", 126, b"", &[("maxFileDescriptors", 0)]), (b"cat < /big > /o", 126, b"", &[("maxInputBytes", 1024)]),
+        (b"echo hi > /o", 126, b"", &[("maxArrayElements", 0)]), (b"echo a b c > /o; cat /o", 126, b"", &[("maxArrayElements", 1)]),
+        (b"echo a > /o b c", 126, b"", &[("maxArrayElements", 2)]), (b"cat < /big > /o; cat /o", 126, b"", &[("maxArrayElements", 0)]),
+        (b"cat < /big", 126, b"", &[("maxArrayElements", 0)]), (b"nosuch > /o", 126, b"", &[("maxArrayElements", 0)]),
+        (b"[ -f /d ] 1> \"\"", 126, b"", &[("maxArrayElements", 2)]),
+        (b"exit 3 2>> /a 1> .\n[ -f /a ] 2< . || wc -c 2>/o 2< /big; echo done", 126, b"", &[("maxArrayElements", 2)]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, overrides)?;
+            let _ = f.shell.root.op(Op::Mkdir { path: b"/d", recursive: true, mode: None });
+            let _ = f.shell.root.op(Op::WriteFile { path: b"/big", data: &[b'q'; 8192], offset: None, truncate: true, mode: None, mtime_ms: None });
+            let mut res = None;
+            for _ in 0..2000 {
+                let before = f.work.get(); let step = f.run(fuel);
+                if f.work.get() > before.saturating_add(fuel.max(16).saturating_mul(16)).saturating_add(f.vm.bc.s_last) && !matches!(step, Step::Done(_)) { return Err("slice overrun"); }
+                if let Step::Done(r) = step { res = Some(r); break; }
+            }
+            let r = res.ok_or("no progress")?;
+            let (has_o, sz) = match f.shell.root.op(Op::Stat(b"/o")) { Ok(Ok_::Info(s)) => (true, s.size), _ => (false, 0) };
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get(), has_o, sz);
+            if seen.0 != exit || seen.1 != stdout || first.as_ref().is_some_and(|v| *v != seen)
+                || (exit == 126 && has_o) || (script == b"cat < /big > /o" && overrides.is_empty() && sz != 8192)
+            { return Err("s2c1"); }
+            first = Some(seen);
+        }
+    }
+    let mut f = spawn(b"cat < /big > /o", &[])?;
+    let _ = f.shell.root.op(Op::WriteFile { path: b"/big", data: &[b'q'; 8192], offset: None, truncate: true, mode: None, mtime_ms: None });
+    for _ in 0..8 { if !matches!(f.run(1), Step::OutOfFuel) { return Err("cancel yield"); } }
+    if f.cancel(CancelReason::Aborted).status != Status::Aborted || f.active.is_some() || f.vm.bc.chunk.is_some() { return Err("s2c1 cancel"); }
+    for script in [b"foo; echo hi > /m/f".as_slice(), b"foo; echo hi >> /m/f", b"foo; cat < /m/f", b"echo a; f=/m/f; echo hi > \"$f\"",
+        b"foo; echo hi > /dev/null", b"foo; cat < /dev/zero", b"echo a; f=/dev/null; echo hi > \"$f\"",
+        b"echo a > /o; f=/dev/null; echo hi > \"$f\"", b"f=/dev/null; echo hi > /o > \"$f\"", b"echo a; echo hi > \"$(echo /o)\"",
+        b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi 1>&2",
+        b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a", b"foo; f() { echo a; } > /a; f"] {
+        for fuel in [1, u64::MAX] {
+            let mut f = spawn(script, &[])?; f.shell.root.mount_host(b"/m", 7).map_err(|_| "mount")?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || !output(&f).is_empty() || f.stderr_chunk(64) != b"sh2: unsupported\n"
+                || matches!(f.shell.root.op(Op::Stat(b"/a")), Ok(Ok_::Info(_))) || matches!(f.shell.root.op(Op::Stat(b"/o")), Ok(Ok_::Info(_)))
+            { return Err("s2c1 unsup"); }
+        }
+    }
+    let mut f = spawn(b"echo a; echo hi > /o", &[])?;
+    f.opts.noclobber = true;
+    let r = finish(&mut f, 1)?;
+    if r.exit != 2 || f.work.cmds.get() != 0 || !output(&f).is_empty() || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("s2c1 noclobber"); }
+    Ok(())
+}
+
+// Stage D: arithmetic precedence and short circuit, `(( ))` statuses and errors, and
+// `[[ ]]` logic, patterns and regex agree at every slice; unmodelled forms reject first.
+#[test]
+fn stage_d_rows_agree_at_every_slice_or_reject() -> Test {
+    let cases: &[(&[u8], i32, &[u8])] = &[
+        (b"a=5; echo $(( 1 + 2 * 3 )) $(( 2**3**2 )) $(( a > 3 ? a * 2 : 0 )) $(( a += 2, a << 1 )) $a", 0, b"7 512 10 14 7\n"),
+        (b"x=0; (( x++ || x++ )); echo $x $?; echo $(( 0 && y++ )) $(( 1 || (y=5) )); (( 0 )); echo $?", 0, b"2 0\n0 1\n1\n"),
+        (b"echo $(( 1 / 0 )) x; echo $?; (( 5 % 0 )); echo $?; (( 08 == 1 )); echo $?", 0, b"1\n1\n1\n"),
+        (b"i=0; while (( i < 3 )); do echo $i; (( i++ )); done; ! (( i - 3 )) && echo t", 0, b"0\n1\n2\nt\n"),
+        (b"[[ a < b && 3 -lt 10 ]]; echo $?; [[ ( a == b || c == c ) && ! ( d == e ) ]]; echo $?; [[ -z '' && -n x ]]; echo $?", 0, b"0\n0\n0\n"),
+        (b"p='a?c'; [[ abc == $p ]]; echo $?; [[ abc == \"$p\" ]]; echo $?; [[ abc =~ ^a.c$ ]]; echo $?; [[ a.c =~ 'a.c' ]]; echo $?", 0, b"0\n1\n0\n0\n"),
+    ];
+    for &(script, exit, stdout) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("stage d result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("stage d slice"); }
+            first = Some(seen);
+        }
+    }
+    for script in [b"(( $x ))".as_slice(), b"echo ((1))", b"(( 1 )) x", b"[[ a == b ) ]]", b"[[ x =~ (a) ]]", b"[[ -f x ]]", b"echo $(( LINENO ))"] {
+        let mut f = spawn(&[b"echo a; ".as_slice(), script].concat(), &[])?;
+        let r = finish(&mut f, 1)?;
+        if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("stage d unsup"); }
+    }
+    Ok(())
+}
+
 // S5a smoke: arrays and attribute scopes agree on streams and ticks at every fuel.
 #[test]
 fn s5a_arrays_and_attributes_smoke() -> Test {
@@ -624,10 +715,11 @@ fn work_limits_trip_at_one_point_for_every_fuel() -> Test {
     let tree: std::vec::Vec<u8> = (b'a'..b'o').flat_map(|c| [c, b'=', b'\'', c + 1, b'+', c + 1, b'\'', b';', b' ']).collect();
     let tree = [tree.as_slice(), b"o='1+1'; echo $((a+1))"].concat();
     let set = |n: usize| [b"set --".as_slice(), &b" x".repeat(n), b"; echo $#"].concat();
-    let scripts: [&[u8]; 8] = [
+    let scripts: [&[u8]; 9] = [
         b"a=4; echo $((a+1)) $((a-9)); [[ $a == 4 ]] && echo y", b"set -- a b c; echo $#; test a = a -a b = b; echo $?",
         b"foo; v=$(echo x; foo); echo \"$v\" \"${u:-d}\" $?", b"for i in 1 2 3; do echo $((i+1)) | cat; done; set -o pipefail; false | true; echo $?",
         b"echo $((08+1)) \"$(echo one)\"; echo $?; exit 3", &set(40), &tree, &set(300),
+        b"x=3; (( x * 2 > 4 )) && [[ $x -eq 3 && ab == a* && ab =~ ^a. ]]; echo $?",
     ];
     for script in scripts {
         let total = { let mut f = spawn(script, &[])?; finish(&mut f, u64::MAX)?; f.work.get() };
@@ -643,6 +735,60 @@ fn work_limits_trip_at_one_point_for_every_fuel() -> Test {
         }
         let mut f = spawn(script, &[])?;
         if finish(&mut f, 1)?.exit == 2 { return Err("step"); }
+    }
+    Ok(())
+}
+
+// Review 332: command-like and blank-run `(( ))` bodies and `-z`/`-n` before a binary
+// operator reject first; operand escapes and `(( ))` bodies escape the string cap;
+// long arithmetic, pattern and regex tests complete as one crossing step.
+#[test]
+fn review_332_rows_match_or_reject_with_bounded_slices() -> Test {
+    let tree: std::vec::Vec<u8> = (b'a'..b'p').flat_map(|c| [c, b'=', b'\'', c + 1, b'+', c + 1, b'\'', b';', b' ']).collect();
+    let tree = |tail: &[u8]| [tree.as_slice(), b"p='1+1'; ", tail].concat();
+    let big = |n: usize, tail: &[u8]| [b"big='".as_slice(), &b"a".repeat(n), b"'; ", tail].concat();
+    let err = b"bash: arithmetic expression: syntax error in expression (error token is \"= 2\")\n";
+    let long = [b"a='".as_slice(), &"\u{e9}x".repeat(30000).into_bytes(), b"'; "].concat();
+    let cases: [(&[u8], &[(&str, u64)], i32, &[u8], &[u8]); 14] = [
+        (b"[[ 'a*b' == 'a*''b' ]]", &[("maxStringLength", 3)], 0, b"", b""),
+        (b"x='a.'; [[ 'a.b' =~ \"${x}b\" ]]", &[("maxStringLength", 3)], 0, b"", b""),
+        (b"((  1 + 2  ))", &[("maxStringLength", 5)], 0, b"", b""),
+        (b"(( 1 + = 2 )); echo $?", &[], 0, b"1\n", err),
+        (&tree(b"(( a + 1 ))"), &[], 0, b"", b""),
+        (&tree(b"[[ a -eq 0 ]]"), &[], 1, b"", b""),
+        (&tree(b"echo $(( a + 1 ))"), &[], 0, b"65537\n", b""),
+        (&big(2000, b"[[ $big == *a*a*a*a*a*b ]]"), &[], 1, b"", b""),
+        (&big(60000, b"[[ $big =~ a.*b ]]"), &[], 1, b"", b""),
+        // Primaries keep their status private; operands see only real effects.
+        (b"false; [[ x && $? == 1 ]]; echo $?", &[], 0, b"0\n", b""),
+        (b"true; [[ '' || $? == 0 ]]; echo $?", &[], 0, b"0\n", b""),
+        (b"false; [[ \"$(exit 7)\" == \"\" && $? == 7 ]]; echo $?", &[], 0, b"0\n", b""),
+        // A long common prefix is compared one chunk per tick.
+        (&[long.as_slice(), b"[[ $a < ${a}y ]]; echo $?; [[ ${a}y < $a ]]"].concat(), &[], 1, b"0\n", b""),
+        (&[long.as_slice(), "[[ ${a}\u{e9} > ${a}x ]]".as_bytes()].concat(), &[], 0, b"", b""),
+    ];
+    for (script, lim, exit, stdout, stderr) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, lim)?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.stderr_chunk(256).to_vec(), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout || seen.2 != stderr { return Err("r332 result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("r332 slice"); }
+            first = Some(seen);
+        }
+    }
+    for script in [
+        b"((echo hi))".as_slice(), b"(( (echo hi) ))", b"(( ! echo hi ))", b"(( echo a && echo b ))", b"(( 1 2 ))", b"(( a b ))",
+        b"((  /= 1 +   2 ))", b"(( 1\t+\t=\t2 ))", b"(( 1 #2 ))", b"[[ -n == ]]", b"[[ -z == ]]", b"[[ -n != ]]", b"[[ -z = ]]",
+        b"[[ -n -eq ]]", b"[[ -n -nt ]]", b"[[ -n -ef ]]", b"[[ -n == && a ]]", b"[[ ( -n == ) ]]", b"[[ -z == || a ]]", b"[[ ! -n == ]]",
+        [b"[[ a =~ ".as_slice(), &b"a".repeat(129), b" ]]"].concat().as_slice(), [b"[[ a".as_slice(), &b" && a".repeat(129), b" ]]"].concat().as_slice(),
+    ] {
+        for fuel in FUELS {
+            let mut f = spawn(&[b"echo a; ".as_slice(), script].concat(), &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("r332 unsup"); }
+        }
     }
     Ok(())
 }

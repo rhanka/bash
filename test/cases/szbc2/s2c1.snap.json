@@ -1,0 +1,47 @@
+{
+  "case": "szbc2/s2c1",
+  "caseHash": "863ff50dc9c9d73db8a052c4009828d798142b9cecb8114f4d1ccff767fd27c6",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/a": {
+      "content": {
+        "base64": "aGkK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/e": {
+      "content": {
+        "base64": "YmFzaDogbWlzc2luZzogTm8gc3VjaCBmaWxlIG9yIGRpcmVjdG9yeQo="
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments:pipefail"
+      },
+      "exitCode": 0,
+      "stderr": "bash: /d: Is a directory\nbash: /d: No such file or directory\nbash: missing: No such file or directory\nbash: missing: No such file or directory\n",
+      "stdout": "hi\nbye\nok\nx y z\none\n0\ny\n127\nbash: nosuch: command not found\n1\nbash: missing: No such file or directory\n1\n1\nok\n0\nok\n1\nhi\n"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "szbc2/quoting",
+  "title": "S4a quoting forms, ANSI-C escapes, locale quotes, backslash, line continuations, NUL, surrogates and late errors",
+  "steps": [
+    {
+      "script": "echo $'a\\nb\\tc\\\\\\'\"'; echo -n $'\\x41\\x9\\xz\\xc3\\xa9\\xff' $'\\u03b1-\\u41' $'\\x9\\'' $'\\101-\\0101-\\061' $'\\U0041-\\?\\q' $'\\cA\\c'; echo; echo -n \"$'a\\nb'\" $ \"+$\" $/ '' \"\"; echo"
+    },
+    {
+      "script": "u=bob; echo $\"hello $u\" \"a\\\n  b\" \"$(echo $'x\\ny')\" \\; echo a\\ b \"\\`\\$\\\"\\\\\\a\"; ec\\\nho hi; i\\\nf true; th\\\nen echo ok; f\\\ni; xy=B; x=A; a\\\nb=1; echo $x\\\ny \"$x\\\ny\" $ab \"${u:-a\\\nb}\" $((1\\\n+2)); \"echo\" a; \\echo b; $'ec\\x68o' c; $\"echo\" d; a\"\"=1; echo $?; [[ $'a\\nb' == $'a\\nb' ]] && echo eq; printf '%s' $'a\\0b\\x00c\\u0000d\\c@e' | wc -c; printf '%s' $'\\uD800\\xED\\xA0\\x80\\xF0\\x9F\\x98\\x80' | wc -c"
+    },
+    {
+      "script": "echo ok; echo 'unclosed"
+    }
+  ]
+}
