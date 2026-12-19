@@ -23,7 +23,11 @@ fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
         if f.work.get() > before.saturating_add(fuel.saturating_mul(16)) { return Err("slice overrun"); }
         match step {
             Step::Done(result) => return Ok(result),
-            Step::Host { .. } => return Err("unexpected request"),
+            // A custom command leaves a long IFS behind for the next split word.
+            Step::Host { epoch, .. } => {
+                f.assign_variable(epoch, b"IFS", &[b':'; 4096], None).map_err(|_| "assign")?;
+                if let Step::Done(result) = f.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? { return Ok(result); }
+            }
             Step::OutOfFuel => {}
         }
     }
@@ -193,6 +197,68 @@ fn late_errors_and_exact_work_limits_precede_effects() -> Test {
     Ok(())
 }
 
+fn output(f: &Fiber) -> std::vec::Vec<u8> {
+    f.stdout.chunks().flatten().copied().collect()
+}
+
+// Each script must give the same streams, ticks and command starts at every
+// fuel, with no slice above its 16-tick credit, including 4 KiB split values.
+#[test]
+fn words_lists_branches_and_loops_agree_at_every_slice() -> Test {
+    let long = [b"x=".as_slice(), &[b'y'; 4000], b"' z'; echo \"$x\" \"$x\""].concat();
+    let want = [&[b'y'; 4000][..], b" z ", &[b'y'; 4000], b" z\n"].concat();
+    let star = [b"x='*".as_slice(), &[b'a'; 4000], b"'; echo \"$x\" $?"].concat();
+    let want2 = [b"*".as_slice(), &[b'a'; 4000], b" 0\n"].concat();
+    let (c4, c8) = [4096, 8192].map(|n| [b"for IFS in '".as_slice(), &std::vec![b':'; n], b"'; do echo $? $#; done"].concat()).into();
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 24] = [
+        (b"x='a  b'; echo \"$x\" \"${x}c\" $? a$#", 0, b"a  b a  bc 0 a0\n", &[]),
+        (b"x=; echo \"\" \"$x\" \"a$x\"", 0, b"  a\n", &[]),
+        (b"false && echo a || echo b; true || echo c; echo $?", 0, b"b\n0\n", &[]),
+        (b"if false; then echo a; elif cat /none; then echo b; else echo c; fi; if false; then echo d; fi; echo $?", 0, b"c\n0\n", &[]),
+        (b"i=; for n in 1 2 3; do i=$i$n; done; echo \"$i\"; while false; do echo; done; echo $?", 0, b"123\n0\n", &[]),
+        (b"until true; do echo; done; echo \"$#\" \"$@\"", 0, b"0\n", &[]),
+        (&long, 0, &want, &[]),
+        (b"while true; do echo; done", 126, b"\n\n\n", &[("maxLoopIterations", 3)]),
+        (b"for i in a b c d; do echo \"$i\"; done", 126, b"a\nb\nc\n", &[("maxLoopIterations", 3)]),
+        (b"for i in 1 2 3; do echo \"$i\"; done", 126, b"1\n2\n", &[("maxCommandCount", 3)]),
+        (b"for i in 1 2 3; do echo \"$i\"; done", 0, b"1\n2\n3\n", &[("maxCommandCount", 4)]),
+        // Review rows: multiline quoted words and long IFS values from every source.
+        (&star, 0, &want2, &[]), (b"foo; echo $? $#", 0, b"0 0\n", &[]), (b"IFS=:; echo $?", 0, b"0\n", &[]), (&c4, 0, b"0 0\n", &[]),
+        (&c8, 0, b"0 0\n", &[]), (b"echo 'a\nb' x", 0, b"a\nb x\n", &[]), (b"echo \"a\nb\" x", 0, b"a\nb x\n", &[]),
+        (b"echo \"\\\n\" \"a\\\nb\"", 0, b" ab\n", &[]), (b"echo \"a\nb\" # c", 0, b"a\nb\n", &[]),
+        (b"for i in 'a\nb' c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n", &[]), (b"echo a; if", 2, b"", &[]),
+        (b"for i in \"a\nb\" c; do echo \"[$i]\"; done", 0, b"[a\nb]\n[c]\n", &[]), (b"echo hi; x=1; echo \"[$_]\"", 0, b"hi\n[]\n", &[]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, overrides)?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("slice parity"); }
+            first = Some(seen);
+        }
+    }
+    Ok(())
+}
+
+// Quoted positional lists keep one field per parameter, joined only at their edges.
+#[test]
+fn positional_lists_keep_empty_fields_and_edges() -> Test {
+    let script = b"echo \"$#\" \"$@\" \"x$@y\" \"$2\"; for p in \"$@\"; do echo \"[$p]\"; done; for p in \"$@\"x; do echo \"<$p>\"; done";
+    for fuel in FUELS {
+        let mut f = spawn(script, &[])?;
+        for p in [b"a b".as_slice(), b"", b"c"] {
+            let v = bytes_in(p, &f.live).map_err(|_| "param")?;
+            f.params.try_push(v).map_err(|_| "params")?;
+        }
+        let r = finish(&mut f, fuel)?;
+        if r.exit != 0 || output(&f) != b"3 a b  c xa b  cy \n[a b]\n[]\n[c]\n<a b>\n<>\n<cx>\n" { return Err("positional"); }
+    }
+    Ok(())
+}
+
 #[test]
 fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Test {
     let cases: &[&[u8]] = &[
@@ -216,6 +282,24 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
     let r = finish(&mut f, u64::MAX)?;
     if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" {
         return Err("stmt cap");
+    }
+    Ok(())
+}
+
+// Review rows: unmodeled headers, quoted names, unbounded expansions and stale
+// specials end before effects.
+#[test]
+fn review_rows_reject_or_stay_bounded_at_each_fuel() -> Test {
+    let wide = [b"IFS='".as_slice(), &[b':'; 4096], b"'; x=bc; echo $x"].concat();
+    for script in [
+        b"for i in a; echo hi; do echo $i; done".as_slice(), b"for i; do echo $i; done", b"a\"\"=1; echo $?", b"a\\b=1",
+        b"x='/m/*'; echo $x", b"echo \"$*\"", &wide, b"true && ; echo a", b"echo $LINENO",
+    ] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("review row"); }
+        }
     }
     Ok(())
 }

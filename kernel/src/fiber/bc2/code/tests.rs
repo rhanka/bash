@@ -79,11 +79,12 @@ fn branches_use_boundaries_and_preserve_stack_shape() -> Test {
     e.emit(END_WORD, &[])?;
     let top = e.pc()?;
     let exit = e.branch(ITER, 0)?;
-    e.emit(NOT, &[])?;
+    e.emit(SET, &[0, 1])?;
+    e.emit(MARK, &[M_SAVE])?;
     e.emit(JUMP, &[top])?;
     e.patch(exit, e.pc()?)?;
     e.emit(RETURN, &[EXIT])?;
-    let c = validate(e, ROOT, 0, &[])?;
+    let c = validate(e, ROOT, 1, &[])?;
     let iter = c.at(top)?;
     if c.at(iter.b)?.op != RETURN { return Err("iterator exit"); }
 
@@ -125,7 +126,7 @@ fn every_successor_and_return_must_be_provable() -> Test {
     for (op, args) in [
         (RETURN, &[CAPTURE][..]), (JUMP, &[0]), (STATUS, &[42]), (LIT, &[1, 0]),
         (VAR, &[0, 4]), (QVAR, &[1, 1]), (END_WORD, &[]), (INVOKE, &[0, 0]),
-        (INVOKE, &[u32::MAX, 1]), (SET, &[0, 1]), (REDIRECT, &[1, 0]), (ITER, &[0, 0]),
+        (INVOKE, &[u32::MAX, 1]), (SET, &[0, 1]), (REDIRECT, &[1, 0]), (ITER, &[0, 0]), (MARK, &[M_STMT + 1]),
     ] {
         let mut e = Emitter::new(&live);
         e.emit(op, args)?;
