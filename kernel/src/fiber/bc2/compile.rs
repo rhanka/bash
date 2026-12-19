@@ -550,6 +550,8 @@ impl Front {
                 if self.cop <= 1 { code.emit(MARK, &[M_PAT])?; }
                 return Ok(None);
             }
+            // A binary operator after `-z` or `-n` makes them a left operand: unmodelled.
+            4 if bare && (text.first() == Some(&b'-') || COPS.contains(&text)) => return unsup,
             3 | 4 if !op && !(bare && text == b"]]") => {
                 let kind = match self.cop { 0 | 1 => K_PAT, 10 => K_RE, _ => K_COND };
                 // A wholly quoted regex matches literally; another admits no quote, escape or name.
