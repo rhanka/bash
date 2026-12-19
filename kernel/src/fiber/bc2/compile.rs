@@ -513,10 +513,7 @@ impl Front {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
         // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
-        if !custom && text == b"unset" {
-            if !matches!(self.fsites, 0 | u8::MAX) { return false; }
-            self.fsites = u8::MAX;
-        }
+        if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
         let bad_builtin = !custom && Fiber::bc_is_builtin(text)
             && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return");
         let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
@@ -1290,8 +1287,7 @@ impl Front {
                         b"local" => D_LOCAL,
                         _ => D_DECLARE,
                     };
-                    // In a function body `declare` and `local` make function scope variables: unmodelled.
-                    if self.fdepth > 0 { return Ok(Some(End::Unsupported)); }
+                    if self.fdepth > 0 { return Ok(Some(End::Unsupported)); } // function scope: unmodelled
                     self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0 });
                     if kind == D_LOCAL {
                         // `local` outside a function reports once per command, before any

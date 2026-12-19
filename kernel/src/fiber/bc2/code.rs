@@ -26,12 +26,8 @@ pub(super) const DEF: u8 = 20;
 pub(super) const BRK: u8 = 21;
 // A compound redirect entry saves its descriptors and runs the compound at `a`.
 pub(super) const RSAVE: u8 = 22;
-pub(super) const ASET: u8 = 23;
-pub(super) const ASETA: u8 = 24;
-pub(super) const AEND: u8 = 25;
-pub(super) const ELEM: u8 = 26;
-pub(super) const APND: u8 = 27;
-pub(super) const DECL: u8 = 28;
+pub(super) const ASET: u8 = 23; pub(super) const ASETA: u8 = 24; pub(super) const AEND: u8 = 25;
+pub(super) const ELEM: u8 = 26; pub(super) const APND: u8 = 27; pub(super) const DECL: u8 = 28;
 
 // MARK operands: compound starts, loop condition ticks, loop status slot and pipelines.
 pub(super) const M_IF: u32 = 0;
@@ -64,8 +60,7 @@ pub(super) const M_CFOR: u32 = 24;
 pub(super) const M_RENTRY: u32 = 25;
 pub(super) const M_RREST: u32 = 26;
 pub(super) const M_DECL: u32 = 27;
-// Sentinel bit above the low M_DECL byte: a packed declare mark always has it,
-// so a bare MARK operand of M_DECL itself stays invalid.
+// A packed declare mark always has this bit above the low M_DECL byte; a bare M_DECL stays invalid.
 const M_DECL_PACK: u32 = 0x100;
 pub(super) fn pack_decl(flags: u16) -> u32 { M_DECL | M_DECL_PACK | (u32::from(flags) << 9) }
 pub(super) fn decl_mark_flags(a: u32) -> Option<u16> {
@@ -309,14 +304,12 @@ impl Check {
                 depth | 1
             }
             SET | APND | DECL => {
-                if b > self.pool || a > b || a == b { return Err(Invalid); }
-                if open { return Err(Invalid); }
+                if open || b > self.pool || a >= b { return Err(Invalid); }
                 depth.checked_sub(2).ok_or(Invalid)?
             }
             // One array literal element: a key span, or (NONE, auto index).
             ELEM => {
-                if open { return Err(Invalid); }
-                if !(a == NONE || (b <= self.pool && a <= b)) { return Err(Invalid); }
+                if open || !(a == NONE || (b <= self.pool && a <= b)) { return Err(Invalid); }
                 depth.checked_sub(2).ok_or(Invalid)?
             }
             END_WORD if open => depth.checked_add(1).ok_or(Invalid)?,
@@ -362,7 +355,6 @@ impl Check {
                 self.join(b, (a & 0xFFFF) * 2)?;
                 depth
             }
-            // A declare mark packs its flags above the low M_DECL byte, behind the sentinel bit.
             MARK if a <= M_RREST || decl_mark_flags(a).is_some() => depth,
             RSAVE => {
                 self.join(a, depth)?;
