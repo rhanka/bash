@@ -475,7 +475,7 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
   assert.equal(unsupA.length, 16);
   // Stage B constructs admitted by S2b must match the shipped engine.
-  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n"]);
+  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
     const old = admitted.has(c.id) ? await runCase(inp, { kernel: baseK }) : null;
@@ -506,4 +506,14 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
 test("SZ-BC2 S2b stage B rows match on both cores", () => {
   compare("echo -n hi; echo -e 'a\\tb'; echo -E 'a\\tb'; echo -ne 'x\\ny'", 0, "hia\tb\na\\tb\nx\ny");
   compare("x=-n; echo \"$x\" a; echo -- -n; echo '-n' x; echo -nn y; echo -e '\\x41\\0101'; echo -e 'a\\c' b; echo", 0, "a-- -n\nx-nn y\nAA\na\n");
+  compare("a=4; echo $((2+3)) $((7-2)) $((a+1)) \"$((a - 10))x\"; echo $((0+0)) $? $((08+1)); echo $?", 0, "5 5 5 -6x\n1\n");
+  compare("a=b; b=3; x=$((a+1)); echo \"$x\"; a='1 2'; echo $((a+1)) && echo y || echo n; x=$((a-1)); echo \"[$x]\" $?", 0, "4\nn\n[4] 1\n");
+  compare("x=$((9-1)); echo \"$x\" $((99999999999999999999+1)) $((u-u))", 0, "8 9007199254740992 0\n");
+  compare("v=; w=1; x=${u:-d}; echo \"${v:-e}\" \"${w:-f}\" \"$x\" \"${u:-a b}\"; set -- p; echo \"${1:-z}${2:-z}\"", 0, "e 1 d a b\npz\n");
+  compare("echo \"$((1+1))\" | cat; x=1 | echo \"${x:-unset}\"", 0, "2\nunset\n");
+  for (const script of ["echo $((2*3))", "echo $((2+))", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo $((a++))", "echo \"${@:-x}\""]) {
+    if (!candidate) break;
+    const r = run(candidate, "foo; " + script, 1n);
+    assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);
+  }
 });

@@ -91,12 +91,32 @@ fn plain(name: &[u8]) -> bool {
         || (!name.is_empty() && name.iter().all(u8::is_ascii_digit)))
 }
 
+// One addition or subtraction of a decimal literal or name, evaluated by the
+// shared arithmetic, which reports value errors: the bytes after the dollar sign.
+fn arith(rest: &[u8]) -> Option<usize> {
+    let body = rest.strip_prefix(b"((")?;
+    let close = body.iter().take(64).position(|&c| c == b')')?;
+    let e = body.get(..close)?;
+    let op = e.iter().position(|&c| c == b'+' || c == b'-')?;
+    let ok = |t: &[u8]| {
+        let t = t.trim_ascii();
+        !t.is_empty() && (t.iter().all(u8::is_ascii_digit) || (plain(t) && syntax::identifier(t)))
+    };
+    (body.get(close..close + 2)? == b"))" && ok(e.get(..op)?) && ok(e.get(op + 1..)?)).then_some(close + 4)
+}
+
 // Name offsets after the dollar sign and the bytes consumed, for plain parameters only.
 fn param(rest: &[u8]) -> Option<(usize, usize, usize)> {
     let first = *rest.first()?;
     if first == b'{' {
         let close = rest.iter().take(130).position(|&c| c == b'}')?;
-        return plain(rest.get(1..close)?).then_some((1, close, close + 1));
+        let inner = rest.get(1..close)?;
+        // A `:-` default holds literal bytes only. The span keeps it after the name.
+        let name = match inner.iter().position(|&c| c == b':') {
+            Some(p) if inner.get(p + 1) == Some(&b'-') && inner.get(p + 2..)?.iter().all(|&c| c.is_ascii_alphanumeric() || b" _.,/+=@%^:!-".contains(&c)) => inner.get(..p)?,
+            _ => inner,
+        };
+        return (plain(name) && (name.len() == inner.len() || !matches!(name, b"@" | b"*"))).then_some((1, close, close + 1));
     }
     let n = if syntax::ident_start(first) { rest.iter().take(129).take_while(|&&c| syntax::ident_byte(c)).count() } else { 1 };
     plain(rest.get(..n)?).then_some((0, n, n))
@@ -287,6 +307,14 @@ impl Front {
                 }
                 (b'\\', Some(_)) => { s.run = s.at; s.at += 1; continue; }
                 // Unquoted expansions are limited to values that never glob nor hold separators.
+                (b'$', Some(b'(')) => match arith(rest) {
+                    Some(used) if s.kind != K_LIST => {
+                        self.num |= !quoted && s.kind != K_ASG;
+                        emit(code, if quoted || s.kind == K_ASG { QVAR } else { VAR }, s.at + 1, s.at + 1 + used)?;
+                        (s.dqe, len) = (s.dqe | quoted, 1 + used);
+                    }
+                    _ => self.unsupported = true,
+                },
                 (b'$', _) => match param(rest) {
                     Some((a, e, used)) if match rest.get(a..e).unwrap_or(b"*") {
                         b"*" => false, b"@" => quoted && s.kind != K_ASG,

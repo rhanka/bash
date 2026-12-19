@@ -56,6 +56,7 @@ pub(super) struct Run {
     meta: bool,
     asm: Option<Asm>,
     started: bool,
+    abort: bool,
     loops: KVec<Loop>,
     prep: Option<StagePrep>,
     pipes: KVec<Pipe>,
@@ -65,7 +66,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
     }
 }
@@ -174,6 +175,14 @@ impl Fiber {
                 }
                 continue;
             }
+            // Shared arithmetic spends eight ticks plus about three per value byte in one call.
+            let m = &self.vm.bc;
+            if let Some(e) = m.source.get(i.a as usize..i.b as usize).filter(|e| matches!(i.op, VAR | QVAR) && e.first() == Some(&b'(') && m.run.off == 0 && m.run.held.is_none()) {
+                let need = e.split(|c| !c.is_ascii_alphanumeric() && *c != b'_').filter_map(|t| self.env.get(t))
+                    .fold(8u64, |n, v| n.saturating_add(3 * v.value.len() as u64));
+                let left = m.end.saturating_sub(self.work.get());
+                if left < 16 && left <= need { return Ok(Some(Step::OutOfFuel)); }
+            }
             // Opening a split word or resuming stage snapshot/teardown charges its own ticks.
             let r = &self.vm.bc.run;
             let resume_stage = (i.op == STAGE && r.prep.is_some())
@@ -181,6 +190,15 @@ impl Fiber {
             if !resume_stage && (i.op != END_WORD || !r.split || r.asm.is_some()) { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
             let mut next = i.next;
+            if r.abort {
+                if i.op == INVOKE {
+                    r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
+                    r.marks.truncate(i.a as usize);
+                }
+                if matches!(i.op, INVOKE | STATUS) { (r.abort, r.started, self.last_exit) = (false, false, 1); }
+                r.pc = next;
+                continue;
+            }
             match i.op {
                 LIT | QUOTED | VAR | QVAR => if self.bc_piece(&i)? { continue; },
                 END_WORD => if !self.bc_end_word()? { continue; },
@@ -403,9 +421,12 @@ impl Fiber {
                 r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
                 let src = core::mem::replace(&mut m.source, KBytes::new_in(&self.live));
-                let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.scalar(n));
+                let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.bc_value(n));
                 self.vm.bc.source = src;
-                self.vm.bc.run.held = Some(v?.unwrap_or_else(|| KBytes::new_in(&self.live)));
+                match v {
+                    Err(Fail::Arith(msg)) => return self.bc_abort(&msg),
+                    v => self.vm.bc.run.held = Some(v?),
+                }
             }
             let m = &mut self.vm.bc;
             let len = m.run.held.as_ref().map_or(i.b - i.a, |v| v.len() as u32) as usize;
@@ -438,6 +459,31 @@ impl Fiber {
             if r.param < self.params.len() { return Ok(true); }
             r.param = 0;
         }
+        Ok(false)
+    }
+
+    // A name, `((a+b))` or `name:-word`, the only spans the compiler emits.
+    fn bc_value(&mut self, span: &[u8]) -> Result<KBytes, Fail> {
+        if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) { return self.eval_arith_text(e); }
+        let (name, word) = match span.iter().position(|&c| c == b':') {
+            Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
+            None => (span, None),
+        };
+        if word.is_some() { self.hit_coverage("bash:expansion:default_value")?; }
+        let v = self.scalar(name)?.filter(|v| word.is_none() || !v.is_empty());
+        Ok(match (v, word) { (Some(v), _) => v, (None, Some(w)) => bytes_in(w, &self.live)?, _ => KBytes::new_in(&self.live) })
+    }
+
+    // An arithmetic error drops the open command: its words are skipped up to
+    // its invocation or assignment status, which ends with status 1.
+    fn bc_abort(&mut self, msg: &[u8]) -> Result<bool, Fail> {
+        self.bc_arith_error(msg)?;
+        let r = &mut self.vm.bc.run;
+        r.values.truncate(r.start);
+        r.segs.clear();
+        r.field.clear();
+        (r.held, r.asm, r.abort) = (None, None, true);
+        (r.off, r.param, r.split, r.present, r.open, r.meta) = (0, 0, false, false, false, false);
         Ok(false)
     }
 

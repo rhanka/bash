@@ -363,6 +363,9 @@ fn stage_b_rows_agree_at_every_slice() -> Test {
     let cases: &[(&[u8], i32, &[u8])] = &[
         (b"echo -n hi; echo -e 'a\\tb'; echo -E 'a\\tb'; echo -ne 'x\\ny'", 0, b"hia\tb\na\\tb\nx\ny"),
         (b"x=-n; echo \"$x\" a; echo -- -n; echo -nn y", 0, b"a-- -n\n-nn y\n"),
+        (b"a=4; echo $((2+3)) $((7-2)) $((a+1)) \"$((a - 10))x\"; echo $((0+0)) $?", 0, b"5 5 5 -6x\n0 0\n"),
+        (b"a=b; b=3; x=$((a+1)); echo \"$x\"; a='1 2'; echo $((a+1)) && echo y || echo n; echo $?", 0, b"4\nn\n0\n"),
+        (b"v=; w=1; x=${u:-d}; echo \"${v:-e}\" \"${w:-f}\" \"$x\" \"${u:-a b}\"; set -- p; echo \"${1:-z}${2:-z}\"", 0, b"e 1 d a b\npz\n"),
     ];
     for &(script, exit, stdout) in cases {
         let mut first = None;

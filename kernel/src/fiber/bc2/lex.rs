@@ -85,8 +85,7 @@ impl Lex {
                         }
                     }
                     Some(b'\\') if top != b'\'' => self.adv2(src, &mut rem),
-                    Some(b'$') if top == b'"' && src.get(self.at + 1) == Some(&b'(') => return Err(LexErr::Unsupported),
-                    Some(b'$') if top == b'"' && src.get(self.at + 1) == Some(&b'{') => { self.push(b'}')?; self.adv2(src, &mut rem); }
+                    Some(b'$') if top == b'"' && matches!(src.get(self.at + 1), Some(b'(' | b'{')) => { self.push(if src.get(self.at + 1) == Some(&b'(') { b')' } else { b'}' })?; self.adv2(src, &mut rem); }
                     Some(b'(') if top == b')' => { self.push(b')')?; self.adv(src, &mut rem); }
                     Some(b'{') if top == b'}' => { self.push(b'}')?; self.adv(src, &mut rem); }
                     Some(c @ (b'\'' | b'"')) if matches!(top, b')' | b'}') => { self.push(c)?; self.adv(src, &mut rem); }
@@ -118,8 +117,7 @@ impl Lex {
                     if c == b'\'' && self.flags & W_SPECIAL == 0 { self.seg_s = self.at; self.flags |= W_QUOTED; }
                 }
                 (_, Some(b'\\')) => { (self.flags, self.ident) = (self.flags | W_SPECIAL, false); self.adv2(src, &mut rem); }
-                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'(') => return Err(LexErr::Unsupported),
-                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'{') => { (self.flags, self.ident) = (self.flags | W_SPECIAL | W_VAR, false); self.push(b'}')?; self.adv2(src, &mut rem); }
+                (_, Some(b'$')) if matches!(src.get(self.at + 1), Some(b'(' | b'{')) => { (self.flags, self.ident) = (self.flags | W_SPECIAL | W_VAR, false); self.push(if src.get(self.at + 1) == Some(&b'(') { b')' } else { b'}' })?; self.adv2(src, &mut rem); }
                 (_, Some(c)) => {
                     if self.at == self.tok_s { self.ident = syntax::ident_start(c); }
                     else if c == b'=' && self.flags & W_EQ == 0 { if self.ident { self.flags |= W_EQ; } }

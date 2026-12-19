@@ -4810,3 +4810,8 @@ impl Fiber {
         self.record_stage_exit(exit, false)
     }
 }
+
+#[cfg(feature = "bc2")]
+impl Fiber {
+    pub(super) fn bc_arith_error(&mut self, msg: &[u8]) -> Result<(), Fail> { self.write_arith_error(msg, false) }
+}
