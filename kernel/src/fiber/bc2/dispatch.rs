@@ -185,7 +185,10 @@ impl Fiber {
                 JZ | JNZ => {
                     if (self.last_exit == 0) == (i.op == JZ) { next = i.a; }
                 }
-                STATUS => (self.last_exit, r.started) = (i.a as i32, false),
+                STATUS => {
+                    if i.a == code::ASSIGNED { self.last_arg = None; }
+                    (self.last_exit, r.started) = (if i.a == code::ASSIGNED { 0 } else { i.a as i32 }, false);
+                }
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
                 RETURN if i.a == EXIT => return Ok(None),
                 _ => return Err(Invalid.into()),

@@ -82,8 +82,9 @@ const K_ARG: u8 = 0;
 const K_ASG: u8 = 1;
 const K_LIST: u8 = 2;
 
+// Line and pipeline status variables are not maintained by this engine yet.
 fn plain(name: &[u8]) -> bool {
-    name.len() <= 128 && (syntax::identifier(name) || matches!(name, b"?" | b"#" | b"@" | b"*")
+    name.len() <= 128 && !matches!(name, b"LINENO" | b"PIPESTATUS") && (syntax::identifier(name) || matches!(name, b"?" | b"#" | b"@" | b"*")
         || (!name.is_empty() && name.iter().all(u8::is_ascii_digit)))
 }
 
@@ -172,7 +173,7 @@ impl Front {
         if self.word > 0 || self.asg {
             (self.count, self.stmt) = (self.count + 1, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
-            else { code.emit(STATUS, &[0])?; }
+            else { code.emit(STATUS, &[code::ASSIGNED])?; }
             if let Some(site) = self.sc.take() { code.patch(site, code.pc()?)?; }
         }
         (self.word, self.echo_cmd, self.asg) = (0, false, false); Ok(())

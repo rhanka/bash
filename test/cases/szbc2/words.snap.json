@@ -1,6 +1,6 @@
 {
   "case": "szbc2/words",
-  "caseHash": "e59e89cf8da8ee20d409f1934056d52887b1461a073d97a7d91c889aac861fff",
+  "caseHash": "b6b06191d32c53eb5aad1053b09edd7b876ebf53ca67408a049590c6e875d964",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -28,7 +28,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "a b a  b a bc\n  a\n0 end\n11-11 a b q$x\" $x\n"
+      "stdout": "a  b a  bc 0 a0\n  a\n0 end\n11-11 a b q$x\" $x\n"
     },
     {
       "env": {
@@ -37,7 +37,7 @@
         "HOME": "/home/user",
         "HOSTNAME": "localhost",
         "HOSTTYPE": "x86_64",
-        "IFS": ":",
+        "IFS": " \t\n",
         "MACHTYPE": "x86_64-pc-linux-gnu",
         "OLDPWD": "/home/user",
         "OPTIND": "1",
@@ -47,11 +47,11 @@
         "SHELLOPTS": "braceexpand:hashall:interactive-comments",
         "i": "b",
         "n": "a",
-        "x": "a::b"
+        "x": "1"
       },
       "exitCode": 0,
       "stderr": "cat: /none: No such file or directory\n",
-      "stdout": "b\ne\n0\nc\n123\n0\n1\n0\n[a]\n[]\n[b]\n"
+      "stdout": "b\ne\n0\nc\n123\n0\n1\n0\n[a]\n[b]\nhi\n[]\n"
     },
     {
       "env": {
@@ -69,7 +69,7 @@
         "SHELLOPTS": "braceexpand:hashall:interactive-comments"
       },
       "exitCode": 2,
-      "stderr": "bash: syntax error: Parse error at 1:23: syntax error near unexpected token `fi'\n",
+      "stderr": "bash: syntax error: Parse error at 1:11: Expected THEN, got EOF\n",
       "stdout": ""
     }
   ]

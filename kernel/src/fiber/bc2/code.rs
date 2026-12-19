@@ -27,6 +27,9 @@ pub(super) const M_SAVE: u32 = 5;
 pub(super) const M_POP: u32 = 6;
 pub(super) const M_STMT: u32 = 7;
 
+// STATUS operand of a bare assignment: status 0 and an unset last argument.
+pub(super) const ASSIGNED: u32 = u32::MAX;
+
 pub(super) const SHELL: u8 = 0;
 pub(super) const EXIT: u32 = 0;
 pub(super) const CAPTURE: u32 = 1;
