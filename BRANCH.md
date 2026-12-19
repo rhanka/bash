@@ -1,14 +1,13 @@
-# SZ-BC2 S4b-2 — case, remaining loop forms, select and compound keyword forms
+# SZ-BC2 S4b-3 — functions, return, break and continue, redirects on compounds
 
 ## Objective
-Second seam of slice S4b (`spec/lots/SZ-BC2.md` §6.2), stacked on S4b-1 (`feat/szbc2-s4b`): `case` with `;;`, `;&`,
-`;;&`, `(pat|pat)` and the shipped status rules (a non-popping case TEST, an explicit subject drop and their
-validator rules), `for x; do`, `for x do`, `for x` + newline + `in`, `for ((init; cond; step))`, `select` as the plain
-command name shipped runs, empty `if`/`while`/`until` conditions, and closing keywords right after a compound
-(`if (false) then`, `{ (a) }`). Function definitions and redirects on compounds stay in the proposed seam S4b-3.
+Third seam of slice S4b (`spec/lots/SZ-BC2.md` §6.2), stacked on S4b-2 (`feat/szbc2-s4b2`): function definitions in
+both syntaxes (`name() { …; }` and `function name { …; }`), calls through call frames that swap positionals, `return`
+with the shipped status rules, recursion bounded by `maxCallDepth`, redirections on compound commands, and
+`break`/`continue` with levels. `local` waits for the S5a scope rules (not on main yet) and stays rejected.
 
 ## Scope / Guardrails
-- Branch `feat/szbc2-s4b2` in `tmp/szbc2-s4b2`. Commit in `tmp/lane-clone` and deliver `tmp/lane.bundle`.
+- Branch `feat/szbc2-s4b3` in `tmp/szbc2-s4b3`. Commit in `tmp/lane-clone` and deliver `tmp/lane.bundle`.
 - Keep the default release byte-identical (shipped core gzip delta 0). Select the candidate only at compile time.
 - At most 900 changed lines in this slice and 150 per commit, merge commits and generated snapshots excluded.
 - Bounded work per poll, no recursion on input-controlled depth, no panic paths, no `core::fmt`. `sh2: unsupported`
@@ -19,10 +18,10 @@ command name shipped runs, empty `if`/`while`/`until` conditions, and closing ke
   - `BRANCH.md`
   - `kernel/src/fiber/bc2.rs`
   - `kernel/src/fiber/bc2/**`
-  - `kernel/src/fiber/vm.rs` (one wrapper inside an existing `#[cfg(feature = "bc2")]` block)
-  - `test/szbc2-s4b2.test.mjs`
-  - `test/szbc2.test.mjs` (rows that expected S4b-2 constructs to be rejected)
-  - `test/cases/szbc2/s4b2.*`
+  - `kernel/src/fiber/vm.rs` (inside an existing `#[cfg(feature = "bc2")]` block only)
+  - `test/szbc2-s4b3.test.mjs`
+  - `test/szbc2.test.mjs`, `test/szbc2-s4*.test.mjs` (rows that expected S4b-3 constructs to be rejected)
+  - `test/cases/szbc2/s4b3.*`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -42,10 +41,11 @@ command name shipped runs, empty `if`/`while`/`until` conditions, and closing ke
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
-Slice S4b of SZ-BC2 §6.2, second seam. Unmodelled forms (case inside `$(…)`, extglob groups in patterns, C-style
-headers without exactly two `;`, `break`/`continue`) return `sh2: unsupported` before effects.
+Slice S4b of SZ-BC2 §6.2, third seam. Unmodelled forms (`local`, `exit` or `return` crossing a stage, a subshell or
+a substitution inside a function, non-literal loop counts) return `sh2: unsupported` before effects.
 
 ## Plan / Todo (lot-based)
-- [ ] `case`: lexer terminators, compile states, case TEST and subject drop, status rules.
-- [ ] Loop forms: implicit `"$@"` lists, C-style `for`, empty conditions, closing keywords after compounds, `select`.
-- [ ] Rust tests, `test/szbc2-s4b2.test.mjs` differential and fuzz, oracle case `test/cases/szbc2/s4b2`.
+- [ ] Function definitions, call frames, `return`, recursion limit.
+- [ ] `break` and `continue` with levels.
+- [ ] Redirections on compound commands.
+- [ ] Rust tests, `test/szbc2-s4b3.test.mjs` differential and fuzz, oracle case `test/cases/szbc2/s4b3`.
