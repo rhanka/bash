@@ -17,17 +17,17 @@ fn budget(cap: u64) -> Result<Budget, Fault> {
     Ok(Budget::root(LimitId::HEADROOM, cap)?)
 }
 
-fn validate(code: Emitter, entry: Entry, pool: usize, entries: &[Entry]) -> Result<Chunk, Fault> {
+fn validate(code: Emitter, entry: Entry, pool: usize) -> Result<Chunk, Fault> {
     let limit = code.marks.len();
     let mut check = Check::begin(code, entry, pool)?;
     for _ in 0..limit {
-        if check.step(entries)? { return check.finish(); }
+        if check.step()? { return check.finish(); }
     }
     Err(Invalid)
 }
 
 fn reject(code: Emitter) -> Test {
-    if !matches!(validate(code, ROOT, 3, &[]), Err(Invalid)) { return Err("accepted corrupt code"); }
+    if !matches!(validate(code, ROOT, 3), Err(Invalid)) { return Err("accepted corrupt code"); }
     Ok(())
 }
 
@@ -40,7 +40,7 @@ fn spans_and_immediates_round_trip_without_truncation() -> Test {
     e.emit(END_WORD, &[])?;
     e.emit(INVOKE, &[0, 1])?;
     e.emit(RETURN, &[EXIT])?;
-    let c = validate(e, ROOT, 0x10203, &[])?;
+    let c = validate(e, ROOT, 0x10203)?;
     let i = c.at(0)?;
     if (i.op, i.a, i.b, i.next) != (LIT, 0x102, 0x10203, 9)
         || c.at(1).is_ok() || c.at(i.next)?.op != END_WORD { return Err("decode"); }
@@ -84,7 +84,7 @@ fn branches_use_boundaries_and_preserve_stack_shape() -> Test {
     e.emit(JUMP, &[top])?;
     e.patch(exit, e.pc()?)?;
     e.emit(RETURN, &[EXIT])?;
-    let c = validate(e, ROOT, 1, &[])?;
+    let c = validate(e, ROOT, 1)?;
     let iter = c.at(top)?;
     if c.at(iter.b)?.op != RETURN { return Err("iterator exit"); }
 
@@ -142,24 +142,29 @@ fn every_successor_and_return_must_be_provable() -> Test {
     e.emit(NOT, &[])?;
     e.emit(RETURN, &[EXIT])?;
     let mut v = Check::begin(e, ROOT, 0)?;
-    if v.step(&[])? || v.finish().is_ok() { return Err("early publication"); }
+    if v.step()? || v.finish().is_ok() { return Err("early publication"); }
     Ok(())
 }
 
 #[test]
 fn child_requires_the_declared_domain_and_return_destination() -> Test {
     let live = budget(1 << 20)?;
-    let capture = Entry { result: CAPTURE, ..ROOT };
-    let foreign = Entry { domain: 1, ..capture };
-    for entries in [&[][..], &[foreign], &[ROOT], &[capture]] {
+    // The body leaves depth zero at its stage end; the capture resumes at the parent depth.
+    for (kind, end, body, ret) in [(CAPTURE, 14, 0, CAPTURE), (EXIT, 14, 0, CAPTURE), (CAPTURE, 9, 0, CAPTURE), (CAPTURE, 14, 1, CAPTURE), (CAPTURE, 14, 0, EXIT)] {
         let mut e = Emitter::new(&live);
-        e.emit(CHILD, &[0, CAPTURE])?;
+        e.emit(CHILD, &[kind, end])?;
+        if body == 0 { e.emit(STATUS, &[0])?; } else { e.emit(LIT, &[0, 1])?; }
+        e.emit(MARK, &[M_STAGE_END])?;
+        e.emit(RETURN, &[ret])?;
+        e.emit(QVAR, &[0, 1])?;
         e.emit(END_WORD, &[])?;
         e.emit(SET, &[0, 1])?;
         e.emit(RETURN, &[EXIT])?;
-        let valid = entries.first().is_some_and(|s| s.domain == SHELL && s.result == CAPTURE);
-        if validate(e, ROOT, 1, entries).is_ok() != valid { return Err("child signature"); }
+        let valid = (kind, end, body) == (CAPTURE, 14, 0);
+        if validate(e, ROOT, 1).is_ok() != valid { return Err("child signature"); }
     }
+    let capture = Entry { result: CAPTURE, ..ROOT };
+    let foreign = Entry { domain: 1, ..capture };
     let mut e = Emitter::new(&live);
     e.emit(RETURN, &[CAPTURE])?;
     if Check::begin(e, foreign, 0).is_ok() { return Err("chunk domain"); }
@@ -180,7 +185,7 @@ fn mixed_word_and_redirection_consume_exactly_their_slots() -> Test {
         e.emit(REDIRECT, &[fd, 1])?;
         e.emit(INVOKE, &[0, 1])?;
         e.emit(RETURN, &[EXIT])?;
-        if validate(e, ROOT, 3, &[]).is_ok() != (fd < 64) { return Err("redirect"); }
+        if validate(e, ROOT, 3).is_ok() != (fd < 64) { return Err("redirect"); }
     }
     Ok(())
 }
@@ -195,7 +200,7 @@ fn reversed_or_missing_pool_ranges_fail_before_publication() -> Test {
         e.emit(INVOKE, &[0, 1])?;
         e.emit(RETURN, &[EXIT])?;
         let mut v = Check::begin(e, ROOT, 3)?;
-        if v.step(&[]).is_ok() || v.finish().is_ok() { return Err("range"); }
+        if v.step().is_ok() || v.finish().is_ok() { return Err("range"); }
     }
     Ok(())
 }
@@ -222,7 +227,7 @@ fn stage_boundaries_and_empty_iterators_validate_or_reject() -> Test {
     e.emit(JUMP, &[top])?;
     e.patch(exit, e.pc()?)?;
     e.emit(RETURN, &[EXIT])?;
-    validate(e, ROOT, 1, &[])?;
+    validate(e, ROOT, 1)?;
 
     let mut e = Emitter::new(&live);
     e.emit(LIT, &[0, 1])?;
@@ -240,9 +245,9 @@ fn a_long_list_yields_once_per_reachable_instruction() -> Test {
     e.emit(RETURN, &[EXIT])?;
     let mut v = Check::begin(e, ROOT, 0)?;
     for _ in 0..4096 {
-        if v.step(&[])? { return Err("premature completion"); }
+        if v.step()? { return Err("premature completion"); }
     }
-    if !v.step(&[])? { return Err("missing return"); }
+    if !v.step()? { return Err("missing return"); }
     v.finish()?;
     Ok(())
 }

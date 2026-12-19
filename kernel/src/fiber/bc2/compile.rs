@@ -19,7 +19,7 @@ impl Fiber {
             self.charge_work(1)?;
             let m = &mut self.vm.bc;
             if let Some(check) = m.checking.as_mut() {
-                if check.step(&[])? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }
+                if check.step()? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }
                 continue;
             }
             match m.front.stage {

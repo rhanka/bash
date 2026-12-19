@@ -146,6 +146,7 @@ impl Emitter {
         let site = self.pc()?;
         match op {
             JUMP | JZ | JNZ if slot == 0 => self.emit(op, &[NONE])?,
+            CHILD => self.emit(op, &[CAPTURE, NONE])?,
             ITER => self.emit(op, &[slot, NONE])?,
             _ => return Err(Invalid),
         }
@@ -158,7 +159,7 @@ impl Emitter {
         let i = decode(&self.bytes, site.0)?;
         match i.op {
             JUMP | JZ | JNZ if i.a == NONE => {}
-            ITER if i.b == NONE => {}
+            ITER | CHILD if i.b == NONE => {}
             _ => return Err(Invalid),
         }
         let end = i.next as usize;
@@ -222,7 +223,7 @@ impl Check {
 impl Check {
     // Each successful poll examines exactly one instruction. After an error a
     // partially enqueued edge must never make the chunk executable.
-    pub(super) fn step(&mut self, entries: &[Entry]) -> Result<bool, Fault> {
+    pub(super) fn step(&mut self) -> Result<bool, Fault> {
         let left = self.left.checked_sub(1).ok_or(Invalid)?;
         self.left = usize::MAX;
         let pc = self.head;
@@ -236,13 +237,13 @@ impl Check {
             None => self.code.pc()?,
         };
         if i.next != end { return Err(Invalid); }
-        self.edges(&i, depth, entries)?;
+        self.edges(&i, depth)?;
         self.left = left;
         if self.head == NONE && (left != 0 || !self.returned) { return Err(Invalid); }
         Ok(self.head == NONE)
     }
 
-    fn edges(&mut self, i: &Insn, depth: u32, entries: &[Entry]) -> Result<(), Fault> {
+    fn edges(&mut self, i: &Insn, depth: u32) -> Result<(), Fault> {
         let (a, b) = (i.a, i.b);
         let open = depth & 1 != 0;
         let slots = depth / 2;
@@ -257,14 +258,12 @@ impl Check {
                 } else { depth | 1 }
             }
             END_WORD if open => depth.checked_add(1).ok_or(Invalid)?,
-            CHILD => {
-                let child = entries.get(a as usize).ok_or(Invalid)?;
-                if child.domain != self.entry.domain || b != child.result { return Err(Invalid); }
-                match b {
-                    CAPTURE => depth | 1,
-                    EXIT if !open => depth,
-                    _ => return Err(Invalid),
-                }
+            // An inline substitution runs its body from depth zero to the stage end at `b`.
+            // Its capture return resumes ten bytes later at the parent depth.
+            CHILD if a == CAPTURE => {
+                self.join(b, 0)?;
+                self.join(b.checked_add(10).ok_or(Invalid)?, depth)?;
+                0
             }
             _ if open => return Err(Invalid),
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
@@ -290,6 +289,7 @@ impl Check {
                 self.returned = true;
                 return Ok(());
             }
+            RETURN if a == CAPTURE && depth == 0 => return Ok(()),
             _ => return Err(Invalid),
         };
         self.join(i.next, out)
