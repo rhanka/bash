@@ -6,6 +6,7 @@ mod code;
 mod compile;
 mod dispatch;
 mod lex;
+mod pexp;
 mod quote;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
