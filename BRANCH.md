@@ -1,15 +1,13 @@
-# SZ-BC2 S5c — command substitutions, backquotes and substitution limits
+# SZ-BC2 S5c-2 — process substitution `<(...)` and the `$(< file)` shorthand
 
 ## Objective
-Slice S5c of `spec/lots/SZ-BC2.md` §6.2 for the private `bc2` candidate: command substitution `$(...)` and
-backquotes in every word context the candidate compiles (arguments with field splitting and globbing, `for`
-lists, assignments, conditions, here-strings, here-doc bodies, double quotes, nesting), trailing newline
-stripping, exit status publication to `$?`, stage-local errors, `maxSubstitutionDepth`, and descriptor
-cleanup on every unwind. Process substitution stays a compile-time rejection in this seam (split proposal in
-the report).
+Second seam of slice S5c (`spec/lots/SZ-BC2.md` §6.2) for the private `bc2` candidate, stacked on S5c-1
+(`feat/szbc2-s5c`): input process substitution `<(...)` in argument words, backed by `/dev/fd/<n>` VFS files,
+cleanup at command end and on every unwind, the `ProcSubstCap` limit (`maxFileDescriptors`), and `$(< file)`
+for literal VFS targets. Output process substitution `>(...)` stays a compile-time rejection (seam S5c-3).
 
 ## Scope / Guardrails
-- Branch `feat/szbc2-s5c` in `tmp/szbc2-s5c`. Commit in `tmp/lane-clone` and deliver `tmp/lane.bundle`.
+- Branch `feat/szbc2-s5c2` in `tmp/szbc2-s5c2`. Commit in `tmp/lane-clone` and deliver `tmp/lane.bundle`.
 - Keep the default release byte-identical (shipped core gzip delta 0). Select the candidate only at compile time.
 - At most 900 changed lines in this slice and 150 per commit, merge commits and generated snapshots excluded.
 - Bounded work per poll, no recursion on input-controlled depth, no panic paths, no `core::fmt`. `sh2: unsupported`
@@ -20,10 +18,10 @@ the report).
   - `BRANCH.md`
   - `kernel/src/fiber/bc2.rs`
   - `kernel/src/fiber/bc2/**`
-  - `test/szbc2-s5c.test.mjs`
-  - `test/szbc2.test.mjs` (rows that expected S5c constructs to be rejected)
-  - `test/cases/szbc2-s5c/**`
-  - `test/parity/szbc2-s5c.test.mjs`
+  - `test/szbc2-s5c2.test.mjs`
+  - `test/szbc2-s5c.test.mjs` (rows that expected an S5c-2 construct to be rejected)
+  - `test/cases/szbc2-s5c2/**`
+  - `test/parity/szbc2-s5c2.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -42,16 +40,9 @@ the report).
 - **Exception process**:
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
-## Feedback Loop
-Slice S5c of SZ-BC2 §6.2, first seam (S5c-1). Rejected before effects: process substitution `<(...)`/`>(...)`
-and the `$(< file)` shorthand (proposed seams S5c-2 and S5c-3), a substitution in command-name position or inside a
-braced expansion, a backslash inside a backquote of a here-doc body, a backslash-newline continuation inside backquotes, and
-nesting deeper than three levels. Pre-existing and outside this slice: after a here-doc, shipped reports
-`[[: command not found` for a following `[[ ]]` line while the candidate runs it (also on the PR base).
-
 ## Plan / Todo (lot-based)
-- [x] Lexer: backquoted spans in words, double quotes and `$(...)` bodies.
-- [x] Compiler: backquote bodies unescaped into the pool and compiled as children, unquoted substitutions in split
-  words and `for` lists, a substitution body kept closed when its end is requeued after redirects.
-- [x] Dispatch: `maxSubstitutionDepth` at substitution entry.
-- [x] Rust tests, `test/szbc2-s5c.test.mjs` differential and fuzz, oracle case `test/cases/szbc2-s5c`.
+- [ ] Lexer and compiler: `<(...)` as a whole argument word, compiled as a process capture child.
+- [ ] Dispatch: `/dev/fd/<n>` allocation (63 down to 10), `ProcSubstCap`, file write at capture end, `$?`
+  restored, cleanup at command end, abort, `exit` in a stage and function return.
+- [ ] `$(< file)` for literal VFS targets (host mounts and `/dev` rejected at compile time).
+- [ ] Rust tests, `test/szbc2-s5c2.test.mjs` differential and fuzz, oracle case `test/cases/szbc2-s5c2`.
