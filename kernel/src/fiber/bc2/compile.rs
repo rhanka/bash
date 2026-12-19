@@ -16,7 +16,12 @@ impl Fiber {
     pub(super) fn prepare_chunk(&mut self) -> Result<Option<Step>, Fail> {
         while self.vm.bc.chunk.is_none() {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
-            self.charge_work(1)?;
+            let need = if self.vm.bc.checking.is_none() && self.vm.bc.front.stage == 2 && self.vm.bc.front.pending.is_some() {
+                self.vm.bc.front.redir_need(self.cwd.len())
+            } else { 1 };
+            let rem = self.vm.bc.end.saturating_sub(self.work.get());
+            if need > 1 && rem < 16 && rem < need { return Ok(Some(Step::OutOfFuel)); }
+            self.charge_work(need)?;
             let m = &mut self.vm.bc;
             if let Some(check) = m.checking.as_mut() {
                 if check.step()? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }
@@ -39,7 +44,7 @@ impl Fiber {
                 2 => if let Some(tok) = m.front.pending.take() {
                     let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
                     let eof = matches!(tok, lex::Tok::Eof(_, _));
-                    if let Some(end) = m.front.step_tok(tok, &m.source, &self.shell, &self.cwd, code)? {
+                    if let Some(end) = m.front.step_tok(tok, &m.source, &self.shell, &self.cwd, self.opts.noclobber, code)? {
                         if !eof && !matches!(end, End::Unsupported) {
                             m.front.err = Some(end);
                             continue;
@@ -103,10 +108,10 @@ const K_COND: u8 = 3;
 const K_PAT: u8 = 4;
 const K_REDIR: u8 = 5;
 
-// Rejects static /dev/* and host-mount redirect targets before any command executes.
+// Rejects non-literal, /dev/* and host-mount redirect targets before any command executes.
 fn static_redir_bad(src: &[u8], w: (u32, u32, u8), shell: &Shell, cwd: &[u8], live: &Budget) -> Result<bool, Fail> {
     let (start, end, flags) = w;
-    if flags & lex::W_VAR != 0 { return Ok(false); }
+    if flags & lex::W_VAR != 0 { return Ok(true); }
     let raw = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
     let mut unq = KBytes::new_in(live);
     let target = if flags & lex::W_SPECIAL == 0 { raw } else {
@@ -119,7 +124,8 @@ fn static_redir_bad(src: &[u8], w: (u32, u32, u8), shell: &Shell, cwd: &[u8], li
                 (b'"', _) => { q ^= 1; i += 1; }
                 (b'\\', Some(b'\n')) => i += 2,
                 (b'\\', Some(c)) if q == 0 || matches!(c, b'$' | b'`' | b'"' | b'\\') => { unq.try_push(c)?; i += 2; }
-                _ if q == 0 && matches!(b, b'*' | b'?' | b'[' | b'~' | b'{' | b'}' | b'`') => return Ok(true),
+                (b'$' | b'`', _) => return Ok(true),
+                _ if q == 0 && matches!(b, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') => return Ok(true),
                 _ => { unq.try_push(b)?; i += 1; }
             }
         }
@@ -178,6 +184,15 @@ impl Front {
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
+    pub(super) fn redir_need(&self, cwd: usize) -> u64 {
+        if let Some(c) = self.child.as_deref() { return c.redir_need(cwd); }
+        if self.expect_redir.is_some() {
+            if let Some(lex::Tok::Word { start, end, .. }) = self.pending {
+                return 1 + ((end - start).min(2048) as usize + cwd) as u64 / BYTE_CHUNK as u64;
+            }
+        }
+        1
+    }
     pub(super) fn step_scan(&mut self, src: &[u8]) -> Result<bool, Fail> {
         let end = lex::step_end(src, self.at);
         let chunk = src.get(self.at..end).ok_or(code::Fault::Invalid)?;
@@ -378,7 +393,7 @@ impl Front {
                 (b'\\', Some(_)) => { s.run = s.at; s.at += 1; continue; }
                 (b'$', _) => {
                     s.var_nl |= 1;
-                    if s.var_nl == 3 || (s.kind == K_REDIR && !quoted) { return Ok(Err(End::Unsupported)); }
+                    if s.var_nl == 3 || s.kind == K_REDIR { return Ok(Err(End::Unsupported)); }
                     if rest.first() == Some(&b'(') {
                         match arith(rest) {
                             // Value errors in a list or a condition are reported with another context.
@@ -524,11 +539,11 @@ impl Front {
     }
     // One poll of a substitution body lexes or compiles one token, as at top level.
     // Any end inside the body, even a diagnostic, leaves the script unsupported.
-    fn step_child(&mut self, src: &[u8], shell: &Shell, cwd: &[u8], code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn step_child(&mut self, src: &[u8], shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
         let end = self.scan.as_ref().ok_or(code::Fault::Invalid)?.end;
         let c = self.child.as_mut().ok_or(code::Fault::Invalid)?;
         if let Some(tok) = c.pending.take() {
-            if c.step_tok(tok, src, shell, cwd, code)?.is_some() { return Ok(Some(End::Unsupported)); }
+            if c.step_tok(tok, src, shell, cwd, noclobber, code)?.is_some() { return Ok(Some(End::Unsupported)); }
         } else {
             match c.lex.step(src) {
                 Ok(t) => c.pending = t,
@@ -547,7 +562,7 @@ impl Front {
         self.scan = Some(s);
         Ok(None)
     }
-    pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, cwd: &[u8], code: &mut Emitter) -> Result<Option<End>, Fail> {
+    pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_EQ, W_IO, W_QUOTED, W_SPECIAL};
         if self.err.is_some() {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
@@ -560,7 +575,7 @@ impl Front {
             t => t,
         };
         if self.child.is_some() {
-            let e = self.step_child(src, shell, cwd, code)?;
+            let e = self.step_child(src, shell, cwd, noclobber, code)?;
             self.pending = Some(tok);
             return Ok(e);
         }
@@ -582,7 +597,9 @@ impl Front {
         if let Some((mode_fd, op_end)) = self.expect_redir.take() {
             return match tok {
                 Tok::Word { start, end, flags, .. } => {
-                    if static_redir_bad(src, (start, end, flags), shell, cwd, self.frames.budget())? { return Ok(Some(End::Unsupported)); }
+                    if (noclobber && (mode_fd >> 4) == 0)
+                        || static_redir_bad(src, (start, end, flags), shell, cwd, self.frames.budget())?
+                    { return Ok(Some(End::Unsupported)); }
                     self.redirs.try_push((mode_fd, op_end, start, end, flags))?; self.has_redir = true; Ok(None)
                 }
                 Tok::Eof(l, c) | Tok::Newline(l, c) | Tok::Op { line: l, col: c, .. } => Ok(Some(End::Syntax(l, c, b"Expected redirection target"))),

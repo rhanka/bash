@@ -53,7 +53,7 @@ pub(super) struct Run {
     values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
     marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
-    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool,
+    open: bool, start: usize, cmd_base: usize, word_kind: u8, meta: bool, asm: Option<Asm>, started: bool, cond: bool,
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
@@ -64,7 +64,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
+            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, redir_err: false }
     }
@@ -475,10 +475,20 @@ impl Fiber {
             // assignment value (an empty quote after its sign) records nothing.
             if !r.open {
                 (r.open, r.start) = (true, r.values.len());
-                let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && matches!(self.vm.bc.source.get(i.a as usize - 1), Some(b'=' | b'>' | b'<'));
+                let prev = if i.op == QUOTED && i.a == i.b && i.a > 0 { self.vm.bc.source.get(i.a as usize - 1).copied() } else { None };
+                r.word_kind = match prev { Some(b'=') => 1, Some(b'>' | b'<') => 2, _ => 0 };
                 // A bare assignment status follows only substitutions of its own command.
-                if !r.started { (r.started, r.subst) = (true, false); self.bc_count("bash:cmd:SimpleCommand")?; }
-                else if !asg && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
+                if !r.started { (r.started, r.subst, r.cmd_base) = (true, false, r.start); self.bc_count("bash:cmd:SimpleCommand")?; }
+                else if r.word_kind == 0 && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
+                if self.vm.bc.run.word_kind == 2 {
+                    let r = &self.vm.bc.run;
+                    let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+                    if r.values.len() > r.cmd_base {
+                        let len = ((r.values.len() - r.cmd_base - 1) as u64).checked_add(self.args.len() as u64).ok_or(Fail::Arguments)?;
+                        if len > cap { return Err(Fail::Arguments); }
+                    }
+                    if cap == 0 { return Err(Fail::Elements); }
+                }
                 if i.op == LIT && i.a == i.b {
                     self.vm.bc.run.split = true;
                     if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
@@ -655,10 +665,12 @@ impl Fiber {
             for &b in &target { if b != 0 { c.try_push(b)?; } }
             return self.bc_open_fail(&c, Code::NotFound, 0);
         }
+        let cwd_len = if target.starts_with(b"/") { 1 } else { self.cwd.len() };
+        self.charge_work((cwd_len + target.len()) as u64 / BYTE_CHUNK as u64 + 1)?;
+        self.bc_defer();
         let cwd = if target.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
-        self.charge_work((cwd.len() + target.len()) as u64 / BYTE_CHUNK as u64 + 1)?;
         let Ok(path) = self.shell.root.resolve(cwd, &target) else { return self.bc_open_fail(&target, Code::NotFound, 0); };
-        if path.starts_with(b"/dev/") || self.shell.root.resolve_host_mount(&path).is_some() || (self.opts.noclobber && mode == 0) { return Ok(Some(self.unsupported())); }
+        if path.starts_with(b"/dev/") || self.shell.root.resolve_host_mount(&path).is_some() || (self.opts.noclobber && mode == 0) { return Err(Invalid.into()); }
         self.fds.check_cap(fd, false, false, self.shell.lim.vals[array::I_FILE_DESC])?;
         if mode == 2 {
             let size = match self.shell.root.op(Op::Stat(&path)) {
@@ -731,8 +743,13 @@ impl Fiber {
         }
         let r = &mut self.vm.bc.run;
         (r.present, r.open) = (false, false);
-        // A list still expanding obeys the argument element limit at each field.
-        if r.loops.last().is_some_and(|l| l.kind == M_FOR && l.iter == 0 && r.values.len().saturating_sub(l.at) as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS]) {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        // A list or command argument obeys the element limit at each completed word, before any redirect.
+        if let Some(l) = r.loops.last().filter(|l| l.kind == M_FOR && l.iter == 0) {
+            if r.values.len().saturating_sub(l.at) as u64 > cap { return Err(Fail::Arguments); }
+        } else if r.word_kind == 0 && !r.cond && r.values.len().saturating_sub(r.cmd_base) > 1
+            && (r.values.len() - r.cmd_base - 1) as u64 > cap
+        {
             return Err(Fail::Arguments);
         }
         r.marks.try_push(r.start)?;
