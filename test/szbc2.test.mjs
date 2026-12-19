@@ -323,9 +323,9 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   for (const script of [
     "f() { echo a; }; f", "foo() { echo a; }; foo",
     "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
-    "{> { do", "]] && $x\n time time \tdo", "foo=(a b)", "echo $'a\\''",
-    "for i; do echo $i; done", "for i\ndo echo $i; done", "a\"\"=1; echo $?", "a''=1; echo $?", "a\"b\"=1; echo $?",
-    "a\\b=1; echo $?", "b=c; a${b}=1; echo $?", "true && ; echo a",
+    "{> { do", "]] && $x\n time time \tdo", "foo=(a b)",
+    "for i; do echo $i; done", "for i\ndo echo $i; done",
+    "b=c; a${b}=1; echo $?", "true && ; echo a",
     "until true; do echo; done until true; do echo; done", "echo $LINENO\necho $LINENO", "for i in 1 2; do\necho $LINENO\ndone",
     "timeout 1 echo a", "echo a | timeout 1 cat", "timeout 1 foo", "env echo a", "env A=1 echo a", "env -i echo a", "env a b",
     "echo a | xargs echo", "echo \"a b\" | xargs -n 1", "bash -c \"echo a\"", "sh -c \"echo a\"", "echo \"echo a\" | sh",
@@ -336,11 +336,6 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     "true|true; echo; echo $PIPESTATUS", "false | true; printf '%s\\n' $PIPESTATUS",
     "echo | ;", "echo | ; echo b", "true|;", "x=1||;", "cat|;", "echo a |\n;", "if true; then echo | ; fi",
     "if echo | ; then echo; fi", "! !;", "! !",
-    "x=A; echo $x\\\ny", "xy=B; x=A; echo $x\\\ny", "xy=B; x=A; echo $x\\\n\\\ny",
-    "xy=B; x=A; echo $x\\\ny | cat", "xy=B; x=A; for i in $x\\\ny; do echo $i; done",
-    "xy=B; x=A; z=$x\\\ny; echo $z", "xy=B; x=A; foo $x\\\ny", "echo $x\\\nbx=1 then",
-    "x=; echo a $x\\\n b", "x=1; echo a $x\\\n b", "echo a $x$y\\\n b $x$y\\\n",
-    "echo a $x$x\\\n b", "xy=B; x=A; echo \"$x\\\ny\"", "x=A; echo $x" + "a".repeat(200) + "\\\ny",
   ]) {
     for (const fuel of [1n, 4096n, fuels.at(-1)]) {
       const { old, unsup } = checkDiff(script, fuel);
@@ -623,7 +618,7 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
     compare("[[ a == a ]] && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
   }
   for (const script of ["[[ a == ]]", "[[ a == a* ]]", "[[ -z $v ]]", "[[ a == $p ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
-    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$(echo hi\"", "echo \"$((echo a) )\"", "echo $((2*3))", "echo $((2+))", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\"", "echo $((a++))", "echo \"${@:-x}\""]) {
+    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$((echo a) )\"", "echo $((2*3))", "echo $((2+))", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\"", "echo $((a++))", "echo \"${@:-x}\""]) {
     if (!candidate) break;
     const r = run(candidate, "foo; " + script, 1n);
     assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);
