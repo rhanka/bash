@@ -123,8 +123,9 @@ impl Fiber {
         }
         self.glob_ignore(&mut found)?;
         found.as_mut_slice().sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
+        let base = out.len();
         for m in found.as_mut_slice() {
-            if out.last().is_none_or(|l| l.as_slice() != m.as_slice()) {
+            if out.len() == base || out.last().is_some_and(|l| l.as_slice() != m.as_slice()) {
                 out.try_push(core::mem::replace(m, KBytes::new_in(&self.live)))?;
             }
         }
@@ -160,7 +161,20 @@ impl Fiber {
                 continue;
             }
             let g = if star { None } else {
-                match CompiledGlob::compile(seg, self.path_opts(dotglob, self.shopt.nocaseglob), &self.scratch) {
+                // A leading `!` negates a bracket in a pathname (`[!x]` is `[^x]`).
+                let mut neg = KBytes::new_in(&self.scratch);
+                let mut j = 0;
+                while let Some(&c) = seg.get(j) {
+                    neg.try_push(c)?;
+                    j += 1;
+                    match (c, seg.get(j)) {
+                        (b'\\', Some(&n)) => neg.try_push(n)?,
+                        (b'[', Some(b'!')) => neg.try_push(b'^')?,
+                        _ => continue,
+                    }
+                    j += 1;
+                }
+                match CompiledGlob::compile(&neg, self.path_opts(dotglob, self.shopt.nocaseglob), &self.scratch) {
                     Ok(g) => Some(g),
                     Err(GlobError::Mem(e)) => return Err(e.into()),
                     Err(_) => continue,

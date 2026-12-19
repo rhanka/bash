@@ -8,7 +8,7 @@ use super::brace::{
 use super::syntax::{
     identifier, utf16_len, Ast, ParamOp, Span, WordId, WordPart,
 };
-use super::param::Src;
+use super::param::{push_escaped, Src};
 use super::{Diagnostic, Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
 use crate::mem::{KBytes, KVec};
@@ -1092,7 +1092,10 @@ impl Fields {
     }
 }
 
+/// Also `true` for a top-level word mixing an unquoted parameter with quoted parts
+/// (`''$x`): the segment path drops it when everything expands empty.
 fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
+    let (mut unq, mut quo) = (false, false);
     for &p in parts {
         match p {
             WordPart::ArithExpand { .. }
@@ -1100,7 +1103,9 @@ fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
             | WordPart::CommandSubst { .. }
             | WordPart::ProcessSubst { .. }
             | WordPart::BraceExpand(_) => return true,
+            WordPart::SingleQuoted(_) | WordPart::AnsiCQuoted(_) => quo = true,
             WordPart::DoubleQuoted(inner) => {
+                quo = true;
                 if parts_need_mut(ast, &ast.parts[inner.range()], false) {
                     return true;
                 }
@@ -1111,11 +1116,12 @@ fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
                 if name.contains(&b'[') || pe.op.is_some() || (top && matches!(name, b"@" | b"*")) {
                     return true;
                 }
+                unq = true;
             }
             _ => {}
         }
     }
-    false
+    top && unq && quo
 }
 
 pub(super) fn word_has_colon_tilde(ast: &Ast, word: WordId) -> bool {
@@ -1304,13 +1310,50 @@ impl Fiber {
         Ok(())
     }
 
-    /// Expands a word containing `BraceExpand` into `out_args`, evaluating each branch
-    /// independently (deferred side effects + post-brace tilde expansion).
-    pub(crate) fn expand_brace_word_args(
+    /// Expands a brace word into `out` and globs its fields; `false` waits on a host-mount
+    /// listing, the fields and patterns parked in `slot` so the retry does not re-expand.
+    pub(super) fn brace_job(&mut self, ast: &Ast, word: WordId, slot: &mut Option<(KVec<KBytes>, KVec<KBytes>)>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
+        let len = out.len();
+        let (mut fields, pats) = match slot.take() {
+            Some(p) => p,
+            None => {
+                self.vm.glob_cache.clear();
+                let (mut f, mut p) = (KVec::new_in(&self.live), KVec::new_in(&self.live));
+                self.expand_brace_word_args(ast, word, len, &mut f, &mut p)?;
+                (f, p)
+            }
+        };
+        if pats.is_empty() {
+            for f in fields.as_mut_slice() {
+                out.try_push(core::mem::replace(f, KBytes::new_in(&self.live)))?;
+            }
+            return Ok(true);
+        }
+        for f in fields.iter() {
+            out.try_push(bytes_in(f, &self.live)?)?;
+        }
+        let mark = self.vm.glob_ops;
+        match self.glob_fields(out, len, &pats) {
+            Err(Fail::GlobHost) => {
+                self.vm.glob_ops = mark;
+                out.truncate(len);
+                *slot = Some((fields, pats));
+                Ok(false)
+            }
+            r => r.map(|()| true),
+        }
+    }
+
+    /// Expands a word containing `BraceExpand` into `out_args` (after `base` earlier fields),
+    /// evaluating each branch independently (deferred side effects + post-brace tilde
+    /// expansion); a globbing word pushes one pattern per field to `pats`.
+    fn expand_brace_word_args(
         &mut self,
         ast: &Ast,
         word: WordId,
+        base: usize,
         out_args: &mut KVec<KBytes>,
+        pats: &mut KVec<KBytes>,
     ) -> Result<(), Fail> {
         let max_brace = self.shell.lim.vals[I_BRACE_RESULTS];
         let max_str = self.shell.lim.vals[I_STRING_LENGTH];
@@ -1326,17 +1369,26 @@ impl Fiber {
             Ok(())
         };
         let branches = expand_brace_word(ast, word, max_brace, max_str, &self.scratch, &mut charge)?;
+        // Fields glob unless the word has a quoted part outside its braces (as the reference).
+        let globbing = !self.opts.noglob
+            && !ast.parts[ast.words[word.0 as usize].parts.range()].iter().any(|p| {
+                matches!(p, WordPart::SingleQuoted(_) | WordPart::AnsiCQuoted(_) | WordPart::DoubleQuoted(_))
+            });
         for branch in branches.iter() {
             let mut buf = KBytes::new_in(&self.live);
+            let mut pat = KBytes::new_in(&self.live);
+            let mut quoted = false;
             let mut has_quoted = false;
             let mut had_tilde_part = false;
             let mut unquoted_prefix_len = 0usize;
             let mut in_unquoted_prefix = true;
             let mut at_tilde = false;
             for (pi, piece) in branch.iter().enumerate() {
+                let at = buf.len();
                 match piece {
                     BracePiece::RangeText(bytes) => {
                         buf.try_extend_from_slice(bytes)?;
+                        quoted = false;
                         if in_unquoted_prefix {
                             unquoted_prefix_len = buf.len();
                         }
@@ -1348,6 +1400,7 @@ impl Fiber {
                             | WordPart::DoubleQuoted(_)
                             | WordPart::Escaped(_) => {
                                 has_quoted = true;
+                                quoted = true;
                                 in_unquoted_prefix = false;
                             }
                             WordPart::TildeExpand { .. } => {
@@ -1356,9 +1409,10 @@ impl Fiber {
                                 }
                                 in_unquoted_prefix = false;
                             }
-                            WordPart::Literal(_) | WordPart::Glob { .. } => {}
+                            WordPart::Literal(_) | WordPart::Glob { .. } => quoted = false,
                             _ => {
                                 in_unquoted_prefix = false;
+                                quoted = false;
                             }
                         }
                         self.expand_one_part_l4(ast, *part, false, false, false, &mut at_tilde, &mut buf)?;
@@ -1367,21 +1421,32 @@ impl Fiber {
                         }
                     }
                 }
+                if globbing {
+                    let new = &buf[at..];
+                    if quoted { push_escaped(&mut pat, new, b"*?[]\\()|")? } else { pat.try_extend_from_slice(new)? }
+                }
                 if utf16_len(&buf) > max_str {
                     return Err(Fail::StringLength);
                 }
             }
             if !had_tilde_part && unquoted_prefix_len > 0 && buf.first() == Some(&b'~') {
+                let tail = buf.len() - unquoted_prefix_len;
                 apply_post_brace_tilde(self, &mut buf, unquoted_prefix_len)?;
+                let mut home = bytes_in(buf.get(..buf.len().saturating_sub(tail)).unwrap_or(&[]), &self.live)?;
+                home.try_extend_from_slice(pat.get(unquoted_prefix_len..).unwrap_or(&[]))?;
+                pat = home;
                 if utf16_len(&buf) > max_str {
                     return Err(Fail::StringLength);
                 }
             }
             if !buf.is_empty() || has_quoted {
-                if out_args.len() as u64 >= max_elems {
+                if (base + out_args.len()) as u64 >= max_elems {
                     return Err(Fail::Arguments);
                 }
                 out_args.try_push(buf)?;
+                if globbing {
+                    pats.try_push(pat)?;
+                }
             }
         }
         Ok(())
