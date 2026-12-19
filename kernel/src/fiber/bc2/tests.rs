@@ -266,12 +266,13 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
         (b"echo a; for x; do echo; done", b"sh2: unsupported"),
         (b"echo a; echo $@", b"sh2: unsupported"),
     ] {
-        for fuel in FUELS {
+        for fuel in [1, 4096, u64::MAX] {
             let mut f = spawn(script, &[])?;
             let r = finish(&mut f, fuel)?;
-            let text = &f.stderr_tail;
-            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty() || !f.stderr.is_empty()
-                || !text.windows(err.len()).any(|w| w == err) { return Err("rejection"); }
+            let stderr = f.stderr_chunk(128);
+            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty() || !stderr.windows(err.len()).any(|w| w == err) {
+                return Err("control err");
+            }
         }
     }
     Ok(())
@@ -284,6 +285,8 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
         b"echo a\ncat <<EOF\n'\nEOF", b"echo `x", b"echo $(echo", b"echo $((1",
         b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
         b"]] && $x\n time time \tdo", b"echo a\xe3\x80\x80# it's\n echo b", b"foo=(a b)", b"echo $'a\\''",
+        b"for i in a; echo hi; do echo $i; done", b"for i; do echo $i; done", b"a\"\"=1; echo $?",
+        b"a\\b=1", b"echo $LINENO", b"echo $PIPESTATUS",
     ];
     for &script in cases {
         for fuel in [1, u64::MAX] {
@@ -299,6 +302,17 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
     let r = finish(&mut f, u64::MAX)?;
     if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" {
         return Err("stmt cap");
+    }
+    let cases: [(&[u8], i32, &[u8], &[(&str, u64)]); 2] = [
+        (b"echo hi; x=1; echo \"[$_]\"", 0, b"hi\n[]\n", &[]),
+        (b"echo a; if", 2, b"", &[]),
+    ];
+    for (script, exit, stdout, overrides) in cases {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, overrides)?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != exit || output(&f) != stdout { return Err("review result"); }
+        }
     }
     Ok(())
 }

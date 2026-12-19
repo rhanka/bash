@@ -46,4 +46,5 @@ Part 3 of the three-part S2a split (`S2a-split.md`). Stop at the preceding teste
 - [ ] Verify the release baseline, R4 count and the S2a-3 boundary from `S2a-split.md`.
 - [ ] Implement isolated stages, buffered pipes, negation, Stage A builtins and mounted I/O.
 - [ ] Require full stage A hand, rejection and 2,000-script generated parity plus differential fuzz.
+- [ ] Merge S2a-2 and fix every review-329-r1 finding with differential tests across fuel 1, 4096 and max.
 - [ ] Rebuild, verify byte-identical release output and R4 delta = 0, run parity and size tests.

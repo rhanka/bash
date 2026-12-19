@@ -97,8 +97,9 @@ const K_ARG: u8 = 0;
 const K_ASG: u8 = 1;
 const K_LIST: u8 = 2;
 
+// Line and pipeline status variables are not maintained by this engine yet.
 fn plain(name: &[u8]) -> bool {
-    name.len() <= 128 && (syntax::identifier(name) || matches!(name, b"?" | b"#" | b"@" | b"*")
+    name.len() <= 128 && !matches!(name, b"LINENO" | b"PIPESTATUS") && (syntax::identifier(name) || matches!(name, b"?" | b"#" | b"@" | b"*")
         || (!name.is_empty() && name.iter().all(u8::is_ascii_digit)))
 }
 
@@ -217,7 +218,7 @@ impl Front {
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt) = (self.count + 1, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
-            else { code.emit(STATUS, &[0])?; }
+            else { code.emit(STATUS, &[code::ASSIGNED])?; }
         }
         (self.word, self.echo_cmd, self.asg) = (0, false, false); Ok(None)
     }
@@ -342,9 +343,9 @@ impl Front {
             self.pipe.neg = !self.pipe.neg;
             return Ok(Some(None));
         }
-        let unsup = matches!(text, b"case" | b"esac" | b"{" | b"}" | b"[[" | b"time" | b"function" | b"coproc" | b"in");
-        if unsup { return Ok(Some(Some(End::Unsupported))); }
-        if op == 9 && !closing { return Ok(None); }
+        if op == 9 && !closing {
+            return Ok(RESERVED.contains(&text).then_some(Some(End::Unsupported)));
+        }
         if self.sc.is_some() || (closing && (self.pipe.active || self.pipe.neg)) { return Ok(Some(Some(End::Unsupported))); }
         let (count, depth) = (self.count, self.depth);
         let unexpected = Ok(Some(Some(End::Unexpected(line, col, start, end))));
@@ -432,7 +433,7 @@ impl Front {
                 Err(e) => Ok(Some(e)),
             };
         }
-        let header = matches!(self.fst, 1..=3);
+        let header = self.fst != 0;
         match tok {
             Tok::Eof(l, c) => {
                 if let Some(&top) = self.frames.last() {
@@ -490,9 +491,13 @@ impl Front {
                 let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
                 let bare = flags & (W_QUOTED | W_SPECIAL | W_EQ) == 0;
                 match self.fst {
-                    1 => { if !bare || !syntax::identifier(text) { return Ok(Some(End::Unsupported)); } self.fst = 2; self.opens.last_mut().ok_or(code::Fault::Invalid)?.name = (start, end); return Ok(None); }
+                    1 => {
+                        if !bare || !syntax::identifier(text) || RESERVED.contains(&text) { return Ok(Some(End::Unsupported)); }
+                        self.fst = 2; self.opens.last_mut().ok_or(code::Fault::Invalid)?.name = (start, end); return Ok(None);
+                    }
                     2 => { if !bare || text != b"in" { return Ok(Some(End::Unsupported)); } self.fst = 3; return Ok(None); }
                     3 => return self.word(tok, (start, end, flags), K_LIST, (0, 0), src, code),
+                    4 => if !bare || text != b"do" { return Ok(Some(End::Unsupported)); }
                     _ => {}
                 }
                 if self.closed { return Ok(Some(End::Unsupported)); }
@@ -503,6 +508,8 @@ impl Front {
                 self.had_cmd = true;
                 if self.word == 0 && flags & (W_EQ | W_QUOTED) == W_EQ {
                     let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
+                    let name = src.get(start as usize..eq as usize).unwrap_or(b"");
+                    if !syntax::identifier(name) { return Ok(Some(End::Unsupported)); }
                     code.emit(QUOTED, &[eq + 1, eq + 1])?;
                     self.asg = true;
                     return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, code);
@@ -521,3 +528,8 @@ impl Front {
         Ok(None)
     }
 }
+
+const RESERVED: [&[u8]; 22] = [
+    b"!", b"[[", b"]]", b"{", b"}", b"case", b"coproc", b"do", b"done", b"elif", b"else",
+    b"esac", b"fi", b"for", b"function", b"if", b"in", b"select", b"then", b"time", b"until", b"while",
+];

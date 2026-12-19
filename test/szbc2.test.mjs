@@ -274,6 +274,8 @@ test("SZ-BC2 S2a-2 words, lists, branches and loops match on both cores", () => 
   compare("x=" + "y".repeat(4000) + "' z'; echo $x", 0, "y".repeat(4000) + " z\n");
   const loops = [{ name: "maxLoopIterations", value: 3n }];
   compare("while true; do echo; done", 126, "\n\n\n", undefined, loops);
+  compare("for i in a b c d; do echo \"$i\"; done", 126, "", undefined, [{ name: "maxArrayElements", value: 2n }]);
+  compare("x='\u00e9\u00e9\u00e9'; echo \"$x\"", 0, "\u00e9\u00e9\u00e9\n", undefined, [{ name: "maxStringLength", value: 4n }]);
   compare("for i in a b c d; do echo $i; done", 126, "a\nb\nc\n", undefined, loops);
   for (const [value, status, out] of [[3n, 126, "1\n2\n"], [4n, 0, "1\n2\n3\n"]]) {
     compare("for i in 1 2 3; do echo $i; done", status, out, undefined, [{ name: "maxCommandCount", value }]);
@@ -283,7 +285,7 @@ test("SZ-BC2 S2a-2 words, lists, branches and loops match on both cores", () => 
   }
 });
 
-if (candidate) test("SZ-BC2 S2a-1 review rows and differential fuzz agree or return unsupported", () => {
+if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz agree or return unsupported", () => {
   const exec = (mod, script, fuel = fuels.at(-1)) => {
     const { fiber, vfs } = spawn(mod, script);
     let calls = 0, step = fiber.run(fuel);
@@ -319,8 +321,11 @@ if (candidate) test("SZ-BC2 S2a-1 review rows and differential fuzz agree or ret
     "f() { echo a; }; f", "foo() { echo a; }; foo",
     "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
     "{> { do", "]] && $x\n time time \tdo", "foo=(a b)", "echo $'a\\''",
+    "for i; do echo $i; done", "for i\ndo echo $i; done", "a\"\"=1; echo $?", "a''=1; echo $?", "a\"b\"=1; echo $?",
+    "a\\b=1; echo $?", "b=c; a${b}=1; echo $?", "true && ; echo a",
+    "until true; do echo; done until true; do echo; done", "echo $LINENO\necho $LINENO", "for i in 1 2; do\necho $LINENO\ndone",
   ]) {
-    for (const fuel of [1n, fuels.at(-1)]) {
+    for (const fuel of [1n, 4096n, fuels.at(-1)]) {
       const { old, unsup } = checkDiff(script, fuel);
       assert.notEqual(old.exit, 2, script);
       assert.equal(unsup, true, script);
@@ -330,12 +335,21 @@ if (candidate) test("SZ-BC2 S2a-1 review rows and differential fuzz agree or ret
     "echo `x", "echo $(echo", "echo $((1", "echo <(x", "echo ${abc",
     "if true; then echo a", "for i in a; do echo $i", "for", "foo ( )",
     "<<<\"`` `", "echo a\u3000# it's\n echo b", "echo a )", "echo a ;; echo b",
-    "|| echo a", "& echo a", "echo a; ; 'x", "echo a; ; echo b",
+    "|| echo a", "& echo a", "echo a; ; 'x", "echo a; ; echo b", "foo; if true; then fi", "foo; for x in a; do done",
+    "foo; if true; then echo; else echo; else echo; fi", "foo; while true; do echo", "foo; for",
     "echo " + "${a:-".repeat(201),
     "echo " + "a ".repeat(100000), "echo a\n".repeat(33334), "echo a; ".repeat(10001),
+    "for i in a; echo hi; do echo $i; done", "for i in a\necho hi\ndo echo $i; done", "if true; echo a; fi",
+    "if ; then echo a; fi", "while ; do echo a; done", "if true; then ; fi", "while false; do ; done",
+    "for ; do echo a; done", "for i in a;; do echo $i; done", "for i in a\n; do echo $i; done",
+    "for i in a do echo $i; done", "for i foo a; do echo $i; done", "for i 'in' a; do echo $i; done", "IFS=: while\na\\ b",
+    "for if in a b; do echo $if; done",
   ]) {
-    const { old } = checkDiff(script);
-    assert.equal(old.exit, 2, script);
+    for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).old.exit, 2, script);
+  }
+  for (const script of ["echo hi; x=1; echo \"[$_]\"", "echo a; if", "echo a; (", "x='\u00e9\u00e9'; echo \"$x\" $?",
+    "for i in a b; do echo \"$i\" && false || echo $?; done; echo $#"]) {
+    for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).unsup, false, script);
   }
   const toks = [
     "echo", "cat", "foo", "a", "'hi'", "''", "'", "-n", "a=1", ";", ";;", "\n",
@@ -354,6 +368,30 @@ if (candidate) test("SZ-BC2 S2a-1 review rows and differential fuzz agree or ret
     }
     checkDiff(s, i < 60 ? 1n : fuels.at(-1));
   }
+  const grammar = [
+    "if", "then", "elif", "else", "fi", "while", "until", "for", "i", "in", "do", "done", ";", "\n", "&&", "||",
+    "echo", "true", "false", "foo", "x=1", "x=$x$?", "\"$x\"", "$x", "$?", "\"$@\"", "\"$*\"", "a", "'b c'",
+    "a\\b=1", "a\"\"=1", "$LINENO", "\"$_\"", "IFS=:",
+  ];
+  for (let i = 0; i < 800; i++) {
+    let s = "";
+    for (let j = 0, n = 2 + Math.floor(rng() * 10); j < n; j++) s += (j ? " " : "") + grammar[Math.floor(rng() * grammar.length)];
+    checkDiff(s, [1n, 4096n, fuels.at(-1)][i % 3]);
+  }
+  // Valid nested scripts: most must run on the candidate and match the shipped engine.
+  const pick = a => a[Math.floor(rng() * a.length)];
+  const cmd = () => pick(["echo a", "true", "false", "foo", "x=$x$?", "echo \"$x\" $?", "echo \"$_\"", "cat /none", "x=1"]);
+  const list = d => { let t = stmt(d); while (rng() < 0.4) t += pick([" && ", " || ", "; ", "\n"]) + stmt(d); return t; };
+  const stmt = d => {
+    const r = d > 0 ? rng() : 0;
+    if (r < 0.55) return cmd();
+    if (r < 0.75) return `if ${list(d - 1)}; then ${list(d - 1)};${rng() < 0.5 ? ` elif ${cmd()}; then ${list(d - 1)};` : ""}${rng() < 0.5 ? ` else ${list(d - 1)};` : ""} fi`;
+    if (r < 0.9) return `for i in a "b c"; do ${list(d - 1)}; done`;
+    return `${pick(["while false", "until true", "while cat /none"])}; do ${list(d - 1)}; done`;
+  };
+  let ran = 0;
+  for (let i = 0; i < 300; i++) if (!checkDiff(list(3), [1n, 4096n, fuels.at(-1)][i % 3]).unsup) ran++;
+  assert.ok(ran > 150, String(ran));
 });
 
 test("SZ-BC2 S2a-3 pipelines, isolated stages, builtins and mounted I/O match on both cores", () => {

@@ -115,13 +115,15 @@ impl Lex {
                 (_, Some(c)) if is_delim(c) => return self.end_word(),
                 (_, Some(b'`')) => return Err(LexErr::Unsupported),
                 (_, Some(b'$')) if matches!(src.get(self.at + 1), Some(b'(' | b'\'')) => return Err(LexErr::Unsupported),
+                // A quote, escape or expansion before the sign makes the word a command name.
                 (_, Some(c @ (b'\'' | b'"'))) => {
                     if c != b'\'' || self.at > self.tok_s { self.flags |= W_SPECIAL; }
+                    self.ident = false;
                     self.push(c)?; self.adv(src, &mut rem);
                     if c == b'\'' && self.flags & W_SPECIAL == 0 { self.seg_s = self.at; self.flags |= W_QUOTED; }
                 }
-                (_, Some(b'\\')) => { self.flags |= W_SPECIAL; self.adv2(src, &mut rem); }
-                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'{') => { self.flags |= W_SPECIAL | W_VAR; self.push(b'}')?; self.adv2(src, &mut rem); }
+                (_, Some(b'\\')) => { (self.flags, self.ident) = (self.flags | W_SPECIAL, false); self.adv2(src, &mut rem); }
+                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'{') => { (self.flags, self.ident) = (self.flags | W_SPECIAL | W_VAR, false); self.push(b'}')?; self.adv2(src, &mut rem); }
                 (_, Some(c)) => {
                     if c >= 0x80 && src.get(self.at..(self.at + 4).min(src.len())).unwrap_or(b"").utf8_chunks().next()
                         .and_then(|u| u.valid().chars().next()).is_some_and(syntax::space) { return Err(LexErr::Unsupported); }
