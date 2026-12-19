@@ -106,7 +106,7 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
   for (const script of ["foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *",
-    "foo; x=1 echo", "foo; echo $@", "foo; for x; do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o"]) {
+    "foo; x=1 echo", "foo; echo x$@", "foo; for x; do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
     assert.equal(step.calls.length, 0);
@@ -322,7 +322,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   };
   for (const script of [
     "f() { echo a; }; f", "foo() { echo a; }; foo",
-    "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
+    "cat <<EOF\n it's", "echo a\ncat <<EOF\n'",
     "{> { do", "]] && $x\n time time \tdo",
     "for i; do echo $i; done", "for i\ndo echo $i; done",
     "b=c; a${b}=1; echo $?", "true && ; echo a",
@@ -331,7 +331,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     "echo a | xargs echo", "echo \"a b\" | xargs -n 1", "bash -c \"echo a\"", "sh -c \"echo a\"", "echo \"echo a\" | sh",
     "sh -c \"exit 3\"; echo $?", "bash a b", "'time' echo a",
     "set -e; false; echo no", "set -o errexit; true | false; echo no", "set -o pipefail -e; false | true; echo no",
-    "set -u; echo $nope; echo after", "set -x; echo hi | cat", "set -v; echo a", "set -n; echo a", "'set' -e", "set -o",
+    "set -u; if true; then echo $nope; fi", "set -x; echo hi | cat", "set -v; echo a", "set -n; echo a", "'set' -e", "set -o",
     "false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", "false | true; true; echo \"[$PIPESTATUS]\"",
     "true|true; echo; echo $PIPESTATUS", "false | true; printf '%s\\n' $PIPESTATUS",
     "echo | ;", "echo | ; echo b", "true|;", "x=1||;", "cat|;", "echo a |\n;", "if true; then echo | ; fi",
@@ -438,7 +438,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     ["[[ \"!\" == ! ]]; echo $?; [[ a == ! ]]; echo $?; [[ \\! == '!' ]]; echo $?", 1],
     ["a='1+1+1+1+1+1'; echo $((a+1))", 1], [`a='${long}'; echo $((a+1))`, 1], [`a=b; b='${long}'; echo $((a+1))`, 1],
     ["set --" + " x".repeat(20) + "; echo $#", 1], ["set --" + " x".repeat(2000) + "; echo $#", 1], ["false | true; [[ a == a ]]; set; v=$(false | true); set", 1],
-    ["[[ ! == a ]]; echo $?", 0], ["[[ ! == ! ]]; echo $?", 0], ["[[ -n == a ]]; echo $?", 0], ["set -- p; echo \"[${#:-fallback}]\"", 0],
+    ["[[ ! == a ]]; echo $?", 0], ["[[ ! == ! ]]; echo $?", 0], ["[[ -n == a ]]; echo $?", 0], ["set -- p; echo \"[${#:-fallback}]\"", 1],
   ]) {
     for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).unsup, !ok, script);
   }
@@ -567,7 +567,8 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
   assert.equal(unsupA.length, 16);
   // Stage B constructs admitted by S2b must match the shipped engine.
-  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket"]);
+  const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket",
+    "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-param-default"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
     const old = admitted.has(c.id) ? await runCase(inp, { kernel: baseK }) : null;
@@ -619,7 +620,7 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
     compare("[[ a == a ]] && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
   }
   for (const script of ["[[ a == ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
-    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$((echo a) )\"", "echo ${u:-x}", "echo \"${u:-$v}\"", "echo \"${u:=x}\"", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\"", "echo \"${@:-x}\""]) {
+    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$((echo a) )\"", "echo ${u:-$(echo x)}", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\""]) {
     if (!candidate) break;
     const r = run(candidate, "foo; " + script, 1n);
     assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);
@@ -687,7 +688,7 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
     ["echo a; echo hi > \"${u:-/m/x}\"", []], ["echo a; echo hi > \"$(echo /dev/null)\"", []],
     ["[ -f /a ] 1> \"$x\"", []], ["[ -f /a ] 1> \"$x\"", [{ name: "maxArrayElements", value: 2n }]],
     ["foo; echo hi 1>&2", []], ["foo; echo hi &> /a", []], ["foo; echo hi >| /a", []], ["foo; cat <> /a", []],
-    ["foo; cat <<< hi", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
+    ["foo; cat <<EOF; echo\nhi\nEOF", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
     ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo *", []],
     ["foo; if true; then echo a; fi > /a", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; }; f", []],
   ])

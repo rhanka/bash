@@ -44,7 +44,10 @@ pub(super) const M_CEND: u32 = 13;
 pub(super) const M_PAT: u32 = 14;
 pub(super) const M_RELIT: u32 = 15;
 pub(super) const M_ARITH: u32 = 16;
-pub(super) const M_DECL: u32 = 17;
+// Subshell start (its isolated stage follows) and group start.
+pub(super) const M_SUB: u32 = 17;
+pub(super) const M_GROUP: u32 = 18;
+pub(super) const M_DECL: u32 = 19;
 // Sentinel bit above the low M_DECL byte: a packed declare mark always has it,
 // so a bare MARK operand of M_DECL itself stays invalid.
 const M_DECL_PACK: u32 = 0x100;
@@ -176,7 +179,7 @@ impl Emitter {
         match op {
             JUMP | JZ | JNZ if slot == 0 => self.emit(op, &[NONE])?,
             CHILD => self.emit(op, &[CAPTURE, NONE])?,
-            ITER => self.emit(op, &[slot, NONE])?,
+            ITER | STAGE => self.emit(op, &[slot, NONE])?,
             _ => return Err(Invalid),
         }
         Ok(Patch(site))
@@ -188,7 +191,7 @@ impl Emitter {
         let i = decode(&self.bytes, site.0)?;
         match i.op {
             JUMP | JZ | JNZ if i.a == NONE => {}
-            ITER | CHILD if i.b == NONE => {}
+            ITER | CHILD | STAGE if i.b == NONE => {}
             _ => return Err(Invalid),
         }
         let end = i.next as usize;
@@ -310,13 +313,13 @@ impl Check {
             AEND if a <= slots => a * 2,
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
             TEST if (b & 3) == 1 + u32::from(b >> 2 < T_Z) && b >> 2 <= T_ARITH && a.checked_add(b & 3) == Some(slots) => a * 2,
-            REDIRECT if a < 64 && b.checked_add(1) == Some(slots) => b * 2,
+            REDIRECT if a < 96 && b.checked_add(1) == Some(slots) => b * 2,
             ITER if a <= slots => {
                 // The iterator retains its list and pushes one element, popping the list at exhaustion.
                 self.join(b, a * 2)?;
                 depth.checked_add(2).ok_or(Invalid)?
             }
-            STAGE if a <= 1 => {
+            STAGE if a <= 2 => {
                 self.join(b, depth)?;
                 depth
             }
@@ -327,7 +330,7 @@ impl Check {
             }
             NOT | STATUS => depth,
             // A declare mark packs its flags above the low M_DECL byte, behind the sentinel bit.
-            MARK if a <= M_ARITH || decl_mark_flags(a).is_some() => depth,
+            MARK if a <= M_GROUP || decl_mark_flags(a).is_some() => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());
