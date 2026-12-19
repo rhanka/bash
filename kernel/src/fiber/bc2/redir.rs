@@ -84,14 +84,14 @@ impl Fiber {
                 Ok(BcRedirStep::Done(undo, fd0_touched))
             }
             Ok(None) => {
-                let Some(req) = self.vm.host_req.take() else { self.restore_redir_setup(KBox::into_inner(st)); return Err(Fail::Unsupported("invalid shell chunk")) };
+                let Some(req) = self.vm.host_req.take() else { self.fds.restore(KBox::into_inner(st).undo); return Err(Fail::Unsupported("invalid shell chunk")) };
                 let pending = if st.reading || st.checking.is_some() { Pending::RedirRead } else { Pending::Redirect };
                 Ok(BcRedirStep::Park(BcRedir(st), self.host(pending, req)))
             }
-            Err(Fail2::Fatal(f)) => { self.restore_redir_setup(KBox::into_inner(st)); Err(f) }
+            Err(Fail2::Fatal(f)) => { self.fds.restore(KBox::into_inner(st).undo); Err(f) }
             Err(Fail2::Message(msg)) => {
                 let w = self.write_out(Chan::Stderr, &msg);
-                self.restore_redir_setup(KBox::into_inner(st));
+                self.fds.restore(KBox::into_inner(st).undo);
                 w?;
                 Ok(BcRedirStep::Abort)
             }
@@ -99,6 +99,7 @@ impl Fiber {
     }
 
     // Queued host-mount writes leave one per tick before the next instruction, like the shipped frame loop.
+    #[inline(never)]
     pub(in crate::fiber) fn bc_flush(&mut self) -> Result<Option<Step>, Fail> {
         while self.vm.io.has_pending_writes() {
             if self.bc_spent() { return Ok(Some(Step::OutOfFuel)); }

@@ -712,7 +712,7 @@ impl Fiber {
 
     fn bc_redirect(&mut self, i: &Insn) -> Result<Option<Step>, Fail> {
         if let Some(rd) = self.vm.bc.run.rd.take() { return self.bc_read_redir(rd); }
-        if let Some(st) = self.vm.bc.run.rs.take() { return self.bc_redir2(|f| f.bc_redir_resume(st)); }
+        if self.vm.bc.run.rs.is_some() { return self.bc_redir2(0, 0, KBytes::new_in(&self.live), None); }
         let (mode, fd) = (i.a >> 4, i.a & 15);
         if mode > 12 { return Err(Invalid.into()); }
         let r = &mut self.vm.bc.run;
@@ -721,7 +721,7 @@ impl Fiber {
         r.marks.pop();
         let mut target = r.values.pop().ok_or(Invalid)?;
         // A here-string gains a newline, a `<<-` body loses its leading tabs; both become input.
-        if mode > 9 { let u = self.vm.bc.run.undo.take(); return self.bc_redir2(|f| f.bc_redir_op(u, mode, fd, target, None)); }
+        if mode > 9 { return self.bc_redir2(mode, fd, target, None); }
         if (3..=5).contains(&mode) {
             if mode == 3 { target.try_push(b'\n')?; }
             if mode == 5 { target = self.bc_strip_tabs(&target)?; }
@@ -746,8 +746,7 @@ impl Fiber {
         let Ok(path) = self.shell.root.resolve(cwd, &target) else { return self.bc_open_fail(&target, Code::NotFound, 0); };
         // Devices, host mounts, noclobber and the newer operators take the shared services.
         if mode > 5 || path.starts_with(b"/dev/") || self.shell.root.resolve_host_mount(&path).is_some() || (self.opts.noclobber && mode == 0) {
-            let u = self.vm.bc.run.undo.take();
-            return self.bc_redir2(|f| f.bc_redir_op(u, mode, fd, target, Some(path)));
+            return self.bc_redir2(mode, fd, target, Some(path));
         }
         self.fds.check_cap(fd, false, false, self.shell.lim.vals[array::I_FILE_DESC])?;
         if mode == 2 {
@@ -768,9 +767,15 @@ impl Fiber {
     }
 
     // A shared redirection is one measured step; the command keeps its undo or parks the setup.
-    fn bc_redir2(&mut self, op: impl FnOnce(&mut Self) -> Result<vm::bc_redir::BcRedirStep, Fail>) -> Result<Option<Step>, Fail> {
+    // Mode 0 with a parked setup resumes it.
+    #[inline(never)]
+    fn bc_redir2(&mut self, mode: u32, fd: u32, target: KBytes, path: Option<KBytes>) -> Result<Option<Step>, Fail> {
         use vm::bc_redir::BcRedirStep::{Abort, Done, Park};
-        let step = self.bc_step(op)?;
+        let (parked, undo) = (self.vm.bc.run.rs.take(), self.vm.bc.run.undo.take());
+        let step = self.bc_step(|f| match parked {
+            Some(st) => { f.vm.bc.run.undo = undo; f.bc_redir_resume(st) }
+            None => f.bc_redir_op(undo, mode, fd, target, path),
+        })?;
         let r = &mut self.vm.bc.run;
         match step {
             Done(undo, fd0) => { (r.undo, r.fd0) = (Some(undo), r.fd0 | fd0); Ok(None) }
