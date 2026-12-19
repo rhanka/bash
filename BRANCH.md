@@ -1,12 +1,12 @@
-# SZ-BC2 S2b — Stage B substitutions, redirections, defaults, arithmetic, equality and echo flags
+# SZ-BC2 S3a — Port D arithmetic and conditions
 
 ## Objective
-Port stage B control flow to the candidate engine: `$(...)` substitutions, `>`, `>>` and `<` redirections on simple commands, `${name:-word}` defaults, `$((a+b))` and `$((a-b))`, `[[ a == b ]]` and echo `-n`, `-e` and `-E`. Test pipeline errors, function redirections, nested substitution and branch exits, and carry the stage A suites forward. Every construct the candidate does not model returns `sh2: unsupported`; invalid scripts give the shipped diagnostic.
+Port stage D arithmetic and conditions to the candidate engine: `$(( ))` with the remaining operators, precedence and short-circuit effects, the `(( ))` command, and `[[ ]]` conditions with `!`, `&&`, `||`, groups, string, pattern and integer comparisons, `-z`/`-n` and `=~` through the existing regex engine. Check precedence, short-circuit side effects, division by zero, overflow and error diagnostics. Every construct the candidate does not model returns `sh2: unsupported`; invalid scripts give the shipped diagnostic.
 
 ## Scope / Guardrails
-- Stack `feat/szbc2-s2b` on `origin/feat/szbc2-s2a3` merged with `origin/feat/szbc2-s2a2` (round-1 fixes) in `tmp/szbc2-s2b`. Commit in the local clone.
+- Stack `feat/szbc2-s3a` on `origin/feat/szbc2-s2b` (PR #330) in `tmp/szbc2-s3a`. Commit in the local clone. Merge the PR #330 work-accounting fix before delivery if it moved.
 - Keep the default release byte-identical (shipped core gzip delta 0). Select the candidate only at compile time.
-- Use at most 900 changed lines in this slice and 150 per commit, merge commit excluded. Use only Rust, Node and shell.
+- Use at most 850 changed lines in this slice and 150 per commit, merge commit excluded. Use only Rust, Node and shell.
 - Bounded work per poll, no recursion on input-controlled depth, no panic paths, no `core::fmt`.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -39,13 +39,10 @@ Port stage B control flow to the candidate engine: `$(...)` substitutions, `>`, 
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
-Slice S2b of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does not fit, with a measured split proposal.
+Slice S3a of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does not fit, with a measured split proposal.
 
 ## Plan / Todo (lot-based)
-- [x] Merge the S2a-2 round-1 fixes and keep the S2a-3 pipeline proofs green under the unsupported contract.
-- [ ] Lower and execute stage B constructs seam by seam, each with kernel tests and differential rows.
-- [x] Record oracle snapshots for stage B cases and replay them on both cores.
-- [x] Merge the S2a-3 round-2 fixes and resolve every review-330-r1 finding with differential tests across fuel 1, 4096 and max.
-  - Aborts skip inline bodies; a capture status stays with its command; `[[ ! ...` and unary left operands are unsupported.
-  - One-shot shared work past a slice end is carried as debt and paid one quantum per poll; the validator checks substitution targets.
-- [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
+- [ ] Lex `((`, `[[` operators and widen `$(( ))` to every operator the shared evaluator accepts.
+- [ ] Lower `(( ))` and `[[ ]]` with short-circuit jumps, patterns and `=~`; kernel tests per seam.
+- [ ] Record oracle snapshots for stage D cases and replay them on both cores at every fuel, with a stage D fuzz.
+- [ ] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
