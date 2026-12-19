@@ -138,3 +138,31 @@ test("SZ-BC2 S2c-2 limits trip at the same point on both cores", () => {
   for (const value of [2n, 4n, 8n]) diff("cat < /m/f; cat <> /in", [{ name: "maxInputBytes", value }]);
   diff("echo hi > /m/" + "x".repeat(1025)); diff("echo hi >& " + "x".repeat(1025));
 });
+
+test("SZ-BC2 S2c-2 random redirection fuzz matches or rejects before effects", () => {
+  let seed = 0x52c2a5a5, ran = 0;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296), pick = a => a[Math.floor(rng() * a.length)];
+  const op = () => pick([">", ">>", "<", "2>", "&>", "&>>", "<>", ">|", "1>&", ">&", "2>&", "<&", "0<&", "3>", "3<>", "1<&"]);
+  const tgt = o => o.endsWith("&") && rng() < 0.6 ? pick(["1", "2", "3", "-", "0", "1-", "3-", "9"]) : pick(["/a", "/m/f", "/m/n", "/m/d", "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/zero", "/dev/full", "/in", "/d", "/m/ro", "'/m/q'"]);
+  const red = () => { const o = op(); return o + " " + tgt(o); };
+  for (let i = 0; i < 240; i++) {
+    const s = (rng() < 0.2 ? "set -C; " : "") + pick(["echo a", "cat", "foo", "nosuch", "x=$(exit 2)", ""]) + " " + red() + (rng() < 0.5 ? " " + red() : "")
+      + (rng() < 0.3 ? " | cat" : "") + "; echo $?; " + pick(["cat /a", "cat /m/f", "cat /m/n", "cat /m/q", ":"]);
+    const fuel = fuels[i % 4], cur = candidate ? exec(candidate, s, fuel) : null;
+    if (!cur) continue;
+    if (cur.stderr === UNSUP) assert.deepEqual([cur.exit, cur.stdout, cur.calls.length, cur.host.length], [2, "", 0, 0], s);
+    else { assert.deepEqual(cur, exec(shipped, s, fuels.at(-1)), `${s} @${fuel}`); ran++; }
+  }
+  if (candidate) assert.ok(ran > 180, String(ran));
+});
+
+test("SZ-BC2 S2c-2 recorded just-bash snapshot replays on both cores at every fuel", () => {
+  const [c, snap] = ["case", "snap"].map(k => JSON.parse(readFileSync(new URL(`./cases/szbc2-s2c2/s2c2.${k}.json`, import.meta.url))));
+  c.steps.forEach((step, k) => {
+    assert.equal(diff(step.script), false, step.script);
+    for (const mod of candidate ? [shipped, candidate] : [shipped]) {
+      const r = exec(mod, step.script, 1n);
+      assert.deepEqual([r.exit, r.stdout, r.stderr], [snap.steps[k].exitCode, snap.steps[k].stdout, snap.steps[k].stderr], step.script);
+    }
+  });
+});
