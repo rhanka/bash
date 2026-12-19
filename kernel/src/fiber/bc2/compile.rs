@@ -131,7 +131,7 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
@@ -311,7 +311,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
@@ -498,7 +498,7 @@ impl Front {
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
-        (self.word, self.set_st, self.asg, self.has_redir) = (0, 0, false, false); Ok(None)
+        (self.word, self.set_st, self.unset_args, self.asg, self.has_redir) = (0, 0, false, false, false); Ok(None)
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -533,6 +533,7 @@ impl Front {
     fn check_cmd(&mut self, text: &[u8], shell: &Shell) -> bool {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
+        self.unset_args = !custom && text == b"unset";
         // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
         if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
         let bad_builtin = !custom && Fiber::bc_is_builtin(text)
@@ -570,6 +571,8 @@ impl Front {
             return self.fin(kind, name, shell, code);
         }
         let split = kind == K_ARG || kind == K_LIST;
+        // An `unset` operand such as `a[0]` names an element: not modelled.
+        if split && flags & (W_GLOB | W_BRACE) != 0 && self.unset_args { return Ok(Some(End::Unsupported)); }
         if split && flags & W_BRACE != 0 {
             match brace::admit(src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?, kind == K_LIST, self.frames.budget())? {
                 Some(0) => {}
