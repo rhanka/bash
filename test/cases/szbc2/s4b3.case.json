@@ -1,0 +1,24 @@
+{
+  "id": "szbc2/s4b3",
+  "title": "S4b-3 function definitions and calls, return, break and continue with levels, redirects on compounds",
+  "steps": [
+    {
+      "script": "f() { echo $1 $#; return 3; echo no; }; f x y; echo $? $#; function g { echo g; }; g; function h() { echo h; }; h; f() { echo y; }; f; f() { }; f; echo $?"
+    },
+    {
+      "script": "f(){ for i in 1 2 3; do [ $i = 2 ] && return 7; echo $i; done; }; for k in a b; do f; echo $? $k; done; f(){ n=$1; [ $n -gt 0 ] && f $((n-1)); echo -n $1; }; f 5; echo; g(){ x=1; }; ( g; echo $x ); echo ${x:-unset}"
+    },
+    {
+      "script": "f(){ echo \"$@\"; }; set -- a b; f 1 \"2 3\"; echo $1 $#; f(){ echo in; }; f > o; cat o; x=$(f); echo \"[$x]\"; echo piped | { cat; }; f(){ return 2; }; f || echo failed"
+    },
+    {
+      "script": "for i in 1 2 3; do echo $i; break; done; echo $?; for i in 1 2; do for j in a b; do echo $i$j; continue 2; done; done; while true; do while true; do break 2; done; done; for i in 1 2 3; do case $i in 2) continue;; esac; echo $i; done"
+    },
+    {
+      "script": "for ((i=0;i<4;i++)); do [ $i = 1 ] && continue; [ $i = 3 ] && break; echo $i; done; for i in 1; do false; continue; done; echo $?; for i in 1 2; do break 5; done; echo $?"
+    },
+    {
+      "script": "{ echo a; echo b; } > o; cat o; ( echo s ) >> o; cat o; for i in 1 2; do echo $i; done > o; cat o; if true; then echo t; fi > o; cat o; case a in a) echo c;; esac > o; cat o; { cat; } <<< hi; { cat; } <<EOF\nx\nEOF\n{ echo n; } < nofile; echo $?"
+    }
+  ]
+}

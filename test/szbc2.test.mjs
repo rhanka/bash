@@ -101,12 +101,12 @@ test("SZ-BC2 command count is checked before dispatch", () => {
 if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported input before effects", () => {
   const { fiber } = spawn(candidate, "foo");
   assert.equal(fiber.run(0n).tag, "out-of-fuel");
-  const r = run(candidate, "foo; case x in x) foo;; esac", 1n);
+  const r = run(candidate, "foo; case x in x) break;; esac", 1n);
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
   for (const script of ["foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *",
-    "foo; x=1 echo", "foo; echo x$@", "foo; for x; do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o"]) {
+    "foo; x=1 echo", "foo; echo x$@", "foo; for ((a;b)); do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o | cat"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
     assert.equal(step.calls.length, 0);
@@ -321,10 +321,10 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     return { old, cur, unsup: false };
   };
   for (const script of [
-    "f() { echo a; }; f", "foo() { echo a; }; foo",
+    "f() ( echo a ); f", "foo() { local a; }; foo",
     "cat <<EOF\n it's", "echo a\ncat <<EOF\n'",
     "{> { do", "]] && $x\n time time \tdo", "foo=(a b)",
-    "for i; do echo $i; done", "for i\ndo echo $i; done",
+    "while true; do break | cat; done", "for ((a;b)); do echo; done",
     "b=c; a${b}=1; echo $?", "true && ; echo a",
     "until true; do echo; done until true; do echo; done", "echo $LINENO\necho $LINENO", "for i in 1 2; do\necho $LINENO\ndone",
     "timeout 1 echo a", "echo a | timeout 1 cat", "timeout 1 foo", "env echo a", "env A=1 echo a", "env -i echo a", "env a b",
@@ -568,7 +568,8 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   assert.equal(unsupA.length, 16);
   // Stage B constructs admitted by S2b must match the shipped engine.
   const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket",
-    "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-param-default",
+    "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-case", "a/unsupported-param-default",
+    "a/unsupported-function",
     // S2c-2: literal host-mount and descriptor redirections.
     "a/unsupported-redirect-out", "a/unsupported-append", "a/unsupported-redirect-in", "a/unsupported-fd"]);
   for (const c of unsupA) {
@@ -691,7 +692,7 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
     ["foo; echo hi 0<&3", []], ["foo; echo hi >&$f", []],
     ["foo; cat <<EOF; echo\nhi\nEOF", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
     ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo *", []],
-    ["foo; if true; then echo a; fi > /a", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; }; f", []],
+    ["foo; if true; then echo a; fi > /a | cat", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; exit; }; f", []],
   ])
     for (const fuel of fuels) assert.deepEqual([execVfs(candidate, s, fuel, 0, ov)].map(c => [c.exit, c.err, c.out, c.calls.length, c.dirty.length])[0], [2, "sh2: unsupported\n", "", 0, 0], `${s} @${fuel}`);
   let seed = 0x52c1a5a5, ran = 0;

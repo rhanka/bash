@@ -4814,7 +4814,7 @@ impl Fiber {
         args: &mut KVec<KBytes>,
         search: &mut PathSearch,
     ) -> Result<Option<Flow>, Fail> {
-        if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit") {
+        if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"return") {
             let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
             if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
             return Ok(flow);
@@ -4875,6 +4875,7 @@ impl Fiber {
 impl Fiber {
     pub(super) fn bc_arith_error(&mut self, msg: &[u8], cmd: bool) -> Result<(), Fail> { self.write_arith_error(msg, cmd) }
     pub(super) fn bc_strip_tabs(&self, text: &[u8]) -> Result<KBytes, Fail> { redir_ops::strip_leading_tabs(text, &self.live) }
+    pub(super) fn bc_case_match(&mut self, subject: &[u8], pat: &[u8]) -> Result<bool, Fail> { self.match_glob_pattern(subject, pat, self.shopt.extglob) }
 
     // A binary condition by its index in the candidate's operator table.
     pub(super) fn bc_cond(&mut self, op: u32, l: &[u8], r: &[u8]) -> Result<Option<bool>, Fail> {

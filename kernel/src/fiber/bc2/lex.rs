@@ -4,7 +4,7 @@ use super::*;
 use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
 pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_IO: u8 = 8; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32;
-pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_REDIR: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6;
+pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_REDIR: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6; pub(super) const OP_CASE: u8 = 7;
 const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1;
 
 #[derive(Clone, Copy)]
@@ -27,7 +27,8 @@ pub(super) fn is_var_start(b: u8) -> bool {
 }
 // The end of an arithmetic body before its closing `))`: at most one scan step of
 // operators, digits and names, never a quote, expansion or line or position variable.
-pub(super) fn arith_end(b: &[u8]) -> Option<usize> {
+// Only a command body (a C-style for header) may hold `;`.
+pub(super) fn arith_end(b: &[u8], semi: bool) -> Option<usize> {
     let mut depth = 0u32;
     for (k, &c) in b.iter().enumerate().take(SCAN_STEP) {
         match c {
@@ -37,7 +38,7 @@ pub(super) fn arith_end(b: &[u8]) -> Option<usize> {
             }
             b'(' => depth += 1,
             b')' => depth -= 1,
-            _ if c.is_ascii_alphanumeric() || b" \t_+-*/%<>=!&|^~?:,#".contains(&c) => {}
+            _ if c.is_ascii_alphanumeric() || b" \t_+-*/%<>=!&|^~?:,#".contains(&c) || (semi && c == b';') => {}
             _ => return None,
         }
     }
@@ -60,7 +61,7 @@ fn op_match(a: u8, b: u8, third: bool, cond: bool) -> Result<Option<(u8, usize)>
         // Descriptor, both-stream, read-write and clobber operators; `&>>` takes a third byte.
         (b'&', b'>') if !cond => Some((OP_REDIR, 2 + usize::from(third))),
         (b'<', b'&' | b'>') | (b'>', b'&' | b'|') if !cond => Some((OP_REDIR, 2)),
-        (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'(', b'(')
+        (b'&', b'>') | (b'|', b'&') | (b'(', b'(')
         | (b'<', b'<' | b'&' | b'>' | b'(') | (b'>', b'&' | b'|' | b'(') => return Err(LexErr::Unsupported),
         (b';', _) => Some((OP_SEMI, 1)),
         (b'&', b'&') => Some((OP_BIN, 2)),
@@ -282,10 +283,17 @@ impl Lex {
                     return Ok(tok);
                 }
                 (0, Some(b';')) if self.resume != 0 => return Err(LexErr::Unsupported),
+                // Case terminators: `;;`, `;&` and `;;&`.
+                (0, Some(b';')) if matches!(next, Some(b';' | b'&')) => {
+                    let (start, line, col) = (self.at as u32, self.line, self.col);
+                    let len = 2 + usize::from(next == Some(b';') && self.byte(pool, self.at + 2) == Some(b'&'));
+                    for _ in 0..len { self.adv(pool, &mut rem, false)?; }
+                    return self.emit(Tok::Op { kind: OP_CASE, start, end: self.at as u32, line, col });
+                }
                 // An arithmetic command is one token: its ASCII body fits one scan step.
                 (0, Some(b'(')) if !self.cond && next == Some(b'(') => {
                     let body = pool.slice((self.at + 2).min(self.end), self.end).unwrap_or(b"");
-                    let k = arith_end(body).ok_or(LexErr::Unsupported)?;
+                    let k = arith_end(body, true).ok_or(LexErr::Unsupported)?;
                     let end = self.at + 4 + k;
                     if self.byte(pool, end).is_some_and(|c| !is_delim(c)) || arith_cmd_odd(body.get(..k).unwrap_or(b"")) { return Err(LexErr::Unsupported); }
                     let (start, line, col) = (self.at as u32, self.line, self.col);
