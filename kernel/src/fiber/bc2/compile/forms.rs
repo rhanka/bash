@@ -1,4 +1,4 @@
-//! `case` lowering and the remaining `for` forms: implicit `"$@"` lists and C-style headers.
+//! `case` lowering and the remaining `for` forms: implicit `$@` lists and C-style headers.
 use super::*;
 use code::{M_ARM, M_BODY, M_CASE, M_CFOR, M_EMPTY, M_RAN, T_CASE, T_CINIT, T_DROP};
 
@@ -119,11 +119,12 @@ impl Front {
 
 // For headers: 2 after the name, 3 list, 4 before `do`, 5 after a C-style header, 6 name and newline.
 impl Front {
-    // `for name` without `in` iterates over "$@": a quoted `@` span appended to the pool.
+    // `for name` without `in`: a split word of an unquoted `@` span, which no other word emits.
     pub(super) fn for_args(&mut self, src: &mut Pool, code: &mut Emitter) -> Result<(), Fail> {
         src.extra.try_push(b'@')?;
         let end = u32::try_from(src.len()).map_err(|_| Fail::Arguments)?;
-        code.emit(QVAR, &[end - 1, end])?;
+        code.emit(LIT, &[end, end])?;
+        code.emit(VAR, &[end - 1, end])?;
         code.emit(END_WORD, &[])?;
         self.depth = self.depth.checked_add(1).ok_or(Fail::Arguments)?;
         Ok(())

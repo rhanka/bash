@@ -29,6 +29,9 @@ fn s4b2_case_terminators_and_status_rules_agree_across_fuels() -> Result<(), &'s
 #[test]
 fn s4b2_loop_forms_agree_across_fuels() -> Result<(), &'static str> {
     agree(b"set -- p q; for x; do echo $x; done; for y do echo $y; done; for z\nin a; do echo $z; done", 0, b"p\nq\np\nq\na\n")?;
+    // The implicit list splits, drops empty fields and keeps an unmatched glob, like unquoted `$@`.
+    agree(b"set -- 'a b' '' 'zq*'; for x; do echo \"[$x]\"; done; IFS=:; set -- 'a:b' ' c ' ''; for x do echo \"[$x]\"; done", 0, b"[a]\n[b]\n[zq*]\n[a]\n[b]\n[ c ]\n")?;
+    agree(b"set --; for x; do echo $x; done; IFS=; set -- 'a b' ''; for x\ndo echo \"[$x]\"; done; echo $?", 0, b"[a b]\n0\n")?;
     agree(b"for (( i = 0 ; i < 3 ; i++ )); do echo $i; done; echo $?; for ((;;)); do echo a; exit 3; done", 3, b"0\n1\n2\n0\na\n")?;
     agree(b"for ((i=0;i<1;i=1/0)); do echo a; done; echo $?; for ((;1/0;)); do :; done; echo $?", 0, b"a\n1\n1\n")?;
     agree(b"false; if then echo no; else echo e; fi; if (false) then :; else echo f; fi; { (echo g) }", 0, b"e\nf\ng\n")?;

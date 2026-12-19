@@ -556,6 +556,19 @@ impl Fiber {
                 if at > 0 && !star && r.split { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
                 if at > 0 && !star && !r.split { r.values.try_push(core::mem::replace(&mut r.field, KBytes::new_in(&self.live)))?; }
                 r.held = Some(held);
+            } else if i.op == VAR && name == b"@" {
+                // The implicit `for` list: each parameter splits on its own and never globs, so an empty one drops.
+                let r = &mut self.vm.bc.run;
+                if let Some(v) = self.params.get(at) {
+                    if at > 0 { r.segs.try_push(Seg { kind: Kind::Break, bytes: KBytes::new_in(&self.live) })?; }
+                    let mut bytes = KBytes::new_in(&self.live);
+                    bytes.try_extend_from_slice(v)?;
+                    r.segs.try_push(Seg { kind: Kind::Split, bytes })?;
+                    r.param = at + 1;
+                    if r.param < self.params.len() { return Ok(true); }
+                }
+                r.param = 0;
+                return Ok(false);
             } else if matches!(i.op, VAR | QVAR) {
                 let pool = core::mem::replace(&mut m.pool, Pool::new(&self.live));
                 // A quoted argument word takes a list's fields too, like `"$@"`.
