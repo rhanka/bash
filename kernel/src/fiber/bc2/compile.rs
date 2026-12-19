@@ -3,6 +3,7 @@ use super::*;
 use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 
 mod forms;
+mod func;
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -100,6 +101,8 @@ pub(super) struct Front {
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
     // Unbound-variable and fatal expansion bookkeeping: see `use_var` and `pexp_ok`.
     pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
+    // Definition state, name, body depth and sites; an escaping compound.
+    fdef: u8, fname: (u32, u32), fdepth: u8, fsites: u8, gjmp: bool,
 }
 // Normalizer here-docs: source delimiter spans with tab stripping, the head, a body line in progress
 // with its deferred tabs, matched delimiter bytes and mismatch, verbatim operand bytes, a line begun outside quotes.
@@ -135,7 +138,7 @@ struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, sim
 // One open compound: pending false branch, outer `&&`/`||` site, end patch base, loop head, for header and outer pipe.
 #[derive(Default)]
 // A C-style for keeps its step span in `name`; a case keeps its pending `;&` jump in `fall`.
-struct Open { site: Option<Patch>, sc: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState, cfor: bool, fall: Option<Patch> }
+struct Open { site: Option<Patch>, sc: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState, cfor: bool, fall: Option<Patch>, esc: u8 }
 // A word scan in progress: cursor, pending run, ANSI-C end/state, quote mode and destination.
 #[derive(Clone, Copy)]
 struct Scan { beg: usize, at: usize, end: usize, run: usize, ansic_end: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32), ansi: quote::AnsiRun }
@@ -183,7 +186,7 @@ fn static_redir_bad(src: &Pool, w: (u32, u32, u8), shell: &Shell, cwd: &[u8], li
 
 // Line and pipeline status variables are not maintained by this engine yet.
 fn plain(name: &[u8]) -> bool {
-    name.len() <= 128 && !matches!(name, b"LINENO" | b"PIPESTATUS") && (syntax::identifier(name) || matches!(name, b"?" | b"#" | b"@" | b"*")
+    name.len() <= 128 && !matches!(name, b"LINENO" | b"PIPESTATUS" | b"FUNCNAME" | b"BASH_LINENO" | b"BASH_SOURCE") && (syntax::identifier(name) || matches!(name, b"?" | b"#" | b"@" | b"*")
         || (!name.is_empty() && name.iter().all(u8::is_ascii_digit)))
 }
 
@@ -222,6 +225,7 @@ impl Front {
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
+            fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, gjmp: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -355,6 +359,7 @@ impl Front {
         self.count += 1;
         (self.closed, self.had_cmd, self.stmt) = (true, true, true);
         let mut o = self.opens.pop().ok_or(code::Fault::Invalid)?;
+        self.gjmp = o.esc & 1 != 0;
         self.pipe = core::mem::take(&mut o.pipe);
         self.sc = o.sc.take();
         Ok(o)
@@ -391,7 +396,7 @@ impl Front {
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
-        (self.pvar, self.pfatal) = (false, false);
+        (self.pvar, self.pfatal, self.gjmp) = (false, false, false);
         let ran = self.pipe.active || self.pipe.jump.is_some();
         if !ran {
             return Ok(self.pipe.neg.then_some(End::Unsupported));
@@ -423,9 +428,9 @@ impl Front {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
         let bad_builtin = !custom && Fiber::bc_is_builtin(text)
-            && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit");
+            && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"return");
         let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
-        !(text.contains(&b'/') || bad_builtin || bad_nested)
+        !(text.contains(&b'/') || bad_builtin || bad_nested) && self.body_cmd_ok(text)
     }
     fn fin(&mut self, kind: u8, name: (u32, u32), shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if kind == K_CMD {
@@ -551,6 +556,7 @@ impl Front {
                                 let live = self.frames.budget();
                                 let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
                                 (c.capture, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, self.nest + 1, 2, s.at + 2, s.end, s.dqe | quoted);
+                                (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
                                 (self.child, self.scan) = (Some(c), Some(s));
                                 return Ok(Ok(false));
                             }
@@ -601,7 +607,7 @@ impl Front {
     fn pexp_ok(&mut self, class: u8, quoted: bool, alone: bool, kind: u8) -> bool {
         if (class & pexp::P_LIST != 0 && !(if quoted { kind < K_COND } else { alone || kind == K_ASG })) || (class & pexp::P_ERR != 0 && kind > K_ASG) { return false; }
         if class & pexp::P_FATAL != 0 {
-            if self.capture || self.pipe.active || self.cond != 0 { return false; }
+            if self.capture || self.pipe.active || self.cond != 0 || self.fdepth > 0 || self.frames.contains(&0) { return false; }
             self.pfatal = true;
         }
         if class & pexp::P_UNSET != 0 { self.use_var(); }
@@ -632,6 +638,8 @@ impl Front {
         if text == b"{" { return self.open(1, code).map(Some); }
         if text == b"case" { return self.case_open(code).map(Some); }
         if text == b"esac" && top == Some(12) { return self.case_close(12, code).map(Some); }
+        if text == b"function" { self.fdef = 1; return Ok(Some(None)); }
+        if text == b"}" && top == Some(func::F_BODY) { return self.fn_close(code).map(Some); }
         if text == b"}" && top == Some(1) {
             if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(Some(End::Unsupported))); }
             return self.close(code).map(|()| Some(None));
@@ -681,8 +689,8 @@ impl Front {
                     if let Some(site) = o.site.take() { code.patch(site, code.pc()?)?; }
                     code.emit(STATUS, &[0])?;
                 } else if text == b"done" {
-                    code.emit(MARK, &[M_SAVE])?;
                     let (top, site, slot, cfor, step) = (o.top, o.site.take(), o.slot, o.cfor, o.name);
+                    code.emit(MARK, &[M_SAVE])?;
                     if cfor { self.cfor_part(step, code::T_CINIT, code)?; }
                     code.emit(JUMP, &[top])?;
                     if let Some(site) = site { code.patch(site, code.pc()?)?; }
@@ -732,7 +740,7 @@ impl Front {
         if c.lex.at > end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
         let at = c.lex.at;
-        (self.deep, self.nounset) = (self.deep | c.deep, self.nounset | c.nounset);
+        (self.deep, self.nounset, self.fsites) = (self.deep | c.deep, self.nounset | c.nounset, c.fsites);
         self.child = None;
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
@@ -830,6 +838,7 @@ impl Front {
         if self.err.is_some() {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
         }
+        if self.fdef != 0 { return self.fdef_tok(tok, src, code); }
         // A substitution body ends at its first closing parenthesis, never at the end of input.
         let tok = match tok {
             t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
@@ -896,6 +905,7 @@ impl Front {
                     if self.fst == 2 || self.fst == 3 { return Ok(Some(End::Unsupported)); }
                     return Ok(Some(End::Syntax(l, c, match top {
                         3 if body => b"Expected FI, got EOF",
+                        func::F_BODY => b"Expected RBRACE, got EOF",
                         5 if body => b"Expected DONE, got EOF",
                         4 if self.fst == 1 => b"Expected NAME, got EOF",
                         _ => EOF_MSGS.get(top as usize).copied().unwrap_or(b"syntax error"),
@@ -939,7 +949,7 @@ impl Front {
                         return Ok(Some(End::Unsupported));
                     }
                     OP_BIN if self.had_cmd && op == Some(b"|") => {
-                        if self.pfatal { return Ok(Some(End::Unsupported)); }
+                        if self.pfatal || self.gjmp { return Ok(Some(End::Unsupported)); }
                         self.deep |= self.pvar;
                         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
                         self.finish_stage(true, code)?;
@@ -1017,6 +1027,11 @@ impl Front {
                 }
                 if !self.had_cmd && flags & W_QUOTED == 0 && text.len() <= 8 {
                     if let Some(end) = self.keyword(text, (start, end, line, col), code)? { return Ok(end); }
+                }
+                if !self.had_cmd && self.fn_start(src, end) {
+                    if let Some(e) = self.fn_name((start, end, flags), src) { return Ok(Some(e)); }
+                    self.fdef = 2;
+                    return Ok(None);
                 }
                 if !self.had_cmd { self.begin_stage(code)?; }
                 self.had_cmd = true;
