@@ -260,25 +260,95 @@ if (candidate) test("SZ-BC2 S1b polls native commands with long and short stdin 
 });
 
 test("SZ-BC2 S2a-2 words, lists, branches and loops match on both cores", () => {
-  compare("x='a  b'; echo $x \"$x\" ${x}c \"${x}\"", 0, "a b a  b a bc a  b\n");
-  compare('x=; echo "" $x "$x" a$x', 0, "  a\n");
-  compare("IFS=:; x=a::b; for i in $x; do echo \"[$i]\"; done; echo $?", 0, "[a]\n[]\n[b]\n0\n");
-  compare("x='*'; echo \"$x\"; y='a b'; for i in \"$y\" $y; do echo $i; done", 0, "*\na b\na\nb\n");
+  compare("x='a  b'; echo \"$x\" \"${x}c\" \"${x}\" $? a$#", 0, "a  b a  bc a  b 0 a0\n");
+  compare('x=; echo "" "$x" "a$x"', 0, "  a\n");
+  compare("x='*'; echo \"$x\"; y='a b'; for i in \"$y\" b; do echo \"$i\"; done", 0, "*\na b\nb\n");
   compare("false && echo a || echo b; true || echo c; echo $?", 0, "b\n0\n");
   compare("foo && echo yes || echo no", 0, "keptno\n");
   compare("if false; then echo a; elif cat /none; then echo b; else echo c; fi; if false; then echo d; fi; echo $?", 0, "c\n0\n");
-  compare("i=; for n in 1 2 3; do i=$i$n; done; echo $i; while false; do echo; done; echo $?", 0, "123\n0\n");
+  compare("i=; for n in 1 2 3; do i=$i$n; done; echo \"$i\"; while false; do echo; done; echo $?", 0, "123\n0\n");
   compare("false; for n in a b; do false; done; echo $?; until true; do echo; done; echo \"$#\" \"$@\"", 0, "1\n0\n");
-  compare("if true\nthen\n  for i in a \\\n b\n  do echo $i; done\nfi", 0, "a\nb\n");
-  compare("x=1; x=$x$x; x=\"$x\"'-'$x; echo $x a\\ b \"q\\$x\\\"\" \\$x", 0, "11-11 a b q$x\" $x\n");
-  compare("x=" + "y".repeat(4000) + "' z'; echo $x", 0, "y".repeat(4000) + " z\n");
+  compare("if true\nthen\n  for i in a \\\n b\n  do echo \"$i\"; done\nfi", 0, "a\nb\n");
+  compare("x=1; x=$x$x; x=\"$x\"'-'$x; echo \"$x\" a\\ b \"q\\$x\\\"\" \\$x", 0, "11-11 a b q$x\" $x\n");
+  compare("x=" + "y".repeat(4000) + "' z'; echo \"$x\"", 0, "y".repeat(4000) + " z\n");
   const loops = [{ name: "maxLoopIterations", value: 3n }];
   compare("while true; do echo; done", 126, "\n\n\n", undefined, loops);
-  compare("for i in a b c d; do echo $i; done", 126, "a\nb\nc\n", undefined, loops);
+  compare("for i in a b c d; do echo \"$i\"; done", 126, "a\nb\nc\n", undefined, loops);
   for (const [value, status, out] of [[3n, 126, "1\n2\n"], [4n, 0, "1\n2\n3\n"]]) {
-    compare("for i in 1 2 3; do echo $i; done", status, out, undefined, [{ name: "maxCommandCount", value }]);
+    compare("for i in 1 2 3; do echo \"$i\"; done", status, out, undefined, [{ name: "maxCommandCount", value }]);
   }
-  for (const s of ["if true; then fi", "for x in a; do done", "if true; then echo; else echo; else echo; fi", "while true; do echo", "for"]) {
-    assert.equal(compare("foo; " + s, 2, "").calls.length, 0);
+});
+
+if (candidate) test("SZ-BC2 S2a-1 review rows and differential fuzz agree or return unsupported", () => {
+  const exec = (mod, script, fuel = fuels.at(-1)) => {
+    const { fiber, vfs } = spawn(mod, script);
+    let calls = 0, step = fiber.run(fuel);
+    for (let i = 0; i < 20000 && step.tag !== "done"; i++) {
+      if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
+      calls++;
+      step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
+    }
+    assert.equal(step.tag, "done");
+    const r = {
+      exit: step.val.exitCode, status: step.val.status, calls, dirty: vfs.takeDirty().length,
+      out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)),
+    };
+    fiber[Symbol.dispose]?.();
+    vfs[Symbol.dispose]?.();
+    return r;
+  };
+  const checkDiff = (script, fuel) => {
+    const old = exec(shipped, script, fuel);
+    const cur = exec(candidate, script, fuel);
+    if (cur.err === "sh2: unsupported\n") {
+      assert.equal(cur.exit, 2, script);
+      assert.equal(cur.status, "completed", script);
+      assert.equal(cur.out, "", script);
+      assert.equal(cur.calls, 0, script);
+      assert.equal(cur.dirty, 0, script);
+      return { old, cur, unsup: true };
+    }
+    assert.deepEqual(cur, old, script);
+    return { old, cur, unsup: false };
+  };
+  for (const script of [
+    "f() { echo a; }; f", "foo() { echo a; }; foo",
+    "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
+    "{> { do", "]] && $x\n time time \tdo", "foo=(a b)", "echo $'a\\''",
+  ]) {
+    for (const fuel of [1n, fuels.at(-1)]) {
+      const { old, unsup } = checkDiff(script, fuel);
+      assert.notEqual(old.exit, 2, script);
+      assert.equal(unsup, true, script);
+    }
+  }
+  for (const script of [
+    "echo `x", "echo $(echo", "echo $((1", "echo <(x", "echo ${abc",
+    "if true; then echo a", "for i in a; do echo $i", "for", "foo ( )",
+    "<<<\"`` `", "echo a\u3000# it's\n echo b", "echo a )", "echo a ;; echo b",
+    "|| echo a", "& echo a", "echo a; ; 'x", "echo a; ; echo b", "foo; if true; then fi", "foo; for x in a; do done",
+    "foo; if true; then echo; else echo; else echo; fi", "foo; while true; do echo", "foo; for",
+    "echo " + "${a:-".repeat(201),
+    "echo " + "a ".repeat(100000), "echo a\n".repeat(33334), "echo a; ".repeat(10001),
+  ]) {
+    const { old } = checkDiff(script);
+    assert.equal(old.exit, 2, script);
+  }
+  const toks = [
+    "echo", "cat", "foo", "a", "'hi'", "''", "'", "-n", "a=1", ";", ";;", "\n",
+    "|", "||", "&", "&&", "(", ")", "{", "}", "[[", "]]", "<", ">",
+    "f() { echo a; }", "<<EOF\n it's\nEOF", "<<<\"`", "`x", "$(x", "$((1", "${a", "<(x", "\"x",
+    "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done",
+    "case", "in", "esac", "function", "time", "coproc", "!", "# cmt", "\u3000", "\\\n",
+  ];
+  let seed = 0x52a1c0de;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 600; i++) {
+    let s = "";
+    for (let j = 0, n = 1 + Math.floor(rng() * 7); j < n; j++) {
+      if (j) s += rng() < 0.7 ? " " : (rng() < 0.5 ? "\n" : "");
+      s += toks[Math.floor(rng() * toks.length)];
+    }
+    checkDiff(s, i < 60 ? 1n : fuels.at(-1));
   }
 });

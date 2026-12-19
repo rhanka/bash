@@ -6,8 +6,8 @@ pub(super) const SCAN_STEP: usize = 128;
 pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_DASH: u8 = 8; pub(super) const W_VAR: u8 = 16;
 pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_DSEMI: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_REDIR: u8 = 6;
 #[derive(Clone, Copy)]
-pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
-pub(super) enum LexErr { Mem(MemError), Syntax { line: u32, col: u32, msg: &'static [u8] } }
+pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8 } }
+pub(super) enum LexErr { Mem(MemError), Unsupported, Syntax { line: u32, col: u32, msg: &'static [u8] } }
 impl From<MemError> for LexErr { fn from(e: MemError) -> Self { Self::Mem(e) } }
 
 pub(super) fn step_end(bytes: &[u8], at: usize) -> usize {
@@ -33,12 +33,12 @@ fn op_match(r: &[u8]) -> Option<(u8, usize)> {
 
 pub(super) struct Lex {
     pub(super) at: usize, pub(super) line: u32, pub(super) col: u32, pub(super) count: usize,
-    mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8, ident: bool, nest: KVec<(u8, u32)>,
+    mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, flags: u8, ident: bool, nest: KVec<(u8, u32)>,
 }
 
 impl Lex {
     pub(super) fn new(live: &Budget) -> Self {
-        Self { at: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, tok_l: 1, tok_c: 1, flags: 0, ident: false, nest: KVec::new_in(live) }
+        Self { at: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0, flags: 0, ident: false, nest: KVec::new_in(live) }
     }
     fn adv(&mut self, src: &[u8], rem: &mut usize) {
         let s = self.at;
@@ -52,17 +52,17 @@ impl Lex {
     }
     fn adv2(&mut self, src: &[u8], rem: &mut usize) { self.adv(src, rem); self.adv(src, rem); }
     fn push(&mut self, close: u8) -> Result<(), LexErr> {
-        if self.nest.len() >= DEPTH_CAP as usize { return Err(LexErr::Syntax { line: self.line, col: self.col, msg: b"Maximum parser nesting depth exceeded (200)" }); }
+        if self.nest.len() >= DEPTH_CAP as usize { return Err(LexErr::Unsupported); }
         Ok(self.nest.try_push((close, self.line))?)
     }
     fn emit(&mut self, tok: Tok) -> Result<Option<Tok>, LexErr> {
         self.count += 1;
-        if self.count > TOKEN_CAP { return Err(LexErr::Syntax { line: self.line, col: self.col, msg: b"Token limit exceeded" }); }
+        if self.count > TOKEN_CAP { return Err(LexErr::Unsupported); }
         self.mode = 0; Ok(Some(tok))
     }
     fn end_word(&mut self) -> Result<Option<Tok>, LexErr> {
         let (s, e) = if self.flags & (W_QUOTED | W_SPECIAL) == W_QUOTED { (self.seg_s, self.seg_e) } else { (self.tok_s, self.at) };
-        self.emit(Tok::Word { start: s as u32, end: e as u32, flags: self.flags, line: self.tok_l, col: self.tok_c })
+        self.emit(Tok::Word { start: s as u32, end: e as u32, flags: self.flags })
     }
     pub(super) fn step(&mut self, src: &[u8]) -> Result<Option<Tok>, LexErr> {
         let mut rem = SCAN_STEP;
@@ -70,11 +70,10 @@ impl Lex {
             let b = src.get(self.at).copied();
             if let Some(&(top, line)) = self.nest.last() {
                 match b {
-                    None => return Err(LexErr::Syntax { line, col: 0, msg: match top {
-                        b'\'' => b"unexpected EOF while looking for matching `''", b'"' => b"unexpected EOF while looking for matching `\"'",
-                        b'`' => b"unexpected EOF while looking for matching ``'", b'}' => b"unexpected EOF while looking for matching '}'",
-                        _ => b"unexpected EOF while looking for matching `)'",
-                    } }),
+                    // Only a word opened by a single quote has a known diagnostic here.
+                    None if top == b'\'' && self.nest.len() == 1 && self.flags & W_SPECIAL == 0 =>
+                        return Err(LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `''" }),
+                    None => return Err(LexErr::Unsupported),
                     Some(c) if c == top => {
                         if top == b'\'' && self.nest.len() == 1 && self.flags & W_SPECIAL == 0 {
                             self.seg_e = self.at;
@@ -87,7 +86,8 @@ impl Lex {
                         }
                     }
                     Some(b'\\') if top != b'\'' => self.adv2(src, &mut rem),
-                    Some(b'$') if top == b'"' && matches!(src.get(self.at + 1), Some(b'(' | b'{')) => { self.push(if src.get(self.at + 1) == Some(&b'(') { b')' } else { b'}' })?; self.adv2(src, &mut rem); }
+                    Some(b'$') if top == b'"' && src.get(self.at + 1) == Some(&b'(') => return Err(LexErr::Unsupported),
+                    Some(b'$') if top == b'"' && src.get(self.at + 1) == Some(&b'{') => { self.push(b'}')?; self.adv2(src, &mut rem); }
                     Some(b'(') if top == b')' => { self.push(b')')?; self.adv(src, &mut rem); }
                     Some(b'{') if top == b'}' => { self.push(b'}')?; self.adv(src, &mut rem); }
                     Some(c @ (b'\'' | b'"')) if matches!(top, b')' | b'}') => { self.push(c)?; self.adv(src, &mut rem); }
@@ -102,21 +102,25 @@ impl Lex {
                 (0, Some(b'\\')) if src.get(self.at + 1) == Some(&b'\n') => self.adv2(src, &mut rem),
                 (0, Some(b'#')) => self.mode = 1,
                 (0, Some(b'\n')) => { self.adv(src, &mut rem); return self.emit(Tok::Newline); }
-                (0, Some(b'<' | b'>')) if src.get(self.at + 1) == Some(&b'(') => { (self.tok_s, self.tok_l, self.tok_c, self.flags, self.mode) = (self.at, self.line, self.col, W_SPECIAL, 2); self.push(b')')?; self.adv2(src, &mut rem); }
+                (0, Some(b'<' | b'>')) if src.get(self.at + 1) == Some(&b'(') => return Err(LexErr::Unsupported),
                 (0, Some(_)) => if let Some((kind, len)) = op_match(src.get(self.at..).unwrap_or(b"")) {
                     let (start, line, col) = (self.at as u32, self.line, self.col);
                     for _ in 0..len { self.adv(src, &mut rem); }
                     return self.emit(Tok::Op { kind, start, end: self.at as u32, line, col });
-                } else { (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.ident, self.mode) = (self.at, self.at, self.at, self.line, self.col, 0, false, 2); },
+                } else { (self.tok_s, self.seg_s, self.seg_e, self.flags, self.ident, self.mode) = (self.at, self.at, self.at, 0, false, 2); },
                 (_, None) => return self.end_word(),
                 (_, Some(c)) if is_delim(c) => return self.end_word(),
-                (_, Some(c @ (b'\'' | b'"' | b'`'))) => {
+                (_, Some(b'`')) => return Err(LexErr::Unsupported),
+                // A quote, escape or expansion before the sign makes the word a command name.
+                (_, Some(c @ (b'\'' | b'"'))) => {
                     if c != b'\'' || self.at > self.tok_s { self.flags |= W_SPECIAL; }
+                    self.ident = false;
                     self.push(c)?; self.adv(src, &mut rem);
                     if c == b'\'' && self.flags & W_SPECIAL == 0 { self.seg_s = self.at; self.flags |= W_QUOTED; }
                 }
-                (_, Some(b'\\')) => { self.flags |= W_SPECIAL; self.adv2(src, &mut rem); }
-                (_, Some(b'$')) if matches!(src.get(self.at + 1), Some(b'(' | b'{')) => { self.flags |= W_SPECIAL | W_VAR; self.push(if src.get(self.at + 1) == Some(&b'(') { b')' } else { b'}' })?; self.adv2(src, &mut rem); }
+                (_, Some(b'\\')) => { (self.flags, self.ident) = (self.flags | W_SPECIAL, false); self.adv2(src, &mut rem); }
+                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'(') => return Err(LexErr::Unsupported),
+                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'{') => { (self.flags, self.ident) = (self.flags | W_SPECIAL | W_VAR, false); self.push(b'}')?; self.adv2(src, &mut rem); }
                 (_, Some(c)) => {
                     if self.at == self.tok_s { if c == b'-' { self.flags |= W_DASH; } self.ident = syntax::ident_start(c); }
                     else if c == b'=' && self.flags & W_EQ == 0 { if self.ident { self.flags |= W_EQ; } }
