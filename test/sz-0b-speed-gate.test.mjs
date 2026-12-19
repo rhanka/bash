@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkValidity, decideMetric, decideSpeed, isOpenBreachExcess, isRegression, median, p95 } from "../bench/speed-gate.mjs";
+import { checkValidity, decideMetric, decideSpeed, isOpenBreachExcess, isRegression, median, noiseMarginRel, p95, relSpread } from "../bench/speed-gate.mjs";
 import { METRICS, OPEN_BREACH_CEILING } from "../bench/workloads.mjs";
 
 test("median and nearest-rank p95 match the L2 harness convention", () => {
@@ -61,8 +61,8 @@ test("a cap breached on both base and PR with no regression is an open breach, n
   assert.equal(out.openBreaches.length, 1);
   assert.deepEqual(
     { ...out.openBreaches[0], ratio: Number(out.openBreaches[0].ratio.toFixed(3)) },
-    { metric: "M2", ours: 0.236, base: 0.237, ref: 0.314, ceiling: null, ratio: 0.752, ratioCap: 0.54, absolute: 0.2 },
-  ); // machine-readable for the G1 gate, ratio to just-bash included
+    { metric: "M2", ours: 0.236, base: 0.237, ref: 0.314, ceiling: null, ratio: 0.752, ratioCap: 0.54, absolute: 0.2, noiseMarginRel: 0.05 },
+  ); // machine-readable for the G1 gate, ratio to just-bash and noise margin included
 });
 
 test("a regression on top of an open breach fails the gate", () => {
@@ -232,7 +232,7 @@ test("a two-step ratchet: an open breach first, then a pinned-ceiling fail", () 
   assert.equal(second.metrics.M2.openBreach, undefined); // not reported as open
   assert.equal(second.metrics.M2.checks.regression, true); // the ratchet, not rule (c)
   assert.match(second.metrics.M2.reason, /open breach growing/); // the openExcess branch
-  assert.match(second.metrics.M2.reason, /pinned ceiling 0\.237 beyond FLOOR\[subMs\]/);
+  assert.match(second.metrics.M2.reason, /pinned ceiling 0\.237 by .* beyond the noise margin 0\.02 = max\(FLOOR\[subMs\], 5\.0% of 0\.237\)/);
   assert.equal(second.verdict, "fail");
   assert.deepEqual(second.openBreaches, []);
   // The same step under an unpinned ceiling rides the moving base instead, and
@@ -244,4 +244,108 @@ test("a two-step ratchet: an open breach first, then a pinned-ceiling fail", () 
 test("the open-breach ceiling is exported and pinned per metric", () => {
   assert.deepEqual(Object.keys(OPEN_BREACH_CEILING).sort(), Object.keys(METRICS).sort());
   for (const v of Object.values(OPEN_BREACH_CEILING)) assert.ok(v === null || Number.isFinite(v), String(v));
+});
+
+test("relSpread and noiseMarginRel: measured spread, 5% fixed floor, fail-never-zero", () => {
+  assert.equal(relSpread([10, 10, 10, 12]), 0.2); // (p95 12 - median 10) / 10
+  assert.equal(relSpread([1, 2, 3, 4]), 0.6); // (p95 4 - median 2.5) / 2.5
+  assert.equal(relSpread([]), null);
+  assert.equal(relSpread([0, 0]), null);
+  assert.equal(relSpread([NaN, 1]), null);
+  assert.equal(relSpread("nope"), null);
+  assert.equal(noiseMarginRel(null, null), 0.05); // missing spreads degrade to the floor
+  assert.equal(noiseMarginRel(0.01, 0.02), 0.05); // the 5% floor wins over quiet samples
+  assert.equal(noiseMarginRel(0.12, 0.09), 0.12); // the larger of the two runs' spread
+  assert.equal(noiseMarginRel(0.09, 0.12), 0.12);
+  assert.equal(noiseMarginRel(undefined, 0.3), 0.3);
+});
+
+// M4_sed-shaped cap: ratio 0.11, absolute 8 ms, ms floor; ref 87.5 ms (inside the
+// recorded band [60, 125]); base 20.352 ms breaches both caps (ratio 0.233).
+const SED = { ratioCap: 0.11, absolute: 8, floor: "ms", recorded: 100 };
+const SED_CAPS = { M4_sed: SED };
+const SED_REF = 87.5, SED_BASE = 20.352;
+const sedRow = (ours, extra = {}) => ({ ours, ref: SED_REF, base: SED_BASE, baseP95: SED_BASE * 1.02, ...extra });
+
+test("rule (a): byte-identical artifacts — a breach row cannot fail on a pure timing delta", () => {
+  // PR #327 class: M4_sed 21.013 ms vs base 20.352 ms (+3.2%), same shipped bytes.
+  const out = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.032, { identical: true, baseSpread: 0.03, oursSpread: 0.028 }) }, SED_CAPS);
+  assert.equal(out.metrics.M4_sed.verdict, "open breach"); // same breach on both sides, annotated as noise
+  assert.equal(out.verdict, "pass"); // never fails
+  assert.match(out.metrics.M4_sed.reason, /byte-identical to base/);
+  assert.match(out.metrics.M4_sed.reason, /noise/);
+  assert.equal(out.noise.length, 0); // a same-breach row stays in openBreaches
+  assert.equal(out.openBreaches.length, 1);
+  assert.equal(out.openBreaches[0].noiseMarginRel, 0.05);
+  // Even a large delta is pure timing noise with identical bytes.
+  const big = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.5, { identical: true }) }, SED_CAPS);
+  assert.equal(big.metrics.M4_sed.verdict, "open breach");
+  assert.equal(big.verdict, "pass");
+  // M3a-at-target class: PR-side-only absolute breach (0.0705 > 0.070, base 0.070
+  // at the target) with identical bytes is reported as noise, not a fail.
+  const m3a = decideSpeed({ M3a: { ours: 0.0705, ref: 0.42, base: 0.070, baseP95: 0.071, identical: true } }, METRICS);
+  assert.equal(m3a.metrics.M3a.verdict, "noise");
+  assert.equal(m3a.verdict, "pass");
+  assert.equal(m3a.noise.length, 1);
+  assert.deepEqual([m3a.noise[0].metric, m3a.noise[0].marginRel, m3a.noise[0].ratioCap, m3a.noise[0].absolute],
+    ["M3a", 0.05, 0.20, 0.070]);
+  assert.match(m3a.metrics.M3a.reason, /noise: shipped artifacts byte-identical/);
+  // Without the identity flag the same absolute-edge row fails closed (new breach).
+  const strict = decideSpeed({ M3a: { ours: 0.0705, ref: 0.42, base: 0.070, baseP95: 0.071 } }, METRICS);
+  assert.equal(strict.metrics.M3a.verdict, "fail");
+  assert.equal(strict.verdict, "fail");
+  assert.equal(strict.noise.length, 0);
+});
+
+test("rule (b): a real +20% breach-row regression still fails; a +3% timing delta does not", () => {
+  const small = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.032) }, SED_CAPS); // +3.2%: PR #327's noise
+  assert.equal(small.metrics.M4_sed.verdict, "open breach");
+  assert.equal(small.verdict, "pass");
+  assert.match(small.metrics.M4_sed.reason, /within the noise margin 1\.0176 \(5\.0% of 20\.352/);
+  const real = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.20) }, SED_CAPS); // +20%: a real regression
+  assert.equal(real.metrics.M4_sed.verdict, "fail");
+  assert.equal(real.verdict, "fail");
+  assert.deepEqual(real.openBreaches, []);
+  assert.match(real.metrics.M4_sed.reason, /open breach growing/);
+  assert.match(real.metrics.M4_sed.reason, /beyond the noise margin 1\.0176 = max\(FLOOR\[ms\], 5\.0% of 20\.352\)/);
+});
+
+test("rule (b): the breach-row margin follows the measured spread, not just the 5% floor", () => {
+  // spreads 12% (base) / 9% (ours) → margin 12% of 20.352 = 2.44224 ms.
+  const spread = { baseSpread: 0.12, oursSpread: 0.09 };
+  const inside = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.10, spread) }, SED_CAPS); // +2.035 ms < 2.44224
+  assert.equal(inside.metrics.M4_sed.verdict, "open breach");
+  assert.equal(inside.verdict, "pass");
+  assert.match(inside.metrics.M4_sed.reason, /12\.0% of 20\.352/);
+  const outside = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.15, spread) }, SED_CAPS); // +3.053 ms > 2.44224
+  assert.equal(outside.metrics.M4_sed.verdict, "fail");
+  assert.equal(outside.verdict, "fail");
+  assert.match(outside.metrics.M4_sed.reason, /spreads: base 12\.0%, ours 9\.0%/);
+  // A quieter run (spread 2%) falls back to the 5% floor, so +6% fails.
+  const quiet = decideSpeed({ M4_sed: sedRow(SED_BASE * 1.06, { baseSpread: 0.02, oursSpread: 0.01 }) }, SED_CAPS);
+  assert.equal(quiet.metrics.M4_sed.verdict, "fail");
+  assert.match(quiet.metrics.M4_sed.reason, /5\.0% of 20\.352/);
+  // isOpenBreachExcess carries the same margin (limit = pinned ceiling when set).
+  assert.equal(isOpenBreachExcess(22.79, SED_BASE, "ms", SED_BASE, 0.12, 0.09), false); // +2.438 < 2.44224
+  assert.equal(isOpenBreachExcess(22.8, SED_BASE, "ms", SED_BASE, 0.12, 0.09), true); // +2.448 > 2.44224
+});
+
+test("noise rows never fail the table and are reported with their margin", () => {
+  const out = decideSpeed({
+    M3a: { ours: 0.0705, ref: 0.42, base: 0.070, baseP95: 0.071, identical: true },
+    M2: { ours: 0.236, ref: 0.314, base: 0.237, baseP95: 0.24 }, // plain open breach
+  }, METRICS);
+  assert.equal(out.verdict, "pass");
+  assert.equal(out.metrics.M3a.verdict, "noise");
+  assert.equal(out.metrics.M2.verdict, "open breach");
+  assert.equal(out.openBreaches.length, 1);
+  assert.equal(out.noise.length, 1);
+  assert.equal(out.noise[0].metric, "M3a");
+  // A noise row next to a real fail still fails the table.
+  const mixed = decideSpeed({
+    M3a: { ours: 0.0705, ref: 0.42, base: 0.070, baseP95: 0.071, identical: true },
+    M1: { ours: 24, ref: 100, base: null, baseP95: null },
+  }, METRICS);
+  assert.equal(mixed.verdict, "fail");
+  assert.equal(mixed.noise.length, 1);
 });
