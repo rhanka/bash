@@ -80,7 +80,7 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, expect_lp_eof: bool,
+    frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, set_st: u8, expect_lp_eof: bool,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
 }
@@ -118,7 +118,7 @@ impl Front {
         Self {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, expect_lp_eof: false,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, set_st: 0, expect_lp_eof: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
         }
@@ -157,18 +157,21 @@ impl Front {
                 && (self.norm.is_empty() || preceding_space(&self.norm));
             self.norm.try_push(b)?; i += 1;
             if b == b'\n' { (self.line_start, self.norm_cmt, self.norm_esc, self.norm_lt) = (true, false, false, false); }
-            else if self.norm_cmt { continue; }
-            else if self.norm_esc { (self.norm_esc, self.norm_lt) = (false, false); }
-            else if cmt_ok { (self.norm_cmt, self.norm_lt) = (true, false); }
             else {
-                let was_lt = self.norm_lt;
-                self.norm_lt = false;
-                match (self.norm_q, b) {
-                    (b'\'', b'\'') | (b'"', b'"') => self.norm_q = 0, (b'\'', _) => {}
-                    (_, b'\\') => self.norm_esc = true, (0, b'\'' | b'"') => self.norm_q = b,
-                    (0, b'<') if was_lt => { self.norm_hd = true; return Ok(true); }
-                    (0, b'<') => self.norm_lt = true,
-                    _ => {}
+                self.line_start = false;
+                if self.norm_cmt { continue; }
+                else if self.norm_esc { (self.norm_esc, self.norm_lt) = (false, false); }
+                else if cmt_ok { (self.norm_cmt, self.norm_lt) = (true, false); }
+                else {
+                    let was_lt = self.norm_lt;
+                    self.norm_lt = false;
+                    match (self.norm_q, b) {
+                        (b'\'', b'\'') | (b'"', b'"') => self.norm_q = 0, (b'\'', _) => {}
+                        (_, b'\\') => self.norm_esc = true, (0, b'\'' | b'"') => self.norm_q = b,
+                        (0, b'<') if was_lt => { self.norm_hd = true; return Ok(true); }
+                        (0, b'<') => self.norm_lt = true,
+                        _ => {}
+                    }
                 }
             }
         }
@@ -214,13 +217,14 @@ impl Front {
         Ok(o)
     }
     fn flush_cmd(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        if self.set_st == 2 { return Ok(Some(End::Unsupported)); }
         if self.word > 0 || self.asg {
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt) = (self.count + 1, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
             else { code.emit(STATUS, &[code::ASSIGNED])?; }
         }
-        (self.word, self.echo_cmd, self.asg) = (0, false, false); Ok(None)
+        (self.word, self.echo_cmd, self.set_st, self.asg) = (0, false, 0, false); Ok(None)
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -339,8 +343,8 @@ impl Front {
         let op = match text { b"if" => M_IF, b"while" => 1, b"until" => 2, b"for" => M_FOR, _ => 9 };
         let closing = matches!(text, b"then" | b"elif" | b"else" | b"fi" | b"do" | b"done");
         if text == b"!" {
-            if self.pipe.active { return Ok(Some(Some(End::Unsupported))); }
-            self.pipe.neg = !self.pipe.neg;
+            if self.pipe.active || self.pipe.neg { return Ok(Some(Some(End::Unsupported))); }
+            self.pipe.neg = true;
             return Ok(Some(None));
         }
         if op == 9 && !closing {
@@ -369,7 +373,10 @@ impl Front {
                 3
             }
             (b"elif" | b"else", Some(3)) => {
-                if o.els { return Ok(Some(Some(End::Syntax(line, col, if text == b"else" { b"Expected FI, got ELSE" } else { b"Expected FI, got ELIF" })))); }
+                if o.els {
+                    if count == o.n { return Ok(Some(Some(End::Unsupported))); }
+                    return Ok(Some(Some(End::Syntax(line, col, if text == b"else" { b"Expected FI, got ELSE" } else { b"Expected FI, got ELIF" }))));
+                }
                 if count == o.n { return unexpected; }
                 self.ends.try_push(code.branch(JUMP, 0)?)?;
                 if let Some(site) = o.site.take() { code.patch(site, code.pc()?)?; }
@@ -437,6 +444,7 @@ impl Front {
         match tok {
             Tok::Eof(l, c) => {
                 if let Some(&top) = self.frames.last() {
+                    if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(End::Unsupported)); }
                     let body = self.word > 0 || self.asg || self.opens.last().is_some_and(|o| o.n != self.count);
                     if self.fst == 2 || self.fst == 3 { return Ok(Some(End::Unsupported)); }
                     return Ok(Some(End::Syntax(l, c, match top {
@@ -468,7 +476,9 @@ impl Front {
                         if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                         self.had_cmd = false;
                     }
-                    OP_SEMI if self.pipe.neg => return Ok(Some(End::Unsupported)),
+                    OP_SEMI if !self.frames.is_empty() || self.sc.is_some() || self.pipe.active || self.pipe.neg || self.count >= syntax::TOP_STMT_CAP as u32 => {
+                        return Ok(Some(End::Unsupported));
+                    }
                     OP_BIN if self.had_cmd && op == Some(b"|") => {
                         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
                         self.finish_stage(true, code)?;
@@ -492,7 +502,9 @@ impl Front {
                 let bare = flags & (W_QUOTED | W_SPECIAL | W_EQ) == 0;
                 match self.fst {
                     1 => {
-                        if !bare || !syntax::identifier(text) || RESERVED.contains(&text) { return Ok(Some(End::Unsupported)); }
+                        if !bare || !syntax::identifier(text) || RESERVED.contains(&text) || matches!(text, b"LINENO" | b"PIPESTATUS") {
+                            return Ok(Some(End::Unsupported));
+                        }
                         self.fst = 2; self.opens.last_mut().ok_or(code::Fault::Invalid)?.name = (start, end); return Ok(None);
                     }
                     2 => { if !bare || text != b"in" { return Ok(Some(End::Unsupported)); } self.fst = 3; return Ok(None); }
@@ -509,18 +521,31 @@ impl Front {
                 if self.word == 0 && flags & (W_EQ | W_QUOTED) == W_EQ {
                     let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
                     let name = src.get(start as usize..eq as usize).unwrap_or(b"");
-                    if !syntax::identifier(name) { return Ok(Some(End::Unsupported)); }
+                    if !syntax::identifier(name) || matches!(name, b"LINENO" | b"PIPESTATUS") { return Ok(Some(End::Unsupported)); }
                     code.emit(QUOTED, &[eq + 1, eq + 1])?;
                     self.asg = true;
                     return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, code);
                 }
                 if self.word == 0 {
-                    self.echo_cmd = text == b"echo" && !shell.is_custom(text);
-                    let bad_builtin = !shell.is_custom(text) && Fiber::bc_is_builtin(text)
+                    let custom = shell.is_custom(text);
+                    self.echo_cmd = text == b"echo" && !custom;
+                    self.set_st = u8::from(text == b"set");
+                    let bad_builtin = !custom && Fiber::bc_is_builtin(text)
                         && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit");
-                    if self.asg || (flags & W_SPECIAL != 0 && text != b"[") || text.contains(&b'/') || bad_builtin {
+                    let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
+                    if self.asg || (flags & W_SPECIAL != 0 && text != b"[") || text.contains(&b'/') || bad_builtin || bad_nested {
                         return Ok(Some(End::Unsupported));
                     }
+                } else if self.set_st != 0 {
+                    if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
+                    self.set_st = match self.set_st {
+                        1 if text == b"--" => 0,
+                        1 if matches!(text, b"-o" | b"+o") => 2,
+                        1 if matches!(text.first(), Some(b'-' | b'+')) => return Ok(Some(End::Unsupported)),
+                        1 => 0,
+                        _ if text == b"pipefail" => 1,
+                        _ => return Ok(Some(End::Unsupported)),
+                    };
                 } else if self.word == 1 && self.echo_cmd && flags & W_DASH != 0 { return Ok(Some(End::Unsupported)); }
                 return self.word(tok, (start, end, flags), K_ARG, (0, 0), src, code);
             }
