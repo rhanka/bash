@@ -35,3 +35,11 @@ fn s5b_splitting_braces_and_globs_agree_across_fuels() -> Result<(), &'static st
     agree(b"IFS=': '; x=' a : b::c '; printf '<%s>' $x; echo; echo {a,b}{1..2} x{,}", 0, b"<a><b><><c>\na1 a2 b1 b2 x x\n")?;
     agree(b"touch ab ac .h; echo a*; echo ??; echo .*; echo {a..Z}; echo $?; for i in a?; do echo $i; done", 0, b"ab ac\nab ac\n.h\n1\nab\nac\n")
 }
+
+// Each abort path clears every per-word register: the next word splits and globs normally.
+#[test]
+fn s5b_aborted_words_leave_no_word_state() -> Result<(), &'static str> {
+    agree(b"x='a b'; echo {a..Z}; for i in $x; do echo \"[$i]\"; done", 0, b"[a]\n[b]\n")?;
+    agree(b"touch ab ac; echo {a..Z}; for i in a*; do echo \"[$i]\"; done; echo {a..Z}; x=$x; echo \"[$x]\"", 0, b"[ab]\n[ac]\n[]\n")?;
+    agree(b"x='a b'; echo $((1/0)); for i in $x {c,d}; do echo \"<$i>\"; done", 0, b"<a>\n<b>\n<c>\n<d>\n")
+}

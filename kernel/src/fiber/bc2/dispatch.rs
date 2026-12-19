@@ -661,7 +661,9 @@ impl Fiber {
         r.values.truncate(r.start);
         r.segs.clear();
         r.field.clear();
+        // Every per-word register restarts: the skipped END_WORD never clears them.
         (r.held, r.asm, r.rd, r.abort) = (None, None, None, true);
+        (r.esc, r.extra) = (0, 0);
         (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.redir_err) = (0, 0, false, false, false, false, false, false);
         Ok(false)
     }
