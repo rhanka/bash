@@ -38,6 +38,9 @@ pub(super) const M_CEND: u32 = 13;
 pub(super) const M_PAT: u32 = 14;
 pub(super) const M_RELIT: u32 = 15;
 pub(super) const M_ARITH: u32 = 16;
+// Subshell start (its isolated stage follows) and group start.
+pub(super) const M_SUB: u32 = 17;
+pub(super) const M_GROUP: u32 = 18;
 
 // TEST operand: operand count in the low two bits, then the operation. Binary
 // operations index the shared condition table; unary ones take one operand.
@@ -159,7 +162,7 @@ impl Emitter {
         match op {
             JUMP | JZ | JNZ if slot == 0 => self.emit(op, &[NONE])?,
             CHILD => self.emit(op, &[CAPTURE, NONE])?,
-            ITER => self.emit(op, &[slot, NONE])?,
+            ITER | STAGE => self.emit(op, &[slot, NONE])?,
             _ => return Err(Invalid),
         }
         Ok(Patch(site))
@@ -171,7 +174,7 @@ impl Emitter {
         let i = decode(&self.bytes, site.0)?;
         match i.op {
             JUMP | JZ | JNZ if i.a == NONE => {}
-            ITER | CHILD if i.b == NONE => {}
+            ITER | CHILD | STAGE if i.b == NONE => {}
             _ => return Err(Invalid),
         }
         let end = i.next as usize;
@@ -289,7 +292,7 @@ impl Check {
                 self.join(b, a * 2)?;
                 depth.checked_add(2).ok_or(Invalid)?
             }
-            STAGE if a <= 1 => {
+            STAGE if a <= 2 => {
                 self.join(b, depth)?;
                 depth
             }
@@ -299,7 +302,7 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
-            MARK if a <= M_ARITH => depth,
+            MARK if a <= M_GROUP => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());

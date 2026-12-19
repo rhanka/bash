@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -89,7 +89,7 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, expect_lp_eof: bool,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
@@ -99,9 +99,9 @@ pub(super) struct Front {
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
-// One open compound: pending false branch, end patch base, loop head, for header and outer pipe.
+// One open compound: pending false branch, outer `&&`/`||` site, end patch base, loop head, for header and outer pipe.
 #[derive(Default)]
-struct Open { site: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState }
+struct Open { site: Option<Patch>, sc: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState }
 // A word scan in progress: cursor, pending run, ANSI-C end/state, quote mode and destination.
 #[derive(Clone, Copy)]
 struct Scan { at: usize, end: usize, run: usize, ansic_end: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32), ansi: quote::AnsiRun }
@@ -177,7 +177,7 @@ impl Front {
         Self {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, expect_lp_eof: false,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
@@ -277,7 +277,7 @@ impl Front {
         if self.frames.len() >= syntax::DEPTH_CAP as usize || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
         self.frames.try_push(k)?;
         let pipe = core::mem::take(&mut self.pipe);
-        self.opens.try_push(Open { pipe, ..Open::default() })?;
+        self.opens.try_push(Open { pipe, sc: self.sc.take(), ..Open::default() })?;
         Ok(None)
     }
     fn pop_frame(&mut self) -> Result<Open, Fail> {
@@ -286,7 +286,28 @@ impl Front {
         (self.closed, self.had_cmd, self.stmt) = (true, true, true);
         let mut o = self.opens.pop().ok_or(code::Fault::Invalid)?;
         self.pipe = core::mem::take(&mut o.pipe);
+        self.sc = o.sc.take();
         Ok(o)
+    }
+    // A subshell (frame 0) runs its body as an isolated stage; a group (frame 1) inline.
+    fn open(&mut self, k: u8, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        self.begin_stage(code)?;
+        let n = self.count;
+        if let Some(e) = self.push_frame(k)? { return Ok(Some(e)); }
+        code.emit(MARK, &[if k == 0 { M_SUB } else { M_GROUP }])?;
+        let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
+        o.n = n;
+        if k == 0 { o.site = Some(code.branch(STAGE, 2)?); }
+        Ok(None)
+    }
+    fn close(&mut self, code: &mut Emitter) -> Result<(), Fail> {
+        let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
+        if o.n == self.count { code.emit(STATUS, &[0])?; }
+        if let Some(site) = o.site.take() {
+            code.patch(site, code.pc()?)?;
+            code.emit(MARK, &[M_STAGE_END])?;
+        }
+        self.pop_frame().map(drop)
     }
     fn flush_cmd(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if self.set_st == 2 { return Ok(Some(End::Unsupported)); }
@@ -512,10 +533,15 @@ impl Front {
             (self.cond, self.cneg, self.lex.cond) = (1, false, true);
             return Ok(Some(None));
         }
+        if text == b"{" { return self.open(1, code).map(Some); }
+        if text == b"}" && top == Some(1) {
+            if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(Some(End::Unsupported))); }
+            return self.close(code).map(|()| Some(None));
+        }
         if op == 9 && !closing {
             return Ok(RESERVED.contains(&text).then_some(Some(End::Unsupported)));
         }
-        if self.sc.is_some() || (closing && (self.pipe.active || self.pipe.neg)) { return Ok(Some(Some(End::Unsupported))); }
+        if closing && (self.sc.is_some() || self.pipe.active || self.pipe.neg) { return Ok(Some(Some(End::Unsupported))); }
         let (count, depth) = (self.count, self.depth);
         let unexpected = Ok(Some(Some(End::Unexpected(line, col, start, end))));
         if op < 9 {
@@ -702,7 +728,7 @@ impl Front {
         }
         // A substitution body ends at its first closing parenthesis, never at the end of input.
         let tok = match tok {
-            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 => t,
+            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || self.frames.last() == Some(&0) => t,
             Tok::Op { kind: OP_RP, line, col, .. } if self.capture => Tok::Eof(line, col),
             Tok::Op { kind: OP_RP, .. } => return Ok(Some(End::Unsupported)),
             Tok::Eof(..) if self.capture => return Ok(Some(End::Unsupported)),
@@ -712,13 +738,6 @@ impl Front {
             let e = self.step_child(src, shell, cwd, noclobber, code)?;
             self.pending = Some(tok);
             return Ok(e);
-        }
-        if self.expect_lp_eof {
-            return Ok(match tok {
-                Tok::Newline(..) => None,
-                Tok::Eof(l, c) => Some(End::Syntax(l, c, EOF_MSGS[0])),
-                _ => Some(End::Unsupported),
-            });
         }
         if self.scan.is_some() {
             let requeue = self.scan.as_ref().is_some_and(|s| s.kind == K_REDIR);
@@ -742,7 +761,7 @@ impl Front {
         if self.redir_fd.is_some() && !matches!(tok, Tok::Op { kind: OP_REDIR, .. }) { return Ok(Some(End::Unsupported)); }
         let header = self.fst != 0;
         if self.cond != 0 { return self.step_cond(tok, src, shell, code); }
-        if !header && !self.redirs.is_empty() && matches!(tok, Tok::Eof(..) | Tok::Newline(..) | Tok::Op { kind: OP_SEMI | OP_BIN, .. }) {
+        if !header && !self.redirs.is_empty() && matches!(tok, Tok::Eof(..) | Tok::Newline(..) | Tok::Op { kind: OP_SEMI | OP_BIN | OP_RP, .. }) {
             if let Some(&(mode_fd, op_end, start, end, flags)) = self.redirs.get(self.redir_idx) {
                 self.redir_idx += 1;
                 code.emit(QUOTED, &[op_end, op_end])?;
@@ -810,8 +829,11 @@ impl Front {
                         self.had_cmd = false;
                     }
                     OP_BIN => return Ok(Some(End::Unsupported)),
-                    OP_LP if !self.had_cmd && !self.pipe.active && !self.pipe.neg && self.frames.is_empty() && self.count < syntax::TOP_STMT_CAP as u32 => {
-                        self.expect_lp_eof = true;
+                    OP_LP if !self.had_cmd => if let Some(e) = self.open(0, code)? { return Ok(Some(e)); },
+                    OP_RP => {
+                        if !self.had_cmd && (self.sc.is_some() || self.pipe.active || self.pipe.neg) { return Ok(Some(End::Unsupported)); }
+                        if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
+                        self.close(code)?;
                     }
                     OP_LP => return Ok(Some(End::Unsupported)),
                     _ => return Ok(Some(End::Unexpected(line, col, start, end))),

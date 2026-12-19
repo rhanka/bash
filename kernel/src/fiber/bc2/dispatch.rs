@@ -1,6 +1,6 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
@@ -18,7 +18,7 @@ struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 // Saved parent scope for one active isolated pipeline stage.
 struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
-    vals: usize, marks: usize, loops: usize, tearing: bool, left: usize,
+    vals: usize, marks: usize, loops: usize, tearing: bool, left: usize, shell: bool,
 }
 
 // One active multi-stage pipeline and its buffered hand-off between stages.
@@ -369,6 +369,11 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op == M_SUB || op == M_GROUP {
+            self.bc_count(if op == M_SUB { "bash:cmd:Subshell" } else { "bash:cmd:Group" })?;
+            if op == M_SUB { self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?; }
+            return Ok(());
+        }
         let r = &mut self.vm.bc.run;
         if op == M_COND || op == M_ARITH {
             self.bc_count(if op == M_COND { "bash:cmd:ConditionalCommand" } else { "bash:cmd:ArithmeticCommand" })?;
@@ -444,7 +449,7 @@ impl Fiber {
                 let r = &mut self.vm.bc.run;
                 let stage = Stage {
                     env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
-                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), tearing: false, left: 0,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), tearing: false, left: 0, shell: i.a == 2,
                 };
                 let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
                 r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
@@ -466,9 +471,11 @@ impl Fiber {
         while !self.bc_spent() {
             if stage.left == 0 {
                 let Some(pos) = self.env.len().checked_sub(1) else {
-                    let Stage { env, state, prev_exit, exit, has_next, .. } = KBox::into_inner(stage);
+                    let Stage { env, state, prev_exit, exit, has_next, shell, .. } = KBox::into_inner(stage);
                     self.env = env;
                     self.restore_state(state);
+                    // A subshell keeps its status and drops its own pipe entry.
+                    if shell { self.vm.bc.run.pipes.pop(); return Ok(false); }
                     // A substitution stage hands its status to the parent, not to PIPESTATUS.
                     let sub = self.vm.bc.run.parent.is_some() && self.vm.bc.run.pipes.len() == 1;
                     if !sub { self.bc_record_stage(exit)?; }
