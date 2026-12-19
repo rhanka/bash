@@ -1,0 +1,15 @@
+{
+  "id": "szbc2/s4b",
+  "title": "S4b groups, subshells, compounds after && and ||, here-docs and here-strings",
+  "steps": [
+    {
+      "script": "{ echo a; echo b; }; echo $?; { false; }; echo $?; { x=1; }; echo $x; ( x=2; echo in $x ); echo out $x; (exit 3); echo $?; ( echo a; exit 4; echo no ); echo $?"
+    },
+    {
+      "script": "( echo p ) | cat; echo q | ( cat; echo r ); { echo s; } | cat; ! ( false ); echo $?; v=$( (echo t; exit 5) ); echo \"$v\" $?; true && ( echo u ); false || { echo w; }; true && if false; then :; else echo e; fi"
+    },
+    {
+      "script": "x=1; cat <<EOF\na $x ${x} \"$x\" \\$x $(echo s)\nb\\\nc\nEOF\ncat <<\"EOF\"\n$x \\$\nEOF\ncat <<-'E-1'\n\t\tz\n\tE-1\ncat <<A <<B | cat\na\nA\nb\nB\ncat <<< \"h $x\"; cat <<< *"
+    }
+  ]
+}
