@@ -50,3 +50,9 @@ Slice S3a of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does 
 - [x] Merge the PR #330 work-accounting fix: `TEST` arithmetic, pattern, integer and regex calls run under `bc_step`.
 - [x] Resolve review-332-r1: command-like or blank-run `(( ))` bodies and `-z`/`-n` before a binary operator are
   unsupported; pattern escapes and `(( ))` bodies escape `maxStringLength`; rows replay shipped vs candidate at fuel 1, 7, 4096 and max.
+- [x] Merge the PR #330 round-3 fix: `TEST` shared calls run to completion as the one crossing step, so no
+  `sh2: unsupported` appears after an effect; long arithmetic, integer, pattern and `<` rows after `echo before; foo;`
+  replay on both cores at every fuel.
+- [x] Resolve review-332-r2: `[[ ]]` primaries write a private truth register published at the closing mark;
+  `<`/`>` skip their common prefix one charged chunk per tick; a regex operand over one scan step and more than one
+  scan step of pending `&&`/`||` sites are unsupported at compile time.
