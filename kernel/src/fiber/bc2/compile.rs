@@ -38,7 +38,12 @@ impl Fiber {
                 },
                 2 => if let Some(tok) = m.front.pending.take() {
                     let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
+                    let eof = matches!(tok, lex::Tok::Eof(_, _));
                     if let Some(end) = m.front.step_tok(tok, &m.source, &self.shell, code)? {
+                        if !eof && !matches!(end, End::Unsupported) {
+                            m.front.err = Some(end);
+                            continue;
+                        }
                         return Ok(Some(match end {
                             End::Unsupported => self.unsupported(),
                             End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg]),
@@ -76,7 +81,7 @@ pub(super) struct Front {
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, echo_cmd: bool, expect_lp_eof: bool,
-    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState,
+    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
 }
 // Pending pipeline entry jump, stage start, multi-stage flag and `!` negation.
@@ -113,7 +118,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live), lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, echo_cmd: false, expect_lp_eof: false,
-            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(),
+            opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
         }
     }
@@ -401,7 +406,7 @@ impl Front {
                 }
                 5
             }
-            _ if closing => return unexpected,
+            _ if closing => return Ok(Some(Some(End::Unsupported))),
             _ => return Ok(None),
         };
         o.n = self.count;
@@ -410,6 +415,9 @@ impl Front {
     }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &[u8], shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_LP, OP_SEMI, W_DASH, W_EQ, W_QUOTED, W_SPECIAL};
+        if self.err.is_some() {
+            return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
+        }
         if self.expect_lp_eof {
             return Ok(match tok {
                 Tok::Newline => None,
@@ -459,6 +467,7 @@ impl Front {
                         if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                         self.had_cmd = false;
                     }
+                    OP_SEMI if self.pipe.neg => return Ok(Some(End::Unsupported)),
                     OP_BIN if self.had_cmd && op == Some(b"|") => {
                         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
                         self.finish_stage(true, code)?;
