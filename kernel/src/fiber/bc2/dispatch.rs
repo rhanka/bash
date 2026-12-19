@@ -313,6 +313,11 @@ impl Fiber {
     }
 
     fn bc_mark(&mut self, op: u32) -> Result<(), Fail> {
+        // A declare mark packs its flags behind the sentinel bit above the low M_DECL byte.
+        if let Some(fl) = decl_mark_flags(op) {
+            self.vm.bc.run.dflags = fl;
+            return Ok(());
+        }
         if op <= M_FOR {
             self.bc_count(COVER.get(op as usize).ok_or(Invalid)?)?;
             let r = &mut self.vm.bc.run;
@@ -441,8 +446,28 @@ impl Fiber {
     // A piece fetches its value once, then copies one block per tick into the
     // open field. An empty unquoted literal opens a word that splits and globs.
     fn bc_piece(&mut self, i: &Insn) -> Result<bool, Fail> {
+        // A list span caches its elements once per word, charging one unit per element.
+        {
+            let m = &self.vm.bc;
+            if m.run.off == 0 && m.run.held.is_none() && matches!(i.op, VAR | QVAR) {
+                if let Some(name) = m.source.get(i.a as usize..i.b as usize) {
+                    if name.first() != Some(&b'#') {
+                        if let Some((base, _)) = arr_list(name) {
+                            if self.vm.bc.run.elems.is_none() {
+                                let elems = self.array_values(base)?;
+                                if elems.len() as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS] { return Err(Fail::Elements); }
+                                self.vm.bc.run.elems = Some(elems);
+                                // The element copies are one-shot shared work: bank the excess.
+                                self.bc_defer();
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let r = &mut self.vm.bc.run;
         let at = r.param;
+        let split = r.split;
         if r.off == 0 && r.held.is_none() {
             // Coverage follows words: the command name counts the command and an
             // assignment value (an empty quote after its sign) records nothing.
@@ -460,9 +485,25 @@ impl Fiber {
             }
             let m = &mut self.vm.bc;
             let name = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
-            if i.op == QVAR && matches!(name, b"@" | b"*") {
-                let star = name == b"*";
-                let Some(v) = self.params.get(at) else {
+            // `$@`/`$*` (quoted) and `name[@]`/`name[*]` expand element-wise; a `*` or a
+            // non-argument context joins with the first IFS byte instead.
+            let list = if name.first() == Some(&b'#') {
+                None
+            } else {
+                match name {
+                    b"@" | b"*" if i.op == QVAR => Some((false, name == b"*")),
+                    _ => arr_list(name).map(|(_, s)| (true, s)),
+                }
+            };
+            if let Some((is_arr, star0)) = list {
+                let per = if is_arr { i.op == QVAR || split } else { name == b"@" };
+                let star = star0 || !per;
+                let v = if is_arr {
+                    self.vm.bc.run.elems.as_ref().and_then(|e| e.get(at)).map(|v| v.as_slice())
+                } else {
+                    self.params.get(at).map(|v| v.as_slice())
+                };
+                let Some(v) = v else {
                     if !star { return Ok(false); }
                     let r = &mut self.vm.bc.run;
                     if r.split { r.segs.try_push(Seg { kind: Kind::Quoted, bytes: KBytes::new_in(&self.live) })?; }
@@ -511,9 +552,20 @@ impl Fiber {
         r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
         if end < src.len() { r.off = end; return Ok(true); }
         (r.off, r.held) = (0, None);
-        if i.op == QVAR && src_is_pos(&m.source, i) {
+        // A positional or array list span resumes for its next element.
+        let cont = match m.source.get(i.a as usize..i.b as usize) {
+            Some(b"@" | b"*") => i.op == QVAR,
+            Some(n) => n.first() != Some(&b'#') && arr_list(n).is_some(),
+            None => false,
+        };
+        if cont {
+            let is_arr = match m.source.get(i.a as usize..i.b as usize) {
+                Some(n) if !matches!(n, b"@" | b"*") => n.first() != Some(&b'#') && arr_list(n).is_some(),
+                _ => false,
+            };
+            let count = if is_arr { r.elems.as_ref().map_or(0, |e| e.len()) } else { self.params.len() };
             r.param = at + 1;
-            if r.param < self.params.len() { return Ok(true); }
+            if r.param < count { return Ok(true); }
             r.param = 0;
         }
         Ok(false)
@@ -527,6 +579,14 @@ impl Fiber {
             return v;
         }
         if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
+        // `${#name}` is a length; a bare `$#` stays the positional count via `scalar`.
+        if let Some(rest) = span.strip_prefix(b"#") {
+            if !rest.is_empty() {
+                let v = super::arrays::bc_length(self, rest);
+                self.bc_defer();
+                return v;
+            }
+        }
         let (name, word) = match span.iter().position(|&c| c == b':') {
             Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
             None => (span, None),
@@ -553,8 +613,8 @@ impl Fiber {
         r.values.truncate(r.start);
         r.segs.clear();
         r.field.clear();
-        (r.held, r.asm, r.abort) = (None, None, true);
-        (r.off, r.param, r.split, r.present, r.open, r.meta) = (0, 0, false, false, false, false);
+        (r.held, r.asm, r.abort, r.arr, r.elems) = (None, None, true, None, None);
+        (r.off, r.param, r.split, r.present, r.open, r.meta, r.dflags) = (0, 0, false, false, false, false, 0);
         Ok(false)
     }
 
@@ -602,6 +662,7 @@ impl Fiber {
             return Err(Fail::Arguments);
         }
         r.marks.try_push(r.start)?;
+        r.elems = None;
         Ok(true)
     }
 
@@ -639,6 +700,3 @@ impl Fiber {
     }
 }
 
-fn src_is_pos(source: &[u8], i: &Insn) -> bool {
-    matches!(source.get(i.a as usize..i.b as usize), Some(b"@" | b"*"))
-}

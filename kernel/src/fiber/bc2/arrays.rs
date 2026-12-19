@@ -340,6 +340,7 @@ impl Fiber {
         Ok(())
     }
 }
+
 // Double-quoted `declare -p` value: `"`, `\`, `$` and backtick are backslash-escaped.
 fn push_dq(val: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     out.try_push(b'"')?;
@@ -350,6 +351,7 @@ fn push_dq(val: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     out.try_push(b'"')?;
     Ok(())
 }
+
 // Single-quoted associative key or value.
 fn push_sq(val: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     out.try_push(b'\'')?;
@@ -358,4 +360,12 @@ fn push_sq(val: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     }
     out.try_push(b'\'')?;
     Ok(())
+}
+
+// `${#...}` length of a span without the leading `#`.
+pub(super) fn bc_length(fiber: &mut Fiber, span: &[u8]) -> Result<KBytes, Fail> {
+    match fiber.param_length(span)? {
+        PVal::Str(s) => Ok(s),
+        PVal::List(_, _) => Ok(KBytes::new_in(&fiber.live)),
+    }
 }
