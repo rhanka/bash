@@ -58,7 +58,7 @@ function run(module, script, fuel, cancelAt, overrides) {
   assert.deepEqual(fiber.run(1n), step);
   return {
     result: step.val, calls, dirty: vfs.takeDirty(),
-    out: fiber.takeStdout(65536), err: fiber.takeStderr(65536),
+    out: fiber.takeStdout(131072), err: fiber.takeStderr(65536),
     trace: fiber.takeTrace(1024), coverage: fiber.takeCoverage(4096),
   };
 }
@@ -105,7 +105,7 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
-  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(65536)]) {
+  for (const script of ["foo; echo -n later", "foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
     assert.equal(step.calls.length, 0);
@@ -120,7 +120,19 @@ test("SZ-BC2 S1b uses command services without replaying a start", () => {
   compare("foo arg; echo again", 0, "keptagain\n");
   compare("echo before; foo", 4, "before\nkept");
   compare("echo hello; (", 2, "");
+  compare("echo " + "x".repeat(300), 0, "x".repeat(300) + "\n");
+  compare("foo; echo " + "x".repeat(65536), 0, "kept" + "x".repeat(65536) + "\n");
+  compare("echo '" + "a b;".repeat(1000) + "'", 0, "a b;".repeat(1000) + "\n");
+  compare("# " + "c".repeat(4096) + "\n  echo ok", 0, "ok\n");
+  compare("echo 'a\n  b'", 0, "a\n  b\n");
+  compare("echo a b c d e f g", 0, "a b c d e f g\n");
+  compare("echo a b c d e f g h", 0, "a b c d e f g h\n");
+  compare("foo; foo; foo; foo; foo", 4, "kept".repeat(5));
+  for (const s of ["foo; echo a b c d e f g h; (", "foo; echo " + "x".repeat(4096) + "; (", "foo; echo '" + "x".repeat(4096), "foo; echo a b c d e f g h; ;", "foo; echo a b c d e f g h; if"]) {
+    assert.equal(compare(s, 2, "").calls.length, 0);
+  }
   for (const d of [-1n, 0n, 1n]) {
+    compare("echo hello", d < 0 ? 126 : 0, d < 0 ? "" : "hello\n", undefined, [{ name: "maxSourceBytes", value: 10n + d }]);
     compare("echo hello", d < 0 ? 126 : 0, d < 0 ? "" : "hello\n", undefined, [{ name: "maxStringLength", value: 5n + d }]);
     compare("echo foo bar", d < 0 ? 126 : 0, d < 0 ? "" : "foo bar\n", undefined, [{ name: "maxArrayElements", value: 2n + d }]);
   }
@@ -243,5 +255,78 @@ if (candidate) test("SZ-BC2 S1b polls native commands with long and short stdin 
         assert.equal(fiber.takeStderr(block).length, 0);
       }
     }
+  }
+});
+
+if (candidate) test("SZ-BC2 S2a-1 review rows and differential fuzz agree or return unsupported", () => {
+  const exec = (mod, script, fuel = fuels.at(-1)) => {
+    const { fiber, vfs } = spawn(mod, script);
+    let calls = 0, step = fiber.run(fuel);
+    for (let i = 0; i < 20000 && step.tag !== "done"; i++) {
+      if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
+      calls++;
+      step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
+    }
+    assert.equal(step.tag, "done");
+    const r = {
+      exit: step.val.exitCode, status: step.val.status, calls, dirty: vfs.takeDirty().length,
+      out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)),
+    };
+    fiber[Symbol.dispose]?.();
+    vfs[Symbol.dispose]?.();
+    return r;
+  };
+  const checkDiff = (script, fuel) => {
+    const old = exec(shipped, script, fuel);
+    const cur = exec(candidate, script, fuel);
+    if (cur.err === "sh2: unsupported\n") {
+      assert.equal(cur.exit, 2, script);
+      assert.equal(cur.status, "completed", script);
+      assert.equal(cur.out, "", script);
+      assert.equal(cur.calls, 0, script);
+      assert.equal(cur.dirty, 0, script);
+      return { old, cur, unsup: true };
+    }
+    assert.deepEqual(cur, old, script);
+    return { old, cur, unsup: false };
+  };
+  for (const script of [
+    "f() { echo a; }; f", "foo() { echo a; }; foo",
+    "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
+    "{> { do", "]] && $x\n time time \tdo", "foo=(a b)", "echo $'a\\''",
+  ]) {
+    for (const fuel of [1n, fuels.at(-1)]) {
+      const { old, unsup } = checkDiff(script, fuel);
+      assert.notEqual(old.exit, 2, script);
+      assert.equal(unsup, true, script);
+    }
+  }
+  for (const script of [
+    "echo `x", "echo $(echo", "echo $((1", "echo <(x", "echo ${abc",
+    "if true; then echo a", "for i in a; do echo $i", "for", "foo ( )",
+    "<<<\"`` `", "echo a\u3000# it's\n echo b", "echo a )", "echo a ;; echo b",
+    "|| echo a", "& echo a", "echo a; ; 'x", "echo a; ; echo b",
+    "echo " + "${a:-".repeat(201),
+    "echo " + "a ".repeat(100000), "echo a\n".repeat(33334), "echo a; ".repeat(10001),
+  ]) {
+    const { old } = checkDiff(script);
+    assert.equal(old.exit, 2, script);
+  }
+  const toks = [
+    "echo", "cat", "foo", "a", "'hi'", "''", "'", "-n", "a=1", ";", ";;", "\n",
+    "|", "||", "&", "&&", "(", ")", "{", "}", "[[", "]]", "<", ">",
+    "f() { echo a; }", "<<EOF\n it's\nEOF", "<<<\"`", "`x", "$(x", "$((1", "${a", "<(x", "\"x",
+    "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done",
+    "case", "in", "esac", "function", "time", "coproc", "!", "# cmt", "\u3000", "\\\n",
+  ];
+  let seed = 0x52a1c0de;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 600; i++) {
+    let s = "";
+    for (let j = 0, n = 1 + Math.floor(rng() * 7); j < n; j++) {
+      if (j) s += rng() < 0.7 ? " " : (rng() < 0.5 ? "\n" : "");
+      s += toks[Math.floor(rng() * toks.length)];
+    }
+    checkDiff(s, i < 60 ? 1n : fuels.at(-1));
   }
 });

@@ -1565,9 +1565,10 @@ impl Fiber {
         }
     }
 
+    #[cfg(feature = "bc2")]
+    fn prepare(&mut self, source: KBytes) -> Option<Step> { self.bc_prepare(source) }
+    #[cfg(not(feature = "bc2"))]
     fn prepare(&mut self, mut source: KBytes) -> Option<Step> {
-        #[cfg(feature = "bc2")]
-        if self.overflow.is_none() && !self.small_unit(&source) { return Some(self.unsupported()); }
         let cap = self.shell.lim.vals[I_SOURCE_BYTES];
         let (units, bytes) = self.overflow.unwrap_or_else(|| (utf16_len(&source), source.len() as u64));
         if units > cap || bytes > cap {
@@ -1626,7 +1627,6 @@ impl Fiber {
                 return Some(self.finish_prepare_err(2, 0, Some(error)));
             }
         };
-        #[cfg(not(feature = "bc2"))]
         if let Err(e) = self.start_vm(ast.root) {
             drop(ast);
             drop(source);

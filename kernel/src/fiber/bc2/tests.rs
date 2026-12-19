@@ -130,3 +130,92 @@ fn cancelling_a_partial_read_retains_prior_bytes_and_discards_the_cursor() -> Te
         || !matches!(f.run(1), Step::Done(_)) || f.stdout.len() != bytes { return Err("read cleanup"); }
     Ok(())
 }
+
+#[test]
+fn cursor_bounds_tokens_and_bytes_per_poll_across_long_inputs() -> Test {
+    let mut long = std::vec::Vec::from(&b"echo "[..]);
+    long.extend(core::iter::repeat_n(b'x', 4096));
+    let many = b"echo a b c d e f g h i j k l m n o p q r s t u v w x";
+    for (script, expect_len) in [(long.as_slice(), 4097u64), (many.as_slice(), 48)] {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            for _ in 0..4000 {
+                let (at, count, w) = (f.vm.bc.front.lex.at, f.vm.bc.front.lex.count, f.work.get());
+                let step = f.run(fuel);
+                if f.work.get() > w.saturating_add(fuel.saturating_mul(16)) { return Err("slice overrun"); }
+                if fuel == 1 && f.vm.bc.chunk.is_none() && matches!(step, Step::OutOfFuel)
+                    && (f.vm.bc.front.lex.at.saturating_sub(at) > 2048 || f.vm.bc.front.lex.count.saturating_sub(count) > 8) {
+                    return Err("quantum bound");
+                }
+                if let Step::Done(res) = step {
+                    let seen = (res.exit, f.work.get(), f.work.cmds.get(), f.stdout.len());
+                    if seen.0 != 0 || seen.3 != expect_len || first.is_some_and(|v| v != seen) { return Err("cursor parity"); }
+                    first = Some(seen); break;
+                }
+            }
+            if first.is_none() { return Err("unfinished"); }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn late_errors_and_exact_work_limits_precede_effects() -> Test {
+    let mut late_syn = std::vec::Vec::from(&b"foo; echo "[..]);
+    late_syn.extend(core::iter::repeat_n(b'x', 4096));
+    let mut late_q = std::vec::Vec::from(&b"foo; echo '"[..]);
+    late_q.extend(core::iter::repeat_n(b'x', 4096));
+    let mut late_unsup = late_syn.clone();
+    late_syn.extend_from_slice(b"; ("); late_unsup.extend_from_slice(b"; echo *");
+    for script in [late_syn.as_slice(), late_q.as_slice(), late_unsup.as_slice(), b"foo; echo a b c d e f g h; ;"] {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || first.is_some_and(|w| w != f.work.get()) { return Err("late err"); }
+            first = Some(f.work.get());
+        }
+    }
+    let long_echo = late_syn.get(5..4106).ok_or("slice")?;
+    for script in [b"echo a b c d e f g h i j".as_slice(), long_echo] {
+        let ticks = { let mut f = spawn(script, &[])?; finish(&mut f, 1)?; f.work.get() };
+        for limit in [10, ticks - 1, ticks, ticks + 1] {
+            for fuel in FUELS {
+                let mut f = spawn(script, &[("maxWorkUnits", limit)])?;
+                let r = finish(&mut f, fuel)?;
+                if f.work.get() > limit || (limit < ticks && (r.exit != 126 || r.limit_name.as_ref().map(KString::as_str) != Some("maxWorkUnits"))) { return Err("work"); }
+                if limit == 10 && f.work.cmds.get() != 0 { return Err("early cmd"); }
+                if limit >= ticks && r.exit != 0 { return Err("exact work"); }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Test {
+    let cases: &[&[u8]] = &[
+        b"f() { echo a; }; f", b"foo() { echo a; }; foo", b"cat <<EOF\n it's\nEOF",
+        b"echo a\ncat <<EOF\n'\nEOF", b"echo `x", b"echo $(echo", b"echo $((1",
+        b"echo <(x", b"echo ${abc", b"if true; then echo a", b"for i in a; do echo $i",
+        b"for", b"foo ( )", b"<<<\"`` `", b"{> { do", b"]] && $x\n time time \tdo",
+        b"echo a\xe3\x80\x80# it's\n echo b", b"foo=(a b)", b"echo $'a\\''",
+    ];
+    for &script in cases {
+        for fuel in [1, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty()
+                || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("unsup"); }
+        }
+    }
+    let mut over_stmts = std::vec::Vec::new();
+    for _ in 0..10_001 { over_stmts.extend_from_slice(b"echo a;"); }
+    let mut f = spawn(&over_stmts, &[])?;
+    let r = finish(&mut f, u64::MAX)?;
+    if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" {
+        return Err("stmt cap");
+    }
+    Ok(())
+}
