@@ -1,0 +1,158 @@
+{
+  "case": "szbc2/s4b2",
+  "caseHash": "9e04ab693ad68a722adf6de5de3dbe649e9bb6a8a5ae5075c15850c3f7e2a10a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "w": ""
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "A\nB\ns\nB\ns\ns\ns\n1\n0\nm\nn\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "p": "a*"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "lit\nglob\nx\n0\nn\ns\n"
+    },
+    {
+      "env": {
+        "1": "p",
+        "2": "q",
+        "#": "2",
+        "*": "p q",
+        "?": "0",
+        "@": "p q",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "i": "2",
+        "j": "4",
+        "x": "q",
+        "y": "q",
+        "z": "a"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "p\nq\np\nq\na\n0\n1\n2\n0\n00\n12\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "f\ng\nh\na\n3\n"
+    },
+    {
+      "env": {
+        "1": "a b",
+        "2": "",
+        "3": "c*",
+        "#": "3",
+        "*": "a b  c*",
+        "?": "0",
+        "@": "a b  c*",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "x": "c*"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[a]\n[b]\n[c*]\n<a>\n<b>\n<c*>\nA\n"
+    },
+    {
+      "env": {
+        "1": " a  b ",
+        "2": "",
+        "3": "x",
+        "#": "3",
+        "*": " a  b   x",
+        "?": "0",
+        "@": " a  b   x",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "x": "x"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "0\n[a]\n[b]\n[x]\n0\n"
+    }
+  ]
+}

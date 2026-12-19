@@ -20,12 +20,18 @@ pub(super) const NOT: u8 = 16;
 pub(super) const MARK: u8 = 17;
 pub(super) const STAGE: u8 = 18;
 pub(super) const TEST: u8 = 19;
-pub(super) const ASET: u8 = 20;
-pub(super) const ASETA: u8 = 21;
-pub(super) const AEND: u8 = 22;
-pub(super) const ELEM: u8 = 23;
-pub(super) const APND: u8 = 24;
-pub(super) const DECL: u8 = 25;
+// A definition names its body, which starts after the jump that skips it. A loop jump
+// keeps `a & 0xFFFF` slots, drops `a >> 16` loop entries and lands at `b`.
+pub(super) const DEF: u8 = 20;
+pub(super) const BRK: u8 = 21;
+// A compound redirect entry saves its descriptors and runs the compound at `a`.
+pub(super) const RSAVE: u8 = 22;
+pub(super) const ASET: u8 = 23;
+pub(super) const ASETA: u8 = 24;
+pub(super) const AEND: u8 = 25;
+pub(super) const ELEM: u8 = 26;
+pub(super) const APND: u8 = 27;
+pub(super) const DECL: u8 = 28;
 
 // MARK operands: compound starts, loop condition ticks, loop status slot and pipelines.
 pub(super) const M_IF: u32 = 0;
@@ -47,7 +53,17 @@ pub(super) const M_ARITH: u32 = 16;
 // Subshell start (its isolated stage follows) and group start.
 pub(super) const M_SUB: u32 = 17;
 pub(super) const M_GROUP: u32 = 18;
-pub(super) const M_DECL: u32 = 19;
+// Case start, a body entry, a ran or empty body end, a pattern or arithmetic part start, C-style for start.
+pub(super) const M_CASE: u32 = 19;
+pub(super) const M_BODY: u32 = 20;
+pub(super) const M_RAN: u32 = 21;
+pub(super) const M_EMPTY: u32 = 22;
+pub(super) const M_ARM: u32 = 23;
+pub(super) const M_CFOR: u32 = 24;
+// Compound redirect words start, compound redirects restore.
+pub(super) const M_RENTRY: u32 = 25;
+pub(super) const M_RREST: u32 = 26;
+pub(super) const M_DECL: u32 = 27;
 // Sentinel bit above the low M_DECL byte: a packed declare mark always has it,
 // so a bare MARK operand of M_DECL itself stays invalid.
 const M_DECL_PACK: u32 = 0x100;
@@ -61,6 +77,11 @@ pub(super) fn decl_mark_flags(a: u32) -> Option<u16> {
 pub(super) const T_Z: u32 = 11;
 pub(super) const T_N: u32 = 12;
 pub(super) const T_ARITH: u32 = 13;
+// A case pattern pops only itself and keeps the subject; the subject drop ends the case.
+// A C-style for part fails only on an arithmetic error.
+pub(super) const T_CASE: u32 = 14;
+pub(super) const T_DROP: u32 = 15;
+pub(super) const T_CINIT: u32 = 16;
 
 // STATUS operand of a bare assignment: status 0 and an unset last argument.
 pub(super) const ASSIGNED: u32 = u32::MAX;
@@ -70,6 +91,7 @@ pub(super) const KEEP: u32 = u32::MAX - 1;
 pub(super) const SHELL: u8 = 0;
 pub(super) const EXIT: u32 = 0;
 pub(super) const CAPTURE: u32 = 1;
+pub(super) const FUNC: u32 = 2;
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
@@ -102,8 +124,8 @@ impl From<Fault> for Fail {
 fn arity(op: u8) -> Result<usize, Fault> {
     match op {
         END_WORD | NOT => Ok(0),
-        JUMP | JZ | JNZ | RETURN | STATUS | MARK | AEND => Ok(1),
-        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER | STAGE | TEST => Ok(2),
+        JUMP | JZ | JNZ | RETURN | STATUS | MARK | RSAVE | AEND => Ok(1),
+        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER | STAGE | TEST | DEF | BRK => Ok(2),
         ASET | ASETA | ELEM | APND | DECL => Ok(2),
         _ => Err(Invalid),
     }
@@ -179,7 +201,7 @@ impl Emitter {
         match op {
             JUMP | JZ | JNZ if slot == 0 => self.emit(op, &[NONE])?,
             CHILD => self.emit(op, &[CAPTURE, NONE])?,
-            ITER | STAGE => self.emit(op, &[slot, NONE])?,
+            ITER | STAGE | BRK => self.emit(op, &[slot, NONE])?,
             _ => return Err(Invalid),
         }
         Ok(Patch(site))
@@ -191,7 +213,7 @@ impl Emitter {
         let i = decode(&self.bytes, site.0)?;
         match i.op {
             JUMP | JZ | JNZ if i.a == NONE => {}
-            ITER | CHILD | STAGE if i.b == NONE => {}
+            ITER | CHILD | STAGE | BRK if i.b == NONE => {}
             _ => return Err(Invalid),
         }
         let end = i.next as usize;
@@ -312,7 +334,7 @@ impl Check {
             ASET | ASETA => depth,
             AEND if a <= slots => a * 2,
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
-            TEST if (b & 3) == 1 + u32::from(b >> 2 < T_Z) && b >> 2 <= T_ARITH && a.checked_add(b & 3) == Some(slots) => a * 2,
+            TEST if (b & 3) == 1 + u32::from(b >> 2 < T_Z || b >> 2 == T_CASE) && b >> 2 <= T_CINIT && a.checked_add(b & 3) == Some(slots) => (a + u32::from(b >> 2 == T_CASE)) * 2,
             REDIRECT if a < 96 && b.checked_add(1) == Some(slots) => b * 2,
             ITER if a <= slots => {
                 // The iterator retains its list and pushes one element, popping the list at exhaustion.
@@ -329,13 +351,28 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
+            DEF if a < b && b <= self.pool => {
+                let j = decode(&self.code.bytes, i.next)?;
+                if j.op != JUMP { return Err(Invalid); }
+                self.join(j.next, 0)?;
+                depth
+            }
+            // Its fall-through is never taken: it keeps the code after it reachable.
+            BRK if a & 0xFFFF <= slots => {
+                self.join(b, (a & 0xFFFF) * 2)?;
+                depth
+            }
             // A declare mark packs its flags above the low M_DECL byte, behind the sentinel bit.
-            MARK if a <= M_GROUP || decl_mark_flags(a).is_some() => depth,
+            MARK if a <= M_RREST || decl_mark_flags(a).is_some() => depth,
+            RSAVE => {
+                self.join(a, depth)?;
+                depth
+            }
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());
             }
-            RETURN if a == CAPTURE && depth == 0 => return Ok(()),
+            RETURN if (a == CAPTURE || a == FUNC) && depth == 0 => return Ok(()),
             _ => return Err(Invalid),
         };
         self.join(i.next, out)
