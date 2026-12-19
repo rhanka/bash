@@ -277,7 +277,7 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
         (b"echo a; for", b"Expected NAME, got EOF"),
         (b"echo a; x=1 echo $x", b"sh2: unsupported"),
         (b"echo a; echo $x && ", b"sh2: unsupported"),
-        (b"echo a; for x; do echo; done", b"sh2: unsupported"),
+        (b"echo a; for ((a;b)); do echo; done", b"sh2: unsupported"),
         (b"echo a; echo x$@", b"sh2: unsupported"),
     ] {
         for fuel in [1, 4096, u64::MAX] {
@@ -295,11 +295,11 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
 #[test]
 fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Test {
     let cases: &[&[u8]] = &[
-        b"f() { echo a; }; f", b"foo() { echo a; }; foo", b"cat <<EOF; echo\n it's\nEOF",
+        b"f() ( echo a ); f", b"foo() { local a; }; foo", b"cat <<EOF; echo\n it's\nEOF",
         b"echo a\ncat <<EOF\n'", b"echo `x", b"echo $(echo", b"echo $((1",
         b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
-        b"]] && $x\n time time \tdo",
-        b"for i in a; echo hi; do echo $i; done", b"for i; do echo $i; done",
+        b"]] && $x\n time time \tdo", b"f() { declare x=1; }; f", b"f() { :; }; unset -f f; f", b"unset f; f() { echo a; }; f",
+        b"for i in a; echo hi; do echo $i; done", b"while true; do break | cat; done",
         b"echo $LINENO", b"echo $PIPESTATUS",
     ];
     for &script in cases {
@@ -621,7 +621,7 @@ fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
         b"foo; echo hi > /dev/null", b"foo; cat < /dev/zero", b"echo a; f=/dev/null; echo hi > \"$f\"",
         b"echo a > /o; f=/dev/null; echo hi > \"$f\"", b"f=/dev/null; echo hi > /o > \"$f\"", b"echo a; echo hi > \"$(echo /o)\"",
         b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi 1>&2",
-        b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a", b"foo; f() { echo a; } > /a; f"] {
+        b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a | cat", b"foo; f() { echo a; } > /a; f"] {
         for fuel in [1, u64::MAX] {
             let mut f = spawn(script, &[])?; f.shell.root.mount_host(b"/m", 7).map_err(|_| "mount")?;
             let r = finish(&mut f, fuel)?;
