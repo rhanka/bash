@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { assertCI, assertRefLockfilePin, hasRefLockfile, installReference, refConsumerDir, referenceBrowserSizes, referenceInstallArgs, resolveBrowserEntry, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
 import { browserProbeStatus, browserReport, EXCLUDED_PATHS, findChrome, locateOurs, runBrowserMetrics, startThrottledServer } from "../bench/browser-metrics.mjs";
-import { assertEntryInside, g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
+import { assertEntryInside, g0BaselineProposal, loadJudges, measureRequired, parseBenchArgs, renderMarkdown, shippedArtifactDigest } from "../bench/run.mjs";
+import { CAPS, REQUIRED } from "../bench/b2.mjs";
 import { assertM1cOracle, assertOracle, coldProgram, engineProgram, M1_EXPECT, M1C_BYTES, M1C_SAMPLES, M1C_SOURCE, M1C_WARM_SOURCE, M1C_WARMUP_CALLS, m1cWarmProgram, METRICS, OPEN_BREACH_CEILING, referencePin, WARM_CALLS, WARM_MS, WARMUP_CALLS, warmProgram } from "../bench/workloads.mjs";
 
 /** Runs a generated program in a child process the way bench/run.mjs does. */
@@ -528,4 +529,101 @@ test("the base judges gate PRs unless B2 bootstrap or dispatch selects the candi
   assert.match(yml, /node tmp\/bench-cand\/bench\/run\.mjs --base-root tmp\/bench-cand --pr-root \. --out tmp\/bench-self/);
   // A failing base run blocks the job unless the candidate self-check decides.
   assert.match(yml, /if \[ "\$SELF_CHECK" = "1" \]; then [^\n]*exit 0; fi\n\s*exit 1/);
+});
+
+test("shippedArtifactDigest is path-qualified over dist/js (kernel.core.wasm + JS host files)", () => {
+  const mk = (root, files) => {
+    for (const [rel, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, "dist/js", rel)), { recursive: true });
+      writeFileSync(join(root, "dist/js", rel), content);
+    }
+  };
+  const a = scratch("sz-0b-digest-a"), b = scratch("sz-0b-digest-b"),
+    c = scratch("sz-0b-digest-c"), d = scratch("sz-0b-digest-d");
+  mk(a, { "index.js": "x", "kernel/kernel.core.wasm": "W" });
+  mk(b, { "index.js": "x", "kernel/kernel.core.wasm": "W" });
+  mk(c, { "index.js": "x", "kernel/kernel.core.wasm": "V" }); // different wasm bytes
+  mk(d, { "index.js": "x", "kernel/other.wasm": "W" }); // same bytes, different path
+  assert.equal(shippedArtifactDigest(a), shippedArtifactDigest(b)); // byte-identical trees
+  assert.notEqual(shippedArtifactDigest(a), shippedArtifactDigest(c)); // wasm differs
+  assert.notEqual(shippedArtifactDigest(a), shippedArtifactDigest(d)); // path-qualified
+  // A missing dist/js digests like any other empty tree (the packed-core check
+  // in verifyEngines still fails closed on a missing wasm).
+  assert.equal(shippedArtifactDigest(scratch("sz-0b-digest-e")), shippedArtifactDigest(scratch("sz-0b-digest-f")));
+});
+
+/** Rows shaped like the B2 table: every required id with passing caps. */
+function benchReadings() {
+  return Object.fromEntries(REQUIRED.map((id) => {
+    const { absolute, recorded, ratioCap } = CAPS[id];
+    const ref = recorded ?? absolute / ratioCap;
+    const half = Math.min(absolute, ref * ratioCap) / 2;
+    const ours = id === "M5" ? Math.round(half) : half;
+    return [id, { ours, ref, base: ours, baseP95: 2 * ours }];
+  }));
+}
+
+test("measureRequired threads artifact identity and sample spreads into every row", async () => {
+  const judges = await loadJudges(repoRoot);
+  const entries = ["ours", "base", "ref"].map((name) => [name, JSON.stringify(name)]);
+  const data = benchReadings();
+  const { rows, decision, attempt } = measureRequired(entries, { ...judges, noise: { identical: true } }, repoRoot, (program) => {
+    if (program.includes('kind: "empty"')) return '{"kind":"empty","rss":1000000}';
+    const name = /import\("([^"]+)"\)/.exec(program)[1];
+    if (program.includes("tCold")) return JSON.stringify({ tCold: data.M1[name] });
+    if (program.includes('kind: "full"')) return JSON.stringify({ kind: "full", rss: Math.round(data.M5[name]) + 1e6 });
+    const warm = /prepareM4\(Bash, "(\w+)"\)/.exec(program)?.[1] ?? /M3b[FW]/.exec(program)?.[0];
+    if (warm) return JSON.stringify({ samples: Array(1000).fill(data[warm][name]), elapsed: 2000 });
+    const id = program.includes("m1c-probe") ? "M1c" : program.includes("echo hi") ? "M3a" : "M2";
+    return JSON.stringify(Array(id === "M1c" ? 300 : 1000).fill(data[id][name]));
+  });
+  assert.equal(attempt, 1);
+  assert.equal(decision.verdict, "pass");
+  for (const id of REQUIRED) {
+    assert.equal(rows[id].identical, true, id); // rule-(a) flag on every row
+    assert.equal(rows[id].oursSpread, 0, id); // constant samples: zero measured spread
+    assert.equal(rows[id].baseSpread, 0, id);
+  }
+  // Without the flag the rows stay fail-closed (identical is opt-in).
+  const plain = measureRequired(entries, judges, repoRoot, (program) => {
+    if (program.includes('kind: "empty"')) return '{"kind":"empty","rss":1000000}';
+    const name = /import\("([^"]+)"\)/.exec(program)[1];
+    if (program.includes("tCold")) return JSON.stringify({ tCold: data.M1[name] });
+    if (program.includes('kind: "full"')) return JSON.stringify({ kind: "full", rss: Math.round(data.M5[name]) + 1e6 });
+    const warm = /prepareM4\(Bash, "(\w+)"\)/.exec(program)?.[1] ?? /M3b[FW]/.exec(program)?.[0];
+    if (warm) return JSON.stringify({ samples: Array(1000).fill(data[warm][name]), elapsed: 2000 });
+    const id = program.includes("m1c-probe") ? "M1c" : program.includes("echo hi") ? "M3a" : "M2";
+    return JSON.stringify(Array(id === "M1c" ? 300 : 1000).fill(data[id][name]));
+  });
+  assert.equal(plain.rows.M2.identical, false);
+  assert.equal(plain.decision.verdict, "pass");
+});
+
+test("the summary states artifact identity and the noise rows with their margin", () => {
+  const decision = {
+    pending: [],
+    metrics: { M2: { verdict: "open breach", ratio: 0.752, noise: { marginRel: 0.05 } } },
+    openBreaches: [{ metric: "M2", ours: 0.236, base: 0.237, ref: 0.314, ceiling: null, ratio: 0.752, ratioCap: 0.54, absolute: 0.2, noiseMarginRel: 0.05 }],
+    noise: [{ metric: "M3a", ours: 0.071, base: 0.07, ref: 0.42, ratio: 0.169, ratioCap: 0.2, absolute: 0.07, marginRel: 0.05 }],
+  };
+  const r = {
+    required: ["M2"], slice: "SZ-BC2 B2", judgesFrom: "x", attempt: 1, verdict: "pass", artifactsIdentical: true,
+    metrics: { M2: { ours: 0.236, base: 0.237, ref: 0.314 } }, decision,
+    openBreaches: decision.openBreaches, noise: decision.noise,
+    baseline: {}, sizes: { files: 1, totalRaw: 1, totalGzip: 1, browserEntry: "./b.js" }, ownerNotices: [],
+    names: { ours: { via: "getCommandNames()", count: 1 }, ref: { via: "getCommandNames()", count: 2 } },
+  };
+  const md = renderMarkdown(r, { METRICS });
+  assert.match(md, /byte-identical to base: yes/);
+  assert.match(md, /Open breaches \(G1 must close\):/);
+  assert.match(md, /- M2: ours 0\.236 vs base 0\.237.*breach-row noise margin 5\.0%/);
+  // A margin pinned at the hard ceiling says so in the rendered output.
+  assert.match(renderMarkdown({ ...r, openBreaches: [{ ...decision.openBreaches[0], noiseMarginRel: 0.10 }] }, { METRICS }),
+    /- M2: ours 0\.236 vs base 0\.237.*breach-row noise margin 10\.0% \(clamped to the hard 10\.0% ceiling\)/);
+  assert.match(md, /Noise rows \(byte-identical shipped artifacts, timing delta only\):/);
+  assert.match(md, /- M3a: ours 0\.071 vs base 0\.070, ref 0\.420, ratio to just-bash 0\.169 \(cap 0\.2\), absolute target 0\.07, noise margin 5\.0%/);
+  assert.match(renderMarkdown({ ...r, artifactsIdentical: undefined }, { METRICS }), /byte-identical to base: unknown/);
+  assert.match(renderMarkdown({ ...r, artifactsIdentical: false }, { METRICS }), /byte-identical to base: no/);
+  // No noise rows: the section still prints one line, never silently vanishes.
+  assert.match(renderMarkdown({ ...r, noise: [] }, { METRICS }), /Noise rows \(byte-identical shipped artifacts, timing delta only\): none\./);
 });
