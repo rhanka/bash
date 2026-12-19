@@ -3,12 +3,12 @@
 //! with the shipped engine; only the bc2 lowering lives here.
 use super::code::{Fault::Invalid, Insn, ASETA};
 use super::*;
-use crate::fiber::array::{ShellArray, VarAttrs};
+use crate::fiber::array::{index_from_end, ShellArray, VarAttrs};
 use crate::fiber::expand::number;
 use crate::fiber::param::{split_sub, PVal};
 use crate::fiber::syntax::utf16_len;
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
-use crate::util::bytes_in;
+use crate::util::{bytes_in, EnvValue};
 
 // `base[@]` / `base[*]` list span of a parameter name.
 pub(super) fn arr_list(name: &[u8]) -> Option<(&[u8], bool)> {
@@ -20,10 +20,25 @@ pub(super) fn arr_list(name: &[u8]) -> Option<(&[u8], bool)> {
 pub(super) struct ArrR {
     pub ns: u32,
     pub ne: u32,
+    pub base: usize,
+    // The next auto index of an indexed literal.
+    pub next: u64,
     pub append: bool,
     pub assoc: bool,
-    pub base: usize,
+    // A bare assignment, all or nothing; a declare operand keeps a partial build.
+    pub plain: bool,
+    // A declare operand rejected by an indexed/associative conversion.
+    pub skip: bool,
     pub opened: bool,
+}
+
+// The side of a literal not visible under its name. An indexed literal is staged
+// here, so its words still see the old value; an associative one is built in
+// place and keeps the old value here. `pend` is a key word awaiting its value.
+pub(super) struct Stash {
+    arr: Option<ShellArray>,
+    scalar: Option<EnvValue>,
+    pend: Option<KBytes>,
 }
 
 // M_DECL flag bits shared with the compiler.
@@ -60,7 +75,7 @@ impl Fiber {
             self.arrays.is_assoc(&name)
         };
         let r = &mut self.vm.bc.run;
-        r.arr = Some(ArrR { ns: i.a, ne: i.b, append: i.op == ASETA, base: r.marks.len(), opened: false, assoc });
+        r.arr = Some(ArrR { ns: i.a, ne: i.b, base: r.marks.len(), next: 0, append: i.op == ASETA, assoc, plain: true, skip: false, opened: false });
         Ok(())
     }
 
@@ -154,6 +169,67 @@ impl Fiber {
                 }
             }
         }
+        Ok(())
+    }
+
+    // Stores one value: associative words pair up as key and value (a key word takes
+    // even a keyed next word as its value); indexed values continue after the last index.
+    fn arr_put(&mut self, name: &[u8], key: Option<&[u8]>, v: KBytes, a: &mut ArrR) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        if a.assoc {
+            let s = self.vm.bc.run.stash.as_deref_mut().ok_or(Invalid)?;
+            let (k, v) = match (s.pend.take(), key) {
+                (None, Some(k)) => {
+                    let v = self.apply_var_attrs(name, v)?;
+                    return self.assign_subscript(name, k, &v, false);
+                }
+                (None, None) => { s.pend = Some(v); return Ok(()); }
+                (Some(p), Some(k)) => {
+                    let mut t = KBytes::with_capacity_in(k.len() + v.len() + 3, &self.live)?;
+                    for part in [b"[", k, b"]=", &v[..]] { t.try_extend_from_slice(part)?; }
+                    (p, t)
+                }
+                (Some(p), None) => (p, v),
+            };
+            let v = self.apply_var_attrs(name, v)?;
+            return self.arrays.ensure_assoc(name, &self.live)?.set_assoc(&k, &v, false, cap, &self.live);
+        }
+        let v = self.apply_var_attrs(name, v)?;
+        let idx = match key {
+            None => a.next,
+            Some(k) => {
+                let n = crate::num::f64_trunc(self.eval_arith_str(k)?) as i64;
+                let max = self.vm.bc.run.stash.as_ref().and_then(|s| s.arr.as_ref()).and_then(ShellArray::max_index);
+                match u64::try_from(n).ok().or_else(|| index_from_end(max, n)) {
+                    Some(x) => x,
+                    None => {
+                        let mut m = KBytes::new_in(&self.live);
+                        for part in [name, b"[", k, b"]: bad array subscript"] { m.try_extend_from_slice(part)?; }
+                        return Err(Fail::Arith(m));
+                    }
+                }
+            }
+        };
+        let st = self.vm.bc.run.stash.as_deref_mut().and_then(|s| s.arr.as_mut()).ok_or(Invalid)?;
+        st.set_indexed(idx, &v, false, cap, &self.live)?;
+        a.next = idx.saturating_add(1);
+        Ok(())
+    }
+
+    // Exchanges the array and scalar under `name` with the stashed ones.
+    fn arr_swap(&mut self, name: &[u8], s: &mut Stash) -> Result<(), Fail> {
+        let arr = self.arrays.arrays.remove(name);
+        let sc = self.env.position(name).map(|p| self.env.remove_at(p).1);
+        if let Some(x) = s.arr.take() { self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, x)?; }
+        if let Some(e) = s.scalar.take() { self.env.set(name, &e.value, e.exported)?; }
+        (s.arr, s.scalar) = (arr, sc);
+        Ok(())
+    }
+
+    // Ends a literal, keeping the new value or restoring the old one.
+    pub(super) fn arr_finish(&mut self, name: &[u8], a: &ArrR, keep: bool) -> Result<(), Fail> {
+        let Some(mut s) = self.vm.bc.run.stash.take() else { return Ok(()) };
+        if keep != a.assoc { self.arr_swap(name, &mut s)?; }
         Ok(())
     }
 
