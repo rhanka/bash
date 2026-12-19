@@ -336,6 +336,11 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     "true|true; echo; echo $PIPESTATUS", "false | true; printf '%s\\n' $PIPESTATUS",
     "echo | ;", "echo | ; echo b", "true|;", "x=1||;", "cat|;", "echo a |\n;", "if true; then echo | ; fi",
     "if echo | ; then echo; fi", "! !;", "! !",
+    "x=A; echo $x\\\ny", "xy=B; x=A; echo $x\\\ny", "xy=B; x=A; echo $x\\\n\\\ny",
+    "xy=B; x=A; echo $x\\\ny | cat", "xy=B; x=A; for i in $x\\\ny; do echo $i; done",
+    "xy=B; x=A; z=$x\\\ny; echo $z", "xy=B; x=A; foo $x\\\ny", "echo $x\\\nbx=1 then",
+    "x=; echo a $x\\\n b", "x=1; echo a $x\\\n b", "echo a $x$y\\\n b $x$y\\\n",
+    "echo a $x$x\\\n b", "xy=B; x=A; echo \"$x\\\ny\"", "x=A; echo $x" + "a".repeat(200) + "\\\ny",
   ]) {
     for (const fuel of [1n, 4096n, fuels.at(-1)]) {
       const { old, unsup } = checkDiff(script, fuel);
@@ -366,10 +371,17 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     "echo a; set", "x=1; set", "true; set | cat", "false | true; true; set", "false | true; set",
     "echo 'a\nb' x", "echo \"a\nb\" x", "echo \"\\\n\" \"a\\\nb\"", "echo \"a\nb\" # cmt",
     "for i in 'a\nb' c; do echo \"[$i]\"; done", "for i in \"a\nb\" c; do echo \"[$i]\"; done",
-    "echo | for i in \"\"; do y=2; echo $_; done", "IFS=:; echo $?",
+    "echo | for i in \"\"; do y=2; echo $_; done", "IFS=:; echo $?", "echo a\\\nb",
     `for IFS in '${":".repeat(4096)}'; do echo $? $#; done`, `for IFS in '${":".repeat(8192)}'; do echo $?; done`,
+    "true &&\n y=1", "x=1 &&\n y=2", "false ||\n y=1", "true ||\n y=1", "false &&\n y=1",
+    "true &&\n set -o pipefail", "echo a &&\n set -- a b", "true | cat &&\n y=1",
+    "true || true &&\n y=1", "! true ||\n y=1", "true &&\n\n y=1",
   ]) {
-    for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).unsup, false, script);
+    for (const fuel of [1n, 4096n, fuels.at(-1)]) {
+      const r = checkDiff(script, fuel);
+      assert.equal(r.unsup, false, script);
+      if (script === "true &&\n y=1") assert.deepEqual(r.cur.env, ["y=1", "?=0"]);
+    }
   }
   // A custom command leaves a long IFS: the next split words still agree.
   const host = "foo; echo $? $#; for i in a; do echo $?; done", ifs = ":".repeat(4096);
@@ -395,7 +407,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     "if", "then", "elif", "else", "fi", "while", "until", "for", "i", "in", "do", "done", ";", "\n", "|", "!", "&&", "||",
     "echo", "true", "false", "foo", "set", "set -e", "set -o pipefail", "env", "sh", "timeout", "xargs",
     "x=1", "x=$x$?", "\"$x\"", "$x", "$?", "\"$@\"", "\"$*\"", "a", "'b c'", "'a\n  b'", "\"a\n\tb\"", "\"\\\n\"", "# c",
-    "a\\b=1", "a\"\"=1", "$LINENO", "$PIPESTATUS", "\"$_\"", "IFS=:",
+    "a\\b=1", "a\"\"=1", "$LINENO", "$PIPESTATUS", "\"$_\"", "IFS=:", "$x\\\ny", "\"$x\\\ny\"", "$x\\\n b", "&&\n", "||\n",
   ];
   for (let i = 0; i < 1000; i++) {
     let s = "";
@@ -406,7 +418,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   const pick = a => a[Math.floor(rng() * a.length)];
   const cmd = () => pick(["echo a", "true", "false", "foo", "x=$x$?", "echo \"$x\" $?", "echo \"$_\"", "echo \"$*\" x", "cat /none", "x=1", "set -- a b", "echo 'a\n b' c", "echo \"$x\n\" $?"]);
   const pipe = d => { let t = (rng() < 0.2 ? "! " : "") + stmt(d); if (rng() < 0.35) t += " | " + pick(["cat", "wc -l", "echo ok"]); return t; };
-  const list = d => { let t = pipe(d); while (rng() < 0.4) t += pick([" && ", " || ", "; ", "\n"]) + pipe(d); return t; };
+  const list = d => { let t = pipe(d); while (rng() < 0.4) t += pick([" && ", " || ", " &&\n ", " ||\n ", "; ", "\n"]) + pipe(d); return t; };
   const stmt = d => {
     const r = d > 0 ? rng() : 0;
     if (r < 0.55) return cmd();
