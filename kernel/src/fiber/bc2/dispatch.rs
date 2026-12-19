@@ -23,7 +23,7 @@ struct Stage {
 struct Pipe { input: Option<KChunks>, stage: Option<KBox<Stage>> }
 
 // Field assembly of a split word, resumed one piece per tick.
-struct Asm { fields: Fields, delims: Delimiters, split: bool, seg: usize, off: usize }
+struct Asm { fields: Fields, delims: Delimiters, split: bool, ready: bool, seg: usize, off: usize }
 
 struct Call {
     name: KBytes,
@@ -143,7 +143,7 @@ impl Fiber {
                 }
                 Ok(None)
             }
-            Some(Flow::Exit) => Ok(Some(self.unsupported())),
+            Some(Flow::Exit) => Err(Invalid.into()),
             Some(Flow::Fail(f)) => Err(f),
             _ => Err(Invalid.into()),
         }
@@ -170,16 +170,19 @@ impl Fiber {
                 }
                 continue;
             }
-            // Opening a split word or resuming stage snapshot/teardown charges its own ticks.
+            // Resuming stage snapshot/teardown charges its own ticks.
             let r = &self.vm.bc.run;
             let resume_stage = (i.op == STAGE && r.prep.is_some())
                 || (i.op == MARK && i.a == M_STAGE_END && r.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.tearing));
-            if !resume_stage && (i.op != END_WORD || !r.split || r.asm.is_some()) { self.charge_work(1)?; }
+            if !resume_stage { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
             let mut next = i.next;
             match i.op {
                 LIT | QUOTED | VAR | QVAR => if self.bc_piece(&i)? { continue; },
-                END_WORD => if !self.bc_end_word()? { continue; },
+                END_WORD => if !self.bc_end_word()? {
+                    if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
+                    continue;
+                },
                 SET => {
                     let base = r.marks.pop().ok_or(Invalid)?;
                     if r.values.len() != base + 1 { return Err(Invalid.into()); }
@@ -389,7 +392,13 @@ impl Fiber {
             let name = m.source.get(i.a as usize..i.b as usize).ok_or(Invalid)?;
             if i.op == QVAR && matches!(name, b"@" | b"*") {
                 let star = name == b"*";
-                let Some(v) = self.params.get(at) else { return Ok(false) };
+                let Some(v) = self.params.get(at) else {
+                    if !star { return Ok(false); }
+                    let r = &mut self.vm.bc.run;
+                    if r.split { r.segs.try_push(Seg { kind: Kind::Quoted, bytes: KBytes::new_in(&self.live) })?; }
+                    else { r.present = true; }
+                    return Ok(false);
+                };
                 let mut held = KBytes::new_in(&self.live);
                 if at > 0 && star { held.try_extend_from_slice(self.ifs_sep())?; }
                 held.try_extend_from_slice(v)?;
@@ -437,19 +446,38 @@ impl Fiber {
         Ok(false)
     }
 
-    // A glob candidate uses the shared one-shot expansion. Otherwise fields are
-    // assembled one piece per tick. Returns false while the word is incomplete.
+    // A glob candidate uses the shared one-shot expansion and suspends on host
+    // mounts. Otherwise fields and IFS delimiters load one chunk per tick.
     fn bc_end_word(&mut self) -> Result<bool, Fail> {
         let r = &mut self.vm.bc.run;
         if r.split {
             let segs = core::mem::replace(&mut r.segs, KVec::new_in(&self.live));
             let mut values = core::mem::replace(&mut r.values, KVec::new_in(&self.live));
             let mut asm = r.asm.take();
-            let done = if r.meta { self.finish_fields(&Ast::new_in(&self.live), &segs, &mut values, false).map(|_| true) }
-                else { self.bc_assemble(&mut asm, &segs, &mut values) };
+            if r.meta && !self.opts.noglob {
+                let (mark, len) = (self.vm.glob_ops, values.len());
+                match self.finish_fields(&Ast::new_in(&self.live), &segs, &mut values, false) {
+                    Err(Fail::GlobHost) => {
+                        self.vm.glob_ops = mark;
+                        values.truncate(len);
+                        let r = &mut self.vm.bc.run;
+                        (r.values, r.segs) = (values, segs);
+                        return Ok(false);
+                    }
+                    res => {
+                        self.vm.glob_cache.clear();
+                        let r = &mut self.vm.bc.run;
+                        r.values = values;
+                        res?;
+                    }
+                }
+            } else {
+                let done = self.bc_assemble(&mut asm, &segs, &mut values);
+                let r = &mut self.vm.bc.run;
+                r.values = values;
+                if !done? { (r.segs, r.asm) = (segs, asm); return Ok(false); }
+            }
             let r = &mut self.vm.bc.run;
-            r.values = values;
-            if !done? { (r.segs, r.asm) = (segs, asm); return Ok(false); }
             (r.split, r.meta) = (false, false);
         } else if r.present || !r.field.is_empty() {
             let word = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
@@ -472,13 +500,21 @@ impl Fiber {
             Some(a) => a,
             None => {
                 let split = self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty());
-                let mut delims = Delimiters::new();
-                delims.fill(&ex)?;
-                let mut fields = Fields::new(&ex, split);
-                fields.begin(values);
-                asm.insert(Asm { fields, delims, split, seg: 0, off: 0 })
+                asm.insert(Asm { fields: Fields::new(&ex, split), delims: Delimiters::new(), split, ready: false, seg: 0, off: 0 })
             }
         };
+        if !a.ready {
+            if a.split {
+                let (f, c) = (self.fuel.replace(0), self.fuel_credit.replace(1));
+                let done = a.delims.prepare(&ex);
+                self.fuel.set(f);
+                self.fuel_credit.set(c);
+                if !done? { return Ok(false); }
+            }
+            a.ready = true;
+            a.fields.begin(values);
+            return Ok(false);
+        }
         let Some(seg) = segs.get(a.seg) else {
             a.fields.finish(&ex, values)?;
             return Ok(true);
