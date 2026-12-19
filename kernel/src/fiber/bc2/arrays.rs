@@ -31,8 +31,8 @@ pub(super) struct ArrR {
 }
 
 // The side of a literal not visible under its name. An indexed literal is staged
-// here, so its words still see the old value; an associative one is built in
-// place and keeps the old value here. `pend` is a key word awaiting its value.
+// here, so its words still see the old value (except a plain `$name`, see
+// `arr_view`); an associative one is built in place and keeps the old value here. `pend` is a key word awaiting its value.
 pub(super) struct Stash {
     arr: Option<ShellArray>,
     scalar: Option<EnvValue>,
@@ -203,6 +203,17 @@ impl Fiber {
         st.set_indexed(idx, &v, false, cap, &self.live)?;
         a.next = idx.saturating_add(1);
         Ok(())
+    }
+
+    // A plain `$name` of an indexed literal's own target reads the literal being built
+    // (its element 0), as shipped does, unless the target was an array or an unquoted
+    // old value would glob: those words expand on the old value first.
+    pub(super) fn arr_view(&mut self, name: &[u8], split: bool) -> Result<KBytes, Fail> {
+        let glob = split && !self.opts.noglob && self.env.get(name).is_some_and(|e| e.value.iter().any(|c| b"*?[".contains(c)));
+        let r = &self.vm.bc.run;
+        if r.arr.is_some_and(|a| a.assoc || a.skip) || glob || self.arrays.arrays.contains_key(name) { return self.bc_value(name); }
+        let v = r.stash.as_ref().and_then(|s| s.arr.as_ref()).and_then(|a| a.get_indexed(0)).unwrap_or(b"");
+        Ok(bytes_in(v, &self.live)?)
     }
 
     // Exchanges the array and scalar under `name` with the stashed ones.

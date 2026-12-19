@@ -7,6 +7,39 @@ fn has_ident(text: &[u8], name: &[u8]) -> bool {
     text.split(|&c| !(c == b'_' || c.is_ascii_alphanumeric())).any(|t| t == name)
 }
 
+// A word reading the literal target by a plain `$name`/`${name}` expands on the
+// literal being built: it may not mix that with other expansions or quoting.
+fn plain_target_mix(text: &[u8], name: &[u8]) -> bool {
+    let (mut dq, mut sq, mut esc, mut plain, mut other, mut sub, mut open) = (false, false, false, 0u8, false, 0u32, false);
+    for (i, &c) in text.iter().enumerate() {
+        if esc { esc = false; continue; }
+        // A substitution body runs on the old value; its opening parenthesis is skipped.
+        if sub > 0 && core::mem::take(&mut open) { continue; }
+        if sub > 0 {
+            match c { b'(' => sub += 1, b')' => sub -= 1, b'\\' => esc = true, _ => {} }
+            continue;
+        }
+        match c {
+            b'$' if !sq && text.get(i + 1) == Some(&b'(') => (other, sub, open) = (true, 1, true),
+            b'\\' if !sq => esc = true,
+            b'\'' if !dq => sq = !sq,
+            b'"' if !sq => dq = !dq,
+            b'`' if !sq => other = true,
+            b'$' if !sq => {
+                let rest = text.get(i + 1..).unwrap_or(b"");
+                let (body, br) = match rest.strip_prefix(b"{") { Some(b) => (b, true), None => (rest, false) };
+                let after = body.get(name.len());
+                if body.starts_with(name) && (if br { after == Some(&b'}') } else { !after.is_some_and(|&b| b == b'_' || b.is_ascii_alphanumeric()) }) {
+                    plain |= if dq { 2 } else { 1 };
+                } else { other = true; }
+            }
+            _ => {}
+        }
+    }
+    // An unbalanced body is not tracked further.
+    has_ident(text, name) && (sub > 0 || (plain != 0 && (other || plain == 3)))
+}
+
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
     let start = left.iter().rposition(|b| b & 0xC0 != 0x80);
@@ -915,6 +948,7 @@ impl Front {
                         return self.word(tok, (veq + 1, end, flags), K_ELEM, (start + 1, start + close as u32), src, shell, code);
                     }
                     let a = self.arr.ok_or(code::Fault::Invalid)?;
+                    if plain_target_mix(text, src.slice(a.ns as usize, a.ne as usize).unwrap_or(b"")) { return Ok(Some(End::Unsupported)); }
                     let idx = self.word.checked_sub(a.w0).ok_or(code::Fault::Invalid)?;
                     self.word(tok, (start, end, flags), K_ELEM, (u32::MAX, u32::try_from(idx).map_err(|_| Fail::Arguments)?), src, shell, code)
                 }

@@ -593,7 +593,9 @@ impl Fiber {
                 r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
                 let pool = core::mem::replace(&mut m.pool, Pool::new(&self.live));
-                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|n| self.bc_value(n));
+                let t = self.vm.bc.run.arr.and_then(|a| pool.slice(a.ns as usize, a.ne as usize));
+                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into())
+                    .and_then(|n| if t == Some(n) { self.arr_view(n, i.op == VAR) } else { self.bc_value(n) });
                 self.vm.bc.pool = pool;
                 match v {
                     Err(Fail::Arith(msg)) => return self.bc_abort(&msg),
@@ -654,7 +656,7 @@ impl Fiber {
     }
 
     // A name, `((a+b))` or `name:-word`, the only spans the compiler emits.
-    fn bc_value(&mut self, span: &[u8]) -> Result<KBytes, Fail> {
+    pub(super) fn bc_value(&mut self, span: &[u8]) -> Result<KBytes, Fail> {
         if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) {
             return self.bc_step(|f| f.eval_arith_text(e));
         }
