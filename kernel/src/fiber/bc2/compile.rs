@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_CEND, M_PAT, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
+use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_CEND, M_PAT, T_ARITH, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -107,18 +107,10 @@ fn plain(name: &[u8]) -> bool {
         || (!name.is_empty() && name.iter().all(u8::is_ascii_digit)))
 }
 
-// One addition or subtraction of a decimal literal or name, evaluated by the
-// shared arithmetic, which reports value errors: the bytes after the dollar sign.
+// An arithmetic expansion evaluated by the shared arithmetic, which reports
+// value errors: the bytes after the dollar sign.
 fn arith(rest: &[u8]) -> Option<usize> {
-    let body = rest.strip_prefix(b"((")?;
-    let close = body.iter().take(64).position(|&c| c == b')')?;
-    let e = body.get(..close)?;
-    let op = e.iter().position(|&c| c == b'+' || c == b'-')?;
-    let ok = |t: &[u8]| {
-        let t = t.trim_ascii();
-        !t.is_empty() && (t.iter().all(u8::is_ascii_digit) || (plain(t) && syntax::identifier(t)))
-    };
-    (body.get(close..close + 2)? == b"))" && ok(e.get(..op)?) && ok(e.get(op + 1..)?)).then_some(close + 4)
+    Some(lex::arith_end(rest.strip_prefix(b"((")?)? + 4)
 }
 
 // Name offsets after the dollar sign and the bytes consumed, for plain parameters only.
@@ -635,6 +627,19 @@ impl Front {
             Tok::Word { start, end, flags, line, col } => {
                 let text = src.get(start as usize..end as usize).ok_or(code::Fault::Invalid)?;
                 let bare = flags & (W_QUOTED | W_SPECIAL | W_EQ) == 0;
+                // An arithmetic command stands alone: its body, without trailing blanks, is one quoted word.
+                if flags & lex::W_ARITH != 0 {
+                    if header || self.had_cmd || self.closed || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
+                    self.begin_stage(code)?;
+                    code.emit(MARK, &[M_ARITH])?;
+                    let body = src.get(start as usize + 2..end as usize - 2).unwrap_or(b"").trim_ascii_end();
+                    code.emit(QUOTED, &[start + 2, start + 2 + body.len() as u32])?;
+                    code.emit(END_WORD, &[])?;
+                    code.emit(TEST, &[self.depth, 1 | T_ARITH << 2])?;
+                    code.emit(MARK, &[M_CEND])?;
+                    (self.count, self.stmt, self.closed, self.had_cmd) = (self.count + 1, true, true, true);
+                    return Ok(None);
+                }
                 match self.fst {
                     1 => {
                         if !bare || !syntax::identifier(text) || RESERVED.contains(&text) || matches!(text, b"LINENO" | b"PIPESTATUS") {
