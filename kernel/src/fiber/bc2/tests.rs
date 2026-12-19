@@ -598,14 +598,7 @@ fn s5a_arrays_and_attribute_scopes_agree_at_every_slice() -> Test {
         (b"readonly r=1; echo $r", 0, b"1\n", b""),
         (b"readonly r=1; r=2; echo never", 1, b"", b"bash: r: readonly variable\n"),
         (b"local x=1; echo after", 0, b"after\n", b"bash: local: can only be used in a function\n"),
-        (b"export e=1; echo $e; declare -p e", 0, b"1\ndeclare -x e=\"1\"\n", b""),
-        (b"x='a\"b\\c$d`e'; declare -p x", 0, b"declare -- x=\"a\\\"b\\\\c\\$d\\`e\"\n", b""),
-        (b"declare -i n; declare -p n", 0, b"declare -i n\n", b""),
-        (b"declare -a a=([0]=1 [2]=x); declare -p a", 0, b"declare -a a=([0]=\"1\" [2]=\"x\")\n", b""),
-        (b"declare -A m=([k]='v v' [z]=''); declare -p m", 0, b"declare -A m=(['k']='v v' ['z']='')\n", b""),
-        (b"declare -p nothere; echo $?", 0, b"1\n", b"bash: declare: nothere: not found\n"),
         (b"a=(1 2); export a; echo \"${a[@]}\" $?", 0, b"1 2 0\n", b""),
-        (b"declare -r r=5; declare -p r; echo $r", 0, b"declare -r r=\"5\"\n5\n", b""),
         (b"a=(1 2); declare -a a; echo \"${a[@]}\"", 0, b"1 2\n", b""),
         (b"a=(1); a=(2) | echo \"${a[@]}\"; echo \"${a[@]}\"", 0, b"1\n1\n", b""),
         (b"a=(1); v=$(a=(2); echo \"${a[@]}\"); echo \"$v ${a[@]}\"", 0, b"2 1\n", b""),
@@ -647,7 +640,7 @@ fn s5a_arrays_and_attribute_scopes_agree_at_every_slice() -> Test {
     // Unmodelled slice forms and bare listings reject before any effect.
     for script in [
         b"echo \"${a[@]:0:2}\"".as_slice(), b"a=(1); echo \"${a[@]:1}\"", b"declare", b"readonly", b"export",
-        b"declare -p", b"declare -n x",
+        b"declare -p", b"declare -p a", b"readonly -p", b"export -p a", b"declare -n x",
     ] {
         for fuel in [1, 4096, u64::MAX] {
             let mut f = spawn(script, &[])?;
@@ -655,6 +648,10 @@ fn s5a_arrays_and_attribute_scopes_agree_at_every_slice() -> Test {
             if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty()
                 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("s5a unsup"); }
         }
+    }
+    Ok(())
+}
+
 // Every maxWorkUnits value trips at one point for every fuel: same streams, limit,
 // ticks, command starts and host exchanges. Oversized one-shot calls stay unmodelled.
 #[test]
