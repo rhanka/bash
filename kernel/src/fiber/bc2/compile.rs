@@ -19,9 +19,7 @@ impl Fiber {
             let need = if self.vm.bc.checking.is_none() && self.vm.bc.front.stage == 2 && self.vm.bc.front.pending.is_some() {
                 self.vm.bc.front.redir_need(self.cwd.len())
             } else { 1 };
-            let rem = self.vm.bc.end.saturating_sub(self.work.get());
-            if need > 1 && rem < 16 && rem < need { return Ok(Some(Step::OutOfFuel)); }
-            self.charge_work(need)?;
+            self.bc_step(|f| f.charge_work(need))?;
             let m = &mut self.vm.bc;
             if let Some(check) = m.checking.as_mut() {
                 if check.step()? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }

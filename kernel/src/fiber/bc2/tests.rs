@@ -20,14 +20,20 @@ fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
     for _ in 0..1000 {
         let before = f.work.get();
         let step = f.run(fuel);
-        if f.work.get() > before.saturating_add(fuel.saturating_mul(16)) { return Err("slice overrun"); }
+        // One crossing shared call (s_last) may pass the slice. Finishing releases the machine.
+        let cap = before.saturating_add(fuel.max(16).saturating_mul(16)).saturating_add(f.vm.bc.s_last);
+        if f.work.get() > cap && !matches!(step, Step::Done(_)) { return Err("slice overrun"); }
         match step {
             Step::Done(result) => return Ok(result),
             // A custom command leaves a long IFS behind for the next split word.
-            Step::Host { epoch, .. } => {
+            Step::Host { mut epoch, .. } => loop {
                 f.assign_variable(epoch, b"IFS", &[b':'; 4096], None).map_err(|_| "assign")?;
-                if let Step::Done(result) = f.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? { return Ok(result); }
-            }
+                match f.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? {
+                    Step::Done(result) => return Ok(result),
+                    Step::Host { epoch: next, .. } => epoch = next,
+                    Step::OutOfFuel => break,
+                }
+            },
             Step::OutOfFuel => {}
         }
     }
@@ -522,7 +528,7 @@ fn stage_b_rows_agree_at_every_slice() -> Test {
 }
 
 // Review 330: an arithmetic abort skips inline bodies, a capture status stays with its
-// command, `[[ ! ...` is rejected and one-shot shared work never crosses a slice.
+// command, `[[ ! ...` is rejected and a one-shot shared call is the one crossing step.
 #[test]
 fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
     let long = [b"a='1".as_slice(), &b"+1".repeat(2000), b"'"].concat();
@@ -544,6 +550,7 @@ fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
         (b"if for i in \"$(echo p)\"; do [[ a=b = $# ]]; done; then echo A; else if v=a; then echo T; else echo E; fi; fi", 0, b"T\n"),
         (b"[[ \"!\" == ! ]]; echo $?; [[ a == ! ]]; echo $?", 0, b"0\n1\n"),
         (b"a='1+1+1+1+1+1'; echo $((a+1))", 0, b"7\n"),
+        // A one-shot shared call past a slice completes as its one crossing step.
         (&arith, 0, b"2002\n"),
         (&chain, 0, b"2002\n"),
         (&few, 0, b"20\n"),
@@ -599,7 +606,7 @@ fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
             let mut res = None;
             for _ in 0..2000 {
                 let before = f.work.get(); let step = f.run(fuel);
-                if f.work.get() > before.saturating_add(fuel.saturating_mul(16).saturating_add(4)) { return Err("slice overrun"); }
+                if f.work.get() > before.saturating_add(fuel.max(16).saturating_mul(16)).saturating_add(f.vm.bc.s_last) && !matches!(step, Step::Done(_)) { return Err("slice overrun"); }
                 if let Step::Done(r) = step { res = Some(r); break; }
             }
             let r = res.ok_or("no progress")?;
@@ -632,5 +639,35 @@ fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
     f.opts.noclobber = true;
     let r = finish(&mut f, 1)?;
     if r.exit != 2 || f.work.cmds.get() != 0 || !output(&f).is_empty() || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("s2c1 noclobber"); }
+    Ok(())
+}
+
+// Every maxWorkUnits value trips at one point for every fuel: same streams, limit,
+// ticks, command starts and host exchanges. Long one-shot calls complete.
+#[test]
+fn work_limits_trip_at_one_point_for_every_fuel() -> Test {
+    let tree: std::vec::Vec<u8> = (b'a'..b'o').flat_map(|c| [c, b'=', b'\'', c + 1, b'+', c + 1, b'\'', b';', b' ']).collect();
+    let tree = [tree.as_slice(), b"o='1+1'; echo $((a+1))"].concat();
+    let set = |n: usize| [b"set --".as_slice(), &b" x".repeat(n), b"; echo $#"].concat();
+    let scripts: [&[u8]; 8] = [
+        b"a=4; echo $((a+1)) $((a-9)); [[ $a == 4 ]] && echo y", b"set -- a b c; echo $#; test a = a -a b = b; echo $?",
+        b"foo; v=$(echo x; foo); echo \"$v\" \"${u:-d}\" $?", b"for i in 1 2 3; do echo $((i+1)) | cat; done; set -o pipefail; false | true; echo $?",
+        b"echo $((08+1)) \"$(echo one)\"; echo $?; exit 3", &set(40), &tree, &set(300),
+    ];
+    for script in scripts {
+        let total = { let mut f = spawn(script, &[])?; finish(&mut f, u64::MAX)?; f.work.get() };
+        for limit in (1..total + 2).step_by((total / 400).max(1) as usize) {
+            let mut first = None;
+            for fuel in FUELS {
+                let mut f = spawn(script, &[("maxWorkUnits", limit)])?;
+                let r = finish(&mut f, fuel)?;
+                let seen = (r.exit, r.limit_name.as_ref().map(|n| n.as_str().len()), output(&f), f.stderr_chunk(4096).to_vec(), f.work.get(), f.work.cmds.get(), f.epoch);
+                if seen.4 > limit || first.as_ref().is_some_and(|v| *v != seen) { return Err("work trip"); }
+                first = Some(seen);
+            }
+        }
+        let mut f = spawn(script, &[])?;
+        if finish(&mut f, 1)?.exit == 2 { return Err("step"); }
+    }
     Ok(())
 }
