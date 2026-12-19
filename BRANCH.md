@@ -17,6 +17,8 @@ duplication and closing (`n>&m`, `n<&m`, `n>&-`, moves), `&>`, `&>>`, `<>` and `
 - **Allowed Paths (implementation scope)**
   - `BRANCH.md`
   - `kernel/src/fiber/bc2.rs`, `kernel/src/fiber/bc2/**`
+  - `kernel/src/fiber/vm.rs`: one `#[cfg(feature = "bc2")]` module declaration at the end of the file, so
+    the bridge reaches the VM-private redirection helpers and no shipped source line moves
   - `test/szbc2-s2c2.test.mjs`, `test/szbc2.test.mjs` (rows now admitted)
   - `test/cases/szbc2-s2c2/**`, `test/parity/szbc2-s2c2.test.mjs`
 - **Forbidden Paths (must not change in this branch)**
@@ -32,8 +34,8 @@ duplication and closing (`n>&m`, `n<&m`, `n>&-`, moves), `&>`, `&>>`, `<>` and `
 No exceptions declared.
 
 ## Plan / Todo (lot-based)
-- [ ] Lot 0 — Branch scope.
-- [ ] Lot 1 — Lexer and compiler: new operators, literal-target rule, fd 0 duplication guard.
-- [ ] Lot 2 — Dispatch: shared redirection services, host suspension and resume, host write flush.
-- [ ] Lot 3 — Differential tests, fuzz, oracle snapshot and parity test.
-- [ ] Lot 4 — Kernel tests in both configurations, release build, Node suites, size report.
+- [x] Lot 0 — Branch scope.
+- [x] Lot 1 — Lexer and compiler: new operators, literal-target rule, fd 0 duplication guard.
+- [x] Lot 2 — Dispatch: shared redirection services, host suspension and resume, host write flush.
+- [x] Lot 3 — Differential tests, fuzz, oracle snapshot and parity test.
+- [x] Lot 4 — Kernel tests in both configurations, release build, Node suites, size report.
