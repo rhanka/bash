@@ -224,7 +224,8 @@ impl Fiber {
                 match i.op {
                     CHILD => next = i.b.checked_add(10).ok_or(Invalid)?,
                     INVOKE | AEND => {
-                        r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
+                        // A failed element has already dropped its own mark.
+                        if let Some(&m) = r.marks.get(i.a as usize) { r.values.truncate(m); }
                         r.marks.truncate(i.a as usize);
                     }
                     LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT | MARK | ASET | ASETA | ELEM | APND | DECL => {}
@@ -251,12 +252,13 @@ impl Fiber {
                     let value = r.values.pop().ok_or(Invalid)?;
                     let name = bytes_in(self.vm.bc.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
                     // Subscript arithmetic and value copies are one-shot shared calls.
-                    self.bc_step(|f| f.bc_assign(&name, value, i.op == APND))?;
+                    let res = self.bc_step(|f| f.bc_assign(&name, value, i.op == APND));
+                    self.bc_cmd_fail(res)?;
                 }
-                ASET | ASETA => { self.bc_step(|f| f.bc_aset(&i))?; }
-                ELEM => { self.bc_step(|f| f.bc_elem(&i))?; }
-                AEND => { self.bc_step(|f| f.bc_aend(&i))?; }
-                DECL => { self.bc_step(|f| f.bc_decl(&i))?; }
+                ASET | ASETA => { let res = self.bc_step(|f| f.bc_aset(&i)); self.bc_cmd_fail(res)?; }
+                ELEM => { let res = self.bc_step(|f| f.bc_elem(&i)); self.bc_cmd_fail(res)?; }
+                AEND => { let res = self.bc_step(|f| f.bc_aend(&i)); self.bc_cmd_fail(res)?; }
+                DECL => { let res = self.bc_step(|f| f.bc_decl(&i)); self.bc_cmd_fail(res)?; }
                 ITER => {
                     let base = r.marks.get(i.a as usize).copied().unwrap_or(r.values.len());
                     let l = r.loops.last_mut().ok_or(Invalid)?;
@@ -680,6 +682,11 @@ impl Fiber {
         (r.held, r.asm, r.rd, r.abort, r.arr, r.elems) = (None, None, None, true, None, None);
         (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.redir_err, r.dflags) = (0, 0, false, false, false, false, false, false, 0);
         Ok(false)
+    }
+
+    // A subscript arithmetic error in an assignment is a status-1 command error.
+    fn bc_cmd_fail(&mut self, res: Result<(), Fail>) -> Result<(), Fail> {
+        match res { Err(Fail::Arith(m)) => self.bc_abort(&m).map(drop), r => r }
     }
 
     fn bc_end_io(&mut self) {

@@ -116,7 +116,10 @@ impl Fiber {
             if a.assoc { self.arrays.ensure_assoc(&name, &self.live)?; }
             else { self.arrays.ensure_indexed(&name, &self.live)?; }
         }
-        self.decl_flags_apply(&name, flags)
+        // `readonly`/`export` literal operands lock or export the array once it is built.
+        let kind = ((flags >> KIND_SHIFT) & 3) as u8;
+        let fl = if kind == D_READONLY { F_READONLY } else if kind == D_EXPORT { F_EXPORT } else { 0 };
+        self.decl_flags_apply(&name, flags | fl)
     }
 
     // Stores one literal element, opening (or replacing) the array on the first.
@@ -163,7 +166,8 @@ impl Fiber {
             return self.assign_subscript(base, sub, &val, append);
         }
         if self.arrays.arrays.contains_key(name) {
-            return self.assign_subscript(name, b"0", &val, append);
+            // An implicit element 0 is replaced, even on append.
+            return self.assign_subscript(name, b"0", &val, false);
         }
         let exported = self.opts.allexport || self.arrays.has_attr(name, VarAttrs::EXPORTED)
             || self.env.get(name).is_some_and(|e| e.exported);
