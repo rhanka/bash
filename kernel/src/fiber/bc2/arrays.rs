@@ -4,7 +4,6 @@
 use super::code::{Fault::Invalid, Insn, ASETA};
 use super::*;
 use crate::fiber::array::{index_from_end, ShellArray, VarAttrs};
-use crate::fiber::expand::number;
 use crate::fiber::param::{split_sub, PVal};
 use crate::fiber::syntax::utf16_len;
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
@@ -29,7 +28,6 @@ pub(super) struct ArrR {
     pub plain: bool,
     // A declare operand rejected by an indexed/associative conversion.
     pub skip: bool,
-    pub opened: bool,
 }
 
 // The side of a literal not visible under its name. An indexed literal is staged
@@ -61,48 +59,78 @@ pub(super) const D_LOCAL: u8 = 3;
 
 impl Fiber {
     pub(super) fn bc_aset(&mut self, i: &Insn) -> Result<(), Fail> {
-        // The declare kind (-A/-a) is already banked in dflags: pick the storage kind
-        // now, so elements are stored before AEND applies the remaining attributes.
-        let kind = self.vm.bc.run.dflags & (F_ASSOC | F_INDEX);
-        let assoc = if kind & F_ASSOC != 0 {
-            true
-        } else if kind & F_INDEX != 0 {
-            false
-        } else {
-            let src = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
-            let name = bytes_in(src.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
-            self.vm.bc.pool = src;
-            self.arrays.is_assoc(&name)
+        // The declare flags are banked: they pick the storage kind before any element.
+        let flags = self.vm.bc.run.dflags;
+        let name = self.bc_name(i.a, i.b)?;
+        let was = self.arrays.arrays.get(&name).map(|a| matches!(a, ShellArray::Assoc(_)));
+        let assoc = if flags & F_ASSOC != 0 { true } else if flags & F_INDEX != 0 { false } else { was == Some(true) };
+        let plain = flags & F_VAL == 0;
+        let mut a = ArrR { ns: i.a, ne: i.b, base: self.vm.bc.run.marks.len(), next: 0, append: i.op == ASETA, assoc, plain, skip: false };
+        let kind = ((flags >> KIND_SHIFT) & 3) as u8;
+        if !plain && kind == D_DECLARE && (if assoc { self.full_indexed(&name) } else { was == Some(true) }) {
+            self.conv_fail(&name, assoc)?;
+            a.skip = true;
+            self.vm.bc.run.arr = Some(a);
+            return Ok(());
+        }
+        if self.is_readonly(&name) { return self.ro_fail(&name, kind, true); }
+        // `declare -i/-l/-u` already apply to the elements.
+        if !plain { self.decl_flags_apply(&name, flags & (F_INT | F_LOWER | F_UPPER))?; }
+        let (cap, live) = (self.shell.lim.vals[I_ARRAY_ELEMENTS], &self.live);
+        let old = self.arrays.arrays.get(&name).filter(|_| a.append);
+        let mut st = match old {
+            Some(o) => o.try_clone_in(live)?,
+            None if assoc => ShellArray::Assoc(KVec::new_in(live)),
+            None => ShellArray::Indexed(KVec::new_in(live)),
         };
+        // An appended scalar becomes element 0.
+        if let Some(e) = self.env.get(&name).filter(|_| a.append && was.is_none()) {
+            if assoc { st.set_assoc(b"0", &e.value, false, cap, live)?; } else { st.set_indexed(0, &e.value, false, cap, live)?; }
+        }
+        a.next = st.max_index().map_or(0, |m| m.saturating_add(1));
+        let mut s = Stash { arr: Some(st), scalar: None, pend: None };
+        if assoc { self.arr_swap(&name, &mut s)?; }
+        let s = KBox::try_new_in(s, &self.live).map_err(|(_, e)| e)?;
         let r = &mut self.vm.bc.run;
-        r.arr = Some(ArrR { ns: i.a, ne: i.b, base: r.marks.len(), next: 0, append: i.op == ASETA, assoc, plain: true, skip: false, opened: false });
+        (r.arr, r.stash) = (Some(a), Some(s));
         Ok(())
     }
 
-    // One literal element: a keyed `[k]=v` (key span) or an auto index (NONE, n).
+    // One literal word: a keyed `[k]=v` (key span) or the fields of a plain word (NONE, n).
     pub(super) fn bc_elem(&mut self, i: &Insn) -> Result<(), Fail> {
-        let (a, value) = {
-            let r = &mut self.vm.bc.run;
-            let base = r.marks.pop().ok_or(Invalid)?;
-            if r.values.len() != base + 1 { return Err(Invalid.into()); }
-            let value = r.values.pop().ok_or(Invalid)?;
-            let a = r.arr.ok_or(Invalid)?;
-            if a.base != base { return Err(Invalid.into()); }
-            (a, value)
-        };
-        let (name, key) = {
-            let src = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
-            let name = bytes_in(src.slice(a.ns as usize, a.ne as usize).ok_or(Invalid)?, &self.live)?;
-            let key = if i.a == u32::MAX {
-                None
-            } else {
-                Some(bytes_in(src.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?)
-            };
-            self.vm.bc.pool = src;
-            (name, key)
-        };
-        let mut a = a;
-        self.arr_elem_apply(&name, key.as_deref(), i.b as u64, value, &mut a)?;
+        let r = &mut self.vm.bc.run;
+        let base = r.marks.pop().ok_or(Invalid)?;
+        let mut a = r.arr.ok_or(Invalid)?;
+        let keyed = i.a != u32::MAX;
+        let n = r.values.len().checked_sub(base).ok_or(Invalid)?;
+        if a.base != base || (keyed && n != 1) { return Err(Invalid.into()); }
+        let name = self.bc_name(a.ns, a.ne)?;
+        let key = if keyed { Some(self.bc_name(i.a, i.b)?) } else { None };
+        let mut res = Ok(());
+        // An empty associative word still names an empty key.
+        let count = if a.skip { 0 } else { n.max(usize::from(a.assoc)) };
+        for k in 0..count {
+            let v = self.vm.bc.run.values.get_mut(base + k).map(|v| core::mem::replace(v, KBytes::new_in(&self.live)));
+            res = self.arr_put(&name, key.as_deref(), v.unwrap_or_else(|| KBytes::new_in(&self.live)), &mut a);
+            if res.is_err() { break; }
+        }
+        self.vm.bc.run.values.truncate(base);
+        if let Err(e) = res {
+            if matches!(e, Fail::Arith(_)) {
+                // A failed declare operand keeps its partial array and still locks it.
+                self.arr_finish(&name, &a, !a.plain)?;
+                // A restored scalar moves to the end of the environment.
+                if let Some(p) = self.env.position(&name).filter(|_| a.plain && !a.assoc) {
+                    let (_, e) = self.env.remove_at(p);
+                    self.env.set(&name, &e.value, e.exported)?;
+                }
+                let fl = self.vm.bc.run.dflags;
+                if !a.plain && (fl & F_READONLY != 0 || ((fl >> KIND_SHIFT) & 3) as u8 == D_READONLY) {
+                    self.arrays.set_attr(&name, VarAttrs::READONLY, &self.live)?;
+                }
+            }
+            return Err(e);
+        }
         self.vm.bc.run.arr = Some(a);
         Ok(())
     }
@@ -124,51 +152,12 @@ impl Fiber {
             self.vm.bc.pool = src;
             name
         };
-        if !a.opened {
-            if self.is_readonly(&name) { return Err(Fail::Readonly(bytes_in(&name, &self.live)?)); }
-            if !a.append {
-                self.arrays.arrays.remove(&name);
-                if let Some(pos) = self.env.position(&name) { drop(self.env.remove_at(pos)); }
-            }
-            if a.assoc { self.arrays.ensure_assoc(&name, &self.live)?; }
-            else { self.arrays.ensure_indexed(&name, &self.live)?; }
-        }
+        self.arr_finish(&name, &a, true)?;
         // `readonly`/`export` literal operands lock or export the array once it is built.
         let kind = ((flags >> KIND_SHIFT) & 3) as u8;
         let fl = if kind == D_READONLY { F_READONLY } else if kind == D_EXPORT { F_EXPORT } else { 0 };
         self.decl_flags_apply(&name, flags | fl)?;
         if flags & F_VAL != 0 { self.last_exit = i32::from(self.vm.bc.run.dfail); }
-        Ok(())
-    }
-
-    // Stores one literal element, opening (or replacing) the array on the first.
-    fn arr_elem_apply(&mut self, name: &[u8], key: Option<&[u8]>, auto: u64, value: KBytes, a: &mut ArrR) -> Result<(), Fail> {
-        if self.is_readonly(name) { return Err(Fail::Readonly(bytes_in(name, &self.live)?)); }
-        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-        if !a.opened {
-            if !a.append {
-                self.arrays.arrays.remove(name);
-                if let Some(pos) = self.env.position(name) { drop(self.env.remove_at(pos)); }
-            }
-            if a.assoc { self.arrays.ensure_assoc(name, &self.live)?; }
-            else { self.arrays.ensure_indexed(name, &self.live)?; }
-            a.opened = true;
-        }
-        let val = self.apply_var_attrs(name, value)?;
-
-        match key {
-            Some(k) => self.assign_subscript(name, k, &val, false)?,
-            None => {
-                if self.arrays.is_assoc(name) {
-                    self.assign_subscript(name, number(auto as i64).bytes(), &val, false)?;
-                } else {
-                    let next = self.arrays.arrays.get(name).and_then(ShellArray::max_index).map_or(0, |m| m.saturating_add(1));
-                    let arr = self.arrays.ensure_indexed(name, &self.live)?;
-                    if matches!(arr, ShellArray::Indexed(v) if v.len() as u64 >= cap) { return Err(Fail::Elements); }
-                    arr.set_indexed(next, &val, false, cap, &self.live)?;
-                }
-            }
-        }
         Ok(())
     }
 
