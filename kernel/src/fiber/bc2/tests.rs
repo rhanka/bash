@@ -278,7 +278,7 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
         (b"echo a; x=1 echo $x", b"sh2: unsupported"),
         (b"echo a; echo $x && ", b"sh2: unsupported"),
         (b"echo a; for ((a;b)); do echo; done", b"sh2: unsupported"),
-        (b"echo a; echo $@", b"sh2: unsupported"),
+        (b"echo a; echo x$@", b"sh2: unsupported"),
     ] {
         for fuel in [1, 4096, u64::MAX] {
             let mut f = spawn(script, &[])?;
@@ -375,7 +375,7 @@ fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
         b"echo a | xargs echo", b"echo \"a b\" | xargs -n 1",
         b"bash -c \"echo a\"", b"sh -c \"echo a\"", b"echo \"echo a\" | sh", b"bash a b", b"'time' echo a",
         b"set -e; false; echo no", b"set -o errexit; true | false; echo no",
-        b"set -o pipefail -e; false | true; echo no", b"set -u; echo $nope; echo after",
+        b"set -o pipefail -e; false | true; echo no", b"set -u; if true; then echo $nope; fi; echo after",
         b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"set -o", b"x=-e; set $x",
         b"false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", b"PIPESTATUS=1; set",
         b"echo | ;", b"echo | ; echo b", b"true|;", b"x=1||;", b"cat|;", b"echo a |\n;",
@@ -562,7 +562,7 @@ fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
             first = Some(seen);
         }
     }
-    for script in [b"[[ ! == a ]]; echo $?".as_slice(), b"[[ ! == ! ]]", b"[[ -n == a ]]", b"set -- p; echo \"[${#:-f}]\""] {
+    for script in [b"[[ ! == a ]]; echo $?".as_slice(), b"[[ ! == ! ]]", b"[[ -n == a ]]", b"set -- p; echo \"[${#:-$(echo f)}]\""] {
         for fuel in [1, 4096, u64::MAX] {
             let mut f = spawn(script, &[])?;
             let r = finish(&mut f, fuel)?;
