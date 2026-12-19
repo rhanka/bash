@@ -1,0 +1,68 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f3": "a1\na2\na3\n",
+    "/w/f2": "f1\nf2\n",
+    "/w/rd.sh": "read a; echo \"child=$a\"\n",
+    "/w/s.sh": "awk 'NR==1 {print; exit}'; cat\n"
+  },
+  "id": "l14a-s7/95-persistent-input",
+  "steps": [
+    {
+      "script": "exec < f3; { timeout 5 true; read b; echo \"b=$b\"; }"
+    },
+    {
+      "script": "exec < f3; f() { timeout 5 true; read b; echo \"b=$b\"; }; f"
+    },
+    {
+      "script": "exec < f3; ( timeout 5 true; read b; echo \"b=$b\" )"
+    },
+    {
+      "script": "exec < f3; if true; then timeout 5 true; read b; echo \"b=$b\"; fi"
+    },
+    {
+      "script": "exec < f3; for i in 1; do timeout 5 true; read b; echo \"b=$b\"; done"
+    },
+    {
+      "script": "exec < f3; { head -n 1; echo \"--\"; cat; }"
+    },
+    {
+      "script": "exec < f3; f() { head -n 1; echo \"--\"; cat; }; f"
+    },
+    {
+      "script": "exec < f3; ( head -n 1; echo \"--\"; cat )"
+    },
+    {
+      "script": "exec < f3; if true; then head -n 1; echo \"--\"; cat; fi"
+    },
+    {
+      "script": "exec < f3; for i in 1; do head -n 1; echo \"--\"; cat; done"
+    },
+    {
+      "script": "exec < f3; echo hi | cat"
+    },
+    {
+      "script": "exec < f3; { awk 'NR==1 { print \"x:\" $0; exit }'; cat; } < f2; echo ==; cat"
+    },
+    {
+      "script": "exec 3< f3; while read l; do echo \"$l\"; cat <&3; done <&3"
+    },
+    {
+      "script": "eval \"awk 'NR==1 {print; exit}'; cat\" < f3"
+    },
+    {
+      "script": "exec 3< f3; eval \"awk 'NR==1 {print; exit}'; cat\" <&3"
+    },
+    {
+      "script": ". ./s.sh < f3"
+    },
+    {
+      "script": "source s.sh < f3"
+    }
+  ],
+  "title": "Persistent fd 0 inside compounds and pipelines"
+}

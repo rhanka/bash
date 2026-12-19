@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "one 1\ntwo 2\nthree 3\n",
+    "/w/b": "B 7\n",
+    "/w/m": "M 8\n",
+    "/w/e": "E 9\n"
+  },
+  "id": "l14a-s7/83-range-getline",
+  "steps": [
+    {
+      "script": "awk '(getline s < \"in\") > 0, (getline t < \"b\") <= 0 { print NR,s,t }' in"
+    },
+    {
+      "script": "awk 'function take(c, v){ c | getline v; return v } take(\"cat in\") != \"\", take(\"cat b\") == \"\" { print NR,$0 }' in"
+    }
+  ],
+  "title": "Both range endpoints advance once per record across suspended reads"
+}

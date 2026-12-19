@@ -1,0 +1,67 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/in": "l1\nl2\nl3\n",
+    "/w/s.sh": "awk \"BEGIN { \\\"sleep 5\\\" | getline x }\" < in\n",
+    "/w/outer.sh": "awk 'BEGIN { \"bash s.sh\" | getline y }' < in\n"
+  },
+  "id": "l14a-s7/88-timeout-stdin",
+  "steps": [
+    {
+      "script": "timeout 1 sh -c 'awk \"BEGIN { \\\"sleep 5\\\" | getline x }\" < in'; echo rc=$?; cat"
+    },
+    {
+      "script": "timeout 1 sh -c 'awk \"BEGIN { \\\"sleep 5\\\" | getline x }\" < in'; echo rc=$?; cat",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "timeout 1 sh -c 'awk \"BEGIN { \\\"sleep 5\\\" | getline x }\" < in'; read y; echo \"y=$y\"",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "timeout 1 bash s.sh; cat",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "f() { timeout 1 sh -c 'awk \"BEGIN { \\\"sleep 5\\\" | getline x }\" < in'; }; f; cat",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "( timeout 1 sh -c 'awk \"BEGIN { \\\"sleep 5\\\" | getline x }\" < in' ); cat",
+      "stdin": "s1\n"
+    },
+    {
+      "script": "while read l; do echo \"got $l\"; timeout 1 sh -c 'awk \"BEGIN { \\\"sleep 5\\\" | getline x }\" < in'; done",
+      "stdin": "w1\nw2\n"
+    },
+    {
+      "script": "timeout 1 sh -c 'awk \"END { \\\"sleep 5\\\" | getline x }\" < in'; cat",
+      "stdin": "s1\n"
+    },
+    {
+      "script": "timeout 1 sh -c 'echo z | awk \"BEGIN { \\\"sleep 5\\\" | getline x }\"'; cat",
+      "stdin": "s1\n"
+    },
+    {
+      "script": "timeout 1 awk \"BEGIN { \\\"sleep 5\\\" | getline x }\" < in; echo rc=$?; cat",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "timeout 1 sh -c 'bash s.sh'; echo rc=$?; cat",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "timeout 1 bash outer.sh; echo rc=$?; cat",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "awk 'BEGIN { \"timeout 1 bash s.sh; echo inner\" | getline v; print v } { print $0 }' < in; cat",
+      "stdin": "s1\ns2\n"
+    }
+  ],
+  "title": "Timeout unwinds AWK captures without replacing the next reader's input"
+}

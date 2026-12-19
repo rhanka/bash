@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": "A 1\nB 2\nC 3\n",
+    "/w/b": "D 4\nE 5\n",
+    "/w/path": "out\n",
+    "/w/empty": ""
+  },
+  "id": "l14a-s7/76-pipes",
+  "steps": [
+    {
+      "script": "awk 'BEGIN {c=\"echo alpha; echo beta\";print (c | getline v),v,NR,FNR;print (c | getline),$0,NF,NR,FNR;print (c | getline v),v}'"
+    },
+    {
+      "script": "awk 'BEGIN {c=\"echo abc\";c | getline x;print x,close(c),(c | getline x),x}'"
+    },
+    {
+      "script": "awk 'BEGIN {print (\"false\" | getline x),x;print (\"echo ok; exit 3\" | getline y),y}'"
+    }
+  ],
+  "title": "Pipe records are cached by command and independent of file input"
+}

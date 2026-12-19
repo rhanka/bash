@@ -1,0 +1,18 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/b": "x,y\nend" },
+  "id": "l14a-s7/57-file-getline-aliases",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (getline v < \"b\"), v; print (getline < \"b\"), $0, NR; print (getline v2 < \"b\"), v2 }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (getline x < \"b\"), x; print (getline y < \"./b\"), y; print (getline z < \"/w/b\"), z; print (getline w < \"b\"), w, z }'"
+    },
+    {
+      "script": "awk '{ print NR, FNR, FILENAME; print (getline v < \"b\"), v, NR, FNR, FILENAME }' b"
+    }
+  ],
+  "title": "bare and variable file getline, aliases share one cursor, EOF keeps destination and counters"
+}

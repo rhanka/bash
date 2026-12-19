@@ -1,0 +1,60 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f3": "a1\na2\na3\n"
+  },
+  "id": "l14a-s7/96-cursor-controls",
+  "steps": [
+    {
+      "script": "exec < f3; read a; timeout 5 true; read b; echo \"a=$a b=$b\""
+    },
+    {
+      "script": "exec 3< f3; { read a; mapfile -t -n 1 rows; echo \"$a ${rows[@]}\"; read b; echo \"b=$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 7< f3; { x=$(read a <&0; echo \"$a\"); read b; echo \"$x $b\"; } <&7; echo ==; cat <&7"
+    },
+    {
+      "script": "exec 3< f3; { ( read a; exit 1 ); read b; echo \"$b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { x=$(read a; echo \"$a\"; exit 1); read b; echo \"$x $b\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a | ( read b; echo \"$b\" ); read c; echo \"$c\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; read b 0<&0; read c < /dev/stdin; echo \"$a $b $c\"; } <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; x=$(read b; echo \"$b\"); read c <&0; echo \"$a $x $c\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { ( read a; echo \"$a\" ); read b; echo \"$b\"; } <&3"
+    },
+    {
+      "script": "exec < f3; { timeout 5 true; }; read b; echo \"b=$b\""
+    },
+    {
+      "script": "exec < f3; f() { timeout 5 true; }; f; read b; echo \"b=$b\""
+    },
+    {
+      "script": "exec < f3; ( timeout 5 true ); read b; echo \"b=$b\""
+    },
+    {
+      "script": "exec < f3; if true; then timeout 5 true; fi; read b; echo \"b=$b\""
+    },
+    {
+      "script": "exec < f3; true && timeout 5 true; read b; echo \"b=$b\""
+    },
+    {
+      "script": "{ while read -r l && [ \"$l\" != END ]; do echo \"$l\"; done | sort; echo \"--\"; while read -r l; do echo \"next $l\"; done; }",
+      "stdin": "b\na\nEND\nx\ny\n"
+    }
+  ],
+  "title": "Input after nested exits, nonzero offsets, other descriptors and timeout boundaries"
+}

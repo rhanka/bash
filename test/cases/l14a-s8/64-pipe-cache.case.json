@@ -1,0 +1,29 @@
+{
+  "id": "l14a-s8/64-pipe-cache",
+  "title": "Exact pipe keys, close without rewind, scalar and record destinations, LF framing",
+  "cwd": "/w",
+  "env": {"LC_ALL":"C","TZ":"UTC"},
+  "files": {
+    "/w/main": "main 1\nmain 2\n",
+    "/w/lines": "a b\n\nc d\n\n",
+    "/w/tail": "A\n\nB",
+    "/w/cat lines": "file1\nfile2\n"
+  },
+  "steps": [
+    {
+      "script": "awk 'BEGIN { c=\"echo ran >> runs; cat lines\"; print (c | getline x),x,close(c); print (c | getline),NF,$0; print (c | getline x),x,fflush(c); print (c | getline),$0; print (c | getline x),x; print ((c \" \") | getline x),x }'; cat runs"
+    },
+    {
+      "script": "awk '{ c=\"cat lines\"; print (c | getline x),x,$0,NF,NR,FNR,FILENAME; print (c | getline),$0,NF,NR,FNR,FILENAME }' main"
+    },
+    {
+      "script": "awk 'BEGIN { c=\"cat lines\"; print (getline x < c),x; print (c | getline y),y; print (getline x < c),x; print (c | getline y),y }'"
+    },
+    {
+      "script": "awk 'BEGIN { c=\"cat tail\"; while ((c | getline) > 0) print \"[\" $0 \"]\",NF; print close(c),(c | getline),$0 }'"
+    },
+    {
+      "script": "awk 'function readone(c, v) { return (c | getline v) \":\" v } BEGIN { print readone(\"cat \" \"lines\"),readone(\"cat lines\"),readone(\"cat lines\") }'"
+    }
+  ]
+}

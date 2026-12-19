@@ -1,0 +1,55 @@
+{
+  "id": "l9a2-s10/49-status",
+  "title": "The last failure in execution order sets find status across deletes, pruning and queued children",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC"
+  },
+  "files": {
+    "/work/a": {
+      "base64": "AP8B"
+    },
+    "/work/b": "b",
+    "/work/c": "c",
+    "/work/dir/leaf": "x"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "find a -exec cat {} \\; -exec rm {} \\; -exec sh -c 'exit 7' \\; -delete"
+    },
+    {
+      "script": "find b -exec sh -c 'rm \"$1\"; exit 9' _ {} \\; -delete"
+    },
+    {
+      "script": "find c -exec sh -c 'exit 3' \\; -delete"
+    },
+    {
+      "script": "find dir -exec sh -c 'exit 4' \\; -name dir -delete"
+    },
+    {
+      "script": "find dir -depth \\( -name leaf -exec sh -c 'exit 4' \\; \\) -o \\( -name dir -delete \\)"
+    },
+    {
+      "script": "find dir -name dir -delete -exec sh -c 'exit 5' \\;"
+    },
+    {
+      "script": "find dir -name dir -delete -exec true {} +"
+    },
+    {
+      "script": "find dir -exec sh -c 'exit 3' _ {} + -prune -name dir -delete"
+    },
+    {
+      "script": "find dir -name dir -prune -o -exec sh -c 'exit 8' \\;"
+    },
+    {
+      "script": "find dir -prune -exec sh -c 'exit 6' \\; -name dir -delete -exec true \\;"
+    }
+  ]
+}

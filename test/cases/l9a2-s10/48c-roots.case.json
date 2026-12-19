@@ -1,0 +1,25 @@
+{
+  "id": "l9a2-s10/48c-roots",
+  "title": "All roots use the initial metadata",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/d/leaf": "a",
+    "/work/d/child/grand": "b"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "find d d/leaf -name d -exec sh -c 'printf zzz > d/leaf' \\; -o -name leaf -size 1c -print -o -name child -prune"
+    }
+  ]
+}
