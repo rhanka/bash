@@ -45,4 +45,5 @@ Part 2 of the three-part S2a split (`S2a-split.md`). Stop at the preceding teste
 - [ ] Verify the release baseline and the S2a-2 boundary from `S2a-split.md`.
 - [ ] Run both kernel test configurations and the S2a-2 word, list, branch and loop proofs.
 - [ ] Merge S2a-1 and return unsupported on every review-327-r1 row the candidate does not model.
+- [ ] Fix review-327-r2: keep blanks after multiline quoted words; load IFS delimiters one chunk per tick.
 - [ ] Rebuild, verify byte-identical release output and R4 delta = 0, run parity and size tests.
