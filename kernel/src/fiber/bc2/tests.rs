@@ -374,6 +374,11 @@ fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
         b"false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", b"PIPESTATUS=1; set",
         b"echo | ;", b"echo | ; echo b", b"true|;", b"x=1||;", b"cat|;", b"echo a |\n;",
         b"if true; then echo | ; fi", b"if echo | ; then echo; fi", b"! !;", b"! !", b"true && ; echo a",
+        b"x=A; echo $x\\\ny", b"xy=B; x=A; echo $x\\\ny", b"xy=B; x=A; echo $x\\\n\\\ny",
+        b"xy=B; x=A; echo $x\\\ny | cat", b"xy=B; x=A; for i in $x\\\ny; do echo $i; done",
+        b"xy=B; x=A; z=$x\\\ny; echo $z", b"xy=B; x=A; foo $x\\\ny", b"echo $x\\\nbx=1 then",
+        b"x=; echo a $x\\\n b", b"x=1; echo a $x\\\n b", b"echo a $x$y\\\n b $x$y\\\n",
+        b"echo a $x$x\\\n b", b"xy=B; x=A; echo \"$x\\\ny\"",
     ];
     for &script in unsup {
         for fuel in [1, 4096, u64::MAX] {
@@ -413,6 +418,23 @@ fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
             let r = finish(&mut f, fuel)?;
             let out = output(&f);
             if r.exit != 0 || !out.windows(want.len()).any(|w| w == want) { return Err("pipestatus"); }
+        }
+    }
+    for (script, want) in [
+        (b"true &&\n y=1".as_slice(), &[b"y".as_slice(), b"?"][..]),
+        (b"x=1 &&\n y=2", &[b"x", b"y", b"?"]),
+        (b"false ||\n y=1", &[b"y", b"?"]),
+        (b"true ||\n y=1", &[b"?"]),
+        (b"true | cat &&\n y=1", &[b"y", b"?"]),
+        (b"true || true &&\n y=1", &[b"y", b"?"]),
+        (b"! true ||\n y=1", &[b"y", b"?"]),
+        (b"true &&\n set -o pipefail", &[b"SHELLOPTS", b"?"]),
+    ] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let keys: std::vec::Vec<&[u8]> = (0..r.env.len()).filter_map(|i| r.env.entry(i).map(|(k, _)| k.bytes())).collect();
+            if r.exit != 0 || keys != want { return Err("env order"); }
         }
     }
     let mut f = spawn(b"echo a", &[])?;
