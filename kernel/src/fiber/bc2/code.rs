@@ -41,6 +41,9 @@ pub(super) const M_ARITH: u32 = 16;
 // Subshell start (its isolated stage follows) and group start.
 pub(super) const M_SUB: u32 = 17;
 pub(super) const M_GROUP: u32 = 18;
+// A word that globs without splitting, and a brace word evaluated at once.
+pub(super) const M_GLOB: u32 = 19;
+pub(super) const M_BRACE: u32 = 20;
 
 // TEST operand: operand count in the low two bits, then the operation. Binary
 // operations index the shared condition table; unary ones take one operand.
@@ -302,7 +305,7 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
-            MARK if a <= M_GROUP => depth,
+            MARK if a <= M_BRACE => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());

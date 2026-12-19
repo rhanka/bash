@@ -2,6 +2,7 @@
 //! host epochs and finalization. No candidate call enters the frame loop.
 use super::*;
 
+mod brace;
 mod code;
 mod compile;
 mod dispatch;

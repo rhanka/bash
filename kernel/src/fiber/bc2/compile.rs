@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -440,14 +440,27 @@ impl Front {
     }
     // Plain and single-quoted words emit one span. Others scan one block per poll.
     fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        use lex::{W_QUOTED, W_SPECIAL, W_VAR};
+        use lex::{W_BRACE, W_GLOB, W_QUOTED, W_SPECIAL, W_VAR};
         let (start, end, flags) = w;
         if kind == K_CMD { self.cmd_buf.clear(); }
         if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.slice(start as usize, end as usize) == Some(b"[")) {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, shell, code);
         }
-        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST) { code.emit(LIT, &[start, start])?; }
+        let split = kind == K_ARG || kind == K_LIST;
+        if split && flags & W_BRACE != 0 {
+            match brace::admit(src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?, kind == K_LIST, self.frames.budget())? {
+                Some(0) => {}
+                Some(n) => {
+                    if n & 2 != 0 { self.use_var(); }
+                    code.emit(MARK, &[M_BRACE])?; code.emit(VAR, &[start, end])?;
+                    return self.fin(kind, name, shell, code);
+                }
+                None => return Ok(Some(End::Unsupported)),
+            }
+        }
+        if split && flags & W_VAR != 0 { code.emit(LIT, &[start, start])?; }
+        else if split && flags & W_GLOB != 0 { code.emit(MARK, &[M_GLOB])?; }
         self.scan = Some(Scan { beg: start as usize, at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: u8::from(kind == K_BODY), dqe: false, kind, name, ansi: quote::AnsiRun::default() });
         match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
@@ -496,7 +509,9 @@ impl Front {
                 continue;
             }
             // A pattern or regex keeps its unquoted operators and a final dollar sign.
-            let lit = s.kind >= K_PAT && !quoted && (matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end));
+            // An argument or list word globs its own bytes; braces left by the compiler and assignment bytes are literal.
+            let lit = !quoted && (if s.kind >= K_PAT { matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end) }
+                else { s.kind <= K_LIST && (matches!(b, b'*' | b'?' | b'[') || (matches!(b, b'{' | b'}') && (s.kind == K_ASG || s.end - s.beg <= lex::SCAN_STEP))) });
             if lit || !(matches!(b, b'\\' | b'$' | b'`') || (b == b'"' && s.kind != K_BODY)) && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
                 if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
                 s.at += 1;

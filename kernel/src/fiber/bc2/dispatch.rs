@@ -1,6 +1,6 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
@@ -221,6 +221,7 @@ impl Fiber {
                         r.marks.truncate(i.a as usize);
                     }
                     LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT => {}
+                    MARK if i.a == M_GLOB || i.a == M_BRACE => {}
                     _ => return Err(Invalid.into()),
                 }
                 if matches!(i.op, INVOKE | STATUS) {
@@ -384,6 +385,8 @@ impl Fiber {
         }
         // A pattern escapes its quoted pieces, a literal regex all of them.
         if op == M_PAT || op == M_RELIT { (r.esc, r.present) = (op, true); return Ok(()); }
+        if op == M_GLOB { r.split = true; return Ok(()); }
+        if op == M_BRACE { r.esc = op; return Ok(()); }
         if op == M_CEND { (r.started, r.cond, self.last_exit) = (false, false, r.truth); return Ok(()); }
         if op == M_PIPE {
             self.bc_start_pipe()?;
@@ -528,6 +531,15 @@ impl Fiber {
                     return Ok(false);
                 }
             }
+            if self.vm.bc.run.esc == M_BRACE {
+                let pool = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
+                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|w| self.bc_step(|f| f.bc_brace(w)));
+                self.vm.bc.pool = pool;
+                let mut v = match v { Err(f @ Fail::BraceSeq(_)) => return self.bc_abort(f), v => v? };
+                let r = &mut self.vm.bc.run;
+                for f in v.as_mut_slice() { r.values.try_push(core::mem::replace(f, KBytes::new_in(&self.live)))?; }
+                return Ok(false);
+            }
             let m = &mut self.vm.bc;
             let name = m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?;
             if i.op == QVAR && matches!(name, b"@" | b"*") {
@@ -642,6 +654,7 @@ impl Fiber {
         match fail {
             Fail::BadSubstitution(t) => self.write_error(&t, b"bad substitution")?,
             Fail::Arith(m) => self.bc_arith_error(&m, false)?,
+            Fail::BraceSeq(t) => self.write_error(&t, b"invalid sequence")?,
             f => return Err(f),
         }
         let r = &mut self.vm.bc.run;
