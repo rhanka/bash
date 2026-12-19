@@ -21,6 +21,7 @@ impl Fiber {
             } else { 1 };
             self.bc_step(|f| f.charge_work(need))?;
             let m = &mut self.vm.bc;
+            m.front.nounset |= self.opts.nounset;
             if let Some(check) = m.checking.as_mut() {
                 if check.step()? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }
                 continue;
@@ -95,6 +96,8 @@ pub(super) struct Front {
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
+    // Unbound-variable and fatal expansion bookkeeping: see `use_var` and `pexp_ok`.
+    pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
 }
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
@@ -104,7 +107,7 @@ struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, sim
 struct Open { site: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState }
 // A word scan in progress: cursor, pending run, ANSI-C end/state, quote mode and destination.
 #[derive(Clone, Copy)]
-struct Scan { at: usize, end: usize, run: usize, ansic_end: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32), ansi: quote::AnsiRun }
+struct Scan { beg: usize, at: usize, end: usize, run: usize, ansic_end: usize, q: u8, dqe: bool, kind: u8, name: (u32, u32), ansi: quote::AnsiRun }
 const K_ARG: u8 = 0;
 const K_ASG: u8 = 1;
 const K_LIST: u8 = 2;
@@ -183,6 +186,7 @@ impl Front {
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
+            nounset: false, deep: false, pvar: false, pfatal: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -300,6 +304,7 @@ impl Front {
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
+        (self.pvar, self.pfatal) = (false, false);
         let ran = self.pipe.active || self.pipe.jump.is_some();
         if !ran {
             return Ok(self.pipe.neg.then_some(End::Unsupported));
@@ -359,7 +364,7 @@ impl Front {
             return self.fin(kind, name, shell, code);
         }
         if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST) { code.emit(LIT, &[start, start])?; }
-        self.scan = Some(Scan { at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: 0, dqe: false, kind, name, ansi: quote::AnsiRun::default() });
+        self.scan = Some(Scan { beg: start as usize, at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: 0, dqe: false, kind, name, ansi: quote::AnsiRun::default() });
         match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
             Ok(true) => Ok(None),
@@ -448,6 +453,7 @@ impl Front {
                             // Value errors in a list or a condition are reported with another context.
                             Some(used) if s.kind <= K_ASG => {
                                 emit(code, if split { VAR } else { QVAR }, s.at + 1, s.at + 1 + used)?;
+                                self.use_var();
                                 (s.dqe, len) = (s.dqe | quoted, 1 + used);
                             }
                             // A substitution body compiles inline, at most three levels deep, before its capture.
@@ -474,9 +480,16 @@ impl Front {
                             _ => true,
                         } => {
                             emit(code, if split || (s.kind >= K_PAT && !quoted) { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
+                            if rest.get(a..e).is_some_and(|n| !matches!(n, b"?" | b"#" | b"@" | b"*") && !n.contains(&b':')) { self.use_var(); }
                             (s.dqe, len) = (s.dqe | quoted, 1 + used);
                         }
-                        _ => return Ok(Err(End::Unsupported)),
+                        _ => match pexp::admit(rest, quoted, self.frames.budget())? {
+                            Some((used, class)) if self.pexp_ok(class, quoted, split && s.beg == s.at && s.at + 1 + used == s.end, s.kind) => {
+                                emit(code, if quoted { QVAR } else { VAR }, s.at, s.at + 1 + used)?;
+                                (s.dqe, len) = (s.dqe | quoted, 1 + used);
+                            }
+                            _ => return Ok(Err(End::Unsupported)),
+                        },
                     }
                 }
                 _ => return Ok(Err(End::Unsupported)),
@@ -489,6 +502,22 @@ impl Front {
         if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
         if let Some(end) = self.fin(s.kind, s.name, shell, code)? { return Ok(Err(end)); }
         Ok(Ok(true))
+    }
+    // A possible unbound variable outside a plain top-level command would be contained
+    // otherwise by the shipped engine: rejected at the end when `set -u` may be on.
+    fn use_var(&mut self) {
+        if self.capture || self.cond != 0 || self.pipe.active || !self.frames.is_empty() { self.deep = true; } else { self.pvar = true; }
+    }
+    // A list needs a whole unquoted word. A `?` or `=` error ends a stage or substitution
+    // in the shipped engine, not the script: those are rejected there.
+    fn pexp_ok(&mut self, class: u8, quoted: bool, alone: bool, kind: u8) -> bool {
+        if class & pexp::P_LIST != 0 && !(if quoted { kind < K_COND } else { alone || kind == K_ASG }) { return false; }
+        if class & pexp::P_FATAL != 0 {
+            if self.capture || self.pipe.active || self.cond != 0 { return false; }
+            self.pfatal = true;
+        }
+        if class & pexp::P_UNSET != 0 { self.use_var(); }
+        true
     }
     fn close_ends(&mut self, base: usize, code: &mut Emitter) -> Result<(), Fail> {
         let pc = code.pc()?;
@@ -603,6 +632,7 @@ impl Front {
         if c.lex.at > end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
         let at = c.lex.at;
+        (self.deep, self.nounset) = (self.deep | c.deep, self.nounset | c.nounset);
         self.child = None;
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
@@ -768,6 +798,7 @@ impl Front {
                 }
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
+                if self.deep && self.nounset && !self.capture { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
             }
@@ -800,6 +831,8 @@ impl Front {
                         return Ok(Some(End::Unsupported));
                     }
                     OP_BIN if self.had_cmd && op == Some(b"|") => {
+                        if self.pfatal { return Ok(Some(End::Unsupported)); }
+                        self.deep |= self.pvar;
                         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
                         self.finish_stage(true, code)?;
                         self.had_cmd = false;
@@ -831,6 +864,7 @@ impl Front {
                     if header || self.had_cmd || self.closed || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
                     self.begin_stage(code)?;
                     code.emit(MARK, &[M_ARITH])?;
+                    self.deep = true;
                     let raw = text.get(2..text.len().saturating_sub(2)).unwrap_or(b"");
                     let at = start + 2 + (raw.len() - raw.trim_ascii_start().len()) as u32;
                     code.emit(QUOTED, &[at, at + raw.trim_ascii().len() as u32])?;
@@ -876,6 +910,7 @@ impl Front {
                     if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
                     self.set_st = match self.set_st {
                         1 if text == b"--" => 0,
+                        1 | 2 if matches!(text, b"-u" | b"+u" | b"nounset") => { self.nounset = true; 1 }
                         1 if matches!(text, b"-o" | b"+o") => 2,
                         1 if matches!(text.first(), Some(b'-' | b'+')) => return Ok(Some(End::Unsupported)),
                         1 => 0,
