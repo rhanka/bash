@@ -87,6 +87,15 @@ test("SZ-BC2 S5c command substitutions and backquotes match on both cores at eac
   if (candidate) assert.equal(unsup, 10);
 });
 
+test("SZ-BC2 S5c just-bash oracle rows replay on both cores at each fuel", () => {
+  const [c, snap] = ["case", "snap"].map(k => JSON.parse(readFileSync(new URL(`./cases/szbc2-s5c/subst.${k}.json`, import.meta.url))));
+  c.steps.forEach((step, k) => {
+    assert.equal(diff(step.script), false);
+    const r = exec(shipped, step.script, fuels.at(-1));
+    assert.deepEqual([r.exit, r.stdout], [snap.steps[k].exitCode, snap.steps[k].stdout], step.script);
+  });
+});
+
 test("SZ-BC2 S5c limits trip at the same point on both cores", () => {
   const s = "echo pre; echo $(echo a; echo b) `echo c`; x=\"$(echo a \"$(echo b `echo c`)\")\"; echo \"$x\" post";
   for (const value of [0n, 1n, 2n, 3n]) diff(s, [{ name: "maxSubstitutionDepth", value }]);
