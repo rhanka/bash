@@ -165,8 +165,12 @@ impl Fiber {
             // A shared one-shot call waits for room. Yielding here charges nothing.
             let (r, call) = (&m.run, matches!(m.run.phase, Phase::Lookup(_)));
             let step = call || (!r.abort && match i.op {
-                VAR | QVAR => r.off == 0 && r.held.is_none() && m.source.get(i.a as usize..).is_some_and(|s| s.starts_with(b"((")),
+                VAR | QVAR => r.off == 0 && r.held.is_none() && m.source.get(i.a as usize..i.b as usize)
+                    .is_some_and(|s| s.starts_with(b"(("))
+                    || r.off == 0 && r.held.is_none() && m.source.get(i.a as usize..i.b as usize)
+                    .is_some_and(|s| s.first() == Some(&b'#') && s.get(1..).is_some_and(|r| r.contains(&b'['))),
                 END_WORD => r.split && r.meta && !self.opts.noglob,
+                SET | APND | ASET | ASETA | ELEM | AEND | DECL => true,
                 _ => false,
             });
             if step && !self.bc_room() { return Ok(Some(Step::OutOfFuel)); }
@@ -218,14 +222,13 @@ impl Fiber {
                     let src = core::mem::replace(&mut self.vm.bc.source, KBytes::new_in(&self.live));
                     let name = bytes_in(src.get(i.a as usize..i.b as usize).ok_or(Invalid)?, &self.live)?;
                     self.vm.bc.source = src;
-                    self.bc_assign(&name, value, i.op == APND)?;
                     // Subscript arithmetic and value copies are one-shot shared calls.
-                    self.bc_defer();
+                    self.bc_step(|f| f.bc_assign(&name, value, i.op == APND))?;
                 }
-                ASET | ASETA => { self.bc_aset(&i)?; self.bc_defer(); }
-                ELEM => { self.bc_elem(&i)?; self.bc_defer(); }
-                AEND => { self.bc_aend(&i)?; self.bc_defer(); }
-                DECL => { self.bc_decl(&i)?; self.bc_defer(); }
+                ASET | ASETA => { self.bc_step(|f| f.bc_aset(&i))?; }
+                ELEM => { self.bc_step(|f| f.bc_elem(&i))?; }
+                AEND => { self.bc_step(|f| f.bc_aend(&i))?; }
+                DECL => { self.bc_step(|f| f.bc_decl(&i))?; }
                 ITER => {
                     let base = r.marks.get(i.a as usize).copied().unwrap_or(r.values.len());
                     let l = r.loops.last_mut().ok_or(Invalid)?;
@@ -462,8 +465,6 @@ impl Fiber {
                                 let elems = self.array_values(base)?;
                                 if elems.len() as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS] { return Err(Fail::Elements); }
                                 self.vm.bc.run.elems = Some(elems);
-                                // The element copies are one-shot shared work: bank the excess.
-                                self.bc_defer();
                             }
                         }
                     }
@@ -584,11 +585,7 @@ impl Fiber {
         if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
         // `${#name}` is a length; a bare `$#` stays the positional count via `scalar`.
         if let Some(rest) = span.strip_prefix(b"#") {
-            if !rest.is_empty() {
-                let v = super::arrays::bc_length(self, rest);
-                self.bc_defer();
-                return v;
-            }
+            if !rest.is_empty() { return self.bc_step(|f| super::arrays::bc_length(f, rest)); }
         }
         let (name, word) = match span.iter().position(|&c| c == b':') {
             Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
