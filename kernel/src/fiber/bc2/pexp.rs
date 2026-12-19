@@ -80,7 +80,7 @@ pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(
     let mut class = if ast.arith_nodes.is_empty() { 0 } else if assigns { P_UNSET | P_FATAL | P_ERR } else { P_UNSET | P_ERR };
     for pe in ast.param_expands.iter() {
         let name = ast.bytes(pe.parameter);
-        if name.contains(&b'[') { return Ok(None); }
+        if name.contains(&b'[') || matches!(name, b"FUNCNAME" | b"BASH_LINENO" | b"BASH_SOURCE") { return Ok(None); }
         if matches!(name, b"@" | b"*") { class |= P_LIST; }
         class |= match pe.op {
             Some(ParamOp::DefaultValue { .. } | ParamOp::UseAlternative { .. }) => 0,
