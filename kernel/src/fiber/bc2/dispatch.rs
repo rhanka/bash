@@ -48,7 +48,7 @@ pub(super) struct Run {
     marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
     open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool, esc: u32, extra: usize,
     // A condition keeps primary results private until its end publishes the last.
-    truth: i32,
+    truth: i32, cmp: usize,
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
@@ -58,8 +58,25 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, parent: None, cap: None, subst: false, abort: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
+    }
+}
+
+impl Run {
+    // `<` and `>` skip their common prefix one chunk per tick, by whole UTF-16
+    // decoder steps whose lookahead both operands share. True while a chunk remains.
+    fn skip_prefix(&mut self) -> bool {
+        let n = self.values.len();
+        let (Some(a), Some(b)) = (self.values.get(n.wrapping_sub(2)), self.values.last()) else { return false };
+        let stop = self.cmp.saturating_add(BYTE_CHUNK);
+        while self.cmp < stop {
+            let j = self.cmp;
+            let w = a.get(j).map_or(1, |&c| match c { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => 1 });
+            let Some(s) = a.get(j..j + w).filter(|s| b.get(j..j + w) == Some(*s)) else { return false };
+            self.cmp += if core::str::from_utf8(s).is_ok() { w } else { 1 };
+        }
+        true
     }
 }
 
@@ -233,13 +250,14 @@ impl Fiber {
                     self.start_call(&i)?;
                     continue;
                 }
+                TEST if matches!(i.b >> 2, 2 | 3) && r.skip_prefix() => continue,
                 TEST => {
                     let base = *r.marks.get(i.a as usize).ok_or(Invalid)?;
                     if r.values.len() != base + (i.b & 3) as usize { return Err(Invalid.into()); }
                     let rhs = if i.b & 3 == 2 { r.values.pop() } else { None };
                     let l = r.values.pop().ok_or(Invalid)?;
                     r.marks.truncate(i.a as usize);
-                    let prior = self.last_exit;
+                    let (prior, cut) = (self.last_exit, core::mem::take(&mut r.cmp));
                     // A regex syntax error has already reported status 2.
                     let ok = match i.b >> 2 {
                         T_ARITH => match self.bc_step(|f| f.eval_arith_cmd_text(&l)) {
@@ -249,7 +267,7 @@ impl Fiber {
                         },
                         T_Z => Some(l.is_empty()),
                         T_N => Some(!l.is_empty()),
-                        op => self.bc_step(|f| f.bc_cond(op, &l, rhs.as_ref().map_or(b"".as_slice(), |v| v.as_slice())))?,
+                        op => self.bc_step(|f| f.bc_cond(op, l.get(cut..).unwrap_or(b""), rhs.as_ref().and_then(|v| v.get(cut..)).unwrap_or(b"")))?,
                     };
                     let r = &mut self.vm.bc.run;
                     r.truth = ok.map_or(self.last_exit, |ok| i32::from(!ok));
