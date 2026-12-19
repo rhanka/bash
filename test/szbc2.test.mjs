@@ -282,12 +282,13 @@ test("SZ-BC2 S2a-2 words, lists, branches and loops match on both cores", () => 
 });
 
 if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz agree or return unsupported", () => {
-  const exec = (mod, script, fuel = fuels.at(-1)) => {
+  const exec = (mod, script, fuel = fuels.at(-1), ifs) => {
     const { fiber, vfs } = spawn(mod, script);
     let calls = 0, step = fiber.run(fuel);
     for (let i = 0; i < 20000 && step.tag !== "done"; i++) {
       if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
       calls++;
+      if (ifs) fiber.assignVariable(step.val.epoch, enc("IFS"), enc(ifs), undefined);
       step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
     }
     assert.equal(step.tag, "done");
@@ -345,8 +346,19 @@ if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz ag
     for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).old.exit, 2, script);
   }
   for (const script of ["echo hi; x=1; echo \"[$_]\"", "echo a; if", "echo a; (", "x='\u00e9\u00e9'; echo \"$x\" $?",
-    "for i in a b; do echo \"$i\" && false || echo $?; done; echo $#"]) {
+    "for i in a b; do echo \"$i\" && false || echo $?; done; echo $#",
+    "echo 'a\nb' x", "echo \"a\nb\" x", "echo \"\\\n\" \"a\\\nb\"", "echo \"a\nb\" # comment",
+    "for i in 'a\nb' c; do echo \"[$i]\"; done", "for i in \"a\nb\" c; do echo \"[$i]\"; done",
+    "IFS=:; echo $?", "for IFS in '" + ":".repeat(4096) + "'; do echo $? $#; done",
+    "for IFS in '" + ":".repeat(8192) + "'; do echo $?; done"]) {
     for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).unsup, false, script);
+  }
+  // A custom command leaves a long IFS: the next split words still agree.
+  for (const fuel of [1n, 4096n, fuels.at(-1)]) {
+    const script = "foo; echo $? $#; for i in a; do echo $?; done", ifs = ":".repeat(4096);
+    const old = exec(shipped, script, fuel, ifs);
+    assert.deepEqual(exec(candidate, script, fuel, ifs), old);
+    assert.equal(old.out, "0 0\n0\n");
   }
   const toks = [
     "echo", "cat", "foo", "a", "'hi'", "''", "'", "-n", "a=1", ";", ";;", "\n",
@@ -368,7 +380,7 @@ if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz ag
   const grammar = [
     "if", "then", "elif", "else", "fi", "while", "until", "for", "i", "in", "do", "done", ";", "\n", "&&", "||",
     "echo", "true", "false", "foo", "x=1", "x=$x$?", "\"$x\"", "$x", "$?", "\"$@\"", "\"$*\"", "a", "'b c'",
-    "a\\b=1", "a\"\"=1", "$LINENO", "\"$_\"", "IFS=:",
+    "a\\b=1", "a\"\"=1", "$LINENO", "\"$_\"", "IFS=:", "'a\n  b'", "\"a\n\tb\"", "\"\\\n\"", "# c",
   ];
   for (let i = 0; i < 800; i++) {
     let s = "";
@@ -377,13 +389,13 @@ if (candidate) test("SZ-BC2 S2a-1 and S2a-2 review rows and differential fuzz ag
   }
   // Valid nested scripts: most must run on the candidate and match the shipped engine.
   const pick = a => a[Math.floor(rng() * a.length)];
-  const cmd = () => pick(["echo a", "true", "false", "foo", "x=$x$?", "echo \"$x\" $?", "echo \"$_\"", "cat /none", "x=1"]);
+  const cmd = () => pick(["echo a", "true", "false", "foo", "x=$x$?", "echo \"$x\" $?", "echo \"$_\"", "cat /none", "x=1", "echo 'a\n b' c", "echo \"$x\n\" $?"]);
   const list = d => { let t = stmt(d); while (rng() < 0.4) t += pick([" && ", " || ", "; ", "\n"]) + stmt(d); return t; };
   const stmt = d => {
     const r = d > 0 ? rng() : 0;
     if (r < 0.55) return cmd();
     if (r < 0.75) return `if ${list(d - 1)}; then ${list(d - 1)};${rng() < 0.5 ? ` elif ${cmd()}; then ${list(d - 1)};` : ""}${rng() < 0.5 ? ` else ${list(d - 1)};` : ""} fi`;
-    if (r < 0.9) return `for i in a "b c"; do ${list(d - 1)}; done`;
+    if (r < 0.9) return `for ${pick(["i", "IFS"])} in a "b c" 'd\n e'; do ${list(d - 1)}; done`;
     return `${pick(["while false", "until true", "while cat /none"])}; do ${list(d - 1)}; done`;
   };
   let ran = 0;
