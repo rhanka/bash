@@ -1,6 +1,6 @@
-//! Function definitions and the lexical scope of `return`.
+//! Function definitions, the lexical scope of `return` and `break`/`continue` lowering.
 use super::*;
-use code::{DEF, FUNC, RETURN};
+use code::{BRK, DEF, FUNC, RETURN};
 
 // The body frame of a definition. Definition states: 1 after `function`, 2 after `name`
 // before `(`, 3 after `(`, 4 before the body, 5 after a `function` name.
@@ -76,5 +76,40 @@ impl Front {
         }
         self.gjmp = true;
         true
+    }
+    // `break`/`continue` [n] over the lexical loops of the current body. Crossed frames are
+    // inline compounds that are no later pipeline stage; a crossed compound marks itself.
+    pub(super) fn loop_jump(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        let (cont, want) = (self.lj == 2, self.ln.max(1));
+        self.lj = 0;
+        let (mut lv, mut pops, mut found) = (0, 0u32, None);
+        for idx in (0..self.frames.len()).rev() {
+            let k = *self.frames.get(idx).ok_or(code::Fault::Invalid)?;
+            if k == 5 {
+                lv += 1;
+                found = Some((idx, pops));
+                if lv == want { break; }
+            }
+            if !matches!(k, 1..=3 | 5..=12) || self.opens.get(idx).is_none_or(|o| o.pipe.active) { found = None; break; }
+            pops += u32::from(k >= 5);
+        }
+        let Some((idx, pops)) = found.filter(|_| lv == want || !self.capture) else { return Ok(Some(End::Unsupported)) };
+        let o = self.opens.get(idx).ok_or(code::Fault::Invalid)?;
+        let slots = if cont { o.bd } else { o.slot };
+        if slots > 0xFFFF || self.jumps.len() >= lex::SCAN_STEP || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
+        for o in self.opens.get_mut(idx + 1..).unwrap_or_default() { o.esc |= 1; }
+        (self.count, self.stmt) = (self.count + 1, true);
+        let site = code.branch(BRK, slots | pops << 16)?;
+        self.jumps.try_push((idx, cont, site))?;
+        Ok(None)
+    }
+    // Patches the pending jumps of the closing loop: continues at its save, breaks at its pop.
+    pub(super) fn land(&mut self, cont: bool, code: &mut Emitter) -> Result<(), Fail> {
+        let (idx, pc) = (self.opens.len().wrapping_sub(1), code.pc()?);
+        let mut k = 0;
+        while let Some(&(i, c, _)) = self.jumps.get(k) {
+            if i == idx && c == cont { code.patch(self.jumps.swap_remove(k).2, pc)?; } else { k += 1; }
+        }
+        Ok(())
     }
 }

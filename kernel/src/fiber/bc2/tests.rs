@@ -299,7 +299,7 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
         b"echo a\ncat <<EOF\n'", b"echo `x", b"echo $(echo", b"echo $((1",
         b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
         b"]] && $x\n time time \tdo", b"foo=(a b)",
-        b"for i in a; echo hi; do echo $i; done", b"while true; do break; done",
+        b"for i in a; echo hi; do echo $i; done", b"while true; do break | cat; done",
         b"echo $LINENO", b"echo $PIPESTATUS",
     ];
     for &script in cases {
