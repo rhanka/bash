@@ -6,6 +6,7 @@ mod code;
 mod compile;
 mod dispatch;
 mod lex;
+mod quote;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 /// Combined immutable source (`0..src_len`) and appended decoded/continuation bytes (`src_len..`).

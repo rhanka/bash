@@ -347,7 +347,7 @@ impl Front {
                     len = 2;
                 }
                 (b'\\', Some(c)) if !quoted || matches!(c, b'$' | b'`' | b'"' | b'\\') => {
-                    let w = match c { 0xF0.. => 4, 0xE0.. => 3, 0xC0.. => 2, _ => 1 }.min(rest.len());
+                    let w = quote::utf8_len(rest);
                     emit(code, QUOTED, s.at + 1, s.at + 1 + w)?;
                     (s.dqe, len) = (s.dqe | quoted, 1 + w);
                 }
