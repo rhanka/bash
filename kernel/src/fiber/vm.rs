@@ -4815,7 +4815,7 @@ impl Fiber {
         search: &mut PathSearch,
     ) -> Result<Option<Flow>, Fail> {
         if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit") {
-            let flow = self.run_builtin_io(name, args)?;
+            let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
             if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
             return Ok(flow);
         }
@@ -4869,4 +4869,9 @@ impl Fiber {
     pub(super) fn bc_record_stage(&mut self, exit: i32) -> Result<(), Fail> {
         self.record_stage_exit(exit, false)
     }
+}
+
+#[cfg(feature = "bc2")]
+impl Fiber {
+    pub(super) fn bc_arith_error(&mut self, msg: &[u8]) -> Result<(), Fail> { self.write_arith_error(msg, false) }
 }

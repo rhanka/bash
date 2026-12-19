@@ -3,8 +3,8 @@
 use super::*;
 use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
-pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_DASH: u8 = 8; pub(super) const W_VAR: u8 = 16;
-pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4;
+pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_VAR: u8 = 16;
+pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5;
 #[derive(Clone, Copy)]
 pub(super) enum Tok { Eof(u32, u32), Newline, Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
 pub(super) enum LexErr { Mem(MemError), Unsupported, Syntax { line: u32, col: u32, msg: &'static [u8] } }
@@ -23,13 +23,14 @@ fn is_delim(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b';' | b
 fn op_match(r: &[u8]) -> Result<Option<(u8, usize)>, LexErr> {
     let (a, b) = (r.first().copied().unwrap_or(0), r.get(1).copied().unwrap_or(0));
     Ok(match (a, b) {
-        (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'<', _) | (b'>', _) | (b')', _) | (b'(', b'(') => return Err(LexErr::Unsupported),
+        (b';', b';' | b'&') | (b'&', b'>') | (b'|', b'&') | (b'<', _) | (b'>', _) | (b'(', b'(') => return Err(LexErr::Unsupported),
         (b';', _) => Some((OP_SEMI, 1)),
         (b'&', b'&') => Some((OP_BIN, 2)),
         (b'&', _) => return Err(LexErr::Unsupported),
         (b'|', b'|') => Some((OP_BIN, 2)),
         (b'|', _) => Some((OP_BIN, 1)),
         (b'(', _) => Some((OP_LP, 1)),
+        (b')', _) => Some((OP_RP, 1)),
         _ => None,
     })
 }
@@ -74,6 +75,7 @@ impl Lex {
             if let Some(&(top, line)) = self.nest.last() {
                 match b {
                     None => return Err(match top {
+                        _ if self.nest.len() > 1 => LexErr::Unsupported,
                         b'\'' => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `''" },
                         b'"' => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `\"'" },
                         _ => LexErr::Unsupported,
@@ -81,7 +83,6 @@ impl Lex {
                     Some(c) if c == top => {
                         if top == b'\'' && self.nest.len() == 1 && self.flags & W_SPECIAL == 0 {
                             self.seg_e = self.at;
-                            if self.seg_s < self.seg_e && src.get(self.seg_s) == Some(&b'-') { self.flags |= W_DASH; }
                         }
                         self.nest.pop(); self.adv(src, &mut rem);
                         if top == b'\'' && self.nest.is_empty() {
@@ -91,8 +92,9 @@ impl Lex {
                     }
                     Some(b'`') if top != b'\'' => return Err(LexErr::Unsupported),
                     Some(b'\\') if top != b'\'' => self.adv2(src, &mut rem),
-                    Some(b'$') if top == b'"' && src.get(self.at + 1) == Some(&b'(') => return Err(LexErr::Unsupported),
-                    Some(b'$') if top == b'"' && src.get(self.at + 1) == Some(&b'{') => { self.push(b'}')?; self.adv2(src, &mut rem); }
+                    Some(b'$') if top == b'"' && matches!(src.get(self.at + 1), Some(b'(' | b'{')) => { self.push(if src.get(self.at + 1) == Some(&b'(') { b')' } else { b'}' })?; self.adv2(src, &mut rem); }
+                    Some(b'(') if top == b')' => { self.push(b')')?; self.adv(src, &mut rem); }
+                    Some(c @ (b'\'' | b'"')) if top == b')' => { self.push(c)?; self.adv(src, &mut rem); }
                     Some(b'{') if top == b'}' => return Err(LexErr::Unsupported),
                     Some(b'\'' | b'"') if top == b'}' => return Err(LexErr::Unsupported),
                     Some(_) => self.adv(src, &mut rem),
@@ -114,7 +116,7 @@ impl Lex {
                 (_, None) => return self.end_word(),
                 (_, Some(c)) if is_delim(c) => return self.end_word(),
                 (_, Some(b'`')) => return Err(LexErr::Unsupported),
-                (_, Some(b'$')) if matches!(src.get(self.at + 1), Some(b'(' | b'\'')) => return Err(LexErr::Unsupported),
+                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'\'') => return Err(LexErr::Unsupported),
                 // A quote, escape or expansion before the sign makes the word a command name.
                 (_, Some(c @ (b'\'' | b'"'))) => {
                     if c != b'\'' || self.at > self.tok_s { self.flags |= W_SPECIAL; }
@@ -123,11 +125,11 @@ impl Lex {
                     if c == b'\'' && self.flags & W_SPECIAL == 0 { self.seg_s = self.at; self.flags |= W_QUOTED; }
                 }
                 (_, Some(b'\\')) => { (self.flags, self.ident) = (self.flags | W_SPECIAL, false); self.adv2(src, &mut rem); }
-                (_, Some(b'$')) if src.get(self.at + 1) == Some(&b'{') => { (self.flags, self.ident) = (self.flags | W_SPECIAL | W_VAR, false); self.push(b'}')?; self.adv2(src, &mut rem); }
+                (_, Some(b'$')) if matches!(src.get(self.at + 1), Some(b'(' | b'{')) => { (self.flags, self.ident) = (self.flags | W_SPECIAL | W_VAR, false); self.push(if src.get(self.at + 1) == Some(&b'(') { b')' } else { b'}' })?; self.adv2(src, &mut rem); }
                 (_, Some(c)) => {
                     if c >= 0x80 && src.get(self.at..(self.at + 4).min(src.len())).unwrap_or(b"").utf8_chunks().next()
                         .and_then(|u| u.valid().chars().next()).is_some_and(syntax::space) { return Err(LexErr::Unsupported); }
-                    if self.at == self.tok_s { if c == b'-' { self.flags |= W_DASH; } self.ident = syntax::ident_start(c); }
+                    if self.at == self.tok_s { self.ident = syntax::ident_start(c); }
                     else if c == b'=' && self.flags & W_EQ == 0 { if self.ident { self.flags |= W_EQ; } }
                     else if self.flags & W_EQ == 0 { self.ident &= syntax::ident_byte(c); }
                     if matches!(c, b'*' | b'?' | b'[' | b'$' | b'~' | b'{' | b'}') { self.flags |= W_SPECIAL; }

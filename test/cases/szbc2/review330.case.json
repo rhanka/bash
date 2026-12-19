@@ -1,0 +1,12 @@
+{
+  "id": "szbc2/review330",
+  "title": "Stage B substitution statuses around bare assignments, [[ ]] operands and arithmetic through names",
+  "steps": [
+    {
+      "script": "[[ \"$(exit 3)\" == x ]]; a=1; echo $?; for i in \"$(exit 3)\"; do a=1; done; echo $?; a=$(exit 3) b=$((x+1)); c=1; echo $?; if [[ \"$(exit 3)\" == x ]]; then echo y; else a=1; fi; echo $?"
+    },
+    {
+      "script": "[[ \"!\" == ! ]]; echo $?; [[ a == ! ]]; echo $?; a='1+1+1+1+1+1'; echo $((a+1)); a=b; b='2+3'; echo $((a+1))"
+    }
+  ]
+}

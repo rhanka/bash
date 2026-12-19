@@ -17,9 +17,10 @@ const REQ_CUSTOM: u8 = 6;
 
 pub(super) struct Machine {
     pub(super) source: KBytes,
-    pub(super) front: compile::Front,
+    front: compile::Front,
     run: dispatch::Run,
     end: u64,
+    s_last: u64,
     req_kind: u8,
     fs_ops: KVec<(u8, u32)>,
     writing: Option<Emitter>,
@@ -31,7 +32,7 @@ impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             source: KBytes::new_in(live), front: compile::Front::new(live),
-            run: dispatch::Run::new(live), end: 0, req_kind: 0, fs_ops: KVec::new_in(live),
+            run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None,
         }
     }
@@ -80,6 +81,7 @@ impl Fiber {
             State::Done => Some(self.done_step()),
             State::Ready if fuel != 0 => {
                 if self.work.get() == u64::MAX { return Some(self.end_fail(Fail::Work)); }
+                self.vm.bc.s_last = 0;
                 self.vm.bc.end = self.work.get().saturating_add(fuel.saturating_mul(16));
                 None
             }
@@ -112,6 +114,18 @@ impl Fiber {
     pub(crate) fn bc_spent(&self) -> bool {
         self.work.get() >= self.vm.bc.end || self.should_yield_observability()
             || self.shell.root.link_exhausted()
+    }
+
+    // A shared one-shot call (arithmetic, a shell builtin, a glob) starts only with
+    // slice credit and runs to completion on the true work account, so hard limits trip
+    // at one point for every fuel. It is the one crossing step: a poll spends at most
+    // 16 × max(fuel, 16) ticks plus s_last, the largest such call in the poll.
+    pub(super) fn bc_step<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, Fail>) -> Result<T, Fail> {
+        let w = self.work.get();
+        let r = f(self);
+        let m = &mut self.vm.bc;
+        m.s_last = m.s_last.max(self.work.get().saturating_sub(w));
+        r
     }
 
     fn bc_credit(&self) -> Result<bool, Fail> {

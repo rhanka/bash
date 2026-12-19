@@ -19,6 +19,7 @@ pub(super) const RETURN: u8 = 15;
 pub(super) const NOT: u8 = 16;
 pub(super) const MARK: u8 = 17;
 pub(super) const STAGE: u8 = 18;
+pub(super) const TEST: u8 = 19;
 
 // MARK operands: compound starts, loop condition ticks, loop status slot and pipelines.
 pub(super) const M_IF: u32 = 0;
@@ -31,6 +32,7 @@ pub(super) const M_PIPE: u32 = 8;
 pub(super) const M_STAGE_END: u32 = 9;
 pub(super) const M_PIPE_END: u32 = 10;
 pub(super) const M_PIPE_ONE: u32 = 11;
+pub(super) const M_COND: u32 = 12;
 
 // STATUS operand of a bare assignment: status 0 and an unset last argument.
 pub(super) const ASSIGNED: u32 = u32::MAX;
@@ -71,7 +73,7 @@ fn arity(op: u8) -> Result<usize, Fault> {
     match op {
         END_WORD | NOT => Ok(0),
         JUMP | JZ | JNZ | RETURN | STATUS | MARK => Ok(1),
-        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER | STAGE => Ok(2),
+        LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER | STAGE | TEST => Ok(2),
         _ => Err(Invalid),
     }
 }
@@ -145,6 +147,7 @@ impl Emitter {
         let site = self.pc()?;
         match op {
             JUMP | JZ | JNZ if slot == 0 => self.emit(op, &[NONE])?,
+            CHILD => self.emit(op, &[CAPTURE, NONE])?,
             ITER => self.emit(op, &[slot, NONE])?,
             _ => return Err(Invalid),
         }
@@ -157,7 +160,7 @@ impl Emitter {
         let i = decode(&self.bytes, site.0)?;
         match i.op {
             JUMP | JZ | JNZ if i.a == NONE => {}
-            ITER if i.b == NONE => {}
+            ITER | CHILD if i.b == NONE => {}
             _ => return Err(Invalid),
         }
         let end = i.next as usize;
@@ -221,7 +224,7 @@ impl Check {
 impl Check {
     // Each successful poll examines exactly one instruction. After an error a
     // partially enqueued edge must never make the chunk executable.
-    pub(super) fn step(&mut self, entries: &[Entry]) -> Result<bool, Fault> {
+    pub(super) fn step(&mut self) -> Result<bool, Fault> {
         let left = self.left.checked_sub(1).ok_or(Invalid)?;
         self.left = usize::MAX;
         let pc = self.head;
@@ -235,13 +238,13 @@ impl Check {
             None => self.code.pc()?,
         };
         if i.next != end { return Err(Invalid); }
-        self.edges(&i, depth, entries)?;
+        self.edges(&i, depth)?;
         self.left = left;
         if self.head == NONE && (left != 0 || !self.returned) { return Err(Invalid); }
         Ok(self.head == NONE)
     }
 
-    fn edges(&mut self, i: &Insn, depth: u32, entries: &[Entry]) -> Result<(), Fault> {
+    fn edges(&mut self, i: &Insn, depth: u32) -> Result<(), Fault> {
         let (a, b) = (i.a, i.b);
         let open = depth & 1 != 0;
         let slots = depth / 2;
@@ -256,17 +259,19 @@ impl Check {
                 } else { depth | 1 }
             }
             END_WORD if open => depth.checked_add(1).ok_or(Invalid)?,
-            CHILD => {
-                let child = entries.get(a as usize).ok_or(Invalid)?;
-                if child.domain != self.entry.domain || b != child.result { return Err(Invalid); }
-                match b {
-                    CAPTURE => depth | 1,
-                    EXIT if !open => depth,
-                    _ => return Err(Invalid),
-                }
+            // An inline substitution runs its body from depth zero to the stage end at `b`.
+            // Its capture return resumes ten bytes later at the parent depth.
+            CHILD if a == CAPTURE => {
+                let at = b.checked_add(5).ok_or(Invalid)?;
+                let (end, ret) = (decode(&self.code.bytes, b)?, decode(&self.code.bytes, at)?);
+                if (end.op, end.a, end.next, ret.op, ret.a) != (MARK, M_STAGE_END, at, RETURN, CAPTURE) { return Err(Invalid); }
+                self.join(b, 0)?;
+                self.join(b.checked_add(10).ok_or(Invalid)?, depth)?;
+                0
             }
             _ if open => return Err(Invalid),
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
+            TEST if b == 2 && a.checked_add(b) == Some(slots) => a * 2,
             REDIRECT if a < 64 && b.checked_add(1) == Some(slots) => b * 2,
             ITER if a <= slots => {
                 // The iterator retains its list and pushes one element, popping the list at exhaustion.
@@ -283,11 +288,12 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
-            MARK if a <= M_PIPE_ONE => depth,
+            MARK if a <= M_COND => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());
             }
+            RETURN if a == CAPTURE && depth == 0 => return Ok(()),
             _ => return Err(Invalid),
         };
         self.join(i.next, out)

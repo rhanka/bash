@@ -1,6 +1,6 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
+use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::param::{Kind, Seg};
@@ -46,7 +46,9 @@ pub(super) struct Run {
     values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
     marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
-    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, loops: KVec<Loop>,
+    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, cond: bool,
+    // A substitution's run holds its parent; the parent receives the capture.
+    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
 }
 
@@ -54,7 +56,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, meta: false, asm: None, started: false,
+            present: false, open: false, start: 0, meta: false, asm: None, started: false, cond: false, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live) }
     }
 }
@@ -161,11 +163,26 @@ impl Fiber {
             }
             // Resuming stage snapshot/teardown charges its own ticks.
             let r = &self.vm.bc.run;
-            let resume_stage = (i.op == STAGE && r.prep.is_some())
+            let resume_stage = (matches!(i.op, STAGE | CHILD) && r.prep.is_some())
                 || (i.op == MARK && i.a == M_STAGE_END && r.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.tearing));
             if !resume_stage { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
             let mut next = i.next;
+            // An aborted command skips its words and inline substitution bodies.
+            if r.abort {
+                match i.op {
+                    CHILD => next = i.b.checked_add(10).ok_or(Invalid)?,
+                    INVOKE => {
+                        r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
+                        r.marks.truncate(i.a as usize);
+                    }
+                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS => {}
+                    _ => return Err(Invalid.into()),
+                }
+                if matches!(i.op, INVOKE | STATUS) { (r.abort, r.started, r.subst, self.last_exit) = (false, false, false, 1); }
+                r.pc = next;
+                continue;
+            }
             match i.op {
                 LIT | QUOTED | VAR | QVAR => if self.bc_piece(&i)? { continue; },
                 END_WORD => if !self.bc_end_word()? {
@@ -206,7 +223,7 @@ impl Fiber {
                 MARK if i.a == M_STAGE_END => if self.bc_stage_end()? { continue; },
                 MARK => self.bc_mark(i.a)?,
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
-                    r.phase = Phase::Ready;
+                    (r.phase, r.subst) = (Phase::Ready, false);
                     self.last_arg = r.last.take();
                     r.started = false;
                 }
@@ -214,16 +231,50 @@ impl Fiber {
                     self.start_call(&i)?;
                     continue;
                 }
+                TEST => {
+                    let base = *r.marks.get(i.a as usize).ok_or(Invalid)?;
+                    if r.values.len() != base + 2 { return Err(Invalid.into()); }
+                    let eq = r.values.get(base) == r.values.get(base + 1);
+                    r.values.truncate(base);
+                    r.marks.truncate(i.a as usize);
+                    (self.last_exit, r.started, r.cond) = (i32::from(!eq), false, false);
+                }
                 JUMP => next = i.a,
                 JZ | JNZ => {
                     if (self.last_exit == 0) == (i.op == JZ) { next = i.a; }
                 }
                 STATUS => {
                     if i.a == code::ASSIGNED { self.last_arg = None; }
-                    (self.last_exit, r.started) = (if i.a == code::ASSIGNED { 0 } else { i.a as i32 }, false);
+                    // A bare assignment keeps the status of its last substitution.
+                    let assigned = if r.subst { self.last_exit } else { 0 };
+                    (self.last_exit, r.started, r.subst) = (if i.a == code::ASSIGNED { assigned } else { i.a as i32 }, false, false);
                 }
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
-                RETURN if i.a == EXIT => return Ok(None),
+                RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
+                CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
+                    let pc = r.pc;
+                    let parent = core::mem::replace(r, Run::new(&self.live));
+                    let r = &mut self.vm.bc.run;
+                    (r.parent, r.pc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc);
+                    r.pipes.try_push(Pipe { input: None, stage: None })?;
+                    continue;
+                }
+                CHILD => if self.bc_stage_start(&Insn { op: STAGE, a: 1, b: i.b, next: i.next })? { continue; },
+                // The capture moves one block per tick, then resumes the parent after its CHILD.
+                RETURN if i.a == CAPTURE => {
+                    let buf = r.pipes.last_mut().and_then(|p| p.input.as_mut()).ok_or(Invalid)?;
+                    let (field, mut res) = (&mut r.field, Ok(()));
+                    buf.drain_front(BYTE_CHUNK, |b| if res.is_ok() { res = field.try_extend_from_slice(b); });
+                    res?;
+                    if !buf.is_empty() { continue; }
+                    let mut out = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
+                    out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+                    *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
+                    let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(r.pc)?;
+                    if c.op != CHILD { return Err(Invalid.into()); }
+                    (r.pc, r.cap, r.subst) = (c.b.checked_add(10).ok_or(Invalid)?, Some(out), true);
+                    continue;
+                }
                 _ => return Err(Invalid.into()),
             }
             self.vm.bc.run.pc = next;
@@ -249,6 +300,11 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op == M_COND {
+            self.bc_count("bash:cmd:ConditionalCommand")?;
+            (self.vm.bc.run.started, self.vm.bc.run.cond) = (true, true);
+            return Ok(());
+        }
         if op == M_PIPE {
             self.bc_start_pipe()?;
             self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?;
@@ -338,11 +394,13 @@ impl Fiber {
                     let Stage { env, state, prev_exit, exit, has_next, .. } = KBox::into_inner(stage);
                     self.env = env;
                     self.restore_state(state);
-                    self.bc_record_stage(exit)?;
+                    // A substitution stage hands its status to the parent, not to PIPESTATUS.
+                    let sub = self.vm.bc.run.parent.is_some() && self.vm.bc.run.pipes.len() == 1;
+                    if !sub { self.bc_record_stage(exit)?; }
                     if has_next {
                         let buf = self.vm.pipes.pop().ok_or(Invalid)?;
                         self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.input = Some(buf);
-                        self.last_exit = prev_exit;
+                        self.last_exit = if sub { exit } else { prev_exit };
                     }
                     self.vm.bc.run.started = false;
                     return Ok(false);
@@ -369,8 +427,9 @@ impl Fiber {
             if !r.open {
                 (r.open, r.start) = (true, r.values.len());
                 let asg = i.op == QUOTED && i.a == i.b && i.a > 0 && self.vm.bc.source.get(i.a as usize - 1) == Some(&b'=');
-                if !r.started { r.started = true; self.bc_count("bash:cmd:SimpleCommand")?; }
-                else if !asg { self.hit_coverage("bash:expansion:word_glob")?; }
+                // A bare assignment status follows only substitutions of its own command.
+                if !r.started { (r.started, r.subst) = (true, false); self.bc_count("bash:cmd:SimpleCommand")?; }
+                else if !asg && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
                 if i.op == LIT && i.a == i.b {
                     self.vm.bc.run.split = true;
                     if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
@@ -397,9 +456,12 @@ impl Fiber {
                 r.held = Some(held);
             } else if matches!(i.op, VAR | QVAR) {
                 let src = core::mem::replace(&mut m.source, KBytes::new_in(&self.live));
-                let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.scalar(n));
+                let v = src.get(i.a as usize..i.b as usize).ok_or(Invalid.into()).and_then(|n| self.bc_value(n));
                 self.vm.bc.source = src;
-                self.vm.bc.run.held = Some(v?.unwrap_or_else(|| KBytes::new_in(&self.live)));
+                match v {
+                    Err(Fail::Arith(msg)) => return self.bc_abort(&msg),
+                    v => self.vm.bc.run.held = Some(v?),
+                }
             }
             let m = &mut self.vm.bc;
             let len = m.run.held.as_ref().map_or(i.b - i.a, |v| v.len() as u32) as usize;
@@ -435,6 +497,34 @@ impl Fiber {
         Ok(false)
     }
 
+    // A name, `((a+b))` or `name:-word`, the only spans the compiler emits.
+    fn bc_value(&mut self, span: &[u8]) -> Result<KBytes, Fail> {
+        if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) {
+            return self.bc_step(|f| f.eval_arith_text(e));
+        }
+        if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
+        let (name, word) = match span.iter().position(|&c| c == b':') {
+            Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
+            None => (span, None),
+        };
+        if word.is_some() { self.hit_coverage("bash:expansion:default_value")?; }
+        let v = self.scalar(name)?.filter(|v| word.is_none() || !v.is_empty());
+        Ok(match (v, word) { (Some(v), _) => v, (None, Some(w)) => bytes_in(w, &self.live)?, _ => KBytes::new_in(&self.live) })
+    }
+
+    // An arithmetic error drops the open command: its words are skipped up to
+    // its invocation or assignment status, which ends with status 1.
+    fn bc_abort(&mut self, msg: &[u8]) -> Result<bool, Fail> {
+        self.bc_arith_error(msg)?;
+        let r = &mut self.vm.bc.run;
+        r.values.truncate(r.start);
+        r.segs.clear();
+        r.field.clear();
+        (r.held, r.asm, r.abort) = (None, None, true);
+        (r.off, r.param, r.split, r.present, r.open, r.meta) = (0, 0, false, false, false, false);
+        Ok(false)
+    }
+
     // A glob candidate uses the shared one-shot expansion and suspends on host
     // mounts. Otherwise fields and IFS delimiters load one chunk per tick.
     fn bc_end_word(&mut self) -> Result<bool, Fail> {
@@ -445,7 +535,7 @@ impl Fiber {
             let mut asm = r.asm.take();
             if r.meta && !self.opts.noglob {
                 let (mark, len) = (self.vm.glob_ops, values.len());
-                match self.finish_fields(&Ast::new_in(&self.live), &segs, &mut values, false) {
+                match self.bc_step(|f| f.finish_fields(&Ast::new_in(&f.live), &segs, &mut values, false)) {
                     Err(Fail::GlobHost) => {
                         self.vm.glob_ops = mark;
                         values.truncate(len);

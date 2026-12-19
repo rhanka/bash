@@ -1,0 +1,15 @@
+{
+  "id": "szbc2/stageb",
+  "title": "Stage B echo flags, one-operator arithmetic, quoted defaults, [[ == ]] and quoted command substitution",
+  "steps": [
+    {
+      "script": "echo -n a; echo b; echo -e 'x\\ty'; echo -E 'x\\ty'; echo -ne 'p\\n'; echo -- -n"
+    },
+    {
+      "script": "a=4; echo \"$((a+3))\" \"$((a-9))\" \"$((7-2))\"; echo \"${u:-dflt}\" \"${a:-no}\"; [[ \"$a\" == 4 ]]; echo $?; [[ x == y ]]; echo $?"
+    },
+    {
+      "script": "v=\"$(echo hi; echo there)\"; echo \"$v\"; echo \"[$(echo \"$(echo in)\")]\"; w=\"$(false)\"; echo $?; echo \"$(printf 'a\\n\\n')\" end; echo \"$(exit 3)\"; echo $?"
+    }
+  ]
+}
