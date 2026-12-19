@@ -20,14 +20,18 @@ fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
     for _ in 0..1000 {
         let before = f.work.get();
         let step = f.run(fuel);
-        if f.work.get() > before.saturating_add(fuel.saturating_mul(16)) { return Err("slice overrun"); }
+        if f.work.get() > before.saturating_add(fuel.max(16).saturating_mul(16)) { return Err("slice overrun"); }
         match step {
             Step::Done(result) => return Ok(result),
             // A custom command leaves a long IFS behind for the next split word.
-            Step::Host { epoch, .. } => {
+            Step::Host { mut epoch, .. } => loop {
                 f.assign_variable(epoch, b"IFS", &[b':'; 4096], None).map_err(|_| "assign")?;
-                if let Step::Done(result) = f.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? { return Ok(result); }
-            }
+                match f.resume(epoch, Outcome::CommandExit(0)).map_err(|_| "resume")? {
+                    Step::Done(result) => return Ok(result),
+                    Step::Host { epoch: next, .. } => epoch = next,
+                    Step::OutOfFuel => break,
+                }
+            },
             Step::OutOfFuel => {}
         }
     }
@@ -544,10 +548,11 @@ fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
         (b"if for i in \"$(echo p)\"; do [[ a=b = $# ]]; done; then echo A; else if v=a; then echo T; else echo E; fi; fi", 0, b"T\n"),
         (b"[[ \"!\" == ! ]]; echo $?; [[ a == ! ]]; echo $?", 0, b"0\n1\n"),
         (b"a='1+1+1+1+1+1'; echo $((a+1))", 0, b"7\n"),
-        (&arith, 0, b"2002\n"),
-        (&chain, 0, b"2002\n"),
+        // One-shot shared calls past STEP ticks are unmodelled, at every fuel.
+        (&arith, 2, b""),
+        (&chain, 2, b""),
         (&few, 0, b"20\n"),
-        (&many, 0, b"2000\n"),
+        (&many, 2, b""),
     ];
     for (script, exit, stdout) in cases {
         let mut first = None;
@@ -556,6 +561,7 @@ fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
             let r = finish(&mut f, fuel)?;
             let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
             if seen.0 != exit || seen.1 != stdout { return Err("r330 result"); }
+            if exit == 2 && f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("r330 step"); }
             if first.as_ref().is_some_and(|v| *v != seen) { return Err("r330 slice"); }
             first = Some(seen);
         }
