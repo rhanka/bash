@@ -43,13 +43,15 @@ the report).
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
-Slice S5c of SZ-BC2 §6.2. Rejected before effects: process substitution `<(...)`/`>(...)` (next seam), a
-substitution in command-name position, backquote bodies holding a backslash or a here-doc, and nesting deeper
-than three levels.
+Slice S5c of SZ-BC2 §6.2, first seam (S5c-1). Rejected before effects: process substitution `<(...)`/`>(...)`
+and the `$(< file)` shorthand (proposed seams S5c-2 and S5c-3), a substitution in command-name position or inside a
+braced expansion, a backslash inside a backquote of a here-doc body, a backslash-newline continuation inside backquotes, and
+nesting deeper than three levels. Pre-existing and outside this slice: after a here-doc, shipped reports
+`[[: command not found` for a following `[[ ]]` line while the candidate runs it (also on the PR base).
 
 ## Plan / Todo (lot-based)
-- [ ] Lexer: backquoted spans in words, double quotes and `$(...)` bodies; a backquote body lexer ending at its
-  closing backquote.
-- [ ] Compiler: backquote children, unquoted substitutions in split words and `for` lists.
-- [ ] Dispatch: `maxSubstitutionDepth` at substitution entry.
-- [ ] Rust tests, `test/szbc2-s5c.test.mjs` differential and fuzz, oracle case `test/cases/szbc2-s5c`.
+- [x] Lexer: backquoted spans in words, double quotes and `$(...)` bodies.
+- [x] Compiler: backquote bodies unescaped into the pool and compiled as children, unquoted substitutions in split
+  words and `for` lists, a substitution body kept closed when its end is requeued after redirects.
+- [x] Dispatch: `maxSubstitutionDepth` at substitution entry.
+- [x] Rust tests, `test/szbc2-s5c.test.mjs` differential and fuzz, oracle case `test/cases/szbc2-s5c`.
