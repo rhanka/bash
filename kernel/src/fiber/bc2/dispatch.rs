@@ -60,6 +60,8 @@ pub(super) struct Run {
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
     undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
+    // A shared redirection setup parked on a host exchange.
+    rs: Option<vm::bc_redir::BcRedir>,
 }
 
 impl Run {
@@ -68,7 +70,7 @@ impl Run {
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
-            undo: None, rd: None, lease: None, fd0: false, redir_err: false }
+            undo: None, rd: None, lease: None, fd0: false, redir_err: false, rs: None }
     }
 }
 
@@ -183,6 +185,7 @@ impl Fiber {
         if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
         loop {
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
+            if let Some(step) = self.bc_flush()? { return Ok(Some(step)); }
             let m = &mut self.vm.bc;
             let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
             if matches!(m.run.phase, Phase::PrepStdin(_)) {
@@ -207,7 +210,7 @@ impl Fiber {
             // Resuming stage snapshot/teardown or chunked VFS reads charges its own ticks.
             let r = &self.vm.bc.run;
             let resume_stage = (matches!(i.op, STAGE | CHILD) && r.prep.is_some())
-                || (i.op == REDIRECT && r.rd.is_some())
+                || (i.op == REDIRECT && (r.rd.is_some() || r.rs.is_some()))
                 || (i.op == MARK && i.a == M_STAGE_END && r.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.tearing));
             if !resume_stage { self.charge_work(1)?; }
             let r = &mut self.vm.bc.run;
@@ -709,15 +712,17 @@ impl Fiber {
 
     fn bc_redirect(&mut self, i: &Insn) -> Result<Option<Step>, Fail> {
         if let Some(rd) = self.vm.bc.run.rd.take() { return self.bc_read_redir(rd); }
+        if let Some(st) = self.vm.bc.run.rs.take() { return self.bc_redir2(|f| f.bc_redir_resume(st)); }
         let (mode, fd) = (i.a >> 4, i.a & 15);
-        if mode > 5 { return Err(Invalid.into()); }
+        if mode > 12 { return Err(Invalid.into()); }
         let r = &mut self.vm.bc.run;
         let base = *r.marks.get(i.b as usize).ok_or(Invalid)?;
         if r.marks.len() != i.b as usize + 1 || r.values.len() != base + 1 { return Err(Invalid.into()); }
         r.marks.pop();
         let mut target = r.values.pop().ok_or(Invalid)?;
         // A here-string gains a newline, a `<<-` body loses its leading tabs; both become input.
-        if mode >= 3 {
+        if mode > 9 { let u = self.vm.bc.run.undo.take(); return self.bc_redir2(|f| f.bc_redir_op(u, mode, fd, target, None)); }
+        if (3..=5).contains(&mode) {
             if mode == 3 { target.try_push(b'\n')?; }
             if mode == 5 { target = self.bc_strip_tabs(&target)?; }
             self.bc_step(|f| f.charge_work(target.len() as u64 / BYTE_CHUNK as u64 + 1))?;
@@ -739,8 +744,11 @@ impl Fiber {
         self.bc_step(|f| f.charge_work((cwd_len + target.len()) as u64 / BYTE_CHUNK as u64 + 1))?;
         let cwd = if target.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
         let Ok(path) = self.shell.root.resolve(cwd, &target) else { return self.bc_open_fail(&target, Code::NotFound, 0); };
-        // Compile admits literal VFS targets only, and cwd and noclobber are fixed for a run: never taken.
-        if path.starts_with(b"/dev/") || self.shell.root.resolve_host_mount(&path).is_some() || (self.opts.noclobber && mode == 0) { return Err(Invalid.into()); }
+        // Devices, host mounts, noclobber and the newer operators take the shared services.
+        if mode > 5 || path.starts_with(b"/dev/") || self.shell.root.resolve_host_mount(&path).is_some() || (self.opts.noclobber && mode == 0) {
+            let u = self.vm.bc.run.undo.take();
+            return self.bc_redir2(|f| f.bc_redir_op(u, mode, fd, target, Some(path)));
+        }
         self.fds.check_cap(fd, false, false, self.shell.lim.vals[array::I_FILE_DESC])?;
         if mode == 2 {
             let size = match self.shell.root.op(Op::Stat(&path)) {
@@ -757,6 +765,18 @@ impl Fiber {
             Err(code) => return self.bc_open_fail(&target, code, fd),
         }
         Ok(None)
+    }
+
+    // A shared redirection is one measured step; the command keeps its undo or parks the setup.
+    fn bc_redir2(&mut self, op: impl FnOnce(&mut Self) -> Result<vm::bc_redir::BcRedirStep, Fail>) -> Result<Option<Step>, Fail> {
+        use vm::bc_redir::BcRedirStep::{Abort, Done, Park};
+        let step = self.bc_step(op)?;
+        let r = &mut self.vm.bc.run;
+        match step {
+            Done(undo, fd0) => { (r.undo, r.fd0) = (Some(undo), r.fd0 | fd0); Ok(None) }
+            Park(st, step) => { r.rs = Some(st); Ok(Some(step)) }
+            Abort => { (r.abort, r.redir_err) = (true, true); Ok(None) }
+        }
     }
 
     fn bc_read_redir(&mut self, mut rd: KBox<RedirRead>) -> Result<Option<Step>, Fail> {
