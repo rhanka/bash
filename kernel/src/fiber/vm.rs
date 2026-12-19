@@ -1750,8 +1750,7 @@ impl Fiber {
     /// Copies the state a subshell or pipeline stage may change, and gives the child its own
     /// `BASHPID`.
     pub(super) fn save_state(&mut self) -> Result<ShellState, Fail> {
-        #[cfg(not(feature = "bc2"))]
-        self.charge_work(self.state_cost())?;
+        #[cfg(not(feature = "bc2"))] self.charge_work(self.state_cost())?;
         let params = self.clone_bytes(&self.params)?;
         let mut functions = KMap::new_in(&self.live);
         for (k, v) in self.vm.functions.iter() {
