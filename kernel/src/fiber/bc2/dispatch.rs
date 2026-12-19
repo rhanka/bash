@@ -552,6 +552,8 @@ impl Fiber {
                     if cap == 0 { return Err(Fail::Elements); }
                 }
                 if i.op == LIT && i.a == i.b {
+                    // An associative literal word is neither split nor globbed.
+                    if self.vm.bc.run.arr.is_some_and(|a| a.assoc) { return Ok(false); }
                     self.vm.bc.run.split = true;
                     if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
                     return Ok(false);
@@ -572,7 +574,7 @@ impl Fiber {
             if let Some((is_arr, star0)) = list {
                 let per = if is_arr { i.op == QVAR || split } else { name == b"@" };
                 // An unquoted `*` list splits per element, like `@`.
-                let star = (star0 && !split) || !per;
+                let star = (star0 && !split) || !per || m.run.arr.is_some_and(|a| a.assoc);
                 let v = if is_arr {
                     self.vm.bc.run.elems.as_ref().and_then(|e| e.get(at)).map(|v| v.as_slice())
                 } else {
@@ -677,6 +679,11 @@ impl Fiber {
     // its invocation or assignment status, which ends with status 1.
     fn bc_abort(&mut self, msg: &[u8]) -> Result<bool, Fail> {
         self.bc_restore_fds();
+        // An open literal leaves its target unchanged.
+        if let Some(a) = self.vm.bc.run.arr {
+            let name = self.bc_name(a.ns, a.ne)?;
+            self.arr_finish(&name, &a, false)?;
+        }
         self.bc_arith_error(msg, false)?;
         let r = &mut self.vm.bc.run;
         r.values.truncate(r.start);

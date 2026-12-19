@@ -136,9 +136,9 @@ impl Fiber {
     }
 
     // Finalizes a literal: an empty `name=()` still creates the array, and pending
-    // declare flags (attributes, readonly/export/local kind) apply to it.
+    // declare flags (attributes, readonly/export kind) apply to it.
     pub(super) fn bc_aend(&mut self, i: &Insn) -> Result<(), Fail> {
-        let (a, flags) = {
+        let (mut a, flags) = {
             let r = &mut self.vm.bc.run;
             let a = r.arr.take().ok_or(Invalid)?;
             if i.a as usize != a.base || r.values.len() != a.base || r.marks.len() != a.base {
@@ -146,18 +146,18 @@ impl Fiber {
             }
             (a, core::mem::take(&mut r.dflags))
         };
-        let name = {
-            let src = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
-            let name = bytes_in(src.slice(a.ns as usize, a.ne as usize).ok_or(Invalid)?, &self.live)?;
-            self.vm.bc.pool = src;
-            name
-        };
+        if a.skip { self.last_exit = 1; return Ok(()); }
+        let name = self.bc_name(a.ns, a.ne)?;
+        // A last key word gets an empty value.
+        if self.vm.bc.run.stash.as_ref().is_some_and(|s| s.pend.is_some()) {
+            self.arr_put(&name, None, KBytes::new_in(&self.live), &mut a)?;
+        }
         self.arr_finish(&name, &a, true)?;
         // `readonly`/`export` literal operands lock or export the array once it is built.
         let kind = ((flags >> KIND_SHIFT) & 3) as u8;
         let fl = if kind == D_READONLY { F_READONLY } else if kind == D_EXPORT { F_EXPORT } else { 0 };
         self.decl_flags_apply(&name, flags | fl)?;
-        if flags & F_VAL != 0 { self.last_exit = i32::from(self.vm.bc.run.dfail); }
+        if !a.plain { self.last_exit = i32::from(self.vm.bc.run.dfail); }
         Ok(())
     }
 
