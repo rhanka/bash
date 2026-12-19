@@ -92,7 +92,7 @@ test("S4 Group 68a: host mount, lazy VFS, fuel yields, work cap, and cleanup", a
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("S4 registry allow-list, browser flag filter, and M4_awk reported against 8 ms", async () => {
+test("S4 registry allow-list and browser flag filter", async () => {
   assert.ok(getCommandNames().includes("awk"));
   const onlyAwk = new Bash({ commands: ["awk"] });
   assert.deepEqual(onlyAwk.getCommandNames(), ["awk"]);
@@ -103,19 +103,38 @@ test("S4 registry allow-list, browser flag filter, and M4_awk reported against 8
   await new Bash({ coverage: { hit: (f) => nh.push(f) } }).exec("awk -F : -v a=1 'BEGIN { print a }'");
   assert.ok(nh.includes("cmd:flag:awk:-F") && nh.includes("cmd:flag:awk:-v"));
   assert.equal(bh.some((f) => f.startsWith("cmd:flag:")), false);
-  const m4 = new Bash({ commands: ["awk"], executionLimitProfile: "normal", files: { "/data/in.txt": fixture10k() } });
-  const check = await m4.exec("awk '{ sum += $4 } END { print sum }' /data/in.txt");
-  assert.deepEqual([check.stdout, check.stderr, check.exitCode], ["4930326\n", "", 0]);
-  for (let i = 0; i < 5; i++) await m4.exec("awk '{ sum += $4 } END { print sum }' /data/in.txt");
+});
+
+test("S8 M4_awk returns the L12 sum before and after nested capture", async t => {
+  const input = fixture10k();
+  assert.equal(Buffer.byteLength(input), 328821);
+  const m4 = new Bash({ commands: ["awk"], executionLimitProfile: "normal", files: { "/data/in.txt": input } });
+  const script = "awk '{ sum += $4 } END { print sum }' /data/in.txt";
+  const verify = ({ stdout, stderr, exitCode }) => assert.deepEqual([stdout, stderr, exitCode], ["4930326\n", "", 0]);
+  verify(await m4.exec(script));
+  const nested = `awk -v cmd="awk '{ sum += \\$4 } END { print sum }' /data/in.txt" 'BEGIN {
+    if ((cmd | getline v) == 1) print v
+    if (close(cmd) || (cmd | getline v)) exit 1
+  }'`;
+  verify(await m4.exec(nested));
+  verify(await m4.exec(script));
+
+  // L12 §5.3 data workload. Time only the top-level exec on the preloaded volume.
+  for (let i = 0; i < 20; i++) verify(await m4.exec(script));
+  globalThis.gc?.();
+  await new Promise(setImmediate);
   const times = [];
-  for (let i = 0; i < 15; i++) {
+  const start = performance.now();
+  do {
     const t0 = performance.now();
-    await m4.exec("awk '{ sum += $4 } END { print sum }' /data/in.txt");
+    const result = await m4.exec(script);
     times.push(performance.now() - t0);
-  }
+    verify(result);
+  } while (times.length < 30 || performance.now() - start < 1500);
   times.sort((a, b) => a - b);
-  const median = times[7]; const p95 = times[Math.min(times.length - 1, Math.ceil(times.length * 0.95) - 1)];
-  console.log(`M4_awk median=${median.toFixed(3)}ms p95=${p95.toFixed(3)}ms`);
-  // Owner rule 12/12: timing gates live in the bench job as ratios to just-bash 3.6.0; check only reports M4_awk.
-  if (median > 8.0) console.log(`M4_awk median ${median.toFixed(3)}ms is over the 8.0ms reference`);
+  const quantile = p => times[Math.ceil(times.length * p) - 1];
+  const median = quantile(0.5);
+  t.diagnostic(`M4_awk n=${times.length} median=${median.toFixed(3)}ms p95=${quantile(0.95).toFixed(3)}ms`);
+  // The bench job owns performance thresholds. Keep check deterministic on shared machines.
+  if (median > 8) t.diagnostic("M4_awk exceeds the 8 ms target");
 });

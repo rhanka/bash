@@ -1,0 +1,20 @@
+{
+  "id": "l14a-s8/72-pipe-coverage",
+  "title": "Flag, expression and shell hits across capture, cache reuse and nested AWK",
+  "cwd": "/w",
+  "env": {"LC_ALL":"C","TZ":"UTC"},
+  "files": {
+    "/w/data": "a:child\n"
+  },
+  "capture": {
+    "coverage": true
+  },
+  "steps": [
+    {
+      "script": "awk -F : -v k=1 'BEGIN { c=\"echo a:b; echo c:d\"; if ((c | getline) > 0) print k++,$2; if (/a/) print --k; print close(c),(c | getline v),v,k; print (c | getline v),v }'"
+    },
+    {
+      "script": "awk -v c=\"awk -F : '{ print \\$2 }' data\" 'function fetch( n) { n=(c | getline x); return n ? x : \"end\" } BEGIN { print fetch(),fetch() }'"
+    }
+  ]
+}
