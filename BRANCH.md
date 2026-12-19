@@ -1,23 +1,22 @@
-# SZ-BC2 S2b — Stage B substitutions, redirections, defaults, arithmetic, equality and echo flags
+# SZ-BC2 S4a — Complete lexing and quoting
 
 ## Objective
-Port stage B control flow to the candidate engine: `$(...)` substitutions, `>`, `>>` and `<` redirections on simple commands, `${name:-word}` defaults, `$((a+b))` and `$((a-b))`, `[[ a == b ]]` and echo `-n`, `-e` and `-E`. Test pipeline errors, function redirections, nested substitution and branch exits, and carry the stage A suites forward. Every construct the candidate does not model returns `sh2: unsupported`; invalid scripts give the shipped diagnostic.
+Complete candidate engine lexing and quoting per SZ-BC2 §6.2 row S4a: single quotes, double quotes, ANSI-C `$'...'` quotes, locale `$"..."` quotes, backslash escaping, line continuations, NUL and surrogate handling, and late failures before writes, while keeping the lexer and word scanner resumable across polls with bounded work.
 
 ## Scope / Guardrails
-- Stack `feat/szbc2-s2b` on `origin/feat/szbc2-s2a3` merged with `origin/feat/szbc2-s2a2` (round-1 fixes) in `tmp/szbc2-s2b`. Commit in the local clone.
-- Keep the default release byte-identical (shipped core gzip delta 0). Select the candidate only at compile time.
-- Use at most 900 changed lines in this slice and 150 per commit, merge commit excluded. Use only Rust, Node and shell.
-- Bounded work per poll, no recursion on input-controlled depth, no panic paths, no `core::fmt`.
+- Branch `feat/szbc2-s4a` on `origin/feat/szbc2-s2b` in `tmp/szbc2-s4a`. Commit in `tmp/lane-clone` and deliver `tmp/lane.bundle`.
+- Keep the shipped default release byte-identical (shipped core gzip delta 0, R4 delta 0). All candidate code stays behind `#[cfg(feature = "bc2")]`.
+- Hard cap 900 changed lines across the slice and 150 changed lines per commit (excluding merge commits).
+- Bounded work per poll, no recursion on input-controlled depth (explicit stacks with caps), no panic paths, no `core::fmt`, no `unsafe`, zero Python, zero third-party dependencies.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `kernel/src/fiber/bc2.rs`
   - `kernel/src/fiber/bc2/**`
-  - `kernel/src/fiber/vm.rs`
   - `test/szbc2.test.mjs`
+  - `test/szbc2-s4a.test.mjs`
   - `test/cases/szbc2/**`
-  - `test/parity/szbc2.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -39,13 +38,16 @@ Port stage B control flow to the candidate engine: `$(...)` substitutions, `>`, 
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 
 ## Feedback Loop
-Slice S2b of SZ-BC2 §6.2. Stop at the last fully tested seam if the slice does not fit, with a measured split proposal.
+Slice S4a of SZ-BC2 §6.2. Every construct not modeled returns `sh2: unsupported` before effects; invalid scripts emit the shipped diagnostic.
 
 ## Plan / Todo (lot-based)
-- [x] Merge the S2a-2 round-1 fixes and keep the S2a-3 pipeline proofs green under the unsupported contract.
-- [ ] Lower and execute stage B constructs seam by seam, each with kernel tests and differential rows.
-- [x] Record oracle snapshots for stage B cases and replay them on both cores.
-- [x] Merge the S2a-3 round-2 fixes and resolve every review-330-r1 finding with differential tests across fuel 1, 4096 and max.
-  - Aborts skip inline bodies; a capture status stays with its command; `[[ ! ...` and unary left operands are unsupported.
-  - One-shot shared work past a slice end is carried as debt and paid one quantum per poll; the validator checks substitution targets.
-- [x] Rebuild, verify byte-identical release output and R4 delta, run parity and size tests.
+- [x] **Lot 0 — Baseline & scope**
+  - [x] Confirm worktree `tmp/szbc2-s4a`, baseline gzip and R4 count, and branch boundaries.
+- [ ] **Lot 1 — Resumable pool, ANSI-C decoder and lexer quoting**
+  - [ ] Add `bc2/quote.rs` (resumable ANSI-C `$'...'` decoder with streaming UTF-8/Latin-1 recovery and UTF-8 scalar length).
+  - [ ] Add `Pool` in `bc2.rs` and update `bc2/lex.rs` for `$'...'`, `$"..."`, backslash escapes, bounded line-continuation stripping, comments in `$(...)`, NUL and UTF-16 columns.
+- [ ] **Lot 2 — Compiler and dispatch integration**
+  - [ ] Update `bc2/compile.rs` and `bc2/dispatch.rs` for `$'...'`, `$"..."`, trailing/multibyte backslash, literal `$`, static quoted command names, and pooled spans.
+- [ ] **Lot 3 — Tests, oracle snapshots and verification**
+  - [ ] Add Rust bounded-slice unit tests, `test/cases/szbc2/quoting.{case,snap}.json` oracle snapshots, and `test/szbc2-s4a.test.mjs` differential + random fuzz suite at fuels 1, 7, 4096, max.
+  - [ ] Verify cargo test suites, default release build byte-identity, R4 delta 0, parity and size-gate tests, bundle and `tmp/REPORT.md`.
