@@ -391,8 +391,6 @@ impl Front {
         if self.set_st == 2 { return Ok(Some(End::Unsupported)); }
         if self.lj != 0 { return self.loop_jump(code); }
         if self.word > 0 || self.asg || self.has_redir {
-            // A capture whose command is only redirects may be a `$(< file)` form that is not modelled.
-            if self.capture && self.word == 0 && !self.asg { return Ok(Some(End::Unsupported)); }
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt, self.pipe.simple) = (self.count + 1, true, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
