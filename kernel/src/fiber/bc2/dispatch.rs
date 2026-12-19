@@ -8,6 +8,7 @@ use crate::fiber::param::{push_escaped, Kind, Seg};
 use crate::fs::{Code, Kind as FsKind, Ok_, Op};
 
 mod forms;
+mod func;
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
@@ -20,7 +21,7 @@ struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 // Saved parent scope for one active isolated pipeline stage.
 struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
-    vals: usize, marks: usize, loops: usize, tearing: bool, left: usize, shell: bool,
+    vals: usize, marks: usize, loops: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32)>,
 }
 
 // One active multi-stage pipeline and its buffered hand-off between stages.
@@ -62,6 +63,10 @@ pub(super) struct Run {
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
     undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
+    // Active calls; a numeric `return` leaves its function once its own invocation completes.
+    calls: KVec<func::CallFrame>, ret: bool,
+    // Descriptor undo of each running redirected compound.
+    cundo: KVec<Option<FdUndo>>,
 }
 
 impl Run {
@@ -70,7 +75,7 @@ impl Run {
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
-            undo: None, rd: None, lease: None, fd0: false, redir_err: false }
+            undo: None, rd: None, lease: None, fd0: false, redir_err: false, calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live) }
     }
 }
 
@@ -122,6 +127,8 @@ impl Fiber {
             args.try_push(core::mem::replace(value, KBytes::new_in(&self.live)))?;
         }
         self.args.clear();
+        if let Some(body) = self.bc_fn(&name) { return self.bc_enter(body, &name, args, last); }
+        self.vm.bc.run.ret = name.as_slice() == b"return" && !self.vm.bc.run.calls.is_empty() && func::ret_ok(&args);
         self.bc_builtin_hit(&name)?;
         let call = Call { name, args, search: vm::PathSearch::default() };
         let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
@@ -222,10 +229,11 @@ impl Fiber {
                         r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
                         r.marks.truncate(i.a as usize);
                     }
-                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT => {}
+                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT | code::RSAVE => {}
+                    MARK if i.a == code::M_RENTRY => {}
                     _ => return Err(Invalid.into()),
                 }
-                if matches!(i.op, INVOKE | STATUS) {
+                if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
                     if i.op == STATUS && i.a == code::ASSIGNED && r.redir_err { self.last_arg = None; }
                     self.bc_restore_fds();
                     let r = &mut self.vm.bc.run;
@@ -279,6 +287,7 @@ impl Fiber {
                     let r = &mut self.vm.bc.run;
                     (r.phase, r.subst, r.started, r.fd0, r.redir_err) = (Phase::Ready, false, false, false, false);
                     self.last_arg = r.last.take();
+                    if core::mem::take(&mut r.ret) { self.bc_leave()?; continue; }
                 }
                 INVOKE => {
                     self.start_call(&i)?;
@@ -327,6 +336,14 @@ impl Fiber {
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
                 RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
+                RETURN if i.a == code::FUNC => { self.bc_leave()?; continue; }
+                code::DEF => self.bc_define(&i)?,
+                code::BRK => next = self.bc_jump(&i)?,
+                code::RSAVE => {
+                    let u = r.undo.take();
+                    r.cundo.try_push(u)?;
+                    (r.started, r.fd0, r.redir_err, next) = (false, false, false, i.a);
+                }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
                     let pc = r.pc;
                     let parent = core::mem::replace(r, Run::new(&self.live));
@@ -376,6 +393,7 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op >= code::M_RENTRY { return self.bc_cred_mark(op); }
         if op >= code::M_CASE { return self.bc_form_mark(op); }
         if op == M_SUB || op == M_GROUP {
             self.bc_count(if op == M_SUB { "bash:cmd:Subshell" } else { "bash:cmd:Group" })?;
@@ -454,12 +472,14 @@ impl Fiber {
                 let has_next = i.a & 1 != 0;
                 let input = self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.input.take();
                 let state = self.save_state()?;
+                let mut fns = KVec::new_in(&self.live);
+                fns.try_extend_from_slice(&self.vm.bc.fns)?;
                 self.bc_setup_stage(input, has_next)?;
                 let prior_env = core::mem::replace(&mut self.env, prep.env);
                 let r = &mut self.vm.bc.run;
                 let stage = Stage {
                     env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
-                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), tearing: false, left: 0, shell: i.a == 2,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), tearing: false, left: 0, shell: i.a == 2, fns,
                 };
                 let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
                 r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
@@ -481,8 +501,8 @@ impl Fiber {
         while !self.bc_spent() {
             if stage.left == 0 {
                 let Some(pos) = self.env.len().checked_sub(1) else {
-                    let Stage { env, state, prev_exit, exit, has_next, shell, .. } = KBox::into_inner(stage);
-                    self.env = env;
+                    let Stage { env, state, prev_exit, exit, has_next, shell, fns, .. } = KBox::into_inner(stage);
+                    (self.env, self.vm.bc.fns) = (env, fns);
                     self.restore_state(state);
                     // A subshell keeps its status and drops its own pipe entry.
                     if shell { self.vm.bc.run.pipes.pop(); return Ok(false); }
