@@ -56,7 +56,7 @@ test("B2 rotates every M4 row across three processes per engine", () => {
   const rows = Object.fromEntries(ids.map(id => [id, measureAdditionalRow(entries, id, run).row]));
   assert.deepEqual(order, ids.flatMap(id =>
     ["ours", "base", "ref", "base", "ref", "ours", "ref", "ours", "base"].map(n => id + n)));
-  for (const id of Object.keys(M4)) assert.deepEqual(rows[id], { ours: 1, base: 2, baseP95: 2, ref: 10, ratio: 0.1 });
+  for (const id of Object.keys(M4)) assert.deepEqual(rows[id], { ours: 1, base: 2, baseP95: 2, ref: 10, ratio: 0.1, oursSpread: 0, baseSpread: 0 });
 });
 
 test("M4 accepts only L12 batches and the slow reference exception", () => {

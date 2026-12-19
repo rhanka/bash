@@ -6,10 +6,11 @@
 // only data: the package under test. There is no fallback to PR judges, except
 // the declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no bench/).
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readJson, repoRoot, sha256File } from "../tools/lib.mjs";
+import { readJson, repoRoot, sha256File, walk } from "../tools/lib.mjs";
 import * as localGate from "./speed-gate.mjs";
 import * as localWork from "./workloads.mjs";
 import * as localFetch from "./fetch-engines.mjs";
@@ -394,6 +395,22 @@ export async function probeEngine(Bash, role) {
   if (role !== "ref" && !runs) throw new Error(role + " wrong engine: no kernel Fiber.run");
 }
 
+/** sha256 over every shipped file under dist/js (the JS host files and
+ * kernel/kernel.core.wasm), path-qualified, so two trees whose shipped artifacts
+ * are byte-identical compare equal. This is the rule-(a) identity check of the
+ * noise-robust breach-row gate: same bytes ⇒ any base-vs-PR timing delta is
+ * runner noise, never a regression. */
+export function shippedArtifactDigest(root) {
+  const dir = join(root, "dist", "js");
+  const h = createHash("sha256");
+  for (const p of walk(dir)) {
+    h.update(relative(dir, p).split(sep).join("/"));
+    h.update("\0");
+    h.update(readFileSync(p));
+  }
+  return h.digest("hex");
+}
+
 // Bind each role to its own installation and compare both packaged loaders
 // with the corresponding release. Identical base and PR hashes are legal.
 export function verifyEngines(labels, { engines, baseRoot, prRoot, pin }, exec = run) {
@@ -415,6 +432,7 @@ export function verifyEngines(labels, { engines, baseRoot, prRoot, pin }, exec =
       const sha = sha256File(assertEntryInside(root, core));
       if (sha !== sha256File(join(source, core))) throw new Error(role + " wrong engine: packed core differs from release");
       records[role].coreSha256 = sha;
+      records[role].shippedSha256 = shippedArtifactDigest(source);
     }
     exec(`const { Bash } = await import(${JSON.stringify(pathToFileURL(entry))}); await (${probeEngine})(Bash, "${role}");`, [], prRoot);
   }
@@ -422,7 +440,13 @@ export function verifyEngines(labels, { engines, baseRoot, prRoot, pin }, exec =
 }
 
 // Keep the G-0 methods and reseed only the rows voided by runner validity.
-export function measureRequired(labels, { work, gate, b2 }, prRoot, exec = run) {
+// `noise.identical` says the shipped artifacts (wasm + JS host) are
+// byte-identical between base and PR, so a breach-row timing delta is noise
+// (rule (a)); every row also carries the relative spread of its own samples so
+// the judge can derive the spread-based noise margin (rule (b)).
+export function measureRequired(labels, { work, gate, b2, noise = {} }, prRoot, exec = run) {
+  const identical = noise.identical === true;
+  const relSpread = gate.relSpread ?? localGate.relSpread;
   const rowMs = {};
   const warmSeeds = { M2: 11, M3a: 21, M1c: 31 };
   const result = b2.runAttempts((attempt, ids) => {
@@ -434,10 +458,11 @@ export function measureRequired(labels, { work, gate, b2 }, prRoot, exec = run) 
         const samples = id === "M1" ? measureCold(labels, work, gate, prRoot, exec)
           : measureWarm(labels, work, gate, prRoot, { kind: id, seed: warmSeeds[id] + attempt, exec });
         rows[id] = { ours: gate.median(samples.ours), ref: gate.median(samples.ref),
-          base: gate.median(samples.base), baseP95: gate.p95(samples.base) };
+          base: gate.median(samples.base), baseP95: gate.p95(samples.base),
+          oursSpread: relSpread(samples.ours), baseSpread: relSpread(samples.base), identical };
       } else {
         const measured = b2.measureAdditionalRow(labels, id, exec, prRoot);
-        rows[id] = measured.row;
+        rows[id] = { ...measured.row, identical };
         rssSeeds = measured.rssSeeds ?? rssSeeds;
       }
       rowMs[id] = (rowMs[id] ?? 0) + performance.now() - start;
@@ -480,7 +505,13 @@ async function main(argv = process.argv.slice(2)) {
   const baseUrl = JSON.stringify(stage(baseRoot, "base"));
   const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]];
   const engineRecords = verifyEngines(labels, { engines, baseRoot, prRoot, pin });
-  const { attempt, rows: pass, rssSeeds, rowMs, decision } = measureRequired(labels, { work, gate, b2 }, prRoot);
+  // Rule (a) of the noise-robust breach-row gate: when the shipped artifacts
+  // (kernel.core.wasm + every JS host file under dist/js) are byte-identical
+  // between base and PR, a breach row cannot fail on a pure timing delta.
+  const artifactsIdentical = engineRecords.ours.coreSha256 === engineRecords.base.coreSha256
+    && engineRecords.ours.shippedSha256 === engineRecords.base.shippedSha256;
+  const { attempt, rows: pass, rssSeeds, rowMs, decision } = measureRequired(labels,
+    { work, gate, b2, noise: { identical: artifactsIdentical } }, prRoot);
   Object.assign(decision.metrics, {
     M2_fam2: { verdict: "na", reason: "two-family M2 awaits split loading" },
     M1b: { verdict: "follow-up", reason: "browser harness: bench/browser-metrics.mjs" },
@@ -525,7 +556,7 @@ async function main(argv = process.argv.slice(2)) {
   const result = {
     version: 2, slice: "SZ-BC2 B2", judgesFrom: from, attempt, verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
-    engineRecords, metrics: pass, decision, rssSeeds, rowMs, required: b2.REQUIRED,
+    engineRecords, artifactsIdentical, metrics: pass, decision, rssSeeds, rowMs, required: b2.REQUIRED,
     fullTable, sampling: { M4: "L12 §5.3 Data/FS" },
     baseline: fullTable ? b2.baselineProposal(pass, decision) : null,
     runner: { runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT,
@@ -559,7 +590,13 @@ export function renderMarkdown(r, work) {
   const open = r.openBreaches ?? r.decision?.openBreaches ?? [];
   const openLines = open.length === 0 ? ["Open breaches (G1 must close): none."]
     : ["Open breaches (G1 must close):", ...open.map((b) =>
-      `- ${b.metric}: ours ${fmt(b.ours)} vs base ${fmt(b.base)}, ref ${fmt(b.ref)}, ratio to just-bash ${b.ratio?.toFixed(3)} (cap ${b.ratioCap}), absolute target ${b.absolute ?? "set at G-0"}, ceiling ${b.ceiling === undefined || b.ceiling === null ? "unpinned (OD15)" : fmt(b.ceiling)}`)];
+      `- ${b.metric}: ours ${fmt(b.ours)} vs base ${fmt(b.base)}, ref ${fmt(b.ref)}, ratio to just-bash ${b.ratio?.toFixed(3)} (cap ${b.ratioCap}), absolute target ${b.absolute ?? "set at G-0"}, ceiling ${b.ceiling === undefined || b.ceiling === null ? "unpinned (OD15)" : fmt(b.ceiling)}${Number.isFinite(b.noiseMarginRel) ? `, breach-row noise margin ${(b.noiseMarginRel * 100).toFixed(1)}%` : ""}`)];
+  // Noise rows (rule (a)): shipped artifacts byte-identical to base, so the row's
+  // base-vs-PR delta is a pure timing delta and cannot fail the job.
+  const noiseRows = r.noise ?? r.decision?.noise ?? [];
+  const noiseLines = noiseRows.length === 0 ? ["Noise rows (byte-identical shipped artifacts, timing delta only): none."]
+    : ["Noise rows (byte-identical shipped artifacts, timing delta only):", ...noiseRows.map((n) =>
+      `- ${n.metric}: ours ${fmt(n.ours)} vs base ${fmt(n.base)}, ref ${fmt(n.ref)}, ratio to just-bash ${n.ratio?.toFixed(3)} (cap ${n.ratioCap}), absolute target ${n.absolute ?? "set at G-0"}, noise margin ${Number.isFinite(n.marginRel) ? `${(n.marginRel * 100).toFixed(1)}%` : "n/a"}`)];
   // SZ-A9 info block: rendered after the table, never inside it and never part of
   // the verdict. A missing or failed comparison still prints one line.
   const s = r.snapshot ?? {};
@@ -587,6 +624,7 @@ export function renderMarkdown(r, work) {
   ];
   return [`## ${r.slice ?? "SZ-0b"} speed baseline`, ``,
     `Judges: ${r.judgesFrom}. Attempts: ${r.attempt}. Verdict: **${r.verdict}**.`,
+    `Shipped artifacts (kernel.core.wasm + JS host files under dist/js, sha256) byte-identical to base: ${r.artifactsIdentical === true ? "yes" : r.artifactsIdentical === false ? "no" : "unknown"}.`,
     r.required ? `Pending reference records for B3 are ${r.decision.pending.join(", ") || "none"}. M5 is in bytes. Other values are in ms.` :
     `G-0 baseline proposal (freeze RECORDED.M1c at OD14): M1c reference ${fmt(bl.ref)} ms, ours ${fmt(bl.ours)} ms, base ${fmt(bl.base)} ms.`,
     "M2 covers zero loaded families; two-family M2, M1b and M1d are follow-up/provisional (OD14 freezes M1b/M1d at G-0).", ``,
@@ -599,6 +637,7 @@ export function renderMarkdown(r, work) {
     ...snapLines, ...m2xLines, ``,
     ...wlLines, ``,
     ...openLines, ``,
+    ...noiseLines, ``,
     `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip; browser entry ${r.sizes.browserEntry ?? "?"} (from package.json metadata only).`,
     `Command names: ours via ${r.names.ours?.via ?? "?"} (${r.names.ours?.count ?? "?"}), ref via ${r.names.ref?.via ?? "?"} (${r.names.ref?.count ?? "?"}).`,
     ...r.ownerNotices.map((n) => `Owner notice: ${n}`)].join("\n");
