@@ -20,6 +20,12 @@ pub(super) const NOT: u8 = 16;
 pub(super) const MARK: u8 = 17;
 pub(super) const STAGE: u8 = 18;
 pub(super) const TEST: u8 = 19;
+pub(super) const ASET: u8 = 20;
+pub(super) const ASETA: u8 = 21;
+pub(super) const AEND: u8 = 22;
+pub(super) const ELEM: u8 = 23;
+pub(super) const APND: u8 = 24;
+pub(super) const DECL: u8 = 25;
 
 // MARK operands: compound starts, loop condition ticks, loop status slot and pipelines.
 pub(super) const M_IF: u32 = 0;
@@ -38,6 +44,14 @@ pub(super) const M_CEND: u32 = 13;
 pub(super) const M_PAT: u32 = 14;
 pub(super) const M_RELIT: u32 = 15;
 pub(super) const M_ARITH: u32 = 16;
+pub(super) const M_DECL: u32 = 17;
+// Sentinel bit above the low M_DECL byte: a packed declare mark always has it,
+// so a bare MARK operand of M_DECL itself stays invalid.
+const M_DECL_PACK: u32 = 0x100;
+pub(super) fn pack_decl(flags: u16) -> u32 { M_DECL | M_DECL_PACK | (u32::from(flags) << 9) }
+pub(super) fn decl_mark_flags(a: u32) -> Option<u16> {
+    if a & 0xFF == M_DECL && a & M_DECL_PACK != 0 { Some((a >> 9) as u16) } else { None }
+}
 
 // TEST operand: operand count in the low two bits, then the operation. Binary
 // operations index the shared condition table; unary ones take one operand.
@@ -47,6 +61,8 @@ pub(super) const T_ARITH: u32 = 13;
 
 // STATUS operand of a bare assignment: status 0 and an unset last argument.
 pub(super) const ASSIGNED: u32 = u32::MAX;
+// STATUS operand of a decl-only command: keep the status its DECL op already set.
+pub(super) const KEEP: u32 = u32::MAX - 1;
 
 pub(super) const SHELL: u8 = 0;
 pub(super) const EXIT: u32 = 0;
@@ -83,8 +99,9 @@ impl From<Fault> for Fail {
 fn arity(op: u8) -> Result<usize, Fault> {
     match op {
         END_WORD | NOT => Ok(0),
-        JUMP | JZ | JNZ | RETURN | STATUS | MARK => Ok(1),
+        JUMP | JZ | JNZ | RETURN | STATUS | MARK | AEND => Ok(1),
         LIT | VAR | QUOTED | QVAR | SET | INVOKE | CHILD | REDIRECT | ITER | STAGE | TEST => Ok(2),
+        ASET | ASETA | ELEM | APND | DECL => Ok(2),
         _ => Err(Invalid),
     }
 }
@@ -260,14 +277,22 @@ impl Check {
         let open = depth & 1 != 0;
         let slots = depth / 2;
         let out = match i.op {
-            LIT | QUOTED | VAR | QVAR | SET => {
+            LIT | QUOTED | VAR | QVAR => {
                 if b > self.pool || a > b || (a == b && !matches!(i.op, LIT | QUOTED)) {
                     return Err(Invalid);
                 }
-                if i.op == SET {
-                    if open { return Err(Invalid); }
-                    depth.checked_sub(2).ok_or(Invalid)?
-                } else { depth | 1 }
+                depth | 1
+            }
+            SET | APND | DECL => {
+                if b > self.pool || a > b || a == b { return Err(Invalid); }
+                if open { return Err(Invalid); }
+                depth.checked_sub(2).ok_or(Invalid)?
+            }
+            // One array literal element: a key span, or (NONE, auto index).
+            ELEM => {
+                if open { return Err(Invalid); }
+                if !(a == NONE || (b <= self.pool && a <= b)) { return Err(Invalid); }
+                depth.checked_sub(2).ok_or(Invalid)?
             }
             END_WORD if open => depth.checked_add(1).ok_or(Invalid)?,
             // An inline substitution runs its body from depth zero to the stage end at `b`.
@@ -281,6 +306,8 @@ impl Check {
                 0
             }
             _ if open => return Err(Invalid),
+            ASET | ASETA => depth,
+            AEND if a <= slots => a * 2,
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
             TEST if (b & 3) == 1 + u32::from(b >> 2 < T_Z) && b >> 2 <= T_ARITH && a.checked_add(b & 3) == Some(slots) => a * 2,
             REDIRECT if a < 64 && b.checked_add(1) == Some(slots) => b * 2,
@@ -299,7 +326,8 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
-            MARK if a <= M_ARITH => depth,
+            // A declare mark packs its flags above the low M_DECL byte, behind the sentinel bit.
+            MARK if a <= M_ARITH || decl_mark_flags(a).is_some() => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());

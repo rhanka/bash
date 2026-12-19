@@ -323,7 +323,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   for (const script of [
     "f() { echo a; }; f", "foo() { echo a; }; foo",
     "cat <<EOF\n it's\nEOF", "echo a\ncat <<EOF\n'\nEOF",
-    "{> { do", "]] && $x\n time time \tdo", "foo=(a b)",
+    "{> { do", "]] && $x\n time time \tdo",
     "for i; do echo $i; done", "for i\ndo echo $i; done",
     "b=c; a${b}=1; echo $?", "true && ; echo a",
     "until true; do echo; done until true; do echo; done", "echo $LINENO\necho $LINENO", "for i in 1 2; do\necho $LINENO\ndone",
