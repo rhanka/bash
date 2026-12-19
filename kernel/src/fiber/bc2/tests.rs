@@ -569,3 +569,34 @@ fn review_330_rows_match_or_reject_with_bounded_slices() -> Test {
     }
     Ok(())
 }
+
+// Stage D: arithmetic precedence and short circuit, `(( ))` statuses and errors, and
+// `[[ ]]` logic, patterns and regex agree at every slice; unmodelled forms reject first.
+#[test]
+fn stage_d_rows_agree_at_every_slice_or_reject() -> Test {
+    let cases: &[(&[u8], i32, &[u8])] = &[
+        (b"a=5; echo $(( 1 + 2 * 3 )) $(( 2**3**2 )) $(( a > 3 ? a * 2 : 0 )) $(( a += 2, a << 1 )) $a", 0, b"7 512 10 14 7\n"),
+        (b"x=0; (( x++ || x++ )); echo $x $?; echo $(( 0 && y++ )) $(( 1 || (y=5) )); (( 0 )); echo $?", 0, b"2 0\n0 1\n1\n"),
+        (b"echo $(( 1 / 0 )) x; echo $?; (( 5 % 0 )); echo $?; (( 08 == 1 )); echo $?", 0, b"1\n1\n1\n"),
+        (b"i=0; while (( i < 3 )); do echo $i; (( i++ )); done; ! (( i - 3 )) && echo t", 0, b"0\n1\n2\nt\n"),
+        (b"[[ a < b && 3 -lt 10 ]]; echo $?; [[ ( a == b || c == c ) && ! ( d == e ) ]]; echo $?; [[ -z '' && -n x ]]; echo $?", 0, b"0\n0\n0\n"),
+        (b"p='a?c'; [[ abc == $p ]]; echo $?; [[ abc == \"$p\" ]]; echo $?; [[ abc =~ ^a.c$ ]]; echo $?; [[ a.c =~ 'a.c' ]]; echo $?", 0, b"0\n1\n0\n0\n"),
+    ];
+    for &(script, exit, stdout) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1 != stdout { return Err("stage d result"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("stage d slice"); }
+            first = Some(seen);
+        }
+    }
+    for script in [b"(( $x ))".as_slice(), b"echo ((1))", b"(( 1 )) x", b"[[ a == b ) ]]", b"[[ x =~ (a) ]]", b"[[ -f x ]]", b"echo $(( LINENO ))"] {
+        let mut f = spawn(&[b"echo a; ".as_slice(), script].concat(), &[])?;
+        let r = finish(&mut f, 1)?;
+        if r.exit != 2 || f.work.cmds.get() != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("stage d unsup"); }
+    }
+    Ok(())
+}
