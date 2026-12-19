@@ -1,6 +1,6 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
+use super::code::{Fault::Invalid, Insn, ITER, JUMP, JNZ, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::param::{Kind, Seg};
@@ -265,9 +265,9 @@ impl Fiber {
             self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?;
             return Ok(());
         }
-        if op == M_PIPE_END {
-            self.vm.bc.run.pipes.pop().ok_or(Invalid)?;
-            self.bc_finish_pipe()?;
+        if op == M_PIPE_END || op == M_PIPE_ONE {
+            if op == M_PIPE_END { self.vm.bc.run.pipes.pop().ok_or(Invalid)?; }
+            self.bc_finish_pipe(if op == M_PIPE_END { 2 } else { 1 })?;
             self.vm.bc.run.started = false;
             return Ok(());
         }

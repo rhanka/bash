@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, ITER, JNZ, JUMP, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
+use code::{Patch, ITER, JNZ, JUMP, JZ, MARK, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, NOT, QUOTED, QVAR, SET, STAGE, STATUS, VAR};
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -84,9 +84,9 @@ pub(super) struct Front {
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
 }
-// Pending pipeline entry jump, stage start, multi-stage flag and `!` negation.
+// Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
-struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool }
+struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
 // One open compound: pending false branch, end patch base, loop head, for header and outer pipe.
 #[derive(Default)]
 struct Open { site: Option<Patch>, base: usize, top: u32, n: u32, slot: u32, name: (u32, u32), els: bool, until: bool, is_for: bool, pipe: PipeState }
@@ -220,7 +220,7 @@ impl Front {
         if self.set_st == 2 { return Ok(Some(End::Unsupported)); }
         if self.word > 0 || self.asg {
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
-            (self.count, self.stmt) = (self.count + 1, true);
+            (self.count, self.stmt, self.pipe.simple) = (self.count + 1, true, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
             else { code.emit(STATUS, &[code::ASSIGNED])?; }
         }
@@ -239,7 +239,9 @@ impl Front {
             self.pipe.active = false;
         } else if let Some(jump) = self.pipe.jump.take() {
             code.patch(jump, self.pipe.start)?;
+            if self.pipe.simple { code.emit(MARK, &[M_PIPE_ONE])?; }
         }
+        self.pipe.simple = false;
         if self.pipe.neg {
             code.emit(NOT, &[])?;
             self.pipe.neg = false;

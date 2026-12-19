@@ -127,7 +127,7 @@ fn every_successor_and_return_must_be_provable() -> Test {
         (RETURN, &[CAPTURE][..]), (JUMP, &[0]), (STATUS, &[42]), (LIT, &[1, 0]),
         (VAR, &[0, 4]), (QVAR, &[1, 1]), (END_WORD, &[]), (INVOKE, &[0, 0]),
         (INVOKE, &[u32::MAX, 1]), (SET, &[0, 1]), (REDIRECT, &[1, 0]), (ITER, &[1, 0]),
-        (STAGE, &[2, 0]), (STAGE, &[0, 1]), (MARK, &[M_PIPE_END + 1]),
+        (STAGE, &[2, 0]), (STAGE, &[0, 1]), (MARK, &[M_PIPE_ONE + 1]),
     ] {
         let mut e = Emitter::new(&live);
         e.emit(op, args)?;

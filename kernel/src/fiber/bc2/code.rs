@@ -30,6 +30,7 @@ pub(super) const M_STMT: u32 = 7;
 pub(super) const M_PIPE: u32 = 8;
 pub(super) const M_STAGE_END: u32 = 9;
 pub(super) const M_PIPE_END: u32 = 10;
+pub(super) const M_PIPE_ONE: u32 = 11;
 
 // STATUS operand of a bare assignment: status 0 and an unset last argument.
 pub(super) const ASSIGNED: u32 = u32::MAX;
@@ -282,7 +283,7 @@ impl Check {
                 depth
             }
             NOT | STATUS => depth,
-            MARK if a <= M_PIPE_END => depth,
+            MARK if a <= M_PIPE_ONE => depth,
             RETURN if a == self.entry.result && depth == 0 => {
                 self.returned = true;
                 return Ok(());

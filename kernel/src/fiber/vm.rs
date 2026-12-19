@@ -4798,8 +4798,8 @@ impl Fiber {
         Ok(self.vm.opt.pipe_starts.try_push(self.vm.opt.pipe_vals.len() as u32)?)
     }
 
-    pub(super) fn bc_finish_pipe(&mut self) -> Result<(), Fail> {
-        self.finish_pipeline_end(2, false, false, false).map(|_| ())
+    pub(super) fn bc_finish_pipe(&mut self, kind: u8) -> Result<(), Fail> {
+        self.finish_pipeline_end(kind, false, false, false).map(|_| ())
     }
 
     pub(super) fn bc_setup_stage(&mut self, input: Option<KChunks>, next: bool) -> Result<(), Fail> {
