@@ -39,12 +39,13 @@ struct Call {
 }
 
 struct RedirRead { path: KBytes, target: KBytes, fd: u32, size: u64, off: u64, buf: KChunks }
-struct StdinPrep { call: KBox<Call>, buf: KChunks, at: u64 }
+struct StdinPrep { call: KBox<Call>, ready: vm::BcReady, buf: KChunks, at: u64 }
 struct BcLease { prior: KChunks, pos: Option<(KRc<OpenFile>, u64)>, fd0: FdEntry }
 
 enum Phase {
     Ready,
     PrepStdin(KBox<StdinPrep>),
+    Start(KBox<Call>, vm::BcReady),
     Lookup(KBox<Call>),
     Waiting,
 }
@@ -138,13 +139,7 @@ impl Fiber {
         self.bc_builtin_hit(&name)?;
         let call = Call { name, args, search: vm::PathSearch::default() };
         let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
-        self.vm.bc.run.phase = match &self.fds.std[0] {
-            FdEntry::Input(f) if !f.device => {
-                let at = if self.fds.grouped() { f.group_pos.get() } else { f.pos.get() };
-                Phase::PrepStdin(KBox::try_new_in(StdinPrep { call, buf: KChunks::new_in(&self.live), at }, &self.live).map_err(|(_, e)| e)?)
-            }
-            _ => Phase::Lookup(call),
-        };
+        self.vm.bc.run.phase = Phase::Lookup(call);
         self.vm.bc.run.last = last;
         Ok(())
     }
@@ -169,22 +164,26 @@ impl Fiber {
 
     fn poll_call(&mut self, mut call: KBox<Call>) -> Result<Option<Step>, Fail> {
         let Call { name, args, search } = &mut *call;
-        let flow = self.bc_lookup(name, args, search)?;
-        match flow {
-            None => {
-                self.vm.bc.run.phase = Phase::Lookup(call);
-                Ok(Some(Step::OutOfFuel))
+        match self.bc_lookup(name, args, search)? {
+            vm::BcLook::Prep(ready) => {
+                let at = match &self.fds.std[0] { FdEntry::Input(f) | FdEntry::ReadWrite(f) => if self.fds.grouped() { f.group_pos.get() } else { f.pos.get() }, _ => 0 };
+                self.vm.bc.run.phase = Phase::PrepStdin(KBox::try_new_in(StdinPrep { call, ready, buf: KChunks::new_in(&self.live), at }, &self.live).map_err(|(_, e)| e)?);
+                Ok(None)
             }
+            vm::BcLook::Done(flow) => self.bc_handle_flow(Some(call), flow),
+        }
+    }
+
+    fn bc_handle_flow(&mut self, call: Option<KBox<Call>>, flow: Option<Flow>) -> Result<Option<Step>, Fail> {
+        match flow {
+            None => { if let Some(call) = call { self.vm.bc.run.phase = Phase::Lookup(call); } Ok(Some(Step::OutOfFuel)) }
             Some(Flow::Host(pending, req)) => {
-                if matches!(pending, Pending::ResolveStat) {
-                    self.vm.bc.run.phase = Phase::Lookup(call);
-                }
+                if matches!(pending, Pending::ResolveStat) { if let Some(call) = call { self.vm.bc.run.phase = Phase::Lookup(call); } }
                 Ok(Some(self.host(pending, req)))
             }
             Some(Flow::Next) => Ok(None),
             Some(Flow::Yield) if self.has_active_cmd() => Ok(Some(Step::OutOfFuel)),
             Some(Flow::Exit) if self.vm.exit_script => Ok(None),
-            Some(Flow::Exit) => Err(Invalid.into()),
             Some(Flow::Fail(f)) => Err(f),
             _ => Err(Invalid.into()),
         }
@@ -207,8 +206,15 @@ impl Fiber {
             let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
             if matches!(m.run.phase, Phase::PrepStdin(_)) {
                 let Phase::PrepStdin(prep) = core::mem::replace(&mut m.run.phase, Phase::Ready) else { return Err(Invalid.into()) };
-                let Some(call) = self.bc_prep_stdin(prep)? else { return Ok(Some(Step::OutOfFuel)); };
-                self.vm.bc.run.phase = Phase::Lookup(call);
+                let Some((call, ready)) = self.bc_prep_stdin(prep)? else { return Ok(Some(Step::OutOfFuel)); };
+                self.vm.bc.run.phase = Phase::Start(call, ready);
+                continue;
+            }
+            if matches!(m.run.phase, Phase::Start(..)) {
+                let Phase::Start(call, ready) = core::mem::replace(&mut m.run.phase, Phase::Waiting) else { return Err(Invalid.into()) };
+                let Call { name, args, .. } = KBox::into_inner(call);
+                let flow = self.bc_invoke_ready(ready, &name, args)?;
+                if let Some(step) = self.bc_handle_flow(None, Some(flow))? { return Ok(Some(step)); }
                 continue;
             }
             if matches!(m.run.phase, Phase::Lookup(_)) {
@@ -809,8 +815,9 @@ impl Fiber {
         if let Some(undo) = self.vm.bc.run.undo.take() { self.fds.restore(undo); }
     }
 
-    fn bc_prep_stdin(&mut self, mut prep: KBox<StdinPrep>) -> Result<Option<KBox<Call>>, Fail> {
-        let FdEntry::Input(f) = self.fds.std[0].clone() else { return Ok(Some(KBox::into_inner(prep).call)); };
+    fn bc_prep_stdin(&mut self, mut prep: KBox<StdinPrep>) -> Result<Option<(KBox<Call>, vm::BcReady)>, Fail> {
+        let (FdEntry::Input(f) | FdEntry::ReadWrite(f)) = self.fds.std[0].clone() else { let StdinPrep { call, ready, .. } = KBox::into_inner(prep); return Ok(Some((call, ready))); };
+        if f.device { let StdinPrep { call, ready, .. } = KBox::into_inner(prep); return Ok(Some((call, ready))); }
         let (total, mut scratch) = (f.buf.borrow().len(), [0u8; BYTE_CHUNK]);
         while prep.at < total {
             if self.bc_spent() { self.vm.bc.run.phase = Phase::PrepStdin(prep); return Ok(None); }
@@ -820,12 +827,12 @@ impl Fiber {
             prep.buf.try_append(scratch.get(..n).ok_or(Invalid)?)?;
             prep.at += n as u64;
         }
-        let StdinPrep { call, buf, .. } = KBox::into_inner(prep);
+        let StdinPrep { call, ready, buf, .. } = KBox::into_inner(prep);
         let loaded = buf.len();
         let (prior, fd0) = (core::mem::replace(&mut self.stdin, buf), core::mem::replace(&mut self.fds.std[0], FdEntry::Stdin));
         let pos = (!self.fds.grouped()).then_some((f, loaded));
         self.vm.bc.run.lease = Some(KBox::try_new_in(BcLease { prior, pos, fd0 }, &self.live).map_err(|(_, e)| e)?);
-        Ok(Some(call))
+        Ok(Some((call, ready)))
     }
 
     pub(super) fn bc_open_fail(&mut self, path: &[u8], code: Code, fd: u32) -> Result<Option<Step>, Fail> {

@@ -4806,10 +4806,41 @@ mod l3_vm_tests {
 
 // The candidate parks PATH lookups on its own call. Reuse the same resolution
 // cache and command services without pushing a legacy execution frame.
+#[cfg(feature = "bc2")] #[derive(Clone, Copy)] pub(super) enum BcReady { Custom, Kernel(&'static CommandSpec) }
+#[cfg(feature = "bc2")] pub(super) enum BcLook { Done(Option<Flow>), Prep(BcReady) }
 #[cfg(feature = "bc2")] pub(super) enum BcHostRead { Pending(HostReq), Done(u32, KChunks), Err(u32, Code) }
 
 #[cfg(feature = "bc2")]
 impl Fiber {
+    pub(super) fn bc_lookup(&mut self, name: &[u8], args: &mut KVec<KBytes>, search: &mut PathSearch) -> Result<BcLook, Fail> {
+        if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return") {
+            let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
+            if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
+            return Ok(BcLook::Done(flow));
+        }
+        if let Some(cached) = self.vm.nested_cache.take() { search.resolve_cache = Some(cached); }
+        let target = match self.nested_lookup(name, search)? {
+            NLook::OutOfFuel => return Ok(BcLook::Done(None)),
+            NLook::Suspend(path) => { let flow = self.emit_resolve(path)?; self.vm.nested_resolve = flow.is_some(); return Ok(BcLook::Done(flow)); }
+            NLook::Missing => { self.command_error(name, b"command not found", 127)?; return Ok(BcLook::Done(Some(Flow::Next))); }
+            NLook::Failed => return Ok(BcLook::Done(Some(Flow::Next))),
+            NLook::Run(Dispatch::Script) => return Ok(BcLook::Done(Some(Flow::Exit))),
+            NLook::Run(command) => command,
+        };
+        if matches!(&self.fds.std[0], super::fdtab::FdEntry::Input(f) | super::fdtab::FdEntry::ReadWrite(f) if !f.device) {
+            match target {
+                Dispatch::Custom if self.shell.granted(G_CUSTOM) => return Ok(BcLook::Prep(BcReady::Custom)),
+                Dispatch::Kernel(spec) => return Ok(BcLook::Prep(BcReady::Kernel(spec))),
+                _ => {}
+            }
+        }
+        let argv = core::mem::replace(args, KVec::new_in(&self.live));
+        self.invoke_resolved(false, target, name, argv, None).map(|f| BcLook::Done(Some(f)))
+    }
+
+    pub(super) fn bc_invoke_ready(&mut self, ready: BcReady, name: &[u8], args: KVec<KBytes>) -> Result<Flow, Fail> {
+        self.invoke_resolved(false, match ready { BcReady::Custom => Dispatch::Custom, BcReady::Kernel(s) => Dispatch::Kernel(s) }, name, args, None)
+    }
     pub(super) fn bc_start_host_read(&mut self, path: KBytes, fd: u32) { self.vm.host_read = Some(HostRead::new(self, path, fd, HostReadKind::Input)); }
     pub(super) fn bc_step_host_read(&mut self) -> Result<BcHostRead, Fail> {
         let step = self.step_host_read()?;
@@ -4828,39 +4859,6 @@ impl Fiber {
         let mut state = self.save_state()?;
         if subshell { state.saved_cursor = self.fds.group_cursor().map(|p| p.get()); }
         Ok(state)
-    }
-
-    pub(super) fn bc_lookup(
-        &mut self,
-        name: &[u8],
-        args: &mut KVec<KBytes>,
-        search: &mut PathSearch,
-    ) -> Result<Option<Flow>, Fail> {
-        if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return") {
-            let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
-            if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
-            return Ok(flow);
-        }
-        if let Some(cached) = self.vm.nested_cache.take() {
-            search.resolve_cache = Some(cached);
-        }
-        let target = match self.nested_lookup(name, search)? {
-            NLook::OutOfFuel => return Ok(None),
-            NLook::Suspend(path) => {
-                let flow = self.emit_resolve(path)?;
-                self.vm.nested_resolve = flow.is_some();
-                return Ok(flow);
-            }
-            NLook::Missing => {
-                self.command_error(name, b"command not found", 127)?;
-                return Ok(Some(Flow::Next));
-            }
-            NLook::Failed => return Ok(Some(Flow::Next)),
-            NLook::Run(Dispatch::Script) => return Ok(Some(Flow::Exit)),
-            NLook::Run(command) => command,
-        };
-        let argv = core::mem::replace(args, KVec::new_in(&self.live));
-        self.invoke_resolved(false, target, name, argv, None).map(Some)
     }
 
     pub(super) fn bc_is_builtin(name: &[u8]) -> bool { builtins::lookup(name).is_some() }
