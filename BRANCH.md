@@ -19,6 +19,7 @@ command name shipped runs, empty `if`/`while`/`until` conditions, and closing ke
   - `BRANCH.md`
   - `kernel/src/fiber/bc2.rs`
   - `kernel/src/fiber/bc2/**`
+  - `kernel/src/fiber/vm.rs` (one wrapper inside an existing `#[cfg(feature = "bc2")]` block)
   - `test/szbc2-s4b2.test.mjs`
   - `test/szbc2.test.mjs` (rows that expected S4b-2 constructs to be rejected)
   - `test/cases/szbc2/s4b2.*`
