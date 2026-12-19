@@ -95,7 +95,7 @@ pub(super) struct Front {
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
     frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
-    child: Option<KBox<Front>>, capture: bool, tick: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
+    child: Option<KBox<Front>>, capture: bool, eof: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
@@ -222,7 +222,7 @@ impl Front {
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
             pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
-            child: None, capture: false, tick: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
+            child: None, capture: false, eof: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
@@ -614,7 +614,7 @@ impl Front {
         self.csite = Some(code.branch(CHILD, 0)?);
         let live = self.frames.budget();
         let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
-        (c.capture, c.tick, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, tick, self.nest + 1, 2, body.0, body.1, s.dqe | quoted);
+        (c.capture, c.eof, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, tick, self.nest + 1, 2, body.0, body.1, s.dqe | quoted);
         (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
         (self.child, self.scan) = (Some(c), Some(s));
         Ok(Ok(false))
@@ -763,13 +763,13 @@ impl Front {
         }
         if c.lex.at > c.lex.end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
-        let (at, tick) = (c.lex.at, c.tick);
+        let at = c.lex.at;
         (self.deep, self.nounset, self.fsites) = (self.deep | c.deep, self.nounset | c.nounset, c.fsites);
         self.child = None;
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
         // A backquote span keeps its quotes and skips the closing one; a split capture is a variable piece.
-        let (a, at) = if tick { (s.run, s.at + 1) } else { (s.at + 1, at) };
+        let (a, at) = if src.byte(s.at) == Some(b'`') { (s.run, s.at + 1) } else { (s.at + 1, at) };
         code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) { VAR } else { QVAR }, &[a as u32, at as u32])?;
         (s.at, s.run) = (at, at);
         self.scan = Some(s);
@@ -866,11 +866,12 @@ impl Front {
         }
         if self.fdef != 0 { return self.fdef_tok(tok, src, code); }
         // A substitution body ends at its first closing parenthesis, never at the end of input.
+        // A backquote body, copied apart, ends there; a requeued end stays one.
         let tok = match tok {
             t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
-            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && !self.tick => Tok::Eof(line, col),
+            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && !self.eof => { self.eof = true; Tok::Eof(line, col) }
             Tok::Op { kind: OP_RP, .. } => return Ok(Some(End::Unsupported)),
-            Tok::Eof(..) if self.capture && !self.tick => return Ok(Some(End::Unsupported)),
+            Tok::Eof(..) if self.capture && !self.eof => return Ok(Some(End::Unsupported)),
             t => t,
         };
         if self.child.is_some() {
