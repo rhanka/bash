@@ -1,6 +1,18 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{Patch, CAPTURE, CHILD, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+
+// Whether `text` holds `name` as a whole identifier.
+fn has_ident(text: &[u8], name: &[u8]) -> bool {
+    text.split(|&c| !(c == b'_' || c.is_ascii_alphanumeric())).any(|t| t == name)
+}
+// Part 1 admits a literal word with an expansion only as one double-quoted field that neither
+// lists nor reads the literal target; part 2 stages literals. A 64-bit name hash for the gates.
+fn elem_ok(v: &[u8], target: &[u8]) -> bool {
+    let dq = v.strip_prefix(b"\"").and_then(|s| s.strip_suffix(b"\"")).filter(|s| !s.contains(&b'"'));
+    !v.iter().any(|b| b"$`".contains(b)) || dq.is_some_and(|s| !s.windows(2).any(|w| w == b"@]" || w == b"$@") && !has_ident(s, target) && !has_ident(s, b"set"))
+}
+fn nbit(n: &[u8]) -> u64 { 1 << (n.iter().fold(7u32, |h, &c| h.wrapping_mul(31).wrapping_add(u32::from(c))) & 63) }
 
 mod forms;
 mod func;
@@ -99,6 +111,9 @@ pub(super) struct Front {
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
+    arr: Option<ArrLit>, decl: Option<DeclSt>,
+    // Part-1 gates (S_* bits, readonly/export operand count, array and readonly/export name hashes).
+    seen: u8, rox: u8, made: u64, rov: u64,
     // Unbound-variable and fatal expansion bookkeeping: see `use_var` and `pexp_ok`.
     pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
     // Definition state, name and body depth; loop jump kind and count, pending jumps, an escaping compound.
@@ -134,6 +149,14 @@ impl NormHd {
         Ok(self.tabs <= lex::SCAN_STEP)
     }
 }
+const S_RO: u8 = 1; const S_STG: u8 = 2; const S_ATTR: u8 = 4; const S_LIT: u8 = 8; const S_ASSOC: u8 = 16; const S_AUTO: u8 = 32; const S_KEY: u8 = 64;
+// An open `name=(...)` literal: slots base, first element word and append flag.
+#[derive(Clone, Copy)]
+struct ArrLit { base: u32, w0: usize, ns: u32, ne: u32 }
+// A declare-family command in progress: kind, attribute flags, option state and arg count.
+#[derive(Clone, Copy)]
+struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32 }
+use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
@@ -147,15 +170,19 @@ struct Scan { beg: usize, at: usize, end: usize, run: usize, ansic_end: usize, q
 const K_ARG: u8 = 0;
 const K_ASG: u8 = 1;
 const K_LIST: u8 = 2;
+// A `declare`-family operand value and an array literal element word.
+const K_DECL: u8 = 3;
+const K_ELEM: u8 = 4;
+const K_APND: u8 = 5;
 // Operands of `[[ a == b ]]`: neither splits nor globs. A pattern admits no unquoted name.
-const K_COND: u8 = 3;
-const K_CMD: u8 = 4;
-const K_REDIR: u8 = 5;
-const K_PAT: u8 = 6;
-const K_RE: u8 = 7;
+const K_COND: u8 = 6;
+const K_CMD: u8 = 7;
+const K_REDIR: u8 = 8;
+const K_PAT: u8 = 9;
+const K_RE: u8 = 10;
 // An unquoted here-doc body (quoted from its start, `"` literal) and a here-string word.
-const K_BODY: u8 = 8;
-const K_HERE: u8 = 9;
+const K_BODY: u8 = 11;
+const K_HERE: u8 = 12;
 // Binary condition operators in shared table order; a single `=` compares as `==`.
 const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-le", b"-gt", b"-ge", b"=~", b"="];
 
@@ -207,12 +234,52 @@ fn param(rest: &[u8]) -> Option<(usize, usize, usize)> {
         // A `:-` default holds literal bytes only. The span keeps it after the name.
         let name = match inner.iter().position(|&c| c == b':') {
             Some(p) if inner.get(p + 1) == Some(&b'-') && inner.get(p + 2..)?.iter().all(|&c| c.is_ascii_alphanumeric() || b" _.,/+=@%^:!-".contains(&c)) => inner.get(..p)?,
-            _ => inner,
+            _ => return brace_inner(inner).then_some((1, close, close + 1)),
         };
         return (plain(name) && (name.len() == inner.len() || !matches!(name, b"@" | b"*" | b"#"))).then_some((1, close, close + 1));
     }
     let n = if syntax::ident_start(first) { rest.iter().take(129).take_while(|&&c| syntax::ident_byte(c)).count() } else { 1 };
     plain(rest.get(..n)?).then_some((0, n, n))
+}
+
+// `${name[sub]}`, `${name[@]}`, `${name[*]}` and their `${#...}` forms: a plain
+// parameter, a `#` length prefix, and a bracket subscript or list suffix.
+fn brace_inner(inner: &[u8]) -> bool {
+    if plain(inner) { return true; }
+    let rest = inner.strip_prefix(b"#").unwrap_or(inner);
+    let Some(p) = rest.iter().position(|&c| c == b'[') else { return syntax::identifier(rest) };
+    let (Some(base), Some(sub)) = (rest.get(..p), rest.get(p + 1..).and_then(|s| s.strip_suffix(b"]"))) else {
+        return false;
+    };
+    syntax::identifier(base)
+        && !sub.is_empty()
+        && sub.len() <= 64
+        && !sub.contains(&b'[')
+        && !sub.contains(&b']')
+}
+
+// `name[sub]`, `name=` / `name+=` and `name[sub]=` / `name[sub]+=`: the lhs bytes
+// before the first `=`, validated. Returns (lhs, append).
+fn assign_lhs(lhs: &[u8]) -> Option<(&[u8], bool)> {
+    let (base, append) = match lhs.strip_suffix(b"+") { Some(b) => (b, true), None => (lhs, false) };
+    let ok = if syntax::identifier(base) {
+        !matches!(base, b"LINENO" | b"PIPESTATUS")
+    } else if let Some((b, sub)) = split_sub(base) {
+        syntax::identifier(b) && !matches!(b, b"LINENO" | b"PIPESTATUS") && !sub.is_empty()
+            && sub.len() <= 64 && !sub.contains(&b'[') && !sub.contains(&b']')
+    } else {
+        false
+    };
+    ok.then_some((base, append))
+}
+use crate::fiber::param::split_sub;
+
+// A command-start word `name=`, `name+=`, `name[sub]=` or `name[sub]+=value`:
+// name span, the `=` offset and the append flag.
+fn assign_word(text: &[u8], start: u32) -> Option<(u32, u32, u32, bool)> {
+    let eq = text.iter().position(|&b| b == b'=')?;
+    let (base, append) = assign_lhs(text.get(..eq)?)?;
+    Some((start, start + base.len() as u32, start + eq as u32, append))
 }
 impl Front {
     pub(super) fn new(live: &Budget) -> Self {
@@ -225,6 +292,7 @@ impl Front {
             child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
+            arr: None, decl: None, seen: 0, rox: 0, made: 0, rov: 0,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
             fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, cok: false, cskip: None, cent: 0,
@@ -372,6 +440,8 @@ impl Front {
         let n = self.count;
         if let Some(e) = self.push_frame(k)? { return Ok(Some(e)); }
         code.emit(MARK, &[if k == 0 { M_SUB } else { M_GROUP }])?;
+        // A subshell is an isolated stage for the part-1 readonly gate.
+        if k == 0 { self.seen |= S_STG; }
         let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
         o.n = n;
         if k == 0 { o.site = Some(code.branch(STAGE, 2)?); }
@@ -389,11 +459,23 @@ impl Front {
     fn flush_cmd(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if self.set_st == 2 { return Ok(Some(End::Unsupported)); }
         if self.lj != 0 { return self.loop_jump(code); }
-        if self.word > 0 || self.asg || self.has_redir {
+        let decl = self.decl.take();
+        // A bare declare-family call lists variables; only operand forms are modeled.
+        if let Some(d) = decl {
+            if d.args == 0 { return Ok(Some(End::Unsupported)); }
+        }
+        if self.word > 0 || self.asg || self.has_redir || decl.is_some() {
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt, self.pipe.simple) = (self.count + 1, true, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
-            else { code.emit(STATUS, &[code::ASSIGNED])?; }
+            else if self.asg || decl.is_none() {
+                let local = decl.is_some_and(|d| d.kind == D_LOCAL);
+                code.emit(STATUS, &[if local { 1 } else { code::ASSIGNED }])?;
+            } else {
+                // A decl-only command carries the status its DECL op set (0, or 1 for
+                // a not-found `declare -p` / a `local` outside a function).
+                code.emit(STATUS, &[code::KEEP])?;
+            }
         }
         (self.word, self.set_st, self.asg, self.has_redir) = (0, 0, false, false); Ok(None)
     }
@@ -430,8 +512,10 @@ impl Front {
     fn check_cmd(&mut self, text: &[u8], shell: &Shell) -> bool {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
+        // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
+        if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
         let bad_builtin = !custom && Fiber::bc_is_builtin(text)
-            && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"return");
+            && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return");
         let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
         !(text.contains(&b'/') || bad_builtin || bad_nested) && self.body_cmd_ok(text)
     }
@@ -443,6 +527,12 @@ impl Front {
         code.emit(END_WORD, &[])?;
         match kind {
             K_ASG => code.emit(SET, &[name.0, name.1])?,
+            K_APND => code.emit(APND, &[name.0, name.1])?,
+            K_DECL => code.emit(DECL, &[name.0, name.1])?,
+            K_ELEM => {
+                code.emit(ELEM, &[name.0, name.1])?;
+                self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?;
+            }
             K_REDIR | K_HERE | K_BODY => code.emit(REDIRECT, &[name.0, self.depth.checked_add(self.word as u32).ok_or(Fail::Arguments)?])?,
             K_LIST => self.depth = self.depth.checked_add(1).ok_or(Fail::Arguments)?,
             _ => self.word = self.word.checked_add(1).ok_or(Fail::Arguments)?,
@@ -458,7 +548,7 @@ impl Front {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, shell, code);
         }
-        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST) { code.emit(LIT, &[start, start])?; }
+        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST || kind == K_ELEM) { code.emit(LIT, &[start, start])?; }
         self.scan = Some(Scan { beg: start as usize, at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: u8::from(kind == K_BODY), dqe: false, kind, name, ansi: quote::AnsiRun::default() });
         match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
@@ -499,7 +589,7 @@ impl Front {
             }
             let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
             let quoted = s.q == 1;
-            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST);
+            let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST || s.kind == K_ELEM);
             if s.q == 2 {
                 if b == b'\'' { emit(code, QUOTED, s.run, s.at)?; (s.q, s.run) = (0, s.at + 1); }
                 else if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
@@ -569,17 +659,27 @@ impl Front {
                         s.run = s.at;
                         continue;
                     }
-                    match param(rest) {
-                        Some((a, e, used)) if match rest.get(a..e).unwrap_or(b"*") {
-                            n @ (b"@" | b"*") => quoted && s.kind < K_COND && (s.kind != K_ASG || n == b"*"),
+                    let p = param(rest).map(|(a, e, used)| {
+                        let n = rest.get(a..e).unwrap_or(b"*");
+                        let arr = if n.first() == Some(&b'#') { arr_list(n.get(1..).unwrap_or(n)) } else { arr_list(n) };
+                        let ok = match n {
+                            b"@" | b"*" => quoted && s.kind < K_COND && (s.kind != K_ASG || n == b"*"),
+                            _ if arr.is_some() => s.kind < K_PAT,
                             // A split default is not modeled.
-                            n if split && n.contains(&b':') => false,
+                            _ if split && n.contains(&b':') => false,
                             _ => true,
-                        } => {
-                            emit(code, if split || (s.kind >= K_PAT && !quoted) { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
+                        };
+                        (a, e, used, arr.is_some(), ok)
+                    });
+                    match p {
+                        Some((a, e, used, arr, true)) => {
+                            // A list span joins outside argument and list contexts.
+                            let join_ctx = arr && matches!(s.kind, K_ASG | K_COND);
+                            emit(code, if split || join_ctx || (s.kind >= K_PAT && !quoted) { VAR } else { QVAR }, s.at + 1 + a, s.at + 1 + e)?;
                             if rest.get(a..e).is_some_and(|n| !matches!(n, b"?" | b"#" | b"@" | b"*") && !n.contains(&b':')) { self.use_var(); }
                             (s.dqe, len) = (s.dqe | quoted, 1 + used);
                         }
+                        Some((.., true, false)) => return Ok(Err(End::Unsupported)),
                         _ => match pexp::admit(rest, quoted, self.frames.budget())? {
                             Some((used, class)) if self.pexp_ok(class, quoted, split && s.beg == s.at && s.at + 1 + used == s.end, s.kind) => {
                                 emit(code, if quoted { QVAR } else { VAR }, s.at, s.at + 1 + used)?;
@@ -599,6 +699,87 @@ impl Front {
         if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
         if let Some(end) = self.fin(s.kind, s.name, shell, code)? { return Ok(Err(end)); }
         Ok(Ok(true))
+    }
+    // Closes `name=(...)`: the elements were lowered to ELEM ops, AEND finalizes.
+    fn close_arr(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        let a = self.arr.take().ok_or(code::Fault::Invalid)?;
+        code.emit(AEND, &[a.base])?;
+        self.word = a.w0;
+        self.asg = true;
+        self.had_cmd = true;
+        Ok(None)
+    }
+    // One operand of a declare-family command: an option word, or `name[=value]`.
+    fn decl_word(&mut self, tok: lex::Tok, w: (u32, u32, u8), src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
+        use lex::W_VAR;
+        let (start, end, flags) = w;
+        let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
+        let mut d = self.decl.ok_or(code::Fault::Invalid)?;
+        // Option words are only recognized before the first operand; a later `-x` is
+        // an (invalid) identifier operand, which the compiler rejects as unsupported.
+        if d.args == 0 && !d.opts && text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
+            if text == b"--" { d.opts = true; self.decl = Some(d); return Ok(None); }
+            if text.first() == Some(&b'+') { self.decl = Some(d); return Ok(None); }
+            for &f in &text[1..] {
+                let bit = match f {
+                    b'a' => F_INDEX, b'A' => F_ASSOC, b'i' => F_INT, b'l' => F_LOWER, b'u' => F_UPPER,
+                    b'r' => F_READONLY, b'x' => F_EXPORT, b'g' => 0,
+                    // `-p` listings are unmodelled: reject at compile time.
+                    _ => return Ok(Some(End::Unsupported)),
+                };
+                d.flags |= bit;
+            }
+            self.decl = Some(d);
+            return Ok(None);
+        }
+        if flags & W_VAR != 0 { return Ok(Some(End::Unsupported)); }
+        let eq = text.iter().position(|&b| b == b'=');
+        let lhs = text.get(..eq.unwrap_or(text.len())).unwrap_or(b"");
+        let Some((base, append)) = assign_lhs(lhs) else { return Ok(Some(End::Unsupported)) };
+        let ns = start;
+        let ne = start + base.len() as u32;
+        d.args += 1;
+        // Subscript operands, typed re-declarations and readonly/export with -a/-A are part 2.
+        let (typed, ro, bit) = (d.flags & (F_ASSOC | F_INDEX) != 0, matches!(d.kind, D_READONLY | D_EXPORT), nbit(base));
+        if base.contains(&b'[') || (typed && (ro || self.capture || !self.opens.is_empty() || self.made & bit != 0)) { return Ok(Some(End::Unsupported)); }
+        if typed { self.made |= bit; }
+        if d.kind == D_READONLY || d.flags & F_READONLY != 0 { self.seen |= S_RO; }
+        if d.flags & (F_INT | F_LOWER | F_UPPER) != 0 { self.seen |= S_ATTR; }
+        if d.flags & F_ASSOC != 0 { self.seen |= S_ASSOC; }
+        if ro && eq.is_some() { (self.rov, self.rox) = (self.rov | bit, self.rox.saturating_add(if self.opens.is_empty() { 1 } else { 2 })); }
+        if d.kind == D_LOCAL {
+            // The leading DECL already reported `local` outside a function; the
+            // operands themselves have no effect.
+            self.decl = Some(d);
+            return Ok(None);
+        }
+        let mut fl = d.flags | (u16::from(d.kind) << KIND_SHIFT);
+        if append { fl |= F_APP; }
+        self.decl = Some(d);
+        match eq {
+            Some(rel) => {
+                let eq = start + rel as u32;
+                fl |= F_VAL;
+                code.emit(MARK, &[pack_decl(fl)])?;
+                if eq + 1 == end && src.byte(end as usize) == Some(b'(') {
+                    if append || d.kind != D_DECLARE || d.flags & (F_READONLY | F_EXPORT) != 0 { return Ok(Some(End::Unsupported)); }
+                    (self.seen, self.made) = (self.seen | S_LIT, self.made | bit);
+                    code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
+                    self.arr = Some(ArrLit { base: self.depth, w0: self.word, ns, ne });
+                    self.asg = true;
+                    return Ok(None);
+                }
+                code.emit(QUOTED, &[eq + 1, eq + 1])?;
+                self.word(tok, (eq + 1, end, flags), K_DECL, (ns, ne), src, shell, code)
+            }
+            None => {
+                code.emit(MARK, &[pack_decl(fl)])?;
+                code.emit(QUOTED, &[end, end])?;
+                code.emit(END_WORD, &[])?;
+                code.emit(DECL, &[ns, ne])?;
+                Ok(None)
+            }
+        }
     }
     // A possible unbound variable outside a plain top-level command would be contained
     // otherwise by the shipped engine: rejected at the end when `set -u` may be on.
@@ -745,9 +926,10 @@ impl Front {
         }
         if c.lex.at > end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
-        let at = c.lex.at;
+        let (at, cs) = (c.lex.at, (c.seen, c.rox, c.made, c.rov));
         (self.deep, self.nounset, self.fsites) = (self.deep | c.deep, self.nounset | c.nounset, c.fsites);
         self.child = None;
+        (self.seen, self.rox, self.made, self.rov) = (self.seen | cs.0 | S_STG, self.rox.saturating_add(cs.1), self.made | cs.2, self.rov | cs.3);
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
         code.emit(QVAR, &[s.at as u32 + 1, at as u32])?;
@@ -840,16 +1022,17 @@ impl Front {
         Ok(None)
     }
     pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &mut Pool, shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        use lex::{Tok, OP_BIN, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_EQ, W_IO, W_QUOTED, W_SPECIAL};
+        use lex::{Tok, OP_BIN, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_EQ, W_IO, W_QUOTED, W_SPECIAL, W_VAR};
         if self.err.is_some() {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
         }
         if self.fdef != 0 { return self.fdef_tok(tok, src, code); }
-        // A substitution body ends at its first closing parenthesis, never at the end of input.
+        // A substitution body ends at its first closing parenthesis, never at the end of
+        // input — but a `)` that closes an open array literal belongs to the literal.
         let tok = match tok {
             t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
-            Tok::Op { kind: OP_RP, line, col, .. } if self.capture => Tok::Eof(line, col),
-            Tok::Op { kind: OP_RP, .. } => return Ok(Some(End::Unsupported)),
+            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() => Tok::Eof(line, col),
+            Tok::Op { kind: OP_RP, .. } if self.arr.is_none() => return Ok(Some(End::Unsupported)),
             Tok::Eof(..) if self.capture => return Ok(Some(End::Unsupported)),
             t => t,
         };
@@ -864,6 +1047,38 @@ impl Front {
                 Ok(false) => { self.pending = Some(tok); Ok(None) }
                 Ok(true) => { if requeue { self.pending = Some(tok); } Ok(None) }
                 Err(e) => Ok(Some(e)),
+            };
+        }
+        // Inside `name=(...)`: words are element values, `[k]=v` sets a key.
+        if self.arr.is_some() {
+            return match tok {
+                Tok::Op { kind: OP_LP, .. } => Ok(None),
+                Tok::Op { kind: OP_RP, .. } => self.close_arr(code),
+                Tok::Newline(..) => Ok(None),
+                Tok::Word { start, end, flags, .. } => {
+                    let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
+                    let a = self.arr.ok_or(code::Fault::Invalid)?;
+                    if flags & (lex::W_QUOTED | lex::W_SPECIAL) != lex::W_QUOTED && text.first() == Some(&b'[') {
+                        let keyed = text.iter().position(|&b| b == b']').filter(|&c| c >= 2)
+                            .filter(|&c| text.get(c + 1) == Some(&b'='))
+                            .filter(|&c| {
+                                let k = text.get(1..c).unwrap_or(b"");
+                                let assoc = self.decl.is_some_and(|d| d.flags & F_ASSOC != 0);
+                                (k.len() <= 9 && k.iter().all(u8::is_ascii_digit) || assoc && syntax::identifier(k))
+                                    && elem_ok(text.get(c + 2..).unwrap_or(b""), src.slice(a.ns as usize, a.ne as usize).unwrap_or(b""))
+                            });
+                        let Some(close) = keyed else { return Ok(Some(End::Unsupported)); };
+                        self.seen |= S_KEY;
+                        let veq = start + close as u32 + 1;
+                        code.emit(QUOTED, &[veq + 1, veq + 1])?;
+                        return self.word(tok, (veq + 1, end, flags), K_ELEM, (start + 1, start + close as u32), src, shell, code);
+                    }
+                    if !elem_ok(text, src.slice(a.ns as usize, a.ne as usize).unwrap_or(b"")) { return Ok(Some(End::Unsupported)); }
+                    self.seen |= S_AUTO;
+                    let idx = self.word.checked_sub(a.w0).ok_or(code::Fault::Invalid)?;
+                    self.word(tok, (start, end, flags), K_ELEM, (u32::MAX, u32::try_from(idx).map_err(|_| Fail::Arguments)?), src, shell, code)
+                }
+                _ => Ok(Some(End::Unsupported)),
             };
         }
         if let Some((mode_fd, op_end)) = self.expect_redir.take() {
@@ -906,6 +1121,7 @@ impl Front {
         }
         match tok {
             Tok::Eof(l, c) => {
+                if self.arr.is_some() { return Ok(Some(End::Syntax(l, c, EOF_MSGS[0]))); }
                 if let Some(&top) = self.frames.last() {
                     if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(End::Unsupported)); }
                     if top == 12 { return Ok(Some(End::Syntax(l, c, forms::ESAC_EOF))); }
@@ -921,6 +1137,12 @@ impl Front {
                 }
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
+                // Readonly in a stage or substitution, attributes on literals, associative pairs, mixed keys,
+                // repeated readonly/export operands and readonly/export beside an array are part 2.
+                let g = |m: u8| self.seen & m == m;
+                if !self.capture && (g(S_RO | S_STG) || g(S_ATTR | S_LIT) || g(S_ASSOC | S_AUTO) || g(S_KEY | S_AUTO) || (g(S_RO) && self.rox > 1) || self.made & self.rov != 0) {
+                    return Ok(Some(End::Unsupported));
+                }
                 if self.deep && self.nounset && !self.capture { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
@@ -957,6 +1179,7 @@ impl Front {
                         return Ok(Some(End::Unsupported));
                     }
                     OP_BIN if self.had_cmd && op == Some(b"|") => {
+                        self.seen |= S_STG;
                         if self.pfatal || self.lj != 0 || self.gjmp { return Ok(Some(End::Unsupported)); }
                         self.deep |= self.pvar;
                         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -1047,20 +1270,58 @@ impl Front {
                     (self.had_cmd, self.lj, self.ln) = (true, 1 + u8::from(text == b"continue"), 0);
                     return Ok(None);
                 }
-                if !self.had_cmd && self.fn_start(src, end) {
+                if !self.had_cmd && !text.contains(&b'=') && self.fn_start(src, end) {
                     if let Some(e) = self.fn_name((start, end, flags), src) { return Ok(Some(e)); }
                     self.fdef = 2;
                     return Ok(None);
                 }
                 if !self.had_cmd { self.begin_stage(code)?; }
                 self.had_cmd = true;
-                if self.word == 0 && flags & W_EQ != 0 {
-                    let eq = start + text.iter().position(|&b| b == b'=').ok_or(code::Fault::Invalid)? as u32;
-                    let name = src.slice(start as usize, eq as usize).unwrap_or(b"");
-                    if !syntax::identifier(name) || matches!(name, b"LINENO" | b"PIPESTATUS") { return Ok(Some(End::Unsupported)); }
-                    code.emit(QUOTED, &[eq + 1, eq + 1])?;
-                    self.asg = true;
-                    return self.word(tok, (eq + 1, end, flags), K_ASG, (start, eq), src, shell, code);
+                if self.decl.is_some() {
+                    return self.decl_word(tok, (start, end, flags), src, shell, code);
+                }
+                if self.word == 0 && !self.asg && flags & W_QUOTED == 0 && matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local") {
+                    let kind = match text {
+                        b"readonly" => D_READONLY,
+                        b"export" => D_EXPORT,
+                        b"local" => D_LOCAL,
+                        _ => D_DECLARE,
+                    };
+                    if self.fdepth > 0 { return Ok(Some(End::Unsupported)); } // function scope: unmodelled
+                    self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0 });
+                    if kind == D_LOCAL {
+                        // `local` outside a function reports once per command, before any
+                        // operand; decl_word then consumes the operands without effect.
+                        code.emit(MARK, &[pack_decl(u16::from(D_LOCAL) << KIND_SHIFT)])?;
+                        code.emit(QUOTED, &[start, start])?;
+                        code.emit(END_WORD, &[])?;
+                        code.emit(DECL, &[start, end])?;
+                    }
+                    return Ok(None);
+                }
+                if self.word == 0 && flags & (W_QUOTED | W_SPECIAL) != W_QUOTED {
+                    // `name[sub]=` and `name+=` carry no W_EQ (the subscript or `+` clears the
+                    // identifier before `=`); a variable in the lhs keeps it a command word.
+                    let aw = assign_word(text, start).filter(|_| flags & W_EQ != 0 || flags & W_VAR == 0);
+                    if let Some((ns, ne, eq, append)) = aw {
+                        // A subscript or a literal makes the name an array (part-1 gates).
+                        let base = src.slice(ns as usize, ne as usize).unwrap_or(b"");
+                        let lit = eq + 1 == end && src.byte(end as usize) == Some(b'(');
+                        if lit || base.contains(&b'[') { (self.seen, self.made) = (self.seen | if lit { S_LIT } else { 0 }, self.made | nbit(split_sub(base).map_or(base, |(b, _)| b))); }
+                        if lit {
+                            // `name=(...)` / `name+=(...)`: an array literal.
+                            if append { return Ok(Some(End::Unsupported)); }
+                            code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
+                            self.arr = Some(ArrLit { base: self.depth, w0: self.word, ns, ne });
+                            self.asg = true;
+                            return Ok(None);
+                        }
+                        code.emit(QUOTED, &[eq + 1, eq + 1])?;
+                        self.asg = true;
+                        return self.word(tok, (eq + 1, end, flags), if append { K_APND } else { K_ASG }, (ns, ne), src, shell, code);
+                    }
+                    // A malformed `name=` lhs is unsupported, never a command word.
+                    if flags & W_EQ != 0 { return Ok(Some(End::Unsupported)); }
                 }
                 if self.word == 0 {
                     if self.asg { return Ok(Some(End::Unsupported)); }

@@ -1,11 +1,13 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
-use super::code::{Fault::Invalid, Insn, CAPTURE, CHILD, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use super::arrays::{arr_list, ArrR};
+use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
 use crate::fiber::param::{push_escaped, Kind, Seg};
 use crate::fs::{Code, Kind as FsKind, Ok_, Op};
+use crate::util::bytes_in;
 
 mod forms;
 mod func;
@@ -53,9 +55,9 @@ pub(super) struct Run {
     phase: Phase,
     last: Option<KRc<KBytes>>,
     field: KBytes,
-    values: KVec<KBytes>,
+    pub(super) values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
-    marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
+    pub(super) marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
     open: bool, start: usize, cmd_base: usize, word_kind: u8, meta: bool, asm: Option<Asm>, started: bool, cond: bool, esc: u32, extra: usize,
     // A condition keeps primary results private until its end publishes the last.
     truth: i32, cmp: usize,
@@ -63,6 +65,8 @@ pub(super) struct Run {
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
     undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
+    // An open array literal (ASET..AEND), its cached element list and declare flags.
+    pub(super) arr: Option<ArrR>, pub(super) elems: Option<KVec<KBytes>>, pub(super) dflags: u16,
     // Active calls; a numeric `return` leaves its function once its own invocation completes.
     calls: KVec<func::CallFrame>, ret: bool,
     // Descriptor undo of each running redirected compound.
@@ -75,7 +79,8 @@ impl Run {
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
-            undo: None, rd: None, lease: None, fd0: false, redir_err: false, calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live) }
+            undo: None, rd: None, lease: None, fd0: false, redir_err: false, arr: None, elems: None, dflags: 0,
+            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live) }
     }
 }
 
@@ -175,6 +180,9 @@ impl Fiber {
                     r.asm = None;
                     r.rd = None;
                     (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.redir_err) = (0, 0, false, false, false, false, false, false, false);
+                    r.arr = None;
+                    r.elems = None;
+                    r.dflags = 0;
                     r.pc = pc;
                 }
                 Ok(None)
@@ -225,12 +233,12 @@ impl Fiber {
             if r.abort {
                 match i.op {
                     CHILD => next = i.b.checked_add(10).ok_or(Invalid)?,
-                    INVOKE => {
+                    INVOKE | AEND => {
                         r.values.truncate(*r.marks.get(i.a as usize).ok_or(Invalid)?);
                         r.marks.truncate(i.a as usize);
                     }
-                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT | code::RSAVE => {}
-                    MARK if i.a == code::M_RENTRY => {}
+                    LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT | code::RSAVE | ASET | ASETA | ELEM | APND | DECL => {}
+                    MARK if i.a == code::M_RENTRY || decl_mark_flags(i.a).is_some() => {}
                     _ => return Err(Invalid.into()),
                 }
                 if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
@@ -248,18 +256,19 @@ impl Fiber {
                     if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
                     continue;
                 },
-                SET => {
+                SET | APND => {
                     let base = r.marks.pop().ok_or(Invalid)?;
                     if r.values.len() != base + 1 { return Err(Invalid.into()); }
                     let value = r.values.pop().ok_or(Invalid)?;
-                    let pool = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
-                    let done = match pool.slice(i.a as usize, i.b as usize) {
-                        Some(name) => self.assign_param(name, value).map(drop),
-                        None => Err(Invalid.into()),
-                    };
-                    self.vm.bc.pool = pool;
-                    done?;
+                    let name = bytes_in(self.vm.bc.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?, &self.live)?;
+                    // Subscript arithmetic and value copies are one-shot shared calls.
+                    // A subscript or integer arithmetic error is a status-1 command error.
+                    match self.bc_step(|f| f.bc_assign(&name, value, i.op == APND)) { Err(f @ Fail::Arith(_)) => { self.bc_abort(f)?; } r => r? }
                 }
+                ASET | ASETA => { self.bc_step(|f| f.bc_aset(&i))?; }
+                ELEM => { self.bc_step(|f| f.bc_elem(&i))?; }
+                AEND => { self.bc_step(|f| f.bc_aend(&i))?; }
+                DECL => match self.bc_step(|f| f.bc_decl(&i)) { Err(f @ Fail::Arith(_)) => { self.bc_abort(f)?; } r => r? },
                 ITER => {
                     let base = r.marks.get(i.a as usize).copied().unwrap_or(r.values.len());
                     let l = r.loops.last_mut().ok_or(Invalid)?;
@@ -329,9 +338,11 @@ impl Fiber {
                     self.bc_restore_fds();
                     let r = &mut self.vm.bc.run;
                     if i.a == code::ASSIGNED { self.last_arg = None; }
-                    // A bare assignment keeps its last substitution status unless fd 0 was redirected.
+                    // A bare assignment keeps its last substitution status unless fd 0 was redirected;
+                    // a decl-only command keeps the status its DECL op already set.
                     let assigned = if r.fd0 { 0 } else if r.subst { self.last_exit } else { 0 };
-                    (self.last_exit, r.started, r.subst, r.fd0, r.redir_err) = (if i.a == code::ASSIGNED { assigned } else { i.a as i32 }, false, false, false, false);
+                    let st = if i.a == code::ASSIGNED { assigned } else if i.a == code::KEEP { self.last_exit } else { i.a as i32 };
+                    (self.last_exit, r.started, r.subst, r.fd0, r.redir_err) = (st, false, false, false, false);
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
@@ -384,6 +395,11 @@ impl Fiber {
     }
 
     fn bc_mark(&mut self, op: u32) -> Result<(), Fail> {
+        // A declare mark packs its flags behind the sentinel bit above the low M_DECL byte.
+        if let Some(fl) = decl_mark_flags(op) {
+            self.vm.bc.run.dflags = fl;
+            return Ok(());
+        }
         if op <= M_FOR {
             self.bc_count(COVER.get(op as usize).ok_or(Invalid)?)?;
             let r = &mut self.vm.bc.run;
@@ -531,8 +547,26 @@ impl Fiber {
     // A piece fetches its value once, then copies one block per tick into the
     // open field. An empty unquoted literal opens a word that splits and globs.
     fn bc_piece(&mut self, i: &Insn) -> Result<bool, Fail> {
+        // A list span caches its elements at its first element, charging one unit per element.
+        {
+            let m = &self.vm.bc;
+            if m.run.off == 0 && m.run.held.is_none() && matches!(i.op, VAR | QVAR) {
+                if let Some(name) = m.pool.slice(i.a as usize, i.b as usize) {
+                    if name.first() != Some(&b'#') {
+                        if let Some((base, _)) = arr_list(name) {
+                            if self.vm.bc.run.param == 0 || self.vm.bc.run.elems.is_none() {
+                                let elems = self.array_values(base)?;
+                                if elems.len() as u64 > self.shell.lim.vals[I_ARRAY_ELEMENTS] { return Err(Fail::Elements); }
+                                self.vm.bc.run.elems = Some(elems);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let r = &mut self.vm.bc.run;
         let at = r.param;
+        let split = r.split;
         if r.off == 0 && r.held.is_none() {
             // Coverage follows words: the command name counts the command and an
             // assignment value (an empty quote after its sign) records nothing.
@@ -560,9 +594,25 @@ impl Fiber {
             }
             let m = &mut self.vm.bc;
             let name = m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?;
-            if i.op == QVAR && matches!(name, b"@" | b"*") {
-                let star = name == b"*";
-                let Some(v) = self.params.get(at) else {
+            // `$@`/`$*` (quoted) and `name[@]`/`name[*]` expand element-wise; a `*` or a
+            // non-argument context joins with the first IFS byte instead.
+            let list = if name.first() == Some(&b'#') {
+                None
+            } else {
+                match name {
+                    b"@" | b"*" if i.op == QVAR => Some((false, name == b"*")),
+                    _ => arr_list(name).map(|(_, s)| (true, s)),
+                }
+            };
+            if let Some((is_arr, star0)) = list {
+                let per = if is_arr { i.op == QVAR || split } else { name == b"@" };
+                let star = star0 || !per;
+                let v = if is_arr {
+                    self.vm.bc.run.elems.as_ref().and_then(|e| e.get(at)).map(|v| v.as_slice())
+                } else {
+                    self.params.get(at).map(|v| v.as_slice())
+                };
+                let Some(v) = v else {
                     if !star { return Ok(false); }
                     let r = &mut self.vm.bc.run;
                     if r.split { r.segs.try_push(Seg { kind: Kind::Quoted, bytes: KBytes::new_in(&self.live) })?; }
@@ -653,9 +703,20 @@ impl Fiber {
         r.meta |= r.split && matches!(i.op, LIT | VAR) && part.iter().any(|c| b"*?[(".contains(c));
         if end < src.len() { r.off = end; return Ok(true); }
         (r.off, r.held) = (0, None);
-        if i.op == QVAR && src_is_pos(&m.pool, i) {
+        // A positional or array list span resumes for its next element.
+        let cont = match m.pool.slice(i.a as usize, i.b as usize) {
+            Some(b"@" | b"*") => i.op == QVAR,
+            Some(n) => n.first() != Some(&b'#') && arr_list(n).is_some(),
+            None => false,
+        };
+        if cont {
+            let is_arr = match m.pool.slice(i.a as usize, i.b as usize) {
+                Some(n) if !matches!(n, b"@" | b"*") => n.first() != Some(&b'#') && arr_list(n).is_some(),
+                _ => false,
+            };
+            let count = if is_arr { r.elems.as_ref().map_or(0, |e| e.len()) } else { self.params.len() };
             r.param = at + 1;
-            if r.param < self.params.len() { return Ok(true); }
+            if r.param < count { return Ok(true); }
             r.param = 0;
         }
         Ok(false)
@@ -667,6 +728,10 @@ impl Fiber {
             return self.bc_step(|f| f.eval_arith_text(e));
         }
         if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
+        // `${#name}` is a length; a bare `$#` stays the positional count via `scalar`.
+        if let Some(rest) = span.strip_prefix(b"#") {
+            if !rest.is_empty() { return self.bc_step(|f| super::arrays::bc_length(f, rest)); }
+        }
         let (name, word) = match span.iter().position(|&c| c == b':') {
             Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
             None => (span, None),
@@ -691,8 +756,8 @@ impl Fiber {
         r.values.truncate(r.start);
         r.segs.clear();
         r.field.clear();
-        (r.held, r.asm, r.rd, r.abort) = (None, None, None, true);
-        (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.redir_err) = (0, 0, false, false, false, false, false, false);
+        (r.held, r.asm, r.rd, r.abort, r.arr, r.elems) = (None, None, None, true, None, None);
+        (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.redir_err, r.dflags) = (0, 0, false, false, false, false, false, false, 0);
         Ok(false)
     }
 
@@ -866,6 +931,7 @@ impl Fiber {
             return Err(Fail::Arguments);
         }
         r.marks.try_push(r.start)?;
+        r.elems = None;
         Ok(true)
     }
 
@@ -903,6 +969,3 @@ impl Fiber {
     }
 }
 
-fn src_is_pos(pool: &Pool, i: &Insn) -> bool {
-    matches!(pool.slice(i.a as usize, i.b as usize), Some(b"@" | b"*"))
-}

@@ -4838,7 +4838,7 @@ impl Fiber {
         args: &mut KVec<KBytes>,
         search: &mut PathSearch,
     ) -> Result<Option<Flow>, Fail> {
-        if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"return") {
+        if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return") {
             let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
             if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
             return Ok(flow);

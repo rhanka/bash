@@ -298,7 +298,7 @@ fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Tes
         b"f() ( echo a ); f", b"foo() { local a; }; foo", b"cat <<EOF; echo\n it's\nEOF",
         b"echo a\ncat <<EOF\n'", b"echo `x", b"echo $(echo", b"echo $((1",
         b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
-        b"]] && $x\n time time \tdo", b"foo=(a b)",
+        b"]] && $x\n time time \tdo", b"f() { declare x=1; }; f", b"f() { :; }; unset -f f; f", b"unset f; f() { echo a; }; f",
         b"for i in a; echo hi; do echo $i; done", b"while true; do break | cat; done",
         b"echo $LINENO", b"echo $PIPESTATUS",
     ];
@@ -668,6 +668,46 @@ fn stage_d_rows_agree_at_every_slice_or_reject() -> Test {
     Ok(())
 }
 
+// S5a smoke: arrays and attribute scopes agree on streams and ticks at every fuel.
+#[test]
+fn s5a_arrays_and_attributes_smoke() -> Test {
+    let cases: &[(&[u8], i32, &[u8], &[u8])] = &[
+        (b"a=(1 2 3); echo \"${a[@]}\"; echo \"${#a[@]}\"; echo \"${a[0]}${a[2]}\"", 0, b"1 2 3\n3\n13\n", b""),
+        (b"a=([3]=x [1]=y); a[0]=p; a[4]=q; echo \"${a[@]} ${#a}\"", 0, b"p y x q 1\n", b""),
+        (b"declare -A m=([k]='v v' [z]=''); echo \"${m[k]}|${m[z]}|${#m[@]}\"", 0, b"v v||2\n", b""),
+        (b"a=(1); a=(2) | echo \"${a[@]}\"; v=$(a=(3); echo \"${a[@]}\"); echo \"${a[@]} $v\"", 0, b"1\n1 3\n", b""),
+        (b"readonly r=1; r=2; echo never", 1, b"", b"bash: r: readonly variable\n"),
+        (b"local x=1; echo after", 0, b"after\n", b"bash: local: can only be used in a function\n"),
+        (b"export e=1; declare -i n=5; echo \"$e $n\"", 0, b"1 5\n", b""),
+    ];
+    for &(script, exit, stdout, stderr) in cases {
+        let mut first = None;
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            let seen = (r.exit, output(&f), f.stderr_chunk(512).to_vec(), f.work.get(), f.work.cmds.get());
+            if seen.0 != exit || seen.1.as_slice() != stdout || seen.2.as_slice() != stderr { return Err("s5a"); }
+            if first.as_ref().is_some_and(|v| *v != seen) { return Err("s5a slice"); }
+            first = Some(seen);
+        }
+    }
+    // maxArrayElements stops a literal build before any output.
+    for fuel in [1, 4096, u64::MAX] {
+        let mut f = spawn(b"a=(1 2 3); echo ok", &[("maxArrayElements", 2)])?;
+        let r = finish(&mut f, fuel)?;
+        if r.exit != 126 || !output(&f).is_empty() { return Err("s5a cap"); }
+    }
+    // Unmodelled listing and slice forms reject before any effect.
+    for script in [b"declare -p".as_slice(), b"echo \"${a[@]:0:2}\""] {
+        for fuel in [1, 4096, u64::MAX] {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty()
+                || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("s5a unsup"); }
+        }
+    }
+    Ok(())
+}
 // Every maxWorkUnits value trips at one point for every fuel: same streams, limit,
 // ticks, command starts and host exchanges. Long one-shot calls complete.
 #[test]
