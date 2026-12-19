@@ -286,13 +286,14 @@ test("SZ-BC2 S2a-2 words, lists, branches and loops match on both cores", () => 
 });
 
 if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return unsupported", () => {
-  const exec = (mod, script, fuel = fuels.at(-1)) => {
+  const exec = (mod, script, fuel = fuels.at(-1), ifs) => {
     const { fiber, vfs } = spawn(mod, script);
     const calls = [];
     let step = fiber.run(fuel);
     for (let i = 0; i < 20000 && step.tag !== "done"; i++) {
       if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
       calls.push(step.val.req.tag === "custom-command" ? step.val.req.val.args.map(dec) : step.val.req.tag);
+      if (ifs) fiber.assignVariable(step.val.epoch, enc("IFS"), enc(ifs), undefined);
       step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
     }
     assert.equal(step.tag, "done");
@@ -363,11 +364,16 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     "for i in a b; do echo \"$i\" && false || echo $?; done; echo $#",
     "echo \"$*\" x", "for i in \"$*\"; do echo \"[$i]\"; done", "foo \"$*\"", "printf '[%s]' \"$*\"; echo",
     "echo a; set", "x=1; set", "true; set | cat", "false | true; true; set", "false | true; set",
-    "echo 'a\nb' x", "echo \"a\nb\" x", "echo \"a\nb\" # cmt", "for i in 'a\nb' c; do echo \"[$i]\"; done",
-    "echo | for i in \"\"; do y=2; echo $_; done", `for IFS in '${":".repeat(4096)}'; do echo $?; done`,
+    "echo 'a\nb' x", "echo \"a\nb\" x", "echo \"\\\n\" \"a\\\nb\"", "echo \"a\nb\" # cmt",
+    "for i in 'a\nb' c; do echo \"[$i]\"; done", "for i in \"a\nb\" c; do echo \"[$i]\"; done",
+    "echo | for i in \"\"; do y=2; echo $_; done", "IFS=:; echo $?",
+    `for IFS in '${":".repeat(4096)}'; do echo $? $#; done`, `for IFS in '${":".repeat(8192)}'; do echo $?; done`,
   ]) {
     for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.equal(checkDiff(script, fuel).unsup, false, script);
   }
+  // A custom command leaves a long IFS: the next split words still agree.
+  const host = "foo; echo $? $#; for i in a; do echo $?; done", ifs = ":".repeat(4096);
+  for (const fuel of [1n, 4096n, fuels.at(-1)]) assert.deepEqual(exec(candidate, host, fuel, ifs), exec(shipped, host, fuel, ifs));
   const toks = [
     "echo", "cat", "foo", "a", "'hi'", "''", "'", "-n", "a=1", ";", ";;", "\n",
     "|", "||", "&", "&&", "(", ")", "{", "}", "[[", "]]", "<", ">",
@@ -388,7 +394,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   const grammar = [
     "if", "then", "elif", "else", "fi", "while", "until", "for", "i", "in", "do", "done", ";", "\n", "|", "!", "&&", "||",
     "echo", "true", "false", "foo", "set", "set -e", "set -o pipefail", "env", "sh", "timeout", "xargs",
-    "x=1", "x=$x$?", "\"$x\"", "$x", "$?", "\"$@\"", "\"$*\"", "a", "'b c'", "'a\nb'",
+    "x=1", "x=$x$?", "\"$x\"", "$x", "$?", "\"$@\"", "\"$*\"", "a", "'b c'", "'a\n  b'", "\"a\n\tb\"", "\"\\\n\"", "# c",
     "a\\b=1", "a\"\"=1", "$LINENO", "$PIPESTATUS", "\"$_\"", "IFS=:",
   ];
   for (let i = 0; i < 1000; i++) {
@@ -398,14 +404,14 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
   }
   // Valid nested scripts with pipelines, negation, set and "$*": most must run and match shipped.
   const pick = a => a[Math.floor(rng() * a.length)];
-  const cmd = () => pick(["echo a", "true", "false", "foo", "x=$x$?", "echo \"$x\" $?", "echo \"$_\"", "echo \"$*\" x", "cat /none", "x=1", "set -- a b"]);
+  const cmd = () => pick(["echo a", "true", "false", "foo", "x=$x$?", "echo \"$x\" $?", "echo \"$_\"", "echo \"$*\" x", "cat /none", "x=1", "set -- a b", "echo 'a\n b' c", "echo \"$x\n\" $?"]);
   const pipe = d => { let t = (rng() < 0.2 ? "! " : "") + stmt(d); if (rng() < 0.35) t += " | " + pick(["cat", "wc -l", "echo ok"]); return t; };
   const list = d => { let t = pipe(d); while (rng() < 0.4) t += pick([" && ", " || ", "; ", "\n"]) + pipe(d); return t; };
   const stmt = d => {
     const r = d > 0 ? rng() : 0;
     if (r < 0.55) return cmd();
     if (r < 0.75) return `if ${list(d - 1)}; then ${list(d - 1)};${rng() < 0.5 ? ` elif ${cmd()}; then ${list(d - 1)};` : ""}${rng() < 0.5 ? ` else ${list(d - 1)};` : ""} fi`;
-    if (r < 0.9) return `for i in a "b c" "$*"; do ${list(d - 1)}; done`;
+    if (r < 0.9) return `for ${pick(["i", "IFS"])} in a "b c" 'd\n e' "$*"; do ${list(d - 1)}; done`;
     return `${pick(["while false", "until true", "while cat /none"])}; do ${list(d - 1)}; done`;
   };
   let ran = 0;

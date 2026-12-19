@@ -1,0 +1,138 @@
+{
+  "case": "l9a2-s10/48a-newer",
+  "caseHash": "4fc81ed159de702cfcdefc892a0612dda9d75d6129edc09a3a93cc0f5e6f36d9",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/work/ref": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "d/child/grand\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/work",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/work",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC",
+        "X": "outer"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "2020-01-03\n"
+    }
+  ],
+  "trace": [
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 3,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 8,
+        "evalTimeMs": null,
+        "nodeCount": 4,
+        "otherTimeMs": null,
+        "readdirCalls": 2,
+        "readdirTimeMs": null,
+        "statCalls": 4,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "d",
+        "resultsFound": 2
+      },
+      "name": "searchPath"
+    },
+    {
+      "category": "find",
+      "details": {
+        "batchCount": 1,
+        "batchTimeMs": null,
+        "earlyPrunes": 0,
+        "evalCalls": 1,
+        "evalTimeMs": null,
+        "nodeCount": 1,
+        "otherTimeMs": null,
+        "readdirCalls": 0,
+        "readdirTimeMs": null,
+        "statCalls": 1,
+        "statTimeMs": null
+      },
+      "name": "summary"
+    },
+    {
+      "category": "find",
+      "details": {
+        "path": "ref",
+        "resultsFound": 1
+      },
+      "name": "searchPath"
+    }
+  ]
+}

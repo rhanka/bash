@@ -1,0 +1,20 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "files": { "/w/a": " a  02\tZ\nb:3\n" },
+  "id": "l14a-s7/55-main-getline-phases",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline), NR } { print NR, $0 } END { print \"e\", NR, (getline) }'",
+      "stdin": "one\ntwo\nthree\n"
+    },
+    {
+      "script": "awk 'BEGIN { v=\"keep\"; print (getline v), v, NR } { print NR, $0, v }'",
+      "stdin": "x\n"
+    },
+    {
+      "script": "awk 'BEGIN { print \"b\", (getline), NR } { print NR, $0 }' a"
+    }
+  ],
+  "title": "BEGIN main getline before a source is current, main cycle, END after EOF"
+}

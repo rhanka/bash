@@ -1,0 +1,54 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f3": "a1\na2\na3\n",
+    "/w/f2": "f1\nf2\n",
+    "/w/e.sh": "awk 'END { \"sleep 5\" | getline x }'\n",
+    "/w/r.sh": "awk 'NR==1 { \"sleep 5\" | getline x }'\n"
+  },
+  "id": "l14a-s7/89-inherited-stdin",
+  "steps": [
+    {
+      "script": "{ timeout 1 awk 'END { \"sleep 5\" | getline x }'; echo rc=$?; cat; } < f2"
+    },
+    {
+      "script": "{ timeout 1 awk 'NR==1 { \"sleep 5\" | getline x }'; echo rc=$?; cat; } < f3"
+    },
+    {
+      "script": "printf 'g1\\ng2\\n' | { timeout 1 awk 'END { \"sleep 5\" | getline x }'; echo rc=$?; cat; }"
+    },
+    {
+      "script": "{ timeout 1 awk 'END { \"sleep 5\" | getline x }'; echo rc=$?; cat; } <<< hs"
+    },
+    {
+      "script": "while read l; do echo \"got $l\"; timeout 1 awk 'END { \"sleep 5\" | getline x }'; done < f3; echo end"
+    },
+    {
+      "script": "{ read a; timeout 1 awk 'NR==1 { \"sleep 5\" | getline x }'; read b; echo \"a=$a b=$b\"; } < f3"
+    },
+    {
+      "script": "f() { timeout 1 awk 'END { \"sleep 5\" | getline x }'; echo rc=$?; cat; }; f < f2"
+    },
+    {
+      "script": "timeout 1 awk 'END { \"sleep 5\" | getline x }'; echo rc=$?; cat",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "timeout 1 awk 'NR==1 { \"sleep 5\" | getline x }'; read y; echo \"y=$y\"",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "while read l; do echo \"got $l\"; timeout 1 awk 'END { \"sleep 5\" | getline x }'; done",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "exec 3< f2; timeout 1 awk 'END { \"sleep 5\" | getline x }'; cat <&3; cat",
+      "stdin": "s1\ns2\n"
+    }
+  ],
+  "title": "AWK capture timeout preserves inherited input without a script"
+}

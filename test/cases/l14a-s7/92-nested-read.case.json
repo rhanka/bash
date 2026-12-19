@@ -1,0 +1,97 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/f3": "a1\na2\na3\n",
+    "/w/f5": "h\nr2\nr1\nr3\n",
+    "/w/f6": "b\na\nEND\nx\ny\n"
+  },
+  "id": "l14a-s7/92-nested-read",
+  "steps": [
+    {
+      "script": "exec 3< f3; { read a | true; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a | cat; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { x=$(read a; echo \"$a\"); echo \"x=$x\"; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { x=$(read -r a && echo \"$a\"); echo \"x=$x\"; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a; x=$(read c; echo \"$c\"); echo \"x=$x\"; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a <&0; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a 0<&0; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { read a < /dev/stdin; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f3; { while read a; do echo \"$a\"; break; done | cat; read b; echo \"b=$b\"; } <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; read a | true; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; read a | cat; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; x=$(read a; echo \"$a\"); echo \"x=$x\"; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; x=$(read -r a && echo \"$a\"); echo \"x=$x\"; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; read a; x=$(read c; echo \"$c\"); echo \"x=$x\"; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; read a <&0; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; read a 0<&0; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; read a < /dev/stdin; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f5; while read l; do echo \"l=$l\"; while read a; do echo \"$a\"; break; done | cat; read b; echo \"b=$b\"; done <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { read a | true; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { read a | cat; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { x=$(read a; echo \"$a\"); echo \"x=$x\"; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { x=$(read -r a && echo \"$a\"); echo \"x=$x\"; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { read a; x=$(read c; echo \"$c\"); echo \"x=$x\"; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { read a <&0; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { read a 0<&0; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { read a < /dev/stdin; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    },
+    {
+      "script": "exec 3< f3; zf() { while read a; do echo \"$a\"; break; done | cat; read b; echo \"b=$b\"; }; zf <&3; echo ==; cat <&3"
+    }
+  ],
+  "title": "Follow a nested read with a second read in a group, loop or function"
+}

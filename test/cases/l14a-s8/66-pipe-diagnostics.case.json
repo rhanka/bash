@@ -1,0 +1,24 @@
+{
+  "id": "l14a-s8/66-pipe-diagnostics",
+  "title": "Invalid pipe destinations and coprocess syntax, empty output and unknown command",
+  "cwd": "/w",
+  "env": {"LC_ALL":"C","TZ":"UTC"},
+  "files": {},
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (\"echo v\" | getline $1) }'"
+    },
+    {
+      "script": "awk 'BEGIN { print (\"echo v\" | getline a[1]) }'"
+    },
+    {
+      "script": "awk 'BEGIN { \"echo v\" |& getline x }'"
+    },
+    {
+      "script": "awk 'BEGIN { print \"x\" | \"cat\" }'"
+    },
+    {
+      "script": "awk 'BEGIN { x=\"kept\"; print (\"no_such_cmd\" | getline x),x; print (\"true\" | getline x),x; print (\"\" | getline x),x }'"
+    }
+  ]
+}

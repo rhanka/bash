@@ -14,7 +14,6 @@ use crate::mem::{Budget, MemError};
 use crate::num::next_utf8_recovery;
 use crate::util::bytes_in;
 use core::cmp::Ordering;
-use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -49,6 +48,11 @@ const OP_NEWER: u32 = 16;
 const OP_PRUNE: u32 = 17;
 const OP_PRINTF: u32 = 18;
 const OP_DELETE: u32 = 19;
+const OP_EXEC: u32 = 20;
+const OP_PLUS: u32 = 21;
+// Internal markers for replay after all roots have been sampled (§5.4).
+const ROOT: u32 = 30;
+const VISIT: u32 = 31;
 
 /// Pre-check outcomes of §5.4 for one entry.
 const PRE_DESCEND: u8 = 0;
@@ -92,6 +96,7 @@ const PH_REF: u8 = 9;
 const PH_PUSH: u8 = 10;
 const PH_EVAL: u8 = 11;
 const PH_ACTION: u8 = 12;
+const PH_SCAN: u8 = 13;
 
 /// Tags of the one pending filesystem access.
 const PT_ROOT: u8 = 0;
@@ -670,6 +675,7 @@ const WORDS: &[(&[u8], u32, u8)] = &[
     (b"-prune", OP_PRUNE, 0),
     (b"-printf", OP_PRINTF, 1),
     (b"-delete", OP_DELETE, 0),
+    (b"-exec", OP_EXEC, 0),
     (b"-print", OP_PRINT, 0),
     (b"-print0", OP_PRINT0, 0),
 ];
@@ -677,30 +683,6 @@ const WORDS: &[(&[u8], u32, u8)] = &[
 /// The token of one expression word and the number of words it consumes.
 fn word_of(w: &[u8]) -> Option<(u32, u8)> {
     WORDS.iter().find(|(name, _, _)| *name == w).map(|&(_, code, step)| (code, step))
-}
-
-/// Validates every `-maxdepth`/`-mindepth` operand of the expression before the main scan, and
-/// applies a `-depth` word wherever it stands — even as another predicate's operand (§5.1).
-fn depth_globals(ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize, post: &mut bool) -> Result<bool, Fail> {
-    let mut i = from;
-    while let Some(w) = args.get(i).map(KBytes::as_slice) {
-        if w == b"-depth" {
-            *post = true;
-        }
-        if w == b"-maxdepth" || w == b"-mindepth" {
-            match args.get(i + 1) {
-                None => return diag1(ctx, b"missing argument to `", w, b"'"),
-                Some(v) if depth_value(v.as_slice()).is_none() => {
-                    let parts = [b"find: invalid argument `", v.as_slice(), b"' to `", w, b"'\n"];
-                    support::write_stderr_parts(ctx, &parts)?;
-                    return Ok(true);
-                }
-                Some(_) => {}
-            }
-        }
-        i += 1;
-    }
-    Ok(false)
 }
 
 fn push_node(prog: &mut KVec<u32>, op: u32, aux: u32) -> Result<(), Fail> {
@@ -820,9 +802,16 @@ struct Meta {
     mtime: i64,
 }
 
-/// The buffers one `find` run owns. The frame keeps them in `ManuallyDrop` and gives them back in
-/// `Find::release`: rule R10 counts one drop glue per owned type, so the boxed frame holds only
-/// scalars of its own and releases these by hand.
+// A plus action owns one accumulated argv across roots and traversal waves.
+struct Queue {
+    argv: KVec<KBytes>,
+    bytes: u64,
+    from: usize,
+    hole: usize,
+}
+
+/// Buffers must also drop when abort or timeout unwinds a parked
+/// find frame without calling CmdFrame::release on the active command.
 struct Owned {
     prog: KVec<u32>,
     globs: KVec<CompiledGlob>,
@@ -836,6 +825,12 @@ struct Owned {
     eval_work: KVec<u32>,
     eval_vals: KVec<u8>,
     eval_actions: KVec<u32>,
+    drain: KVec<u32>,
+    queues: KVec<Queue>,
+    argv: KVec<KBytes>,
+    args: KVec<KBytes>,
+    samples: KVec<Meta>,
+    paths: KVec<KBytes>,
     fmts: KVec<(KBytes, Option<&'static [u8]>)>,
     glob_pats: KVec<KBytes>,
     regexes: KVec<crate::regex::CompiledRegex>,
@@ -852,10 +847,9 @@ struct Owned {
     root_res: KBytes,
 }
 
-/// The resumable `find` walk. Field access reaches `Owned` through `Deref`, so the frame owns no
-/// buffer of its own and costs no drop glue (rule R10).
+/// The resumable find walk and its saved action state.
 struct Find {
-    owned: ManuallyDrop<Owned>,
+    owned: Owned,
     probe_tag: u8,
     pending_tag: u32,
     maxdepth: u32,
@@ -884,6 +878,17 @@ struct Find {
     meta_mtime: i64,
     has_action: bool,
     act_at: u32,
+    queue: usize,
+    drain_at: usize,
+    copy_at: usize,
+    argv_bytes: u64,
+    holes: usize,
+    operand: bool,
+    cmd_from: usize,
+    scan_at: usize,
+    sample_at: usize,
+    path_at: usize,
+    defer: bool,
     fmt_at: usize,
     fmt_pad: usize,
     stats: FindTraceStats,
@@ -907,7 +912,7 @@ impl Find {
     fn new(ctx: &CmdCtx<'_>) -> Result<Self, Fail> {
         let b = ctx.live_budget();
         Ok(Self {
-            owned: ManuallyDrop::new(Owned {
+            owned: Owned {
                 prog: KVec::new_in(b),
                 globs: KVec::new_in(b),
                 roots: KVec::new_in(b),
@@ -920,6 +925,12 @@ impl Find {
                 eval_work: KVec::new_in(b),
                 eval_vals: KVec::new_in(b),
                 eval_actions: KVec::new_in(b),
+                drain: KVec::new_in(b),
+                queues: KVec::new_in(b),
+                argv: KVec::new_in(b),
+                args: KVec::new_in(b),
+                samples: KVec::new_in(b),
+                paths: KVec::new_in(b),
                 fmts: KVec::new_in(b),
                 glob_pats: KVec::new_in(b),
                 regexes: KVec::new_in(b),
@@ -934,7 +945,7 @@ impl Find {
                 root_raw: KBytes::new_in(b),
                 root_disp: KBytes::new_in(b),
                 root_res: KBytes::new_in(b),
-            }),
+            },
             probe_tag: 0,
             pending_tag: 0,
             // The walk tag encodes depth in 16 bits, so the effective bound never exceeds it.
@@ -964,6 +975,17 @@ impl Find {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            queue: 0,
+            drain_at: 0,
+            copy_at: 0,
+            argv_bytes: 0,
+            holes: 0,
+            operand: false,
+            cmd_from: 0,
+            scan_at: 0,
+            sample_at: 0,
+            path_at: 0,
+            defer: false,
             fmt_at: 0,
             fmt_pad: 0,
             stats: FindTraceStats::default(),
@@ -971,51 +993,15 @@ impl Find {
         })
     }
 
-    /// Hands every buffer back to its budget, handle included: `Done` ends the walk, and so does
-    /// an error or a cancellation. The frame itself owns nothing that needs dropping (rule R10),
-    /// so no destructor runs this; each container also drops its cloned live-budget handle, which
-    /// `clear` alone would leave pinned on the fibre's budget tree.
-    fn release(&mut self) {
-        let owned = &mut *self.owned;
-        owned.prog.release();
-        owned.globs.release();
-        owned.roots.release();
-        owned.stack.release();
-        owned.stack_tags.release();
-        owned.stack_meta.release();
-        owned.levels.release();
-        owned.entries.release();
-        owned.list.release();
-        owned.eval_work.release();
-        owned.eval_vals.release();
-        owned.eval_actions.release();
-        owned.fmts.release();
-        owned.glob_pats.release();
-        owned.regexes.release();
-        owned.sizes.release();
-        owned.mtimes.release();
-        owned.newers.release();
-        owned.newer_times.release();
-        owned.spans.release();
-        owned.alts.release();
-        owned.pending = None;
-        owned.root_raw.release();
-        owned.root_disp.release();
-        owned.root_res.release();
-        owned.probe = None;
-    }
-
     /// Scans the expression of §5.1 into `prog` and `globs`; `Ok(true)` is a written diagnostic.
     #[inline(never)]
     fn scan(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes], from: usize) -> Result<bool, Fail> {
         let b = ctx.live_budget().clone();
-        // The depth globals are validated over the whole expression before the main scan (§5.1).
-        if depth_globals(ctx, args, from, &mut self.post)? {
-            return Ok(true);
-        }
+
         let mut ops = KVec::<u32>::new_in(&b);
         let mut parts = KVec::<u32>::new_in(&b);
         let mut expect = true;
+        let mut command = 0;
         let mut i = from;
         while let Some(w) = args.get(i).map(KBytes::as_slice) {
             let Some((code, step)) = word_of(w) else {
@@ -1077,7 +1063,25 @@ impl Find {
                     if !expect {
                         push_and(&mut ops, &mut parts, &mut self.prog)?;
                     }
-                    let Some((opcode, aux)) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
+                    let (opcode, aux) = if code == OP_EXEC {
+                        let from = i + 1;
+                        i = *self.eval_work.get(command).ok_or(Fail::Arguments)? as usize;
+                        command += 1;
+                        self.has_action = true;
+                        self.defer = true;
+                        if args.get(i).is_some_and(|a| a.as_slice() == b"+") {
+                            let id = self.queues.len() as u32;
+                            self.queues.try_push(Queue {
+                                argv: KVec::new_in(&b), bytes: 0, from, hole: i - 1,
+                            })?;
+                            (OP_PLUS, id)
+                        } else {
+                            (OP_EXEC, from as u32)
+                        }
+                    } else {
+                        let Some(leaf) = self.leaf(ctx, args, i, code)? else { return Ok(true) };
+                        leaf
+                    };
                     push_node(&mut self.prog, opcode, aux)?;
                     parts.try_push(self.prog.len() as u32 - 1)?;
                     expect = false;
@@ -1529,7 +1533,10 @@ impl Find {
             } else {
                 self.eval_work.clear();
                 self.eval_vals.clear();
-                self.eval_actions.clear();
+                if !self.defer {
+                    self.eval_actions.clear();
+                }
+                self.act_at = self.eval_actions.len() as u32;
                 self.eval_collect = true;
                 self.eval_pruned = false;
                 let root = (self.prog.len() as u32).saturating_sub(1);
@@ -1641,6 +1648,18 @@ impl Find {
         for idx in 0..self.alts.len() {
             let alt = *self.alts.as_slice().get(idx).unwrap_or(&0);
             if !self.alt_eligible(alt) {
+                // A final conjunction can independently prune before listing
+                // even after an action made a previous branch inconclusive
+                // (48c). A bare prune still needs the full fallback (48).
+                if self.defer && tag_kind(self.pending_tag) == Kind::Dir {
+                    if let Some(&last) = self.alts.last() {
+                        if self.prog.get(last as usize).is_some_and(|&n| op_of(n) == OP_AND)
+                            && self.alt_eligible(last) && self.eval_sync(ctx, last)?.1
+                        {
+                            return Ok(PRE_EARLY);
+                        }
+                    }
+                }
                 return Ok(PRE_INCONCLUSIVE);
             }
             let (val, pruned) = self.eval_sync(ctx, alt)?;
@@ -1660,7 +1679,6 @@ impl Find {
     fn eval_sync(&mut self, ctx: &mut CmdCtx<'_>, root: u32) -> Result<(bool, bool), Fail> {
         self.eval_work.clear();
         self.eval_vals.clear();
-        self.eval_actions.clear();
         self.eval_collect = false;
         self.eval_pruned = false;
         self.eval_work.try_push(word(W_EVAL, root))?;
@@ -1689,7 +1707,7 @@ impl Find {
             // The finished evaluation opens the action phase of the pending entry: every reached
             // explicit action runs or queues once, and the implicit print belongs to a match with
             // no action anywhere in the expression (§5.1).
-            if self.has_action {
+            if self.has_action && !self.defer {
                 self.act_at = 0;
                 self.phase = PH_ACTION;
                 return Ok(None);
@@ -1698,11 +1716,80 @@ impl Find {
                 self.phase = PH_WALK;
                 return Ok(None);
             };
-            if matched {
+            if matched && !self.has_action {
                 self.print(ctx, display.as_slice(), false)?;
             }
             return self.queue_kids(display);
         }
+    }
+
+    // Keep a single sample for the reached actions of one visit. An unselected
+    // entry needs no storage. Never run a child during traversal or pre-check.
+    fn save_visit(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let tag = self.pending_tag;
+        let meta = Meta { size: self.meta_size, mode: self.meta_mode, mtime: self.meta_mtime };
+        let display = self.pending.as_ref().ok_or(Fail::Arguments)?;
+        ctx.charge_work(1)?;
+        let path = bytes_in(display.as_slice(), ctx.live_budget())?;
+        self.paths.try_push(path)?;
+        self.samples.try_push(meta)?;
+        self.eval_actions.try_push(word(VISIT, tag))?;
+        Ok(())
+    }
+
+    fn saved_path(&mut self, ctx: &CmdCtx<'_>) -> Result<KBytes, Fail> {
+        let i = self.path_at;
+        self.path_at += 1;
+        let path = self.paths.get_mut(i).ok_or(Fail::Arguments)?;
+        Ok(core::mem::replace(path, KBytes::new_in(ctx.live_budget())))
+    }
+
+    // Copy at most one window per tick. The source is always a complete
+    // argv word or the original display path, never parsed shell input.
+    #[inline(never)]
+    fn copy_arg(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        ctx.charge_work(1)?;
+        let owned = &mut self.owned;
+        let word = owned.args.get(self.cmd_from).ok_or(Fail::Arguments)?.as_slice();
+        if word == b"+" {
+            let queue = owned.queues.get_mut(self.queue).ok_or(Fail::Arguments)?;
+            core::mem::swap(&mut owned.argv, &mut queue.argv);
+            core::mem::swap(&mut self.argv_bytes, &mut queue.bytes);
+            self.cmd_from = 0;
+            return Ok(None);
+        }
+        if word == b";" {
+            self.cmd_from = 0;
+            self.argv_bytes = 0;
+            let argv = core::mem::replace(&mut owned.argv, KVec::new_in(ctx.live_budget()));
+            return Ok(Some(CmdPoll::Request { argv, stdin: super::NestedStdin::Empty }));
+        }
+        let source = if word == b"{}" {
+            owned.pending.as_ref().ok_or(Fail::Arguments)?.as_slice()
+        } else {
+            word
+        };
+        if self.copy_at == 0 {
+            let cap = ctx.limits().vals[limits::I_ARRAY_ELEMENTS];
+            if owned.argv.len() as u64 >= cap {
+                return Err(support::limit(ctx, "find", "array elements", cap, false, "maxArrayElements"));
+            }
+            let bytes = ctx.limits().vals[I_STRING_LENGTH];
+            self.argv_bytes = self.argv_bytes.saturating_add(source.len() as u64);
+            if self.argv_bytes > bytes {
+                return Err(support::limit(ctx, "find", "string length", bytes, true, "maxStringLength"));
+            }
+            owned.argv.try_push(KBytes::new_in(ctx.live_budget()))?;
+        }
+        let end = self.copy_at.saturating_add(crate::fiber::BYTE_CHUNK).min(source.len());
+        let dest = owned.argv.as_mut_slice().last_mut().ok_or(Fail::Arguments)?;
+        dest.try_extend_from_slice(source.get(self.copy_at..end).ok_or(Fail::Arguments)?)?;
+        self.copy_at = end;
+        if end == source.len() {
+            self.copy_at = 0;
+            self.cmd_from += 1;
+        }
+        Ok(None)
     }
 
     /// Runs the recorded actions of the pending entry one per yield check (§5.4): the frame keeps
@@ -1713,13 +1800,69 @@ impl Find {
             if ctx.should_yield() {
                 return Ok(Some(CmdPoll::Yield));
             }
+            if self.cmd_from != 0 {
+                if let Some(poll) = self.copy_arg(ctx)? {
+                    return Ok(Some(poll));
+                }
+                continue;
+            }
             let Some(&node) = self.eval_actions.get(self.act_at as usize) else {
+                if self.defer {
+                    if let Some(&id) = self.drain.get(self.drain_at) {
+                        ctx.charge_work(1)?;
+                        self.drain_at += 1;
+                        let q = self.queues.get_mut(id as usize).ok_or(Fail::Arguments)?;
+                        let argv = core::mem::replace(&mut q.argv, KVec::new_in(ctx.live_budget()));
+                        return Ok(Some(CmdPoll::Request { argv, stdin: super::NestedStdin::Empty }));
+                    }
+                    return Ok(Some(CmdPoll::Done(self.status)));
+                }
                 let Some(display) = self.pending.take() else {
                     self.phase = PH_WALK;
                     return Ok(None);
                 };
                 return self.queue_kids(display);
             };
+            ctx.charge_work(1)?;
+            if op_of(node) == OP_PLUS {
+                self.queue = aux_of(node) as usize;
+                let owned = &mut self.owned;
+                let q = owned.queues.get_mut(self.queue).ok_or(Fail::Arguments)?;
+                // Case 45: independent alternatives can reach the second
+                // queue first. Record each queue once, on first use.
+                self.cmd_from = if q.argv.is_empty() {
+                    owned.drain.try_push(aux_of(node))?;
+                    q.from
+                } else {
+                    q.hole
+                };
+                core::mem::swap(&mut owned.argv, &mut q.argv);
+                core::mem::swap(&mut self.argv_bytes, &mut q.bytes);
+                self.act_at += 1;
+                continue;
+            }
+            if op_of(node) == OP_EXEC {
+                self.cmd_from = aux_of(node) as usize;
+                self.act_at += 1;
+                continue;
+            }
+            if op_of(node) == ROOT {
+                self.root_disp = self.saved_path(ctx)?;
+                self.root_res = self.saved_path(ctx)?;
+                self.act_at += 1;
+                continue;
+            }
+            if op_of(node) == VISIT {
+                self.pending = Some(self.saved_path(ctx)?);
+                self.pending_tag = aux_of(node);
+                let meta = *self.samples.get(self.sample_at).ok_or(Fail::Arguments)?;
+                self.meta_size = meta.size;
+                self.meta_mode = meta.mode;
+                self.meta_mtime = meta.mtime;
+                self.sample_at += 1;
+                self.act_at += 1;
+                continue;
+            }
             let Some(display) = self.pending.take() else {
                 self.phase = PH_WALK;
                 return Ok(None);
@@ -1731,7 +1874,6 @@ impl Find {
                 if !done {
                     continue;
                 }
-                self.stats.results_found = self.stats.results_found.saturating_add(1);
                 self.act_at = self.act_at.saturating_add(1);
                 continue;
             }
@@ -1739,7 +1881,6 @@ impl Find {
                 action_work(ctx, display.len())?;
                 // A removal counts as a result even when it fails (§5.3), and it leaves its reply
                 // to `del_reply`, which resumes this same phase.
-                self.stats.results_found = self.stats.results_found.saturating_add(1);
                 let path = self.vpath(display.as_slice(), ctx.live_budget())?;
                 self.pending = Some(display);
                 self.probe = Some(VfsAccess::remove(ctx, path.as_slice(), false, false)?);
@@ -1826,7 +1967,7 @@ impl Find {
                                 // The display and the pattern set are disjoint fields of the
                                 // owned bag, so the search reads one while the engine
                                 // state of the other is taken mutably.
-                                let owned = &mut *self.owned;
+                                let owned = &mut self.owned;
                                 let subject = owned.pending.as_ref().map_or(b"".as_slice(), |d| d.as_slice());
                                 match owned.regexes.as_mut_slice().get_mut(index as usize) {
                                     Some(re) if index != NO_GLOB => regex_hit(ctx, re, subject)?,
@@ -1866,6 +2007,10 @@ impl Find {
                             },
                             _ => {
                                 if self.eval_collect {
+                                    if self.defer && self.act_at as usize == self.eval_actions.len() {
+                                        self.save_visit(ctx)?;
+                                    }
+                                    self.stats.results_found = self.stats.results_found.saturating_add(1);
                                     self.eval_actions.try_push(node)?;
                                 }
                                 true
@@ -1896,7 +2041,9 @@ impl Find {
         action_work(ctx, display.len())?;
         ctx.stdout(display)?;
         ctx.stdout(if zero { b"\0".as_slice() } else { b"\n".as_slice() })?;
-        self.stats.results_found = self.stats.results_found.saturating_add(1);
+        if !self.has_action {
+            self.stats.results_found = self.stats.results_found.saturating_add(1);
+        }
         Ok(())
     }
 
@@ -2114,6 +2261,12 @@ impl Find {
     /// Counts the root node and applies the stat-gated `-empty` shortcut once its kind is settled.
     fn root_ready(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.count_node(ctx, 0)?;
+        if self.defer {
+            let owned = &mut self.owned;
+            owned.paths.try_push(bytes_in(owned.root_disp.as_slice(), ctx.live_budget())?)?;
+            owned.paths.try_push(bytes_in(owned.root_res.as_slice(), ctx.live_budget())?)?;
+            owned.eval_actions.try_push(ROOT)?;
+        }
         if self.needs_stat {
             self.stat_done = true;
             let kind = tag_kind(self.pending_tag);
@@ -2141,9 +2294,7 @@ impl Find {
                 self.stats.readdir_calls = 0;
                 self.stats.eval_calls = 0;
                 self.stats.results_found = 0;
-                self.count_node(ctx, 0)?;
-                self.phase = PH_NODE;
-                Ok(())
+                self.root_ready(ctx)
             }
             Ok(_) => {
                 self.root_diag(ctx, Code::Io)?;
@@ -2184,6 +2335,7 @@ impl Find {
         if code == Code::NoSpace {
             return Err(fs_err::fail_of(code));
         }
+        // The last failure wins, including a delete after a synchronous child.
         self.status = 1;
         let Some(display) = self.pending.as_ref() else {
             return Ok(());
@@ -2256,7 +2408,7 @@ impl Find {
                 continue;
             }
             ctx.charge_work(1)?;
-            let owned = &mut *self.owned;
+            let owned = &mut self.owned;
             if sort_step(owned.entries.as_mut_slice(), &mut self.sort) {
                 self.sorting = false;
                 self.phase = PH_NODE;
@@ -2501,22 +2653,77 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return support::help(ctx, HELP);
     }
     let mut frame = Find::new(ctx)?;
-    // Every startup exit releases the frame by hand: it sits in `ManuallyDrop`, so dropping it
-    // here would skip the buffers and their budget handles entirely.
-    match frame.prepare(ctx, args.as_slice()) {
-        Ok(true) => {
-            frame.release();
-            Ok(CmdPoll::Done(1))
-        }
-        Ok(false) => finish_frame(ctx, frame),
-        Err(e) => {
-            frame.release();
-            Err(e)
-        }
-    }
+    frame.args = args;
+    frame.phase = PH_SCAN;
+    finish_frame(ctx, frame)
 }
 
 impl Find {
+    // Validate globals before compiling the expression. Child words belong
+    // to the child, even when they look like depth options. Remember the end
+    // of each command in the otherwise idle evaluation work stack.
+    #[inline(never)]
+    fn index_args(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        while let Some(arg) = self.owned.args.get(self.scan_at) {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            ctx.charge_work(1)?;
+            let w = arg.as_slice();
+            let i = self.scan_at;
+            if self.cmd_from != 0 {
+                if matches!(w, b";" | b"+") {
+                    if i == self.cmd_from {
+                        break;
+                    }
+                    if w == b"+" && (self.holes != 1 || self.args.get(i - 1).map(KBytes::as_slice) != Some(b"{}")) {
+                        invalid_arg(ctx, w, b"-exec")?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    }
+                    self.eval_work.try_push(i as u32)?;
+                    self.cmd_from = 0;
+                } else if w == b"{}" {
+                    self.holes += 1;
+                }
+            } else {
+                if matches!(w, b"-maxdepth" | b"-mindepth") {
+                    let Some(val) = self.args.get(i + 1) else {
+                        diag1(ctx, b"missing argument to `", w, b"'")?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    };
+                    if depth_value(val.as_slice()).is_none() {
+                        invalid_arg(ctx, val.as_slice(), w)?;
+                        return Ok(Some(CmdPoll::Done(1)));
+                    }
+                }
+                if w == b"-depth" {
+                    self.post = true;
+                }
+                if !self.operand && w == b"-exec" {
+                    self.cmd_from = i + 1;
+                    self.holes = 0;
+                } else {
+                    self.operand = !self.operand && word_of(w).is_some_and(|(_, n)| n == 1);
+                }
+            }
+            self.scan_at += 1;
+        }
+        if self.cmd_from != 0 {
+            diag1(ctx, b"missing argument to `", b"-exec", b"'")?;
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        let args = core::mem::replace(&mut self.args, KVec::new_in(ctx.live_budget()));
+        if self.prepare(ctx, args.as_slice())? {
+            return Ok(Some(CmdPoll::Done(1)));
+        }
+        if self.defer {
+            self.args = args;
+        }
+        self.eval_work.clear();
+        self.phase = PH_ROOT;
+        Ok(None)
+    }
+
     /// Collects the root operands and scans the expression; `Ok(true)` is a written diagnostic.
     fn prepare(&mut self, ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<bool, Fail> {
         let mut i = 0usize;
@@ -2540,25 +2747,22 @@ impl Find {
 
 impl CmdFrame for Find {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if let Some(Outcome::CommandExit(code)) = &outcome {
+            if *code != 0 {
+                self.status = *code;
+            }
+        }
         let poll = self.drive(ctx, outcome);
-        match &poll {
-            Ok(CmdPoll::Done(_)) => self.release(),
-            Err(_) => self.release(),
-            Ok(_) => {}
+        if let Ok(CmdPoll::Request { argv, .. }) = &poll {
+            // Use command lookup for an explicit script path (case 44).
+            ctx.fiber.nested_cmd_hit = argv.first().is_some_and(|w| w.contains(&b'/'));
         }
         poll
-    }
-
-    /// A cancelled or dropped fibre never resumes this frame again, so the hook frees the owned
-    /// bag, including the access in flight, before the fibre discards it.
-    fn release(&mut self) {
-        Find::release(self);
     }
 }
 
 impl Find {
-    /// The phase machine of one `find` run; `resume` wraps it to release the buffers on every
-    /// terminal path.
+    /// The phase machine of one find run.
     #[inline(never)]
     fn drive(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
@@ -2582,12 +2786,24 @@ impl Find {
                 continue;
             }
             match self.phase {
+                PH_SCAN => {
+                    if let Some(poll) = self.index_args(ctx)? {
+                        return Ok(poll);
+                    }
+                }
                 PH_ROOT => {
                     if !self.refs_done && !self.newers.is_empty() {
                         self.phase = PH_REF;
                         continue;
                     }
                     let Some(raw) = self.roots.pop() else {
+                        if self.defer {
+                            self.act_at = 0;
+                            self.phase = PH_ACTION;
+                            // Park the find frame before the first explicit-path
+                            // request, which uses the VM's command lookup mode.
+                            return Ok(CmdPoll::Yield);
+                        }
                         return Ok(CmdPoll::Done(self.status));
                     };
                     self.begin_root(raw.as_slice())?;
@@ -2748,6 +2964,23 @@ mod tests {
     }
 
     #[test]
+    fn find_exec_fuel_one() -> Res {
+        let script = r#"find dir -name sub -prune -o \( -name c.txt \
+            -exec sh -c 'printf z > "$1"; echo sync >> log; echo sync' _ '{}' \; \
+            -size 3c -exec sh -c 'echo queued >> log; echo queued; find "$1" -maxdepth 0' _ '{}' + \
+            -printf '%s\n' \); cat log dir/c.txt"#;
+        let (code, out, err) = run_sliced(script, 1, &mut 0)?;
+        eq(code, 0, "exit")?;
+        eq(err.as_slice(), b"".as_slice(), "stderr")?;
+        eq(out.as_slice(), b"sync\n3\nqueued\ndir/c.txt\nsync\nqueued\nz".as_slice(), "actions")?;
+        let (code, out, _) = run_sliced(
+            r#"find a dir -exec echo -depth '{}' \; -exec sh -c 'exit 8' \; -exec true '{}' +"#, 1, &mut 0,
+        )?;
+        eq(code, 8, "status")?;
+        eq(out.as_slice(), b"-depth a\n-depth dir\n-depth dir/c.txt\n-depth dir/sub\n-depth dir/sub/z\n".as_slice(), "roots")
+    }
+
+    #[test]
     fn find_display_paths_and_names() -> Res {
         eq(display_of(b"dir/"), &b"dir"[..], "one trailing slash")?;
         eq(display_of(b"dir//"), &b"dir/"[..], "exactly one slash")?;
@@ -2849,7 +3082,6 @@ mod tests {
     #[test]
     fn find_release_returns_every_live_budget_handle() -> Res {
         use super::{Find, FindTraceStats, KBytes, KVec, Owned};
-        use core::mem::ManuallyDrop;
         crate::mem::testing::reset(CEIL);
         let live = Budget::root(LimitId(99), 1 << 30).map_err(|e| msg("live", e))?;
         let base = live.used();
@@ -2866,6 +3098,12 @@ mod tests {
             eval_work: KVec::new_in(b),
             eval_vals: KVec::new_in(b),
             eval_actions: KVec::new_in(b),
+            drain: KVec::new_in(b),
+            queues: KVec::new_in(b),
+            argv: KVec::new_in(b),
+            args: KVec::new_in(b),
+            samples: KVec::new_in(b),
+            paths: KVec::new_in(b),
             fmts: KVec::new_in(b),
             glob_pats: KVec::new_in(b),
             regexes: KVec::new_in(b),
@@ -2882,7 +3120,7 @@ mod tests {
             root_res: KBytes::new_in(b),
         };
         let mut frame = Find {
-            owned: ManuallyDrop::new(bag(&live)),
+            owned: bag(&live),
             probe_tag: 0,
             pending_tag: 0,
             maxdepth: 0,
@@ -2911,6 +3149,17 @@ mod tests {
             meta_mtime: 0,
             has_action: false,
             act_at: 0,
+            queue: 0,
+            drain_at: 0,
+            copy_at: 0,
+            argv_bytes: 0,
+            holes: 0,
+            operand: false,
+            cmd_from: 0,
+            scan_at: 0,
+            sample_at: 0,
+            path_at: 0,
+            defer: false,
             fmt_at: 0,
             fmt_pad: 0,
             stats: FindTraceStats::default(),
@@ -2924,12 +3173,9 @@ mod tests {
         if live.used() <= base {
             return Err(format!("nothing held: {} base {base}", live.used()));
         }
-        frame.release();
-        eq(live.used(), base, "release returns every live charge")?;
-        for h in [frame.prog.budget(), frame.roots.budget(), frame.entries.budget(), frame.root_raw.budget()] {
-            eq(h.limit(), LimitId::HEADROOM, "handle back on the transfer account")?;
-        }
-        Ok(())
+        frame.paths.try_push(bytes_in(b"queued", &live).map_err(|e| msg("path", e))?).map_err(|e| msg("paths", e))?;
+        drop(frame);
+        eq(live.used(), base, "unwinding releases every live charge")
     }
 
     #[test]

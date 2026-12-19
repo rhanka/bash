@@ -1,0 +1,31 @@
+{
+  "id": "l9a2-s10/48a-newer",
+  "title": "Reference metadata survives mutation",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/d/leaf": "a",
+    "/work/d/child/grand": "b"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "touch -d 2020-01-01 ref; touch -d 2020-01-02 d/leaf d/child/grand"
+    },
+    {
+      "script": "find d -name leaf -exec touch -d 2020-01-03 ref \\; -o -name grand -newer ref -print -o -name none -prune"
+    },
+    {
+      "script": "find ref -printf '%TF\\n'"
+    }
+  ]
+}

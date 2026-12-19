@@ -23,7 +23,7 @@ struct Stage {
 struct Pipe { input: Option<KChunks>, stage: Option<KBox<Stage>> }
 
 // Field assembly of a split word, resumed one piece per tick.
-struct Asm { fields: Fields, delims: Delimiters, split: bool, ready: bool, seg: usize, off: usize }
+struct Asm { fields: Fields, delims: Delimiters, ready: bool, split: bool, seg: usize, off: usize }
 
 struct Call {
     name: KBytes,
@@ -45,20 +45,9 @@ pub(super) struct Run {
     field: KBytes,
     values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
-    marks: KVec<usize>,
-    segs: KVec<Seg>,
-    held: Option<KBytes>,
-    param: usize,
-    split: bool,
-    present: bool,
-    open: bool,
-    start: usize,
-    meta: bool,
-    asm: Option<Asm>,
-    started: bool,
-    loops: KVec<Loop>,
-    prep: Option<StagePrep>,
-    pipes: KVec<Pipe>,
+    marks: KVec<usize>, segs: KVec<Seg>, held: Option<KBytes>, param: usize, split: bool, present: bool,
+    open: bool, start: usize, meta: bool, asm: Option<Asm>, started: bool, loops: KVec<Loop>,
+    prep: Option<StagePrep>, pipes: KVec<Pipe>,
 }
 
 impl Run {
@@ -500,20 +489,18 @@ impl Fiber {
             Some(a) => a,
             None => {
                 let split = self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty());
-                asm.insert(Asm { fields: Fields::new(&ex, split), delims: Delimiters::new(), split, ready: false, seg: 0, off: 0 })
+                let mut fields = Fields::new(&ex, split);
+                fields.begin(values);
+                asm.insert(Asm { fields, delims: Delimiters::new(), ready: false, split, seg: 0, off: 0 })
             }
         };
+        // One delimiter chunk per tick: a one-tick credit makes the shared loader stop after a single chunk.
         if !a.ready {
-            if a.split {
-                let (f, c) = (self.fuel.replace(0), self.fuel_credit.replace(1));
-                let done = a.delims.prepare(&ex);
-                self.fuel.set(f);
-                self.fuel_credit.set(c);
-                if !done? { return Ok(false); }
-            }
-            a.ready = true;
-            a.fields.begin(values);
-            return Ok(false);
+            let saved = (self.fuel.replace(0), self.fuel_credit.replace(1));
+            let done = a.delims.prepare(&ex);
+            (self.fuel.set(saved.0), self.fuel_credit.set(saved.1));
+            a.ready = done?;
+            if !a.ready { return Ok(false); }
         }
         let Some(seg) = segs.get(a.seg) else {
             a.fields.finish(&ex, values)?;

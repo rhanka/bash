@@ -1,0 +1,12 @@
+{
+  "cwd": "/w",
+  "env": { "LC_ALL": "C", "TZ": "UTC" },
+  "id": "l14a-s7/53b-dev-stdin-getline",
+  "steps": [
+    {
+      "script": "awk 'BEGIN { print (getline v < \"/dev/stdin\"), v; print (getline < \"/dev/stdin\"), $0; print (getline v < \"/dev/stdin\"), v }'",
+      "stdin": "s1\ns2\n"
+    }
+  ],
+  "title": "virtual /dev/stdin read through file getline cursors"
+}

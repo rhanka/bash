@@ -146,6 +146,11 @@ impl Fiber {
             let f = core::str::from_utf8(name).unwrap_or("?");
             return Err(Fail::CallDepth(bytes_in(f[..f.floor_char_boundary(f.len().min(128))].as_bytes(), &self.live)?));
         }
+        // Check the redirect before finish_dispatch pushes SetLastArg.
+        // A redirected function call lends its input to the whole body.
+        if matches!(self.vm.frames.last(), Some(Frame::FdRestore(u)) if u.prior_stdin.is_some()) {
+            self.fds.input = if self.fds.input == StdinMode::Dup { StdinMode::Local } else { StdinMode::Stream };
+        }
         let args = self.finish_dispatch(args, last_arg)?;
         self.call_function(name, args, func)?;
         Ok(Some(Flow::Next))
@@ -351,6 +356,9 @@ impl Fiber {
                 };
                 let swapped = env.is_some();
                 self.restore_nested(depth, env, stdin, io);
+                // The capture's caller is discarded too. Release its restored
+                // buffer before the next enclosing scope changes stdin.
+                if matches!(timeout, NestedTimeout::Capture) { self.unmount_stdin(); }
                 if timeout.captures(phase) { let _ = self.vm.pipes.pop(); let _ = self.vm.pipes.pop(); }
                 return swapped;
             }
@@ -412,6 +420,8 @@ impl Fiber {
     pub(in super::super) fn unwind_scopes(&mut self, exit: i32) {
         let mut swapped = false;
         reserve_scope(|| {
+            // A fatal end can interrupt a child with its own redirected input.
+            if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
             if let Some(mut simple) = self.vm.simple.take() {
                 simple.undo_credit.release_all();
                 self.restore_undo(simple.undo);

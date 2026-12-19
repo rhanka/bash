@@ -1,0 +1,25 @@
+{
+  "id": "l9a2-s10/48b-actions",
+  "title": "Sampled metadata, action and nested trace order",
+  "tags": [
+    "s10",
+    "find"
+  ],
+  "cwd": "/work",
+  "env": {
+    "TZ": "UTC",
+    "X": "outer"
+  },
+  "files": {
+    "/work/d/leaf": "a",
+    "/work/d/child/grand": "b"
+  },
+  "capture": {
+    "trace": true
+  },
+  "steps": [
+    {
+      "script": "find d -name child -prune -o \\( -name leaf -exec sh -c 'printf zzz > \"$1\"; echo sync >> log; echo sync' _ '{}' \\; -a -size 1c -a -exec sh -c 'echo queued >> log; echo queued; find \"$1\" -maxdepth 0' _ '{}' + -a -printf '%s\\n' \\)"
+    }
+  ]
+}

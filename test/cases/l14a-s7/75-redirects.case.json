@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "env": {
+    "LC_ALL": "C",
+    "TZ": "UTC"
+  },
+  "files": {
+    "/w/a": "A 1\nB 2\nC 3\n",
+    "/w/b": "D 4\nE 5\n",
+    "/w/path": "out\n",
+    "/w/empty": ""
+  },
+  "id": "l14a-s7/75-redirects",
+  "steps": [
+    {
+      "script": "awk 'BEGIN {print \"first\" > \"f\"; print \"second\" >> \"f\"; print (getline x < \"f\"),x; print \"third\" >> \"f\"; print (getline x < \"f\"),x,(getline x < \"f\"),x}'; cat f"
+    },
+    {
+      "script": "awk 'BEGIN {i=0; print i++ > ((getline t < \"path\") ? t : \"oops\"); print i,t}'; cat out"
+    },
+    {
+      "script": "awk 'function readit(p) { return (getline x < p) } BEGIN {print \"hello\" > \"new\";print readit(\"new\"),x}'"
+    },
+    {
+      "script": "awk 'BEGIN {i=0;print i++, (getline x < \"a\"), i++, (getline x < \"b\"), i,x}'"
+    },
+    {
+      "script": "awk 'BEGIN {print \"body\" > \"a\"; print (getline x < \"a\"),x, (getline y < \"./a\"),y}' a"
+    }
+  ],
+  "title": "Redirects, function reads and first-open side effects"
+}
