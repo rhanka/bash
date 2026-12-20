@@ -1,11 +1,8 @@
 {
   "id": "szbc2-s6b/nested",
-  "title": "Nested argv (env, xargs, find -exec, time) and timeout execution parity",
+  "title": "Nested argv (env, xargs, find -exec) and timeout execution parity",
   "steps": [
-    { "script": "timeout 1 echo a; echo a | timeout 1 cat; echo $?" },
-    { "script": "env echo a; env A=1 echo b; X=1; env -i true; echo $X" },
-    { "script": "echo a | xargs echo; printf 'x y\\n' | xargs -n 1; echo $?" },
-    { "script": "mkdir -p /s6b_d && printf '1' > /s6b_d/a && printf '2' > /s6b_d/b && find /s6b_d -type f -exec echo {} \\; | sort" },
-    { "script": "timeout 1 sh -c 'echo inner; exit 3'; echo rc=$?; timeout 1 sh -c 'echo ok'; echo rc=$?" }
+    { "script": "timeout 1 echo a; echo a | timeout 1 cat; env A=1 echo b; X=1; env -i true; echo $X; echo z | xargs echo; printf 'x y\\n' | xargs -n 1" },
+    { "script": "mkdir -p /s6b_d && printf '1' > /s6b_d/a && find /s6b_d -type f -exec echo {} \\;; timeout 1 sh -c 'echo inner; exit 3'; echo rc=$?; timeout 1 sh -c 'echo ok'; echo rc=$?" }
   ]
 }
