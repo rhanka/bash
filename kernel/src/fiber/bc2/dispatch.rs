@@ -72,6 +72,8 @@ pub(super) struct Run {
     calls: KVec<func::CallFrame>, ret: bool,
     // Descriptor undo of each running redirected compound.
     cundo: KVec<Option<FdUndo>>,
+    // Saved caller `current_line` across inline command substitutions.
+    saved_line: u32,
 }
 
 impl Run {
@@ -81,7 +83,7 @@ impl Run {
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
-            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live) }
+            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), saved_line: 1 }
     }
 }
 
@@ -237,7 +239,7 @@ impl Fiber {
                         r.marks.truncate(i.a as usize);
                     }
                     LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT | code::RSAVE | ASET | ASETA | ELEM | APND | DECL => {}
-                    MARK if i.a == code::M_RENTRY || decl_mark_flags(i.a).is_some() => {}
+                    MARK if i.a == code::M_RENTRY || decl_mark_flags(i.a).is_some() || code::line_mark(i.a).is_some() => {}
                     _ => return Err(Invalid.into()),
                 }
                 if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
@@ -357,7 +359,8 @@ impl Fiber {
                 }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
                     let pc = r.pc;
-                    let parent = core::mem::replace(r, Run::new(&self.live));
+                    let mut parent = core::mem::replace(r, Run::new(&self.live));
+                    parent.saved_line = self.current_line;
                     let r = &mut self.vm.bc.run;
                     (r.parent, r.pc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc);
                     r.pipes.try_push(Pipe { input: None, stage: None })?;
@@ -374,6 +377,7 @@ impl Fiber {
                     let mut out = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
                     out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
                     *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
+                    self.current_line = r.saved_line;
                     let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(r.pc)?;
                     if c.op != CHILD { return Err(Invalid.into()); }
                     (r.pc, r.cap, r.subst) = (c.b.checked_add(10).ok_or(Invalid)?, Some(out), true);
@@ -395,6 +399,10 @@ impl Fiber {
     }
 
     fn bc_mark(&mut self, op: u32) -> Result<(), Fail> {
+        if let Some(l) = code::line_mark(op) {
+            self.current_line = l;
+            return Ok(());
+        }
         // A declare mark packs its flags behind the sentinel bit above the low M_DECL byte.
         if let Some(fl) = decl_mark_flags(op) {
             let r = &mut self.vm.bc.run;

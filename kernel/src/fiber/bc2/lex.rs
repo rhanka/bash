@@ -3,7 +3,7 @@
 use super::*;
 use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
-pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_IO: u8 = 8; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32;
+pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_IO: u8 = 8; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32; pub(super) const W_EOF_NL: u8 = 64;
 pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_REDIR: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6; pub(super) const OP_CASE: u8 = 7;
 const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1;
 
@@ -82,8 +82,8 @@ pub(super) struct Lex {
     mode: u8, tok_s: usize, seg_s: usize, seg_e: usize, tok_l: u32, tok_c: u32, flags: u8,
     ident: bool, prev_dollar: bool, paren_ws: bool, paren_cmt: bool,
     pooled: bool, pool_s: usize, copy_at: usize, copy_end: usize, nest: KVec<(u8, u32)>, pub(super) cond: bool,
-    // Pending here-doc operator, body look-ahead, last body span, skip target at the line end.
-    hd_op: u8, hd: Option<Hd>, pub(super) body: (u32, u32), resume: usize, hd_lines: u32, hd_col: u32,
+    // Pending here-doc operator, body look-ahead, last body span, trailing-nl flag, skip target at the line end.
+    hd_op: u8, hd: Option<Hd>, pub(super) body: (u32, u32), pub(super) body_nl: bool, resume: usize, hd_lines: u32, hd_col: u32,
 }
 
 impl Lex {
@@ -92,7 +92,7 @@ impl Lex {
             at: 0, end: 0, line: 1, col: 1, count: 0, mode: 0, tok_s: 0, seg_s: 0, seg_e: 0,
             tok_l: 1, tok_c: 1, flags: 0, ident: false, prev_dollar: false, paren_ws: false, paren_cmt: false,
             pooled: false, pool_s: 0, copy_at: 0, copy_end: 0, nest: KVec::new_in(live), cond: false,
-            hd_op: 0, hd: None, body: (0, 0), resume: 0, hd_lines: 0, hd_col: 0,
+            hd_op: 0, hd: None, body: (0, 0), body_nl: false, resume: 0, hd_lines: 0, hd_col: 0,
         }
     }
     fn byte(&self, pool: &Pool, pos: usize) -> Option<u8> { (pos < self.end).then(|| pool.byte(pos)).flatten() }
@@ -183,7 +183,12 @@ impl Lex {
                 if !h.lines {
                     // The body starts after the first newline, never a continued one.
                     match c {
-                        None => return Err(LexErr::Unsupported),
+                        None => {
+                            (self.body, self.body_nl, self.resume, self.hd_col) = ((h.at as u32, h.at as u32), false, h.at, 0);
+                            let tok = h.tok;
+                            self.hd = None;
+                            return self.emit(tok);
+                        }
                         Some(b'\\') if pool.byte(h.at + 1) == Some(b'\n') => return Err(LexErr::Unsupported),
                         Some(b'\n') => (h.lines, h.line_s, h.body_s) = (true, h.at + 1, h.at + 1),
                         _ => {}
@@ -203,12 +208,23 @@ impl Lex {
                 let closed = !h.dead && h.k == h.d.1 - h.d.0;
                 if c.is_some() { h.at += 1; self.hd_lines += 1; }
                 if !closed {
-                    if c.is_none() { return Err(LexErr::Unsupported); }
+                    if c.is_none() {
+                        // Shipped appends a newline to a non-empty EOF-terminated body lacking one.
+                        (self.body, self.body_nl, self.resume, self.hd_col) = (
+                            (h.body_s as u32, h.at as u32),
+                            h.at > h.body_s && pool.byte(h.at - 1) != Some(b'\n'),
+                            h.at,
+                            if h.at >= h.line_s { (h.at - h.line_s) as u32 } else { 0 },
+                        );
+                        let tok = h.tok;
+                        self.hd = None;
+                        return self.emit(tok);
+                    }
                     (h.line_s, h.k, h.dead) = (h.at, 0, false);
                     continue;
                 }
                 // A closing line at the end of input leaves the column after it.
-                (self.body, self.resume, self.hd_col) = ((h.body_s as u32, h.line_s as u32), h.at, if c.is_none() { (h.at - h.line_s) as u32 } else { 0 });
+                (self.body, self.body_nl, self.resume, self.hd_col) = ((h.body_s as u32, h.line_s as u32), false, h.at, if c.is_none() { (h.at - h.line_s) as u32 } else { 0 });
                 let tok = h.tok;
                 self.hd = None;
                 return self.emit(tok);
@@ -218,7 +234,7 @@ impl Lex {
             if let Some(&(top, line)) = self.nest.last() {
                 if top == Q_PAREN && self.paren_cmt {
                     match b {
-                        None => return Err(LexErr::Unsupported),
+                        None => return Err(LexErr::Syntax { line: self.line, col: self.col, msg: b"unexpected EOF while looking for matching `)'" }),
                         Some(b'\n') => { (self.paren_cmt, self.paren_ws) = (false, true); self.adv(pool, &mut rem, true)?; }
                         Some(_) => self.adv(pool, &mut rem, true)?,
                     }
@@ -226,8 +242,10 @@ impl Lex {
                 }
                 match b {
                     None => return Err(match top {
-                        Q_SQ | Q_ANSIC => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `''" },
-                        Q_DQ => LexErr::Syntax { line, col: 0, msg: b"unexpected EOF while looking for matching `\"'" },
+                        Q_SQ | Q_ANSIC => LexErr::Syntax { line, col: u32::MAX, msg: b"unexpected EOF while looking for matching `''" },
+                        Q_DQ => LexErr::Syntax { line, col: u32::MAX, msg: b"unexpected EOF while looking for matching `\"'" },
+                        Q_PAREN => LexErr::Syntax { line: self.line, col: self.col, msg: b"unexpected EOF while looking for matching `)'" },
+                        Q_BRACE => LexErr::Syntax { line: 0, col: 0, msg: b"unexpected EOF while looking for matching '}'" },
                         _ => LexErr::Unsupported,
                     }),
                     Some(b'\'') if top == Q_ANSIC => { self.nest.pop(); self.prev_dollar = false; self.adv(pool, &mut rem, true)?; }
