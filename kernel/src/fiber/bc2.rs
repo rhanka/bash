@@ -16,6 +16,8 @@ mod pexp;
 mod quote;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) mod sites;
+mod traps;
+mod traps_pre;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 /// Combined immutable source (`0..src_len`) and appended decoded/continuation bytes (`src_len..`).
@@ -74,6 +76,7 @@ pub(super) struct Saved {
     chunk: Option<KRc<Chunk>>,
     fns: KVec<(u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
+    traps: KVec<traps::TrapFrame>,
 }
 
 pub(super) struct Machine {
@@ -90,6 +93,8 @@ pub(super) struct Machine {
     // Defined functions: name span and body start; compile-time body source spans for `type`.
     fns: KVec<(u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
+    traps: KVec<traps::TrapFrame>,
+    trap_pre: Option<KBox<traps::TrapPre>>,
     saved: KVec<KBox<Saved>>,
     pub(super) nested_queue: KVec<(KBytes, u8)>,
     pub(super) nested_chunks: KVec<PreChunk>,
@@ -103,7 +108,8 @@ impl Machine {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
-            fn_spans: KVec::new_in(live), saved: KVec::new_in(live),
+            fn_spans: KVec::new_in(live), traps: KVec::new_in(live), trap_pre: None,
+            saved: KVec::new_in(live),
             nested_queue: KVec::new_in(live), nested_chunks: KVec::new_in(live),
             outer_saved: None, cur_nested: None,
         }
@@ -275,6 +281,7 @@ impl Fiber {
             chunk: m.chunk.take(),
             fns: core::mem::replace(&mut m.fns, KVec::new_in(&self.live)),
             fn_spans: core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)),
+            traps: core::mem::replace(&mut m.traps, KVec::new_in(&self.live)),
         };
         m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
         self.current_line = 1;
@@ -283,10 +290,10 @@ impl Fiber {
 
     pub(super) fn bc_pop_script(&mut self) -> bool {
         let Some(saved) = self.vm.bc.saved.pop() else { return false; };
-        let Saved { line, pool, front, run, writing, checking, chunk, fns, fn_spans, .. } = KBox::into_inner(saved);
+        let Saved { line, pool, front, run, writing, checking, chunk, fns, fn_spans, traps, .. } = KBox::into_inner(saved);
         let m = &mut self.vm.bc;
-        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans) =
-            (pool, front, run, writing, checking, chunk, fns, fn_spans);
+        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans, m.traps) =
+            (pool, front, run, writing, checking, chunk, fns, fn_spans, traps);
         self.current_line = line;
         true
     }
@@ -314,6 +321,7 @@ impl Fiber {
             chunk: core::mem::replace(&mut m.chunk, Some(chunk)),
             fns: core::mem::replace(&mut m.fns, KVec::new_in(&self.live)),
             fn_spans: core::mem::replace(&mut m.fn_spans, spans),
+            traps: core::mem::replace(&mut m.traps, KVec::new_in(&self.live)),
         };
         m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
         self.current_line = 1;
@@ -339,6 +347,8 @@ mod s4c_tests;
 mod s7a_tests;
 #[cfg(test)]
 mod s6a_tests;
+#[cfg(test)]
+mod s6c_tests;
 #[cfg(test)]
 mod s5c_tests;
 #[cfg(test)]

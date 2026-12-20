@@ -15,20 +15,20 @@ mod proc;
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
-// One open loop: its kind, last body status, iteration count, list cursor and compound-fd depth.
-struct Loop { kind: u32, status: i32, iter: u64, at: usize, cundo: usize }
+// One open loop: its kind, last body status, iteration count, list cursor, compound-fd depth and in_cond depth.
+struct Loop { kind: u32, status: i32, iter: u64, at: usize, cundo: usize, cond_depth: u32 }
 
 // Resumable snapshot of parent env and state cost before entering a stage.
 struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 
 // Saved parent scope for one active isolated pipeline stage.
-struct Stage {
+pub(super) struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
-    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32)>,
+    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32)>, cond_depth: u32,
 }
 
 // One active multi-stage pipeline and its buffered hand-off between stages.
-struct Pipe { input: Option<KChunks>, stage: Option<KBox<Stage>> }
+pub(super) struct Pipe { input: Option<KChunks>, pub(super) stage: Option<KBox<Stage>> }
 
 // Field assembly of a split word, resumed one piece per tick.
 struct Asm { fields: Fields, delims: Delimiters, ready: bool, split: bool, seg: usize, off: usize }
@@ -64,11 +64,11 @@ pub(super) struct Run {
     // A condition keeps primary results private until its end publishes the last.
     truth: i32, cmp: usize,
     // A substitution's run holds its parent; the parent receives the capture.
-    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool,
+    pub(super) parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool,
     // A process capture (`<(...)`, out=false) or consumer (`>(...)`, out=true) keeps its descriptor and prior status;
     // a command owns the descriptors it took and its deferred `>(...)` consumers.
     proc: Option<(u32, i32, bool)>, procs: u64, out_procs: KVec<(u32, u32, u32)>, proc_read: Option<KBox<proc::ProcRead>>, cons_end: u32, pub(super) abort: bool, loops: KVec<Loop>,
-    prep: Option<StagePrep>, pipes: KVec<Pipe>,
+    prep: Option<StagePrep>, pub(super) pipes: KVec<Pipe>,
     pub(super) undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, pub(super) fd0: bool, pub(super) fd0_dup: bool, redir_err: bool,
     // A shared redirection setup parked on a host exchange.
     rs: Option<vm::bc_redir::BcRedir>,
@@ -81,6 +81,9 @@ pub(super) struct Run {
     pub(super) calls: KVec<func::CallFrame>, pub(super) ret: bool,
     // Descriptor undo of each running redirected compound.
     pub(super) cundo: KVec<Option<FdUndo>>,
+    // Dynamic condition depth (`if`/`while`/`until` cond, `!`, `&&`/`||` LHS) and `errexit_safe` for `errexit`/`ERR`.
+    pub(super) cond_depth: u32,
+    pub(super) err_safe: bool,
     // Saved caller `current_line` across inline command substitutions.
     saved_line: u32,
 }
@@ -92,7 +95,7 @@ impl Run {
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, proc: None, procs: 0, out_procs: KVec::new_in(live), proc_read: None, cons_end: 0, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, fd0_dup: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
-            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None, brace: None, saved_line: 1 }
+            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None, brace: None, cond_depth: 0, err_safe: false, saved_line: 1 }
     }
 }
 
@@ -144,8 +147,8 @@ impl Fiber {
             args.try_push(core::mem::replace(value, KBytes::new_in(&self.live)))?;
         }
         self.args.clear();
-        if let Some(body) = self.bc_fn(&name) { return self.bc_enter(body, &name, args, last); }
-        self.vm.bc.run.ret = name.as_slice() == b"return" && !self.vm.bc.run.calls.is_empty() && func::ret_ok(&args);
+        if let Some((body, swap)) = self.bc_fn_loc(&name) { return self.bc_enter(body, swap, &name, args, last); }
+        self.vm.bc.run.ret = name.as_slice() == b"return" && (!self.vm.bc.run.calls.is_empty() || self.bc_in_fn_trap()) && func::ret_ok(&args);
         if !is_wrapper(&name) { self.bc_builtin_hit(&name)?; }
         let call = Call { name, args, search: vm::PathSearch::default() };
         let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
@@ -154,10 +157,20 @@ impl Fiber {
         Ok(())
     }
 
+    // Fires the stage's own EXIT trap (if armed) before unwinding the stage's outer redirects.
+    fn bc_stage_exit_trap(&mut self) -> Result<bool, Fail> {
+        if !self.traps.can_fire_exit() { return Ok(false); }
+        let Some(stage) = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()) else { return Ok(false) };
+        let (cundo, calls) = (stage.cundo, stage.calls);
+        self.bc_unwind_fds(cundo, calls);
+        self.bc_clear_redir_io();
+        self.bc_trap_enter(false, false, traps::TF_STAGE)
+    }
+
     // Leaves the innermost stage for its end with open commands, calls and FDs unwound.
     fn bc_stage_unwind(&mut self) -> bool {
         let Some(stage) = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()) else { return false };
-        let (pc, vals, marks, loops, cundo, calls) = (stage.end_pc, stage.vals, stage.marks, stage.loops, stage.cundo, stage.calls);
+        let (pc, vals, marks, loops, cundo, calls, cond_depth) = (stage.end_pc, stage.vals, stage.marks, stage.loops, stage.cundo, stage.calls, stage.cond_depth);
         self.bc_end_io();
         self.bc_unwind_fds(cundo, calls);
         self.bc_clear_redir_io();
@@ -167,8 +180,9 @@ impl Fiber {
         r.loops.truncate(loops);
         r.segs.clear();
         r.field.clear();
-        (r.phase, r.last, r.held, r.asm, r.rd, r.rs, r.arr, r.stash, r.elems, r.brace, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, None, None, None, 0, pc);
+        (r.phase, r.last, r.held, r.asm, r.rd, r.rs, r.arr, r.stash, r.elems, r.brace, r.dflags, r.pc, r.cond_depth) = (Phase::Ready, None, None, None, None, None, None, None, None, None, 0, pc, cond_depth);
         (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.fd0_dup, r.redir_err, r.subst) = (0, 0, false, false, false, false, false, false, false, false, false);
+        (r.abort, r.cond, r.truth, r.cmp, r.extra, r.esc, r.dfail, r.ret) = (false, false, 0, 0, 0, 0, false, false);
         true
     }
 
@@ -223,11 +237,17 @@ impl Fiber {
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
         loop {
             match self.run_vm_inner() {
-                Err(f @ (Fail::Nounset(_) | Fail::ParamExit(_))) if self.bc_in_nested() => {
+                Err(f @ (Fail::Nounset(_) | Fail::ParamExit(_)))
+                    if self.bc_in_nested()
+                        && !self.traps.can_fire_exit()
+                        && self.vm.bc.run.parent.is_none()
+                        && !self.vm.bc.run.pipes.iter().any(|p| p.stage.is_some()) =>
+                {
                     self.bc_nested_fail(f)?;
                     continue;
                 }
-                other => return other,
+                Err(fail) => self.bc_catch_fatal(fail)?,
+                done => return done,
             }
         }
     }
@@ -251,8 +271,35 @@ impl Fiber {
             }
             if self.vm.exit_script {
                 self.bc_end_io();
-                if self.bc_stage_unwind() { self.vm.exit_script = false; continue; }
-                self.bc_unwind_fds(0, 0); self.update_status()?;
+                if self.vm.bc.run.pipes.last().is_some_and(|p| p.stage.is_some()) {
+                    if self.bc_stage_exit_trap()? { self.vm.exit_script = false; continue; }
+                    if self.bc_stage_unwind() { self.vm.exit_script = false; continue; }
+                }
+                if !self.vm.bc.traps.is_empty() {
+                    if !self.bc_trap_finish(true, false)? && !self.bc_pop_script() { return Ok(None); }
+                    continue;
+                }
+                if self.vm.bc.run.parent.is_some() {
+                    if self.traps.can_fire_exit() {
+                        self.vm.exit_script = false;
+                        if self.bc_trap_enter(false, false, traps::TF_CAP)? { continue; }
+                    }
+                    self.bc_unwind_fds(0, 0);
+                    let p_pc = self.vm.bc.run.parent.as_deref().ok_or(Invalid)?.pc;
+                    let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(p_pc)?;
+                    if c.op != CHILD { return Err(Invalid.into()); }
+                    let r = &mut self.vm.bc.run;
+                    (r.pc, r.abort, r.phase) = (c.b.checked_add(5).ok_or(Invalid)?, false, Phase::Ready);
+                    r.field.clear();
+                    self.vm.exit_script = false;
+                    continue;
+                }
+                self.bc_unwind_fds(0, 0);
+                self.update_status()?;
+                if self.traps.can_fire_exit() && self.bc_trap_enter(false, false, traps::TF_TOP)? {
+                    self.vm.exit_script = false;
+                    continue;
+                }
                 if self.bc_pop_script() { self.vm.exit_script = false; continue; }
                 return Ok(None);
             }
@@ -361,6 +408,11 @@ impl Fiber {
                 }
                 STAGE => if self.bc_stage_start(&i)? { continue; },
                 MARK if i.a == M_STAGE_END => if self.bc_stage_end()? { continue; },
+                MARK if i.a == code::M_CHECK => {
+                    self.vm.bc.run.pc = next;
+                    if self.bc_check()? { continue; }
+                    continue;
+                }
                 MARK => self.bc_mark(i.a)?,
                 REDIRECT => if let Some(step) = self.bc_redirect(&i)? { return Ok(Some(step)); },
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
@@ -370,7 +422,14 @@ impl Fiber {
                     let r = &mut self.vm.bc.run;
                     (r.phase, r.subst, r.started, r.fd0, r.fd0_dup, r.redir_err) = (Phase::Ready, false, false, false, false, false);
                     self.last_arg = r.last.take();
-                    if core::mem::take(&mut r.ret) { self.bc_leave()?; continue; }
+                    if core::mem::take(&mut r.ret) {
+                        if r.calls.is_empty() && !self.vm.bc.traps.is_empty() {
+                            if !self.bc_trap_finish(true, true)? && !self.bc_pop_script() { return Ok(None); }
+                        } else {
+                            self.bc_leave()?;
+                        }
+                        continue;
+                    }
                 }
                 INVOKE => {
                     self.start_call(&i)?;
@@ -421,8 +480,13 @@ impl Fiber {
                     (self.last_exit, r.started, r.subst, r.fd0, r.fd0_dup, r.redir_err) = (st, false, false, false, false, false);
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
-                NOT => self.last_exit = i32::from(self.last_exit == 0),
+                NOT => { self.last_exit = i32::from(self.last_exit == 0); self.vm.bc.run.err_safe = true; }
                 RETURN if i.a == EXIT && r.parent.is_none() => {
+                    if !self.vm.bc.traps.is_empty() {
+                        if !self.bc_trap_finish(false, false)? && !self.bc_pop_script() { return Ok(None); }
+                        continue;
+                    }
+                    if self.traps.can_fire_exit() && self.bc_trap_enter(false, false, traps::TF_TOP)? { continue; }
                     if self.bc_pop_script() { continue; }
                     return Ok(None);
                 }
@@ -505,6 +569,8 @@ impl Fiber {
         let count = self.work.cmds.get().checked_add(1).ok_or(Fail::CommandCount)?;
         if count > self.shell.lim.vals[I_COMMAND_COUNT] { return Err(Fail::CommandCount); }
         self.work.cmds.set(count);
+        self.vm.bc.run.err_safe = false;
+        self.traps.clear_err_fired();
         self.hit_coverage(feature)
     }
 
@@ -523,11 +589,14 @@ impl Fiber {
             self.bc_count(COVER.get(op as usize).ok_or(Invalid)?)?;
             let r = &mut self.vm.bc.run;
             r.started = op == M_FOR;
-            if op != M_IF { r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: r.values.len(), cundo: r.cundo.len() })?; }
+            if op != M_IF { r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: r.values.len(), cundo: r.cundo.len(), cond_depth: r.cond_depth })?; }
             return Ok(());
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op == code::M_C_PUSH { self.vm.bc.run.cond_depth = self.vm.bc.run.cond_depth.saturating_add(1); return Ok(()); }
+        if op == code::M_C_POP { self.vm.bc.run.cond_depth = self.vm.bc.run.cond_depth.saturating_sub(1); return Ok(()); }
+        if op == code::M_SAFE { self.vm.bc.run.err_safe = true; return Ok(()); }
         let r = &mut self.vm.bc.run;
         if op == M_GLOB { r.split = true; return Ok(()); }
         if op == M_BRACE { r.esc = op; return Ok(()); }
@@ -550,6 +619,7 @@ impl Fiber {
         if op == M_PAT || op == M_RELIT { (r.esc, r.present) = (op, true); return Ok(()); }
         if op == M_CEND { (r.started, r.cond, self.last_exit) = (false, false, r.truth); return Ok(()); }
         if op == M_PIPE {
+            self.vm.bc.run.err_safe = false;
             self.bc_start_pipe()?;
             self.vm.bc.run.pipes.try_push(Pipe { input: None, stage: None })?;
             return Ok(());
@@ -618,7 +688,7 @@ impl Fiber {
                 let r = &mut self.vm.bc.run;
                 let stage = Stage {
                     env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
-                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), tearing: false, left: 0, shell: i.a == 2, fns,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), tearing: false, left: 0, shell: i.a == 2, fns, cond_depth: r.cond_depth,
                 };
                 let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
                 r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
@@ -633,6 +703,11 @@ impl Fiber {
     // Tears down an isolated stage env one chunk per tick, then hands off its pipe buffer.
     fn bc_stage_end(&mut self) -> Result<bool, Fail> {
         let mut stage = self.vm.bc.run.pipes.last_mut().and_then(|p| p.stage.take()).ok_or(Invalid)?;
+        if !stage.tearing && self.traps.can_fire_exit() {
+            self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
+            if self.bc_trap_enter(false, false, 0)? { return Ok(true); }
+            stage = self.vm.bc.run.pipes.last_mut().and_then(|p| p.stage.take()).ok_or(Invalid)?;
+        }
         if !stage.tearing {
             stage.tearing = true;
             stage.exit = self.last_exit;
@@ -640,8 +715,8 @@ impl Fiber {
         while !self.bc_spent() {
             if stage.left == 0 {
                 let Some(pos) = self.env.len().checked_sub(1) else {
-                    let Stage { env, state, prev_exit, exit, has_next, shell, fns, .. } = KBox::into_inner(stage);
-                    (self.env, self.vm.bc.fns) = (env, fns);
+                    let Stage { env, state, prev_exit, exit, has_next, shell, fns, cond_depth, .. } = KBox::into_inner(stage);
+                    (self.env, self.vm.bc.fns, self.vm.bc.run.cond_depth, self.vm.bc.run.err_safe) = (env, fns, cond_depth, false);
                     self.restore_state(state);
                     // A subshell keeps its status and drops its own pipe entry.
                     if shell { self.vm.bc.run.pipes.pop(); return Ok(false); }
@@ -940,7 +1015,7 @@ impl Fiber {
         }
     }
 
-    fn bc_end_io(&mut self) {
+    pub(super) fn bc_end_io(&mut self) {
         self.bc_end_lease();
         self.bc_restore_fds();
         self.bc_proc_end();
