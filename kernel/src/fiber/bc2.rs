@@ -8,6 +8,7 @@ mod builtins;
 pub(super) use builtins::{is_io_builtin, is_wrapper};
 mod code;
 mod compile;
+mod diag;
 mod dispatch;
 mod fdsched;
 mod lex;
@@ -202,7 +203,7 @@ impl Fiber {
     pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Step {
         let mut t = Diagnostic::new();
         t.push(b"bash: ");
-        if col == 0 { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
+        if col == u32::MAX { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
         else { t.push(b"syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": "); }
         for p in parts { t.push(p); }
         t.push(b"\n");
@@ -223,6 +224,8 @@ mod s5b_tests;
 mod tests;
 #[cfg(test)]
 mod s4b3_tests;
+#[cfg(test)]
+mod s4c_tests;
 #[cfg(test)]
 mod s7a_tests;
 #[cfg(test)]

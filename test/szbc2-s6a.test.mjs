@@ -117,6 +117,12 @@ if (candidate) test("S6a unmodelled redirect targets reject before effects and f
     for (let j = 0, n = 2 + Math.floor(rng() * 6); j < n; j++) s += (j ? " " : "") + grammar[Math.floor(rng() * grammar.length)];
     const cur = exec(candidate, s, fuels[i % fuels.length], opts).r;
     if (cur.err === "sh2: unsupported\n") assert.deepEqual([cur.exit, cur.status, cur.out, cur.calls, cur.dirty], [2, "completed", "", [], 0], s);
-    else assert.deepEqual(cur, exec(shipped, s, fuels[i % fuels.length], opts).r, `${s} @${fuels[i % fuels.length]}`);
+    else {
+      const base = exec(shipped, s, fuels[i % fuels.length], opts).r;
+      // S4c reports root syntax errors pre-effect before running earlier statements.
+      if (cur.err.startsWith("bash: syntax error:") && cur.calls.length === 0 && cur.dirty === 0 && cur.out === "" && cur.exit === 2) {
+        assert.equal(cur.status, "completed", s);
+      } else assert.deepEqual(cur, base, `${s} @${fuels[i % fuels.length]}`);
+    }
   }
 });
