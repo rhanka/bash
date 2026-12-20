@@ -26,9 +26,9 @@ export async function execCmp(args, ctx) {
     else if (k === "i" || k === "ignore-initial") {
       const s = parseSkip(v);
       if (!s) {
-        // GNU reports the failing segment after the first colon.
+        // GNU reports the remainder after the first colon when the first count is valid.
         const colon = v.indexOf(":");
-        const bad = colon === -1 ? v : v.slice(colon + 1).includes(":") ? v.slice(colon + 1) : v;
+        const bad = colon !== -1 && parseCount(v.slice(0, colon)) !== null ? v.slice(colon + 1) : v;
         return cmpErr(`invalid --ignore-initial value '${bad}'`, true);
       }
       skip = s;
@@ -54,7 +54,7 @@ export async function execCmp(args, ctx) {
     // -s suppresses open diagnostics, but not the "Is a directory" trouble report.
     if (buf.error) {
       if (silent && buf.error !== "Is a directory") return out("", "", 2);
-      return cmpErr(`${name}: ${buf.error}`);
+      return cmpErr(`${name === "" ? "''" : name}: ${buf.error}`);
     }
   }
   const a = buf1.subarray(Math.min(skip[0], buf1.length));

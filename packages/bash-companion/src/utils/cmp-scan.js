@@ -1,8 +1,8 @@
 // cmp scanning and formatting helpers (GNU diffutils cmp(1) semantics, clean-room).
 import { latin1ToBytes } from "../shared/bytes.js";
-import { normalizePath } from "./paths.js";
+import { errnoText, normalizePath } from "./paths.js";
 
-const SUFFIX = { "": 1, B: 1, kB: 1e3, K: 1024, KiB: 1024, MB: 1e6, M: 1048576, MiB: 1048576,
+const SUFFIX = { "": 1, B: 1, kB: 1e3, k: 1024, K: 1024, KiB: 1024, MB: 1e6, M: 1048576, MiB: 1048576,
   GB: 1e9, G: 1073741824, GiB: 1073741824, TB: 1e12, T: 1099511627776, TiB: 1099511627776,
   PB: 1e15, P: 1125899906842624, PiB: 1125899906842624, EB: 1e18, E: 1152921504606846976,
   ZB: 1e21, Z: 1180591620717411303424, YB: 1e24, Y: 1208925819614629174706176 };
@@ -44,11 +44,12 @@ export function showByte(b) {
 
 export async function readInput(ctx, name) {
   if (name === "-") return latin1ToBytes(ctx.stdin);
+  if (name === "") return { error: "No such file or directory" };
   const path = normalizePath(ctx.cwd, name);
-  const st = await ctx.fs.stat(path).catch((e) => ({ error: e?.code === "EISDIR" ? "Is a directory" : "No such file or directory" }));
+  const st = await ctx.fs.stat(path).catch((e) => ({ error: errnoText(e) }));
   if (st.error) return { error: st.error };
   if (st.isDirectory) return { error: "Is a directory" };
-  return ctx.fs.readFileBuffer(path).catch(() => ({ error: "No such file or directory" }));
+  return ctx.fs.readFileBuffer(path).catch((e) => ({ error: errnoText(e) }));
 }
 
 /** Formats a cmp diagnostic; GNU repeats the program name on the hint line. */

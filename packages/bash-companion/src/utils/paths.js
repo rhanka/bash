@@ -1,7 +1,8 @@
 // Shared sandbox path helpers for companion FS commands (browser-safe, zero deps).
 
-/** Collapses ".", ".." and duplicate slashes lexically, against `base` for relative input. */
+/** Collapses ".", ".." and duplicate slashes lexically; empty input stays empty (never cwd). */
 export function normalizePath(base, path) {
+  if (path === "") return "";
   const full = path.startsWith("/") ? path : `${base}/${path}`;
   const out = [];
   for (const part of full.split("/")) {

@@ -18,6 +18,7 @@ export async function execUnlink(args, ctx) {
   if (parsed.operands.length === 0) return err("unlink", "missing operand", 1, true);
   if (parsed.operands.length > 1) return err("unlink", `extra operand '${parsed.operands[1]}'`, 1, true);
   const op = parsed.operands[0];
+  if (op === "") return err("unlink", "cannot unlink '': No such file or directory", 1);
   const path = normalizePath(ctx.cwd, op);
   const st = await ctx.fs.lstat(path).catch((e) => ({ error: e }));
   if (st.error) return err("unlink", `cannot unlink '${op}': ${errnoText(st.error)}`, 1);
