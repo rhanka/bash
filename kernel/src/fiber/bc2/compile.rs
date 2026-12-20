@@ -1898,7 +1898,7 @@ impl Front {
                         if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                         self.close(code)?;
                     }
-                    OP_LP => return Ok(Some(if start > 0 && src.byte(start as usize - 1) == Some(b'=') { End::Unsupported } else { End::Unexpected(line, col, start, end) })),
+                    OP_LP => return Ok(Some(if start > 0 && matches!(src.byte(start as usize - 1), Some(b'=' | b'@' | b'+' | b'*' | b'?')) { End::Unsupported } else { End::Unexpected(line, col, start, end) })),
                     _ => return Ok(Some(End::Unexpected(line, col, start, end))),
                 }
             }
