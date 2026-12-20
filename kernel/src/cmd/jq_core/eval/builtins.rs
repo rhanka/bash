@@ -9,8 +9,12 @@ mod cmp;
 mod contains;
 mod conv;
 mod dispatch;
+mod hof;
 mod simple;
 mod stream;
+mod walk;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Builtin {
@@ -19,8 +23,8 @@ pub(super) enum Builtin {
     ToString, ToNumber, ToJson, FromJson, Reverse,
     Join, Split, Downcase, Upcase, StartsWith, EndsWith, LTrimStr, RTrimStr,
     Flatten, Sort, SortBy, GroupBy, Unique, UniqueBy, Min, Max, MinBy, MaxBy, Contains, Inside,
-    ToEntries, FromEntries,
-    Add, Range, First, Last, Nth, Limit,
+    ToEntries, FromEntries, WithEntries,
+    Map, MapValues, Add, Any, All, Range, First, Last, Nth, Limit, Recurse, Paths, LeafPaths,
 }
 
 impl Builtin {
@@ -42,8 +46,11 @@ impl Builtin {
             b"min" => Min, b"max" => Max, b"min_by" => MinBy, b"max_by" => MaxBy,
             b"contains" => Contains, b"inside" => Inside,
             b"to_entries" => ToEntries, b"from_entries" => FromEntries,
-            b"add" => Add, b"range" => Range,
+            b"with_entries" => WithEntries,
+            b"map" => Map, b"map_values" => MapValues, b"add" => Add,
+            b"any" => Any, b"all" => All, b"range" => Range,
             b"first" => First, b"last" => Last, b"nth" => Nth, b"limit" => Limit,
+            b"recurse" => Recurse, b"paths" => Paths, b"leaf_paths" => LeafPaths,
             _ => return None,
         })
     }
