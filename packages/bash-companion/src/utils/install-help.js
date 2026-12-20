@@ -41,11 +41,12 @@ export async function statOr(ctx, path) {
 }
 
 export async function makeDirs(ctx, path, mode, verbose, log) {
-  // Creates each missing component; returns the created list or { error }.
+  if (path === "") return { error: "cannot create directory '': No such file or directory" };
+  // Creates missing components; applies `mode` only to the final directory (even if existing).
   const norm = normalizePath(ctx.cwd, path);
   const missing = [];
   let cur = norm;
-  for (let depth = 0; depth <= 40; depth++) {
+  while (true) {
     const st = await statOr(ctx, cur);
     if (!st.error) {
       if (!st.isDirectory) return { error: `'${path}': Not a directory` };
@@ -58,9 +59,9 @@ export async function makeDirs(ctx, path, mode, verbose, log) {
   for (const dir of missing) {
     const r = await ctx.fs.mkdir(dir).then((v) => v ?? { ok: true }, (e) => ({ error: e }));
     if (r.error && r.error.code !== "EEXIST") return { error: `cannot create directory '${dir}': ${errnoText(r.error)}` };
-    if (mode !== null) await ctx.fs.chmod(dir, mode).catch(() => {});
     if (verbose) log.push(`install: creating directory '${displayPath(ctx, dir)}'\n`);
   }
+  if (mode !== null) await ctx.fs.chmod(norm, mode).catch(() => {});
   return missing;
 }
 

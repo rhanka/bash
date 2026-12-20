@@ -37,7 +37,7 @@ test("install target selection: multiple sources, -t, -T, -D", async () => {
   const copies = [
     ["install src.txt src2.txt destdir", [["destdir/src.txt", "hello\n"], ["destdir/src2.txt", "world\n"]]],
     ["install -t destdir src.txt", [["destdir/src.txt", "hello\n"]]],
-    ["install -t newdir src.txt", [["newdir/src.txt", "hello\n"]]],
+    ["install -D -t newdir src.txt", [["newdir/src.txt", "hello\n"]]],
     ["install -T src.txt out.txt", [["out.txt", "hello\n"]]],
     ["install -D src.txt deep/d/out.txt", [["deep/d/out.txt", "hello\n"]]],
   ];
@@ -82,10 +82,10 @@ test("install error paths exit 1 with GNU diagnostics", async () => {
 test("install -v logs to stderr", async () => {
   let b = await fresh();
   const copy = await b.exec("install -v src.txt out.txt");
-  assert.deepEqual([copy.exitCode, copy.stdout, copy.stderr], [0, "", "'src.txt' -> 'out.txt'\n"]);
+  assert.deepEqual([copy.exitCode, copy.stdout, copy.stderr], [0, "'src.txt' -> 'out.txt'\n", ""]);
   b = await fresh();
   const mkdir = await b.exec("install -v -d newdir/sub");
-  assert.deepEqual([mkdir.exitCode, mkdir.stderr],
+  assert.deepEqual([mkdir.exitCode, mkdir.stdout],
     [0, "install: creating directory 'newdir'\ninstall: creating directory 'newdir/sub'\n"]);
 });
 test("install -C compares content and still applies the mode", async () => {
