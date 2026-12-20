@@ -1,6 +1,7 @@
 // Docs lot: runs the host-program wrapper example of docs/host-programs.md against a harmless
-// host program (node -e) and checks output, exit code, stdin, the argument allow-list, the
-// output cap, abort handling and the not-found case. Zero third-party dependencies.
+// host program (node -e) and checks output, exit code, stdin, the argument allow-list, cwd
+// containment, the shared output byte cap, abort handling and the not-found case. Zero
+// third-party dependencies.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -33,7 +34,7 @@ function hostNode(hostRoot) {
     if (childCwd === null) {
       return { stdout: "", stderr: "host-node: cwd escapes the host root\n", exitCode: 2 };
     }
-    const maxOut = Math.min(ctx.limits.maxOutputSize, 1 << 20);
+    const maxBytes = Math.min(ctx.limits.maxOutputSize, 1 << 20);
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, args, {
         cwd: childCwd,
@@ -43,17 +44,24 @@ function hostNode(hostRoot) {
       });
       let stdout = "";
       let stderr = "";
+      let bytes = 0;
       let truncated = false;
-      child.stdout.setEncoding("utf8");
-      child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (d) => {
-        if (stdout.length + d.length > maxOut) { truncated = true; child.kill("SIGKILL"); }
-        else stdout += d;
-      });
-      child.stderr.on("data", (d) => {
-        if (stderr.length + d.length > maxOut) { truncated = true; child.kill("SIGKILL"); }
-        else stderr += d;
-      });
+      // One shared UTF-8 byte counter for stdout + stderr; no setEncoding, so chunks are Buffers.
+      const onData = (channel) => (chunk) => {
+        if (truncated) return;
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > maxBytes) {
+          truncated = true;
+          child.kill("SIGKILL");
+          child.stdout.destroy();
+          child.stderr.destroy();
+          return;
+        }
+        if (channel === "stdout") stdout += chunk;
+        else stderr += chunk;
+      };
+      child.stdout.on("data", onData("stdout"));
+      child.stderr.on("data", onData("stderr"));
       child.stdin.on("error", () => {});
       child.on("error", (err) => {
         resolve({ stdout, stderr: stderr + `host-node: ${err.message}\n`, exitCode: 127 });
@@ -161,12 +169,22 @@ test("a program that was never exposed is not found", async () => {
   assert.equal(r.stderr, "bash: npm: command not found\n");
 });
 
-test("the output cap comes from ctx.limits", async () => {
-  const b = newShell({ executionLimits: { maxOutputSize: 64 } });
-  const r = await b.exec("host-node -e \"console.log('x'.repeat(200))\"");
-  assert.equal(r.exitCode, 126);
-  assert.match(r.stderr, /output limit exceeded/);
-  assert.ok(r.stdout.length <= 64, `stdout over cap: ${r.stdout.length}`);
+test("the shared output byte cap counts UTF-8 bytes across stdout and stderr", async () => {
+  const b = newShell({ executionLimits: { maxOutputSize: 512 } });
+  // 200 three-byte characters: 200 code units but 600 UTF-8 bytes, over the 512-byte cap.
+  const wide = await b.exec("host-node -e \"console.log('\\u4e2d'.repeat(200))\"");
+  assert.equal(wide.exitCode, 126);
+  assert.match(wide.stderr, /output limit exceeded/);
+  // stdout and stderr share one counter: 300 + 300 ASCII bytes exceed the cap together.
+  const both = await b.exec(
+    "host-node -e \"process.stdout.write('x'.repeat(300)); process.stderr.write('y'.repeat(300))\"",
+  );
+  assert.equal(both.exitCode, 126);
+  assert.match(both.stderr, /output limit exceeded/);
+  // Under the cap, the full output comes through.
+  const small = await b.exec("host-node -e \"console.log('x'.repeat(100))\"");
+  assert.equal(small.exitCode, 0);
+  assert.equal(small.stdout, "x".repeat(100) + "\n");
 });
 
 test("aborting the execution kills the host child", async () => {

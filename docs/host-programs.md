@@ -41,8 +41,8 @@ context, and resolves to `{ stdout, stderr, exitCode }`:
 
 The example below exposes `node -e <script>` under the name `host-node`. It is deliberately
 small: a positional argument policy, a cwd mapping from the virtual FS to a host directory the
-embedder chose, stdin/stdout/stderr piping, exit-code propagation, abort handling and output caps
-taken from `ctx.limits`. It uses only `node:child_process` — no third-party dependency.
+embedder chose, stdin/stdout/stderr piping, exit-code propagation, abort handling and a shared
+UTF-8 output byte cap taken from `ctx.limits`. It uses only `node:child_process` — no third-party dependency.
 
 ```js
 import { spawn } from "node:child_process";
@@ -75,7 +75,7 @@ function hostNode(hostRoot) {
     if (childCwd === null) {
       return { stdout: "", stderr: "host-node: cwd escapes the host root\n", exitCode: 2 };
     }
-    const maxOut = Math.min(ctx.limits.maxOutputSize, 1 << 20);
+    const maxBytes = Math.min(ctx.limits.maxOutputSize, 1 << 20);
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, args, {
         cwd: childCwd,
@@ -85,17 +85,24 @@ function hostNode(hostRoot) {
       });
       let stdout = "";
       let stderr = "";
+      let bytes = 0;
       let truncated = false;
-      child.stdout.setEncoding("utf8");
-      child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (d) => {
-        if (stdout.length + d.length > maxOut) { truncated = true; child.kill("SIGKILL"); }
-        else stdout += d;
-      });
-      child.stderr.on("data", (d) => {
-        if (stderr.length + d.length > maxOut) { truncated = true; child.kill("SIGKILL"); }
-        else stderr += d;
-      });
+      // One shared UTF-8 byte counter for stdout + stderr; no setEncoding, so chunks are Buffers.
+      const onData = (channel) => (chunk) => {
+        if (truncated) return;
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > maxBytes) {
+          truncated = true;
+          child.kill("SIGKILL");
+          child.stdout.destroy();
+          child.stderr.destroy();
+          return;
+        }
+        if (channel === "stdout") stdout += chunk;
+        else stderr += chunk;
+      };
+      child.stdout.on("data", onData("stdout"));
+      child.stderr.on("data", onData("stderr"));
       child.stdin.on("error", () => {});
       child.on("error", (err) => {
         resolve({ stdout, stderr: stderr + `host-node: ${err.message}\n`, exitCode: 127 });
@@ -135,6 +142,12 @@ Notes on the mapping:
   `HOST_ROOT` pointing outside it would still be followed by the child. If the directory tree is
   not fully under your control, canonicalize both sides with `fs.realpathSync` (when the target
   exists) and compare the real paths the same way.
+
+- The output cap is a single counter of **UTF-8 bytes** (`Buffer.byteLength`) shared by stdout and
+  stderr, because that is what the kernel charges against `maxOutputSize`. Counting string
+  lengths or capping each stream separately would let non-ASCII output through at up to 3x the
+  cap, or 2x the cap across the two streams. Once the cap is hit the child is killed and both
+  streams are destroyed, so no further output is accumulated.
 
 ## Exposing several tools with a small helper
 
