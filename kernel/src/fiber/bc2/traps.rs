@@ -115,6 +115,9 @@ impl Fiber {
             Ok(())
         };
         let parsed = syntax::Ast::parse(&self.vm.bc.pool.src, max_hd, &self.live, &mut charge);
+        let catch = self.traps.can_fire_exit() || self.vm.bc.traps.iter().any(|t| {
+            t.flags & (TF_STAGE | TF_CAP) != 0 || t.run.parent.is_some() || t.run.pipes.iter().any(|p| p.stage.is_some())
+        });
         match parsed {
             Ok(ast) => {
                 let def = ast.stmt_lists.get(ast.root.range()).and_then(|list| {
@@ -125,18 +128,15 @@ impl Fiber {
                     return self.diag(&[b"trap: Parse error at ", l.bytes(), b":", c.bytes(), b": ", msg], 1);
                 };
                 let dmsg = bytes_in(ast.bytes(span), &self.live)?;
-                let catch = self.traps.can_fire_exit() || self.vm.bc.traps.iter().any(|t| {
-                    t.flags & (TF_STAGE | TF_CAP) != 0 || t.run.parent.is_some() || t.run.pipes.iter().any(|p| p.stage.is_some())
-                });
                 if !catch { self.stdout.clear(); self.out_total = 0; }
-                if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND; }
+                if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND | if catch { 0 } else { TF_TOP }; }
                 self.diag(&[b"syntax error: Parse error at 1:1: ", &dmsg], 2)
             }
             Err(syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
             Err(syntax::Error::Work) => Err(Fail::Work),
             Err(syntax::Error::Lexer { line, message }) => {
                 let l = number(i64::from(line));
-                if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND; }
+                if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND | if catch { 0 } else { TF_TOP }; }
                 self.diag(&[b"line ", l.bytes(), b": ", &message], 2)
             }
             Err(syntax::Error::Parser { line, col, message }) => {
