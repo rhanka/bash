@@ -49,6 +49,31 @@ const rows = [
   "echo $((1 2)); echo $((1 + 2 3)); echo $((1:2)); echo $((a b)); echo $((1++2)); echo $((1?2:3:4)); echo $((!0 a=b))",
   "echo $((1?2)); echo $(((1?2))); echo $((,1)); echo $((0x)); echo $((1#1)); echo $((65#1)); echo $((10#)); echo $((123a))",
   "x=abcdef; echo ${x:1:2:3}; echo ${x::1:2}; echo ${x:1 2:3}",
+  "set -- p q; echo ${!?[1+1]}",
+  "set -- p q; echo ${!0[*]}",
+  "set -- p q; echo \"${!0[*]}\"",
+  "echo ${*[*]}",
+  "echo ${12[*]}",
+  "set -- p q; echo \"${!12[*]}\"",
+  "set -- p q; echo ${!1[@]} ${!1[*]} ${!1[0]} ${!@[@]} ${!@[*]} ${!*[@]} ${!?[@]}",
+  "set -- p q; echo ${1[@]}",
+  "set -- p q; echo ${1[*]}",
+  "set -- p q; echo ${1[0]}",
+  "set -- p q; echo ${@[@]}",
+  "set -- p q; echo ${*[0]}",
+  "set -- p q; echo ${?[0]}",
+  "echo ${!x[}",
+  "x=1; echo ${!x[}",
+  "echo ${x[}",
+  "x=1; echo ${x:-${1[0]}}",
+  "a=2; b=3; echo $((3*b*=))",
+  "a=2; b=3; echo $((3*b=2))",
+  "a=2; b=3; echo $((1+b=2))",
+  "a=2; b=3; echo $((0?1:b=2))",
+  "a=2; b=3; echo $((1&&b=2))",
+  "a=2; b=3; echo $((1||b=2))",
+  "echo $((1?))",
+  "echo $((1?2:))",
 ];
 
 test("SH7a arith_parse, brace and pexp builders match shipped across fuels", () => {
@@ -61,33 +86,31 @@ test("SH7a arith_parse, brace and pexp builders match shipped across fuels", () 
   }
 });
 
-test("SH7a deterministic fuzz (seed 0x5EED1234, 384 cases) has no regressions", () => {
+test("SH7a deterministic fuzz (seed 0x5EED1234, 600 cases) has no regressions", () => {
   let st = 0x5EED1234 >>> 0;
   const rng = n => { st = (Math.imul(st, 1664525) + 1013904223) >>> 0; return st % n; };
   const pick = a => a[rng(a.length)];
   const arithToks = ["0", "1", "2", "3", "08", "010", "0x", "0xff", "1#1", "10#", "10#abc", "123a", "a", "b", "$a", "$((2))", "+", "-", "*", "/", "%", "**", "++", "--", "!", "~", "&", "|", "^", "<<", ">>", "&&", "||", "==", "!=", "<", ">", "<=", ">=", "?", ":", ",", "=", "+=", "*=", "(", ")", " ", "'a'", "'12'", "'", "${a}"];
-  const paramNames = ["", "x", "u", "ref", "#", "!", "?", "1", "@", "*", "a[0]", "0", "x!"];
-  const paramOps = ["", ":-d", "-d", ":=d", "=d", ":+a", "+a", ":?m", "?m", "#p", "##p", "%p", "%%p", "/a/b", "//a/b", "/#p/q", "/%p/q", ":1", ":1:2", "::1", ": -1", ":1:2:3", ":1 2:3", ":1:$((2))", "^", "^^", ",", ",,", "~", "~~", ",#p", "^[a]", "@Q", "@U", "@L", "@P", "@A", "@K", "@a", "@k", "@u", "@E", "@Z", ":-${u}", ":-$x", ":-\"$@\"", ":-'s t'", ":-a\\}b"];
+  const paramNames = ["", "x", "u", "ref", "#", "!", "?", "1", "12", "@", "*", "-", "$", "a[0]", "0", "x[", "x!"];
+  const paramOps = ["", "[@]", "[*]", "[0]", "[1+1]", "[", ":-d", "-d", ":=d", "=d", ":+a", "+a", ":?m", "?m", "#p", "##p", "%p", "%%p", "/a/b", "//a/b", "/#p/q", "/%p/q", ":1", ":1:2", "::1", ": -1", ":1:2:3", ":1 2:3", ":1:$((2))", "^", "^^", ",", ",,", "~", "~~", ",#p", "^[a]", "@Q", "@U", "@L", "@P", "@A", "@K", "@a", "@k", "@u", "@E", "@Z", ":-${u}", ":-${1[0]}", ":-$x", ":-\"$@\"", ":-'s t'", ":-a\\}b"];
+  const paramPfx = ["", "!", "#", "!!", "!#"];
   const braceToks = ["{a,b}", "{a,b}{1,2}", "{1..3}", "{01..03}", "{-1..1}", "{a..e..2}", "{z..a..2}", "{a..Z}", "{a,{b,c}}", "{a,b\\}", "[{a,b}]", "{a,b}[c]", "{a..}", "{1..2..}", "{a,b}$x", "\"{a,b}$x\"", "{a\\,b,c}", "{,}", "{}", "{a}"];
   const max = fuels.at(-1);
-  for (let i = 0; i < 384; i++) {
+  for (let i = 0; i < 600; i++) {
     const k = i % 3;
     let s;
     if (k === 0) s = `a=2; b=3; echo $((${Array.from({ length: 1 + rng(5) }, () => pick(arithToks)).join("")}))`;
     else if (k === 1) {
-      const nm = pick(paramNames), op = pick(paramOps), q = rng(3) === 0 ? '"' : "", p = rng(3) === 0 ? "!" : rng(5) === 0 ? "#" : "";
+      const nm = pick(paramNames), op = pick(paramOps), q = rng(3) === 0 ? '"' : "", p = pick(paramPfx);
       s = `x=hello; ref=x; set -- p q; echo ${q}\${${p}${nm}${op}}${q}`;
     } else s = `x=hi; echo ${pick(braceToks)}`;
     if (!candidate) continue;
     const want = exec(shipped, s, max);
     const got = exec(candidate, s, max);
     if (before) {
-      if (JSON.stringify(exec(before, s, max)) === JSON.stringify(want)) assert.deepEqual(got, want, `fuzz[${i}]: ${s}`);
-      else if (JSON.stringify(got) !== JSON.stringify(want)) {
-        assert.equal(got.exit, 2, `fuzz[${i}] non-compile-time diff: ${s}`);
-        assert.equal(got.err, "sh2: unsupported\n", `fuzz[${i}]: ${s}`);
-        assert.equal(got.out, "", `fuzz[${i}]: ${s}`);
-      }
+      const bw = exec(before, s, max);
+      if (JSON.stringify(bw) === JSON.stringify(want)) assert.deepEqual(got, want, `fuzz[${i}] regression: ${s}`);
+      else if (JSON.stringify(got) !== JSON.stringify(want)) assert.deepEqual(got, bw, `fuzz[${i}] diff vs before: ${s}`);
     } else if (got.exit === 2 && got.err === "sh2: unsupported\n") assert.equal(got.out, "", `fuzz[${i}]: ${s}`);
   }
 });
