@@ -11,35 +11,26 @@ const candidate = process.env.SZBC2_CORE && load(process.env.SZBC2_CORE);
 const fuels = [1n, 7n, 4096n, (1n << 64n) - 1n];
 
 function exec(mod, script, fuel, opts = {}) {
-  let engine;
-  const hooks = internal({ onEngine: e => { engine = e; } });
-  hooks.kernel.module = mod;
-  new Bash({ [INTERNAL]: hooks });
-  const vfs = engine.Vfs.create(1000000n);
-  const shell = engine.Shell.create(vfs, {
-    limits: { profile: "contain", overrides: opts.overrides ?? [] },
-    grants: { customCommands: true, hostFs: true }, customCommands: ["foo"],
-    env: opts.env ?? [], defaultLayout: false, trace: false, coverage: Boolean(opts.coverage),
+  let engine; const hooks = internal({ onEngine: e => { engine = e; } });
+  hooks.kernel.module = mod; new Bash({ [INTERNAL]: hooks });
+  const vfs = engine.Vfs.create(1000000n), shell = engine.Shell.create(vfs, {
+    limits: { profile: "contain", overrides: opts.overrides ?? [] }, grants: { customCommands: true, hostFs: true },
+    customCommands: ["foo"], env: opts.env ?? [], defaultLayout: false, trace: false, coverage: Boolean(opts.coverage),
   });
   const fiber = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false });
-  const calls = [], cov = [];
-  let step = fiber.run(fuel);
+  const calls = [], cov = []; let step = fiber.run(fuel);
   for (let i = 0; i < 40000 && step.tag !== "done"; i++) {
     if (step.tag === "out-of-fuel") { if (opts.coverage) cov.push(...fiber.takeCoverage(4096)); step = fiber.run(fuel); continue; }
-    assert.equal(step.tag, "host-call");
-    calls.push(step.val.req.tag);
+    assert.equal(step.tag, "host-call"); calls.push(step.val.req.tag);
     step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
   }
-  assert.equal(step.tag, "done");
-  if (opts.coverage) cov.push(...fiber.takeCoverage(4096));
+  assert.equal(step.tag, "done"); if (opts.coverage) cov.push(...fiber.takeCoverage(4096));
   const r = {
     exit: step.val.exitCode, status: step.val.status, calls, dirty: vfs.takeDirty().length,
     env: step.val.env.map(v => `${dec(v.name)}=${dec(v.value)}`),
-    out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)),
-    ...(opts.coverage ? { cov } : {}),
+    out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)), ...(opts.coverage ? { cov } : {}),
   };
-  fiber[Symbol.dispose]?.(); vfs[Symbol.dispose]?.();
-  return r;
+  fiber[Symbol.dispose]?.(); vfs[Symbol.dispose]?.(); return r;
 }
 
 function compare(script, status, stdout, opts) {
@@ -78,26 +69,20 @@ test("S7b function, alias lifetime and coverage order", () => {
 
 test("S7b rejects unsupported or dynamic alias definitions pre-effect (B2/B3)", () => {
   if (!candidate) return;
-  const pre = "echo start > /probe-file; shopt -s expand_aliases; ";
-  for (const [s, opts] of [
-    [`${pre}alias bad='echo $LINENO'; echo pre; bad; echo post`], [`${pre}alias bad='echo $PIPESTATUS'; bad`],
-    [`${pre}alias bad='echo $((LINENO))'; bad`], [`${pre}alias bad='echo $(echo $LINENO)'; bad`],
-    [`${pre}v='eval x'; alias bad="$v"; bad`], [`${pre}v='echo hi'; alias bad="$v"; bad`],
-    [`${pre}k=bad; alias "$k"='echo x'; bad`], [`${pre}p='bad=eval x'; alias "$p"; bad`],
-    [`${pre}alias bad='eval echo x'; bad`], [`${pre}alias bad='source f'; bad`], [`${pre}alias bad='exec echo x'; bad`],
-    [`${pre}BASH_ALIAS_bad='echo $LINENO'; bad`], [`${pre}c=alias; $c bad='echo $LINENO'; bad`], [`${pre}cd /; alias r='echo x > rel'; r`],
-    [`${pre}bad`, { env: [{ name: enc("BASH_ALIAS_bad"), value: enc("echo $LINENO"), exported: true }] }],
-    [`${pre}al e='echo $LINENO'`, { env: [{ name: enc("BASH_ALIAS_al"), value: enc("alias"), exported: true }] }],
-    [`${pre}alias al='alias'; v='echo $LINENO'; al e="$v"; e`], [`${pre}alias al='alias'; k=e; al "$k"='echo $LINENO'; e`],
-    [`${pre}alias d='declare'; d BASH_ALIAS_e='echo $LINENO'; e`], [`${pre}alias d="'declare'"; d BASH_ALIAS_e='echo $LINENO'; e`],
-    [`${pre}alias t='typeset'; t BASH_ALIAS_e='echo $LINENO'; e`], [`${pre}alias e='export'; v='echo $LINENO'; e BASH_ALIAS_x="$v"; x`],
-    [`${pre}alias r='readonly'; v='echo $LINENO'; r BASH_ALIAS_x="$v"; x`], [`${pre}alias l='local'; f() { l BASH_ALIAS_x='echo $LINENO'; x; }; f`],
-    [`${pre}alias a2='a1'; alias a1='alias'; v='echo $LINENO'; a2 e="$v"; e`], [`${pre}alias a='b'; alias b='echo $LINENO'; a`],
-    [`${pre}alias c='command'; c alias e='echo $LINENO'; e`], [`${pre}alias b='builtin'; b declare BASH_ALIAS_e='echo $LINENO'; e`],
-    [`${pre}alias s='set'; s -e`], [`${pre}alias o='shopt'; o -o errexit`], [`${pre}alias u='unset'; u a*`],
-    [`${pre}f() { alias al='alias'; }; f; al e='echo $LINENO'; e`], [`${pre}f() { alias bad='echo $LINENO'; }; f; bad`],
-    [`${pre}'declare' BASH_ALIAS_e='echo $LINENO'; e`], [`${pre}command declare BASH_ALIAS_e='echo $LINENO'; e`],
+  const pre = "echo start > /probe-file; shopt -s expand_aliases; ", be = (k, v) => ({ env: [{ name: enc(k), value: enc(v), exported: true }] });
+  for (const row of [
+    "alias bad='echo $LINENO'; echo pre; bad; echo post", "alias bad='echo $PIPESTATUS'; bad", "alias bad='echo $((LINENO))'; bad", "alias bad='echo $(echo $LINENO)'; bad",
+    "v='eval x'; alias bad=\"$v\"; bad", "v='echo hi'; alias bad=\"$v\"; bad", "k=bad; alias \"$k\"='echo x'; bad", "p='bad=eval x'; alias \"$p\"; bad",
+    "alias bad='eval echo x'; bad", "alias bad='source f'; bad", "alias bad='exec echo x'; bad", "BASH_ALIAS_bad='echo $LINENO'; bad",
+    "c=alias; $c bad='echo $LINENO'; bad", "cd /; alias r='echo x > rel'; r", ["bad", be("BASH_ALIAS_bad", "echo $LINENO")], ["al e='echo $LINENO'", be("BASH_ALIAS_al", "alias")],
+    "alias al='alias'; v='echo $LINENO'; al e=\"$v\"; e", "alias al='alias'; k=e; al \"$k\"='echo $LINENO'; e", "alias d='declare'; d BASH_ALIAS_e='echo $LINENO'; e",
+    "alias d=\"'declare'\"; d BASH_ALIAS_e='echo $LINENO'; e", "alias t='typeset'; t BASH_ALIAS_e='echo $LINENO'; e", "alias e='export'; v='echo $LINENO'; e BASH_ALIAS_x=\"$v\"; x",
+    "alias r='readonly'; v='echo $LINENO'; r BASH_ALIAS_x=\"$v\"; x", "alias l='local'; f() { l BASH_ALIAS_x='echo $LINENO'; x; }; f",
+    "alias a2='a1'; alias a1='alias'; v='echo $LINENO'; a2 e=\"$v\"; e", "alias a='b'; alias b='echo $LINENO'; a", "alias c='command'; c alias e='echo $LINENO'; e",
+    "alias b='builtin'; b declare BASH_ALIAS_e='echo $LINENO'; e", "alias s='set'; s -e", "alias o='shopt'; o -o errexit", "alias u='unset'; u a*",
+    "f() { alias al='alias'; }; f; al e='echo $LINENO'; e", "f() { alias bad='echo $LINENO'; }; f; bad", "'declare' BASH_ALIAS_e='echo $LINENO'; e", "command declare BASH_ALIAS_e='echo $LINENO'; e",
   ]) {
+    const [s, opts] = typeof row === "string" ? [pre + row] : [pre + row[0], row[1]];
     exec(shipped, s, fuels.at(-1), opts);
     for (const fuel of fuels) {
       const r = exec(candidate, s, fuel, opts);
