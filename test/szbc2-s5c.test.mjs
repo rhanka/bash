@@ -81,10 +81,10 @@ const exact = [
 test("SZ-BC2 S5c command substitutions and backquotes match on both cores at each fuel", () => {
   let unsup = 0;
   for (const s of exact) unsup += diff(s, [], true);
-  // Only the stated rejections: an unmodelled builtin in a body, a command name, an unclosed or malformed body,
-  // output process substitution, a fourth level, a backslash in a here-doc backquote, a continued backquote line, and
-  // a backquote inside a braced expansion.
-  if (candidate) assert.equal(unsup, 9);
+  // Only the stated rejections: a command name, an unclosed or malformed body, output process substitution,
+  // a fourth level, a backslash in a here-doc backquote, a continued backquote line, and a backquote inside
+  // a braced expansion (`readonly` is admitted after S5a; input process substitution after S5c-2).
+  if (candidate) assert.equal(unsup, 8);
 });
 
 // A body opening a command with a redirect is rejected before any effect in every context, except the
@@ -118,6 +118,28 @@ test("SZ-BC2 S5c limits trip at the same point on both cores", () => {
   for (const value of [1n, 2n, 3n, 4n, 5n, 6n, 8n]) diff(s, [{ name: "maxCommandCount", value }]);
   for (const value of [3n, 6n, 9n, 20n]) diff("echo $(echo abcdefgh) `echo 12345678`; echo post", [{ name: "maxStringLength", value }]);
   for (const value of [2n, 5n, 12n]) diff("echo $(echo abcdefgh) `echo 12345678`; echo post", [{ name: "maxOutputSize", value }]);
+});
+
+// Captured text of an unquoted substitution obeys maxStringLength (UTF-16 units) at N-1, N and N+1, and
+// nothing runs after the limit trips. Every case keeps literal words <= N-1 so the capture itself trips.
+const capLimit = [
+  ["echo $(echo ab cd ef)", 8], ["echo `echo ab cd ef`", 8], ["for i in $(echo ab cd ef); do echo $i; done", 8],
+  ["echo $(echo -n abc; echo -n def)", 6], ["echo $(echo -n ééé; echo -n ééé)", 6], ["echo $(echo -n 😀😀; echo -n 😀)", 6],
+  ["echo $(echo -n '   '; echo -n '   ')", 6], ["echo 123$(echo 45 67)", 5],
+  ["echo $(echo -n €€€; echo -n €€€)", 6], ["echo $(echo ab; echo cd) > f", 5],
+  ["echo $(echo ab; echo cd; echo ef) $(echo post > f)", 8], ["for i in $(echo ab; echo cd; echo ef); do echo $i > f; done", 8],
+  ["echo `echo ab; echo cd; echo ef` `echo post > f`", 8], ["echo pre; echo $(echo ab; echo cd; echo; echo)", 5],
+  ["echo $(echo $(echo ab cd ef))", 8], ["for i in `echo ab cd ef`; do echo $i > f; done", 8],
+  ["echo $(echo -n abcd; echo -n efgh; echo -n ijkl; echo -n mnop)", 16],
+];
+
+test("SZ-BC2 S5c captured output of unquoted substitutions obeys maxStringLength", () => {
+  for (const [s, n] of capLimit) {
+    for (const value of [n - 1, n, n + 1]) diff(s, [{ name: "maxStringLength", value: BigInt(value) }]);
+    const r = exec(shipped, s, fuels.at(-1), [{ name: "maxStringLength", value: BigInt(n - 1) }]);
+    assert.deepEqual([r.exit, r.limit, r.dirty, r.stdout.replace("pre\n", "")], [126, "maxStringLength", 0, ""], s);
+  }
+  diff("echo $(echo -n abcd; echo -n efgh; echo -n ijkl; echo -n mnop)", [{ name: "maxStringLength", value: 4n }]);
 });
 
 test("SZ-BC2 S5c long substitution runs complete at each fuel", () => {
