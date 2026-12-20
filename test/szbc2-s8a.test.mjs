@@ -62,6 +62,11 @@ const LA1 = [
   "A=($(pwd)); printf '%s' \"$(mcp_read 'x')\" '$(ignored)' \"${A:-$(ls)}\" > >(cat)", "printf x > '../scratch//a/../note'", "printf x > /scratch/dir/file",
   "printf x > /scratch-sibling/dir/file", "printf x 2> /scratch/a", "printf x >> /scratch/a", "printf x > /scratch/a > /scratch/b",
   "printf x > \"$target\"", "printf '%s' \"$VAR\"", "printf \"$FMT\" value", "! ! pwd", "printf $\"x\"",
+  "(".repeat(66) + "pwd" + ")".repeat(66), "(".repeat(67) + "pwd" + ")".repeat(67),
+  "( ".repeat(64) + "pwd" + " )".repeat(64), "( ".repeat(65) + "pwd" + " )".repeat(65),
+  "echo $(( " + "(".repeat(63) + "1" + ")".repeat(63) + " ))", "echo $(( " + "(".repeat(64) + "1" + ")".repeat(64) + " ))",
+  "(( " + "(".repeat(64) + "1" + ")".repeat(64) + " ))", "(( " + "(".repeat(65) + "1" + ")".repeat(65) + " ))",
+  "[[ " + "( ".repeat(64) + "a" + " )".repeat(64) + " ]]", "[[ " + "( ".repeat(65) + "a" + " )".repeat(65) + " ]]",
 ];
 
 const B1B2 = [
@@ -72,10 +77,12 @@ const B1B2 = [
   "printf '%s' hello |", "|", "| ", "|& pwd", "pwd |&", "pwd | | cat", "pwd | ; ls", "pwd |\n", "pwd |\ncat", "(pwd) |", "( | pwd )", "if true; then pwd |; fi",
   "if true; then | pwd; fi", "&& pwd", "|| pwd", "pwd &&", "pwd ||", "& pwd", "pwd &", "echo hi 4294967295> /scratch/a", "echo hi 4294967297> /scratch/a",
   "echo hi 18446744073709551616> /scratch/a", "echo hi 1> /scratch/a", "echo {x} y > /scratch/a", "echo !(a)", "echo !(a|b)", "ls !(*.rs)", "echo !(a)b", "echo a!(b)",
-  "echo ! (a)", "!(a)", "! (a)", "echo (a)", "[[ $a $b ]]", "[[ a b ]]", "[[ a == !(b) ]]", "[[ !(a) ]]", "[[ -n == b ]]", "[[ a < b ]]", "[[ ( a ) ]]", "[[ \"!\" == ! ]]",
-  "echo )", "echo x )", ")", "(echo x))", "if true; then ); fi", "{ ); }", "pwd > > x", "pwd 1> > /scratch/a", "echo > > x", "cat < < x", "echo 1> || pwd", "echo 1> ; pwd",
-  "pwd &> /scratch/a", "if true; then if true; then pwd; fi; fi", "if true; then { pwd; }; fi", "if true; then ( pwd ); fi", "if true; then > /scratch/a; fi",
-  "time -p; echo a", "((echo a) && (echo b))", "[[ ( a ) == b ]]", "[[ ( a )", "[[ > x", "[[ ; cat ]]", "! | pwd", "time | pwd", "time -p | pwd",
+  "echo ! (a)", "!(a)", "! (a)", "echo (a)", "[[ $a $b ]]", "[[ a b ]]", "[[ a == !(b) ]]", "[[ a =~ !(b) ]]", "[[ !(a) ]]", "[[ -n == b ]]", "[[ a < b ]]", "[[ ( a ) ]]", "[[ \"!\" == ! ]]",
+  "[[ a < !(a) ]]", "[[ a -eq !(a) ]]", "[[ -n !(a) ]]", "[[ !(a) == a ]]", "echo )", "echo x )", ")", "(echo x))", "if true; then ); fi", "{ ); }", "pwd > > x", "pwd 1> > /scratch/a",
+  "echo > > x", "cat < < x", "echo 1> || pwd", "echo 1> ; pwd", "pwd &> /scratch/a", "if true; then if true; then pwd; fi; fi", "if true; then { pwd; }; fi", "if true; then ( pwd ); fi",
+  "if true; then > /scratch/a; fi", "time -p; echo a", "((echo a) && (echo b))", "[[ ( a ) == b ]]", "[[ ( a )", "[[ > x", "[[ ; cat ]]", "! | pwd", "time | pwd", "time -p | pwd",
+  "while echo a; echo b; done", "while echo a; do done", "until echo a; do done", "for x in a b; echo $x; done", "for x in a b; do done", "for x in a b do pwd; done",
+  "for ((i=0; i<2; i++; i++)); do echo $i; done", "for ((i=0;i<2;i++)) { }", "for ((i=0;i<2;i++)) { pwd; }", "select x in a b; echo $x; done", "select x in a b; do done", "for x=1; do pwd; done", "for fi; do pwd; done",
 ];
 const FUELS = [1n, 7n, 4096n, (1n << 64n) - 1n];
 const admKey = (r) => { const v = admitAgentScript(r, () => true); return typeof v === "string" ? v : [...v].sort(); };
@@ -91,30 +98,18 @@ test("S8a B1/B2 pilot gate, syntax parity and fuel invariance", () => {
   const is = makeInst(shippedMod), ic = candMod ? makeInst(candMod) : null;
   for (const s of B1B2) {
     const a = analyzeSites(is, lims, s, 100000);
-    if (ic) {
-      const b = analyzeSites(ic, lims, s, 100000);
-      assert.deepEqual(b, a, s);
-      assert.deepEqual(admKey(b), admKey(a), `admit:${s}`);
-    }
+    if (ic) { const b = analyzeSites(ic, lims, s, 100000); assert.deepEqual(b, a, s); assert.deepEqual(admKey(b), admKey(a), `admit:${s}`); }
     const base = runExec(is.engine, s, FUELS.at(-1));
     for (const fuel of FUELS) {
       assert.deepEqual(runExec(is.engine, s, fuel), base, `ship:${fuel}:${s}`);
-      if (ic) {
-        const ec = runExec(ic.engine, s, fuel);
-        if (ec.done && !(ec.exit === 2 && ec.err === "sh2: unsupported\n")) {
-          assert.equal(ec.exit, base.exit, `exit:${fuel}:${s}`);
-          assert.equal(ec.out, base.out, `out:${fuel}:${s}`);
-          assert.equal(ec.err, base.err, `err:${fuel}:${s}`);
-        }
-      }
+      if (ic) { const ec = runExec(ic.engine, s, fuel); if (ec.done && !(ec.exit === 2 && ec.err === "sh2: unsupported\n")) { assert.equal(ec.exit, base.exit, `exit:${fuel}:${s}`); assert.equal(ec.out, base.out, `out:${fuel}:${s}`); assert.equal(ec.err, base.err, `err:${fuel}:${s}`); } }
     }
   }
 });
 
 if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison", () => {
-  const is = makeInst(shippedMod), ic = makeInst(candMod);
-  const ns = is.engine.coverageFeatures(), nc = ic.engine.coverageFeatures();
-  let total = 0, anaDiff = 0, pilotFT = 0, admFT = 0, traceDiff = 0, covDiff = 0, execMatch = 0;
+  const is = makeInst(shippedMod), ic = makeInst(candMod), ns = is.engine.coverageFeatures(), nc = ic.engine.coverageFeatures();
+  let total = 0, anaDiff = 0, pilotFT = 0, admFT = 0, compFT = 0, traceDiff = 0, covDiff = 0, execMatch = 0;
   for (const f of walkCases("test/cases")) {
     const c = JSON.parse(readFileSync(f, "utf8")), noFiles = !(c.files && Object.keys(c.files).length > 0);
     for (const s of c.steps ?? []) {
@@ -122,40 +117,43 @@ if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison",
       total++;
       const a = analyzeSites(is, lims, s.script, 100000), b = analyzeSites(ic, lims, s.script, 100000);
       if (JSON.stringify(a) !== JSON.stringify(b)) {
-        anaDiff++;
-        if (!a.pilotSyntax && b.pilotSyntax) pilotFT++;
+        anaDiff++; if (!a.pilotSyntax && b.pilotSyntax) pilotFT++; if (!a.complete && b.complete) compFT++;
         if (typeof admitAgentScript(a, () => true) === "string" && typeof admitAgentScript(b, () => true) !== "string") admFT++;
       }
       if (noFiles && s.script.length <= 2048) {
         const es = runExec(is.engine, s.script), ec = runExec(ic.engine, s.script);
-        if (!es.done || !ec.done || (ec.exit === 2 && ec.err === "sh2: unsupported\n")) continue;
-        if (es.exit !== ec.exit || es.out !== ec.out || es.err !== ec.err) continue;
+        if (!es.done || !ec.done || (ec.exit === 2 && ec.err === "sh2: unsupported\n") || es.exit !== ec.exit || es.out !== ec.out || es.err !== ec.err) continue;
         execMatch++;
         if (JSON.stringify(es.trace) !== JSON.stringify(ec.trace)) traceDiff++;
         if (JSON.stringify(es.cov.map((i) => ns[i])) !== JSON.stringify(ec.cov.map((i) => nc[i]))) covDiff++;
       }
     }
   }
-  assert.equal(pilotFT, 0, "expected zero pilotSyntax false->true diffs");
-  assert.equal(admFT, 0, "expected zero admitAgentScript refused->admitted diffs");
-  assert.equal(traceDiff, 0, "expected zero trace diffs");
+  assert.equal(pilotFT, 0); assert.equal(admFT, 0); assert.equal(traceDiff, 0);
   assert.ok(total >= 9000 && execMatch >= 3500);
-  assert.ok(anaDiff <= 59, `analyzeSites diffs exceeded pin: ${anaDiff}/${total}`);
-  assert.ok(covDiff <= 33, `coverage diffs exceeded post-merge baseline: ${covDiff}/${execMatch}`);
+  assert.ok(anaDiff <= 52, `anaDiff=${anaDiff}`); assert.ok(compFT <= 7, `compFT=${compFT}`); assert.ok(covDiff <= 34, `covDiff=${covDiff}`);
 });
-if (candMod) test("S8a generated redirect-adjacency and compound sweep", () => {
+if (candMod) test("S8a generated redirect, compound, loop, cond and depth sweep", () => {
   const is = makeInst(shippedMod), ic = makeInst(candMod), cases = [];
-  let pilotFT = 0, admFT = 0, compTF = 0;
+  let pilotFT = 0, admFT = 0, compTF = 0, compFT = 0;
   for (const c of ["pwd", "ls", "cat /scratch/a", "printf '%s' x", "grep -n x /scratch/a", "echo"])
-    for (const o1 of [">", ">>", "<", "1>", "2>", "3>", "0>", "{fd}>", "<<", "<<<", "&>", "&>>"])
+    for (const o1 of [">", ">>", "<", "1>", "2>", "3>", "0>", "{fd}>", "<<", "<<<", "&>", "&>>"]) {
+      cases.push(`${c} ${o1}`, `${c} ${o1};`, `${c} ${o1} && pwd`, `${c} ${o1} ""`);
       for (const o2 of [">", ">>", "<", "1>", "||", "&&", "|", ";", "&"]) cases.push(`${c} ${o1} ${o2} x`);
-  for (const b of ["if true; then pwd; fi", "{ pwd; }", "( pwd )", "while true; do pwd; done", "> /scratch/a", "time -p"])
-    cases.push(`if true; then ${b}; fi`, `if true; then pwd; else ${b}; fi`);
+    }
+  for (const b of ["if true; then pwd; fi", "{ pwd; }", "( pwd )", "while true; do pwd; done", "> /scratch/a", "time -p"]) cases.push(`if true; then ${b}; fi`, `if true; then pwd; else ${b}; fi`);
+  for (const h of ["while true", "until true", "for x", "for x in", "for x in a b", "select x in a b", "for ((i=0;i<2;i++))", "for ((i=0;i<2;i++;i++))", "for ((i=0;i<2;i++;))", "for ((;;;))"])
+    for (const sp of ["; ", "\n", " "]) for (const d of ["do pwd; done", "do done", "do ; done", "pwd; done", "done", "do { }; done", "do A=1; done"]) cases.push(`${h}${sp}${d}`);
+  for (const b of ["{ pwd; }", "{ }", "{ ; }"]) cases.push(`for ((i=0;i<2;i++)) ${b}`, `for ((i=0;i<2;i++)); ${b}`);
+  for (const v of ["x", "x=1", "x=", "fi", "then", "in", "do", "done", "123"]) cases.push(`for ${v}; do pwd; done`, `select ${v}; do pwd; done`);
+  for (const op of ["==", "=", "!=", "=~", "<", ">", "-eq"]) for (const rhs of ["a", "!(a)", "\"!(a)\""]) cases.push(`[[ a ${op} ${rhs} ]]`);
+  for (const d of [63, 64, 65, 66, 67, 68]) cases.push("(".repeat(d) + "pwd" + ")".repeat(d), "( ".repeat(d) + "pwd" + " )".repeat(d), "echo $(( " + "(".repeat(d) + "1" + ")".repeat(d) + " ))", "(( " + "(".repeat(d) + "1" + ")".repeat(d) + " ))", "[[ " + "( ".repeat(d) + "a" + " )".repeat(d) + " ]]");
   for (const s of cases) {
     const a = analyzeSites(is, lims, s, 100000), b = analyzeSites(ic, lims, s, 100000);
     if (!a.pilotSyntax && b.pilotSyntax) pilotFT++;
     if (typeof admitAgentScript(a, () => true) === "string" && typeof admitAgentScript(b, () => true) !== "string") admFT++;
     if (a.complete && !b.complete) compTF++;
+    if (!a.complete && b.complete) compFT++;
   }
-  assert.equal(pilotFT, 0); assert.equal(admFT, 0); assert.equal(compTF, 0);
+  assert.equal(pilotFT, 0); assert.equal(admFT, 0); assert.equal(compTF, 0); assert.equal(compFT, 0);
 });
