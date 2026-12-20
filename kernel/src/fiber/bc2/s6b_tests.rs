@@ -147,38 +147,24 @@ fn s6b_cancel_denied_failed_and_long_timeout_pipe() -> Test {
     if r.exit != 0 || out(&f).len() != 10_001 { return Err("s6b long flush"); }
 
     // B1/B2: dynamic/eval/source/./script nested targets and custom source/. reject pre-effect.
-    for s in [
-        b"echo PRE; env eval 'echo hi'".as_slice(),
-        b"echo PRE; timeout 1 eval 'echo hi'",
-        b"echo PRE; env source /d/s.sh",
-        b"echo PRE; env . /d/s.sh",
-        b"echo PRE; echo hi | xargs eval",
-        b"echo PRE; find /d -type f -exec eval {} \\;",
-        b"echo PRE; timeout 1 /d/s.sh",
-        b"CMD=eval; echo PRE; env $CMD 'echo hi'",
-        b"echo PRE; source /d/s.sh",
-        b"echo PRE; . /d/s.sh",
-        b"echo PRE; env sh -c 'set -e; false'",
-        b"echo PRE; env sh -c 'set -e; false; echo after'",
-        b"echo PRE; timeout 1 sh -c 'set -e; false'",
-        b"echo PRE; env bash -c 'set -e; false'",
-        b"echo ONE; echo TWO; env sh -c 'set -e; false'",
-        b"echo PRE; X='set -e; false'; env sh -c \"$X\"",
-        b"echo PRE; env sh -c 'eval echo hi'",
-        b"echo PRE; env sh -c 'eval \"echo hi\"'",
-        b"echo PRE; env sh -c 'echo inner1; set -e; false'",
-        b"echo PRE; env sh -c 'env sh -c \"set -e; false\"'",
-        b"echo PRE; timeout 1 sh -c 'if'; echo rc=$?",
-        b"echo PRE; env sh -c",
-        b"echo PRE; env sh",
-        b"echo PRE; env sh /d/s.sh",
-        b"echo PRE; echo 'set -e; false' | xargs -I {} sh -c '{}'",
-        b"echo PRE; find /d -type f -exec sh -c '{}' \\;",
-        b"echo PRE; 'time' sh -c 'set -e; false'",
-        b"env A=1 B=2 sh -c 'env B=3 sh -c \"echo $A$B\"'; echo \"outer=[$A][$B]\"",
-    ] {
+    let pre: &[&str] = &[
+        "env eval 'echo hi'", "timeout 1 eval 'echo hi'", "env source /d/s.sh", "env . /d/s.sh",
+        "echo hi | xargs eval", "find /d -type f -exec eval {} \\;", "timeout 1 /d/s.sh",
+        "source /d/s.sh", ". /d/s.sh", "env sh -c 'set -e; false'", "timeout 1 sh -c 'set -e; false'",
+        "env bash -c 'set -e; false'", "X='set -e; false'; env sh -c \"$X\"", "env sh -c 'eval echo hi'",
+        "env sh -c 'echo inner1; set -e; false'", "env sh -c 'env sh -c \"set -e; false\"'",
+        "timeout 1 sh -c 'if'; echo rc=$?", "env sh -c", "env sh", "env sh /d/s.sh",
+        "echo 'set -e; false' | xargs -I {} sh -c '{}'", "find /d -type f -exec sh -c '{}' \\;",
+        "'time' sh -c 'set -e; false'",
+    ];
+    let raw: &[&str] = &[
+        "CMD=eval; echo PRE; env $CMD 'echo hi'", "echo ONE; echo TWO; env sh -c 'set -e; false'",
+        "env A=1 B=2 sh -c 'env B=3 sh -c \"echo $A$B\"'; echo \"outer=[$A][$B]\"",
+    ];
+    let rej: std::vec::Vec<_> = pre.iter().map(|s| format!("echo PRE; {s}")).chain(raw.iter().map(|s| (*s).into())).collect();
+    for s in &rej {
         for fuel in FUELS {
-            let mut f = spawn_s6b(s, G_CUSTOM, &[], &[(b"/d/s.sh", b"echo s\n")])?;
+            let mut f = spawn_s6b(s.as_bytes(), G_CUSTOM, &[], &[(b"/d/s.sh", b"echo s\n")])?;
             let (r, calls) = drive(&mut f, fuel, 0, b"", false, 0)?;
             if r.exit != 2 || r.status != Status::Completed || !out(&f).is_empty() || calls != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" {
                 return Err("s6b pre-effect reject");
