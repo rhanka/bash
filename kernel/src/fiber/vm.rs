@@ -4865,7 +4865,12 @@ impl Fiber {
         }
         if bc2::is_io_builtin(name) {
             let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
-            if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
+            if matches!(flow, Some(Flow::Exit))
+                || (self.bc_in_nested() && name.as_slice() == b"exit" && matches!(flow, Some(Flow::Next)))
+            {
+                self.vm.exit_script = true;
+                return Ok(BcLook::Done(Some(Flow::Exit)));
+            }
             if flow.is_some() { return Ok(BcLook::Done(flow)); }
         }
         let target = if search.mode.builtin_only {
