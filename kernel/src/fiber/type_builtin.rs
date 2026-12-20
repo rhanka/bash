@@ -47,7 +47,7 @@ impl Fiber {
         Ok(hits)
     }
 
-    fn func_source(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+    fn func_source(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> { #[cfg(feature = "bc2")] if let Some(body) = self.bc_fn_source(name)? { return Ok(Some(body)); }
         let Some(fb) = self.vm.functions.get(name) else { return Ok(None); };
         let prog = &fb.prog;
         let ast = &prog.ast;

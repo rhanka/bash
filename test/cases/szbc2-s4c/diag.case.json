@@ -1,0 +1,24 @@
+{
+  "id": "szbc2-s4c/diag",
+  "title": "Here-doc EOF, EOF diagnostics, syntax errors, literal braces and LINENO",
+  "steps": [
+    { "script": "cat <<EOF\nno end" },
+    { "script": "cat <<EOF\nno end\n" },
+    { "script": "cat <<EOF" },
+    { "script": "cat <<-EOF\n\tbody" },
+    { "script": "cat <<'EOF'\n$x" },
+    { "script": "cat <<A <<B\n1\nA\n2" },
+    { "script": "echo ${x" },
+    { "script": "echo a; }" },
+    { "script": "echo a )" },
+    { "script": "a=(1 2" },
+    { "script": "if true; then echo a; }\nfi" },
+    { "script": "for x in a; do echo $x; fi" },
+    { "script": "if ; then echo a; fi" },
+    { "script": "while ; do echo a; done" },
+    { "script": "echo {a}" },
+    { "script": "echo a\necho ${LINENO:-d}" },
+    { "script": "echo a\necho b\nv=$(echo ${LINENO:-0})\necho \"${LINENO:-0}:$v\"" },
+    { "script": "echo a\n[[ ${LINENO:-0} == 2 ]] && echo ok || echo bad" }
+  ]
+}

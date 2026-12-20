@@ -81,7 +81,7 @@ impl Fiber {
                 Some(b"a shell keyword")
             } else if builtins::lookup(name).is_some() {
                 Some(b"a shell builtin")
-            } else if self.vm.functions.contains_key(name.as_slice()) {
+            } else if self.vm.functions.contains_key(name.as_slice()) || { #[cfg(feature = "bc2")] { self.bc_fn(name.as_slice()).is_some() } #[cfg(not(feature = "bc2"))] { false } } {
                 Some(b"a function")
             } else if name.contains(&b'/') {
                 let path = self.resolve_path(&self.cwd, name)?;

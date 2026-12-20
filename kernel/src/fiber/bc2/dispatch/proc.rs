@@ -104,7 +104,8 @@ impl Fiber {
         let ProcRead { fd, body_pc, end_pc, status, buf, .. } = KBox::into_inner(pr);
         self.last_exit = status;
         let r = &mut self.vm.bc.run;
-        let parent = core::mem::replace(r, Run::new(&self.live));
+        let mut parent = core::mem::replace(r, Run::new(&self.live));
+        parent.saved_line = self.current_line;
         let r = &mut self.vm.bc.run;
         (r.parent, r.pc, r.proc, r.cons_end) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), body_pc, Some((fd, status, true)), end_pc);
         r.pipes.try_push(Pipe { input: Some(buf), stage: None })?;

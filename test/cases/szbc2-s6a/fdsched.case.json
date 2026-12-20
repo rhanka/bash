@@ -1,0 +1,9 @@
+{
+  "id": "szbc2-s6a/fdsched",
+  "title": "Shared FD scheduling: dup/move/close redirections, pipe transfers, substitution capture and unwind lifetimes",
+  "steps": [
+    { "script": "echo out 1>&2; echo both 2>&1; { echo hi >&3; } 3>&1; echo ok 3>&1 4>&3 4>&-; true 1>&- 2>&-; echo $?; echo ok 2>&-; echo bad 1>&9; echo $?" },
+    { "script": "{ cat; } 3<<< hello 0<&3; { cat; } 3<<< moved 0<&3-; printf 'a\\nb\\nc\\n' | cat | wc -l; v=$(printf 'hi\\n\\n'); echo \"[$v]\"" },
+    { "script": "( echo sub; exit 4 ) > /s6a_f; echo $? \"$(cat /s6a_f)\"; { echo pipe > /s6a_p; exit 3; } | cat; echo $? \"$(cat /s6a_p)\"; f() { echo \"$1\"; return 2; }; f fn > /s6a_fn; echo $? \"$(cat /s6a_fn)\"" }
+  ]
+}
