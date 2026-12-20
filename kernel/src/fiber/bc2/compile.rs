@@ -90,7 +90,7 @@ impl Fiber {
                 2 => if let Some(tok) = m.front.pending.take() {
                     let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
                     let eof = matches!(tok, lex::Tok::Eof(_, _));
-                    if let Some(end) = m.front.step_tok(tok, &mut m.pool, &self.shell, &self.cwd, self.opts.noclobber, code)? {
+                    if let Some(end) = m.front.step_tok(tok, &mut m.pool, &self.shell, code)? {
                         if !eof && !matches!(end, End::Unsupported) {
                             m.front.err = Some(end);
                             continue;
@@ -209,8 +209,9 @@ const K_HERE: u8 = 12;
 // Binary condition operators in shared table order; a single `=` compares as `==`.
 const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-le", b"-gt", b"-ge", b"=~", b"="];
 
-// Rejects non-literal, /dev/* and host-mount redirect targets before any command executes.
-fn static_redir_bad(src: &Pool, w: (u32, u32, u8), shell: &Shell, cwd: &[u8], live: &Budget) -> Result<bool, Fail> {
+// Rejects non-literal redirect targets before any command executes. A literal target
+// reaches the shared device, host-mount and descriptor services at run time.
+fn static_redir_bad(src: &Pool, w: (u32, u32, u8), dup0: bool, live: &Budget) -> Result<bool, Fail> {
     let (start, end, flags) = w;
     if flags & lex::W_VAR != 0 { return Ok(true); }
     let raw = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
@@ -232,8 +233,8 @@ fn static_redir_bad(src: &Pool, w: (u32, u32, u8), shell: &Shell, cwd: &[u8], li
         }
         unq.as_slice()
     };
-    if target.len() > 1024 || target.contains(&0) { return Ok(false); }
-    Ok(shell.root.resolve(cwd, target).is_ok_and(|p| p.starts_with(b"/dev/") || shell.root.resolve_host_mount(&p).is_some()))
+    let fd = target.strip_suffix(b"-").filter(|d| !d.is_empty()).unwrap_or(target);
+    Ok(dup0 && !fd.is_empty() && fd.iter().all(u8::is_ascii_digit) && !matches!(fd, b"0" | b"1" | b"2"))
 }
 
 // Line and pipeline status variables are not maintained by this engine yet.
@@ -926,11 +927,11 @@ impl Front {
     }
     // One poll of a substitution body lexes or compiles one token, as at top level.
     // Any end inside the body, even a diagnostic, leaves the script unsupported.
-    fn step_child(&mut self, src: &mut Pool, shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn step_child(&mut self, src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         let end = self.scan.as_ref().ok_or(code::Fault::Invalid)?.end;
         let c = self.child.as_mut().ok_or(code::Fault::Invalid)?;
         if let Some(tok) = c.pending.take() {
-            if c.step_tok(tok, src, shell, cwd, noclobber, code)?.is_some() { return Ok(Some(End::Unsupported)); }
+            if c.step_tok(tok, src, shell, code)?.is_some() { return Ok(Some(End::Unsupported)); }
         } else {
             match c.lex.step(src) {
                 Ok(t) => c.pending = t,
@@ -1034,7 +1035,7 @@ impl Front {
         self.cond = 1;
         Ok(None)
     }
-    pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &mut Pool, shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_EQ, W_IO, W_QUOTED, W_SPECIAL, W_VAR};
         if self.err.is_some() {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
@@ -1050,7 +1051,7 @@ impl Front {
             t => t,
         };
         if self.child.is_some() {
-            let e = self.step_child(src, shell, cwd, noclobber, code)?;
+            let e = self.step_child(src, shell, code)?;
             self.pending = Some(tok);
             return Ok(e);
         }
@@ -1100,19 +1101,20 @@ impl Front {
                 Tok::Word { start, end, flags, .. } => {
                     let mode = mode_fd >> 4;
                     // A here-doc target is its body, located by the lexer with the delimiter.
-                    let (start, end, flags) = if mode < 4 { (start, end, flags) } else {
+                    let (start, end, flags) = if !matches!(mode, 4 | 5) { (start, end, flags) } else {
                         let (s, e) = self.lex.body;
                         let cap = crate::limits::index_of("maxHeredocSize").map_or(0, |i| shell.lim.vals[i]);
                         if u64::from(e - s) > cap { return Ok(Some(End::Unsupported)); }
                         (s, e, if flags & W_QUOTED != 0 { W_QUOTED } else { W_SPECIAL })
                     };
-                    if (noclobber && mode == 0)
-                        || (mode < 3 && static_redir_bad(src, (start, end, flags), shell, cwd, self.frames.budget())?)
-                    { return Ok(Some(End::Unsupported)); }
+                    // A duplication into fd 0 from a descriptor above 2 is not modelled.
+                    if (mode < 3 || mode > 5) && static_redir_bad(src, (start, end, flags), mode > 9 && mode_fd & 15 == 0, self.frames.budget())? {
+                        return Ok(Some(End::Unsupported));
+                    }
                     self.redirs.try_push((mode_fd, op_end, start, end, flags))?; self.has_redir = true; Ok(None)
                 }
                 Tok::Eof(l, c) | Tok::Newline(l, c) | Tok::Op { line: l, col: c, .. } => Ok(Some(End::Syntax(l, c,
-                    if mode_fd >> 4 >= 4 { b"Expected here-document delimiter" } else { b"Expected redirection target" }))),
+                    if matches!(mode_fd >> 4, 4 | 5) { b"Expected here-document delimiter" } else { b"Expected redirection target" }))),
             };
         }
         if self.redir_fd.is_some() && !matches!(tok, Tok::Op { kind: OP_REDIR, .. }) { return Ok(Some(End::Unsupported)); }
@@ -1170,6 +1172,9 @@ impl Front {
                     let (mode, def) = match op {
                         Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0),
                         Some(b"<<<") => (3, 0), Some(b"<<") => (4, 0), Some(b"<<-") => (5, 0),
+                        Some(b">|") => (6, 1), Some(b"&>") => (7, 1), Some(b"&>>") => (8, 1), Some(b"<>") => (9, 0),
+                        // A `>&` without a descriptor writes a file target to both streams.
+                        Some(b">&") => (if self.redir_fd.is_some() { 10 } else { 12 }, 1), Some(b"<&") => (11, 0),
                         _ => return Err(code::Fault::Invalid.into()),
                     };
                     // The empty piece opening a target follows a `<`, which marks it a redirect word.
@@ -1337,6 +1342,9 @@ impl Front {
                         1 if text == b"--" => 0,
                         1 | 2 if matches!(text, b"-u" | b"+u" | b"nounset") => { self.nounset = true; 1 }
                         1 if matches!(text, b"-o" | b"+o") => 2,
+                        // The shared redirection services read noclobber when each target opens.
+                        1 if matches!(text, b"-C" | b"+C") => 1,
+                        2 if text == b"noclobber" => 1,
                         1 if matches!(text.first(), Some(b'-' | b'+')) => return Ok(Some(End::Unsupported)),
                         1 => 0,
                         _ if text == b"pipefail" => 1,

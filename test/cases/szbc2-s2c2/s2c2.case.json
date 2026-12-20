@@ -1,0 +1,24 @@
+{
+  "id": "szbc2-s2c2/s2c2",
+  "title": "Stage C-2 device streams, descriptor duplication and closing, both-stream, read-write and noclobber redirections",
+  "files": {
+    "/in": "hello\nworld\n"
+  },
+  "steps": [
+    {
+      "script": "echo a > /dev/stdout; echo b > /dev/stderr; echo x > /dev/full; echo $?; cat < /dev/stdin <<< hi; echo y 2>/dev/stdout >&2 | cat"
+    },
+    {
+      "script": "echo a 1>&2; echo b >&2; nosuch 2>&1 | cat; echo c 3>&1 1>&2 2>&3; echo f >&3; echo $?; echo g 2>&1-; echo $?; echo h 2>&-; echo $?"
+    },
+    {
+      "script": "cat <&0 <<< x; cat <&- <<< z; echo $?; cat <&x; echo $?; echo a >& /a; cat /a; nosuch >&/e; cat /e; echo b 1>&/b; cat /b"
+    },
+    {
+      "script": "nosuch &> /e; cat /e; echo a &>> /e; echo b &>>/e; cat /e; echo hi > /f; cat <> /f; cat 0<> /new; echo $?; echo x 1<>/g; cat /g; echo yy 1<> /g; cat /g"
+    },
+    {
+      "script": "set -C; echo a > /n; echo b > /n; echo $?; echo c >| /n; cat /n; echo d &> /n; echo $?; echo e >> /n; cat /n; set +C; echo h > /n; cat /n"
+    }
+  ]
+}
