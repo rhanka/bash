@@ -1,10 +1,149 @@
 //! Simple builtins (L6b-2): `shift` plus the `cd` helpers shared with `vm.rs`. Behaviour follows the recorded oracle cases.
 use super::*;
+use crate::cmd::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fs::{Ok_, Op};
+
+struct CdFrame {
+    cmd: &'static [u8],
+    target: KBytes,
+    cands: KVec<(KBytes, bool)>,
+    idx: usize,
+    print: bool,
+    physical: bool,
+    pushd: bool,
+    realpath: bool,
+    access: Option<VfsAccess>,
+}
+
+impl CdFrame {
+    fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if let Some(mut access) = self.access.take() {
+                match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => { self.access = Some(access); return Ok(p); }
+                    VfsPoll::Ready(reply) => {
+                        if self.realpath {
+                            let fallback = self.cands.get(self.idx).map_or(b"".as_slice(), |(p, _)| p.as_slice());
+                            let extra = self.cands.get(self.idx).is_some_and(|(_, e)| *e);
+                            let owned;
+                            let resolved = match reply {
+                                Ok(VfsReply::Path(p)) if !p.is_empty() => { owned = p; owned.as_slice() }
+                                _ => fallback,
+                            };
+                            ctx.fiber.finish_cd(resolved, self.print || extra, self.pushd)?;
+                            return Ok(CmdPoll::Done(0));
+                        }
+                        match reply {
+                            Ok(VfsReply::Info(st)) if st.kind == Kind::Dir => {
+                                let Some((cand, extra)) = self.cands.get(self.idx) else {
+                                    return Ok(CmdPoll::Done(ctx.fiber.cd_fail(self.cmd, &self.target, false)?));
+                                };
+                                if self.physical {
+                                    self.realpath = true;
+                                    self.access = Some(VfsAccess::real_path(ctx, cand)?);
+                                    continue;
+                                }
+                                let resolved = bytes_in(cand, ctx.live_budget())?;
+                                let print = self.print || *extra;
+                                ctx.fiber.finish_cd(&resolved, print, self.pushd)?;
+                                return Ok(CmdPoll::Done(0));
+                            }
+                            Ok(VfsReply::Info(_)) if self.idx.saturating_add(1) == self.cands.len() => {
+                                return Ok(CmdPoll::Done(ctx.fiber.cd_fail(self.cmd, &self.target, true)?));
+                            }
+                            _ => self.idx = self.idx.saturating_add(1),
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some((cand, _)) = self.cands.get(self.idx) else {
+                return Ok(CmdPoll::Done(ctx.fiber.cd_fail(self.cmd, &self.target, false)?));
+            };
+            if ctx.vfs().resolve_host_mount(cand).is_some() && !ctx.fiber.shell.granted(G_HOST_FS) {
+                self.idx = self.idx.saturating_add(1);
+                continue;
+            }
+            self.access = Some(VfsAccess::stat(ctx, cand, true)?);
+        }
+    }
+}
+
+impl CmdFrame for CdFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        self.step(ctx, outcome)
+    }
+}
 
 impl Fiber {
     pub(super) fn dir_exists(&self, resolved: &[u8]) -> bool {
         self.shell.root.stat_normalized(resolved).is_ok_and(|st| st.kind == Kind::Dir)
+    }
+
+    pub(super) fn cd_fail(&mut self, cmd: &[u8], target: &[u8], not_dir: bool) -> Result<i32, Fail> {
+        let mut msg = bytes_in(target, &self.scratch)?;
+        msg.try_extend_from_slice(if not_dir { b": Not a directory" } else { b": No such file or directory" })?;
+        self.last_exit = 1;
+        self.write_error(cmd, &msg)?;
+        Ok(1)
+    }
+
+    fn finish_cd(&mut self, resolved: &[u8], print: bool, pushd: bool) -> Result<(), Fail> {
+        if pushd {
+            if let Some(d0) = self.dirs.first() {
+                let old_top = bytes_in(d0, &self.live)?;
+                self.stack_insert(0, old_top)?;
+            }
+            self.apply_cwd(resolved, false)?;
+            return self.print_dirs(false, false, false);
+        }
+        self.apply_cwd(resolved, print)
+    }
+
+    pub(super) fn cd_check(
+        &mut self,
+        cmd: &'static [u8],
+        target: &[u8],
+        cands: KVec<(KBytes, bool)>,
+        print: bool,
+        physical: bool,
+        pushd: bool,
+    ) -> Result<Flow, Fail> {
+        let mut idx = 0usize;
+        while let Some((cand, extra)) = cands.get(idx) {
+            if self.shell.root.resolve_host_mount(cand).is_some() {
+                if !self.shell.granted(G_HOST_FS) {
+                    idx = idx.saturating_add(1);
+                    continue;
+                }
+                let mut frame = CdFrame {
+                    cmd, target: bytes_in(target, &self.live)?, cands, idx,
+                    print, physical, pushd, realpath: false, access: None,
+                };
+                let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
+                return Ok(match poll {
+                    CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
+                    other => {
+                        self.active = Some(dyn_frame(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?));
+                        match other { CmdPoll::Host(req) => Flow::Host(Pending::Kernel, req), _ => Flow::Yield }
+                    }
+                });
+            }
+            match self.shell.root.stat_normalized(cand) {
+                Ok(st) if st.kind == Kind::Dir => {
+                    let resolved = if physical { self.real_path(cand)? } else { bytes_in(cand, &self.live)? };
+                    self.finish_cd(&resolved, print || *extra, pushd)?;
+                    return Ok(Flow::Next);
+                }
+                Ok(_) if idx.saturating_add(1) == cands.len() => {
+                    self.cd_fail(cmd, target, true)?;
+                    return Ok(Flow::Next);
+                }
+                _ => idx = idx.saturating_add(1),
+            }
+        }
+        self.cd_fail(cmd, target, false)?;
+        Ok(Flow::Next)
     }
 
     pub(crate) fn real_path(&self, path: &[u8]) -> Result<KBytes, Fail> {

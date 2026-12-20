@@ -116,7 +116,12 @@ impl Fiber {
     pub(super) fn run_builtin_io(&mut self, name: &[u8], args: &[KBytes]) -> Result<Option<Flow>, Fail> {
         self.start_builtin_io(name)?;
         match self.try_shell_builtin(name, args) {
-            Ok(Some(flow)) => { self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(flow)) }
+            Ok(Some(flow)) => {
+                if !matches!(flow, Flow::Host(Pending::Kernel, _) | Flow::Yield) {
+                    self.last_exit = self.finish_cmd_io(self.last_exit);
+                }
+                Ok(Some(flow))
+            }
             Ok(None) => { self.finish_cmd_io(0); Ok(None) }
             Err(e) => { self.finish_cmd_io(1); Err(e) }
         }
