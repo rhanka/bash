@@ -110,5 +110,90 @@ the virtual FS. If you want the child to read virtual files, copy them out first
 create yourself). Never pass a virtual path straight to a host program: it would resolve on the
 host filesystem.
 
+## Exposing several tools with a small helper
 
-(continued in the next commit)
+The helper below lives **in your application**, not in the package. It builds one wrapper per
+tool from a declarative table, so each exposure stays a one-line, auditable decision:
+
+```js
+import { spawn } from "node:child_process";
+import { Bash, defineCommand } from "@sentropic/bash";
+
+// name -> { bin, allowedFlags, hostCwd, maxOutputBytes }
+const TOOLS = {
+  "host-node": { bin: process.execPath, allowedFlags: ["-e"], hostCwd: "/srv/sandbox-work", maxOutputBytes: 1 << 20 },
+  "host-gh":   { bin: "/usr/bin/gh",     allowedFlags: ["auth", "status"], hostCwd: "/srv/sandbox-work", maxOutputBytes: 1 << 16 },
+};
+
+function exposeTools(table) {
+  return Object.entries(table).map(([name, t]) =>
+    defineCommand(name, async (args, ctx) => {
+      for (const a of args) {
+        if (a.startsWith("-") && !t.allowedFlags.includes(a)) {
+          return { stdout: "", stderr: `${name}: argument not allowed: ${a}\n`, exitCode: 2 };
+        }
+      }
+      const cap = Math.min(t.maxOutputBytes, ctx.limits.maxOutputSize);
+      return await new Promise((resolve) => {
+        const child = spawn(t.bin, args, {
+          cwd: t.hostCwd,
+          env: { PATH: process.env.PATH ?? "" },
+          stdio: ["pipe", "pipe", "pipe"],
+          signal: ctx.signal,
+        });
+        let stdout = "", stderr = "", truncated = false;
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (d) => {
+          if (stdout.length + d.length > cap) { truncated = true; child.kill("SIGKILL"); }
+          else stdout += d;
+        });
+        child.stderr.on("data", (d) => {
+          if (stderr.length + d.length > cap) { truncated = true; child.kill("SIGKILL"); }
+          else stderr += d;
+        });
+        child.stdin.on("error", () => {});
+        child.on("error", (e) => {
+          resolve({ stdout, stderr: stderr + `${name}: ${e.message}\n`, exitCode: 127 });
+        });
+        child.on("close", (code) => {
+          if (truncated) stderr += `${name}: output limit exceeded\n`;
+          resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
+        });
+        child.stdin.end(ctx.stdin);
+      });
+    }),
+  );
+}
+
+const bash = new Bash({ customCommands: exposeTools(TOOLS) });
+```
+
+Add or remove a tool by editing the `TOOLS` table; each entry states its binary, its allowed
+flags, the host directory it may touch and its output cap.
+
+## What not to do
+
+- **No shell string interpolation.** Never build a command line by concatenating script-supplied
+  strings and hand it to `spawn(bin, { shell: true })`, `exec()` or `execSync()`. Always pass an
+  argument **array** to `spawn`/`execFile`: the kernel has already done the shell parsing, and a
+  second shell would re-interpret metacharacters (`;`, `` ` ``, `$()`, `>`).
+- **No `"*"` wildcard.** Do not "allow all flags" or "allow any argument" to keep the example
+  short. An allow-list that accepts everything is no allow-list: `node` with arbitrary arguments
+  is arbitrary code execution, `gh` with arbitrary arguments can touch your repositories.
+- **No host path from the script.** Do not pass `ctx.cwd` or a script argument directly as a host
+  path. Map virtual paths through a fixed host root you control, and reject anything that
+  escapes it (`..`, absolute host paths).
+- **No inherited environment or stdio.** Do not spawn with the default `env`/`stdio`: the child
+  would see your secrets and your terminal. Pass a minimal `env` and explicit pipes.
+- **No unbounded output.** A child that prints without limit can exhaust the host memory before
+  the kernel's `maxOutputSize` applies. Cap stdout and stderr yourself, from `ctx.limits`.
+- **No ignoring `ctx.signal`.** Without it, an aborted or timed-out execution leaves the host
+  process running.
+
+## Test
+
+`test/docs-host.test.mjs` runs the single-tool example above against a harmless host program
+(`node -e`) and checks the output, the exit code, stdin piping, the argument allow-list, the
+output cap, abort handling and the not-found case. A drift test fails if the wrapper source in
+this guide and in the test ever diverge.
