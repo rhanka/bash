@@ -102,6 +102,11 @@ impl Front {
             if !matches!(k, 1..=3 | 5..=12) || self.opens.get(idx).is_none_or(|o| o.pipe.active) { found = None; break; }
             pops += u32::from(k >= 5);
         }
+        if found.is_none() && self.trap_depth > 0 {
+            code.emit(STATUS, &[0])?;
+            (self.count, self.stmt) = (self.count + 1, true);
+            return Ok(None);
+        }
         let Some((idx, pops)) = found.filter(|_| lv == want || !self.capture) else { return Ok(Some(End::Unsupported)) };
         let o = self.opens.get(idx).ok_or(code::Fault::Invalid)?;
         let slots = if cont { o.bd } else { o.slot };
