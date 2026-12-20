@@ -150,7 +150,7 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool, wrap_st: u8, shopt_st: u8, cwd_chg: bool, has_rel_redir: bool,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool, wrap_st: u8, nested_st: u8, shopt_st: u8, cwd_chg: bool, has_rel_redir: bool,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, eof: bool, wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u16)>, redir_idx: usize, has_redir: bool,
@@ -334,7 +334,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false, wrap_st: 0, shopt_st: 0, cwd_chg: false, has_rel_redir: false,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false, wrap_st: 0, nested_st: 0, shopt_st: 0, cwd_chg: false, has_rel_redir: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, eof: false, wd: KBytes::new_in(live), nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
@@ -534,7 +534,7 @@ impl Front {
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
-        (self.word, self.set_st, self.unset_args, self.wrap_st, self.shopt_st, self.asg, self.has_redir) = (0, 0, false, 0, 0, false, false); Ok(None)
+        (self.word, self.set_st, self.unset_args, self.wrap_st, self.nested_st, self.shopt_st, self.asg, self.has_redir) = (0, 0, false, 0, 0, 0, false, false); Ok(None)
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -569,15 +569,82 @@ impl Front {
     fn check_cmd(&mut self, text: &[u8], shell: &Shell) -> bool {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
-        self.unset_args = !custom && text == b"unset";
+        self.unset_args = text == b"unset";
         self.shopt_st = u8::from(text == b"shopt");
-        self.wrap_st = if !custom && text == b"command" { 1 } else if !custom && text == b"builtin" { 2 } else { 0 };
-        self.cwd_chg |= !custom && matches!(text, b"cd" | b"pushd" | b"popd");
+        self.wrap_st = if text == b"command" { 1 } else if text == b"builtin" { 2 } else { 0 };
+        self.nested_st = if custom { 0 } else { match text {
+            b"env" => N_ENV,
+            b"timeout" => N_TO_OPT,
+            b"xargs" => N_XARGS,
+            b"time" => N_TIME,
+            b"find" => N_FIND | N_FIND_BIT,
+            _ => 0,
+        }};
+        self.cwd_chg |= matches!(text, b"cd" | b"pushd" | b"popd");
         // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
-        if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
-        let bad_builtin = !custom && Fiber::bc_is_builtin(text) && !builtins::is_admitted(text);
+        if text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
+        let bad_builtin = Fiber::bc_is_builtin(text)
+            && !builtins::is_admitted(text)
+            && !(custom && Fiber::bc_is_ext_builtin(text));
         let bad_nested = !custom && matches!(text, b"bash" | b"sh");
         !(text.contains(&b'/') || bad_builtin || bad_nested) && self.body_cmd_ok(text)
+    }
+    fn check_nested_target(&mut self, text: &[u8], shell: &Shell) -> bool {
+        let custom = shell.is_custom(text);
+        if text.contains(&b'/') { return false; }
+        if !custom && matches!(text, b"bash" | b"sh") { self.nested_st = 0; return true; }
+        if !custom && !builtins::is_admitted(text) && shell.command(text).is_none() { return false; }
+        self.check_cmd(text, shell)
+    }
+    fn check_nested_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> bool {
+        let in_find = self.nested_st & N_FIND_BIT != 0;
+        let st = self.nested_st & !N_FIND_BIT;
+        let special = flags & (lex::W_QUOTED | lex::W_SPECIAL) != 0;
+        let ok = match st {
+            N_ENV_ARG => { self.nested_st = N_ENV; true }
+            N_TO_ARG => { self.nested_st = N_TO_OPT; true }
+            N_XARGS_ARG => { self.nested_st = N_XARGS; true }
+            N_TIME_ARG => { self.nested_st = N_TIME; true }
+            N_FIND_VAL => { self.nested_st = N_FIND; true }
+            N_ENV if flags & lex::W_EQ != 0 => true,
+            _ if special && st != N_FIND_ARG => return false,
+            N_ENV if text == b"-u" => { self.nested_st = N_ENV_ARG; true }
+            N_ENV if matches!(text, b"-i" | b"--ignore-environment" | b"-")
+                || text.starts_with(b"-u") || text.starts_with(b"--unset=")
+                || (text.len() > 1 && text.first() == Some(&b'-') && text.iter().skip(1).all(|&b| matches!(b, b'i' | b'u'))) => true,
+            N_ENV if text.starts_with(b"-") && text.len() > 1 => false,
+            N_TO_OPT if matches!(text, b"-s" | b"-k" | b"--signal" | b"--kill-after") => { self.nested_st = N_TO_ARG; true }
+            N_TO_OPT if matches!(text, b"--preserve-status" | b"--foreground")
+                || text.starts_with(b"--signal=") || text.starts_with(b"--kill-after=")
+                || text.starts_with(b"-s") || text.starts_with(b"-k") => true,
+            N_TO_OPT if text.starts_with(b"-") && text.len() > 1 => false,
+            N_TO_OPT => { self.nested_st = N_TO_CMD; true }
+            N_XARGS if matches!(text, b"-I" | b"-d" | b"-n" | b"-P") => { self.nested_st = N_XARGS_ARG; true }
+            N_XARGS if matches!(text, b"--null" | b"--verbose" | b"--no-run-if-empty")
+                || (text.len() > 1 && text.first() == Some(&b'-') && text.iter().skip(1).all(|&b| matches!(b, b'0' | b'r' | b't'))) => true,
+            N_XARGS if text.starts_with(b"-") && text.len() > 1 => false,
+            N_TIME if matches!(text, b"-f" | b"-o" | b"--format" | b"--output") => { self.nested_st = N_TIME_ARG; true }
+            N_TIME if matches!(text, b"-p" | b"--portability" | b"-v" | b"--verbose" | b"-a" | b"--append") => true,
+            N_TIME if text == b"--" => { self.nested_st = N_TO_CMD; true }
+            N_TIME if text.starts_with(b"-") && text.len() > 1 => false,
+            N_FIND if text == b"-exec" => { self.nested_st = N_FIND_CMD; true }
+            N_FIND if matches!(text, b"-name" | b"-iname" | b"-path" | b"-ipath" | b"-regex" | b"-iregex" | b"-type" | b"-size" | b"-mtime" | b"-mmin" | b"-maxdepth" | b"-mindepth" | b"-perm" | b"-user" | b"-group" | b"-newer") => { self.nested_st = N_FIND_VAL; true }
+            N_FIND => true,
+            N_FIND_ARG if text == b"+" || text == b"\\;" || (flags == lex::W_QUOTED && text == b";") || (flags == lex::W_QUOTED | lex::W_SPECIAL && matches!(text, b"';'" | b"\";\"")) => { self.nested_st = N_FIND; true }
+            N_FIND_ARG if !special && text == b"-exec" => { self.nested_st = N_FIND_CMD; true }
+            N_FIND_ARG if flags & lex::W_SPECIAL != 0 && !matches!(text, b"{}") => false,
+            N_FIND_ARG => true,
+            N_ENV | N_TO_CMD | N_XARGS | N_TIME | N_FIND_CMD => {
+                let res = self.check_nested_target(text, shell);
+                if res && in_find && self.nested_st == 0 && self.wrap_st == 0 {
+                    self.nested_st = N_FIND_ARG;
+                }
+                res
+            }
+            _ => false,
+        };
+        if ok && in_find && self.nested_st != 0 { self.nested_st |= N_FIND_BIT; }
+        ok
     }
     fn check_wrap_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> bool {
         if self.wrap_st == 3 { return true; }
@@ -1552,6 +1619,8 @@ impl Front {
                     if (bare && RESERVED.contains(&text)) || !self.check_cmd(text, shell) { return Ok(Some(End::Unsupported)); }
                 } else if self.wrap_st != 0 {
                     if !self.check_wrap_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
+                } else if self.nested_st != 0 {
+                    if !self.check_nested_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
                 } else if self.shopt_st != 0 {
                     if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
                 } else if self.set_st != 0 {
@@ -1575,6 +1644,21 @@ impl Front {
         Ok(None)
     }
 }
+
+const N_ENV: u8 = 1;
+const N_ENV_ARG: u8 = 2;
+const N_TO_OPT: u8 = 3;
+const N_TO_ARG: u8 = 4;
+const N_TO_CMD: u8 = 5;
+const N_XARGS: u8 = 6;
+const N_XARGS_ARG: u8 = 7;
+const N_TIME: u8 = 8;
+const N_TIME_ARG: u8 = 9;
+const N_FIND: u8 = 10;
+const N_FIND_CMD: u8 = 11;
+const N_FIND_ARG: u8 = 12;
+const N_FIND_VAL: u8 = 13;
+const N_FIND_BIT: u8 = 0x80;
 
 // `select` is a plain command name for the shipped parser.
 const RESERVED: [&[u8]; 21] = [

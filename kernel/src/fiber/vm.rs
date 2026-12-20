@@ -4918,6 +4918,10 @@ impl Fiber {
 
     pub(super) fn bc_is_builtin(name: &[u8]) -> bool { builtins::lookup(name).is_some() }
 
+    pub(super) fn bc_is_ext_builtin(name: &[u8]) -> bool {
+        builtins::lookup(name).is_some_and(|id| !builtins::is_pre(id, false) && !builtins::is_post(id, false))
+    }
+
     pub(super) fn bc_builtin_hit(&mut self, name: &[u8]) -> Result<(), Fail> {
         if self.shell.coverage {
             if let Some(id) = builtins::lookup(name) {
