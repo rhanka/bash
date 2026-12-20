@@ -1,0 +1,136 @@
+//! Core jq builtins (JQB PR 1): compact table-driven dispatch for values, inspection,
+//! conversions, strings, entries, collections, HOF combinators, and dynamic path walks.
+use super::super::json::message;
+use super::super::query::{Args, Program};
+use super::super::value::{ObjectId, TextId, Value, Values};
+use super::{kind, Eval, Meter, QueryFail};
+
+mod cmp;
+mod contains;
+mod conv;
+mod dispatch;
+mod hof;
+mod simple;
+mod stream;
+mod walk;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Builtin {
+    Type, Values, Nulls, Arrays, Objects, Iterables, Booleans, Numbers, Strings, Scalars,
+    Length, Utf8ByteLen, Keys, KeysUnsorted, Has, In,
+    ToString, ToNumber, ToJson, FromJson, Reverse,
+    Join, Split, Downcase, Upcase, StartsWith, EndsWith, LTrimStr, RTrimStr,
+    Flatten, Sort, SortBy, GroupBy, Unique, UniqueBy, Min, Max, MinBy, MaxBy, Contains, Inside,
+    ToEntries, FromEntries, WithEntries,
+    Map, MapValues, Add, Any, All, Range, First, Last, Nth, Limit, Recurse, Paths, LeafPaths,
+}
+
+impl Builtin {
+    fn from_bytes(s: &[u8]) -> Option<Builtin> {
+        use Builtin::*;
+        Some(match s {
+            b"type" => Type, b"values" => Values, b"nulls" => Nulls, b"arrays" => Arrays,
+            b"objects" => Objects, b"iterables" => Iterables, b"booleans" => Booleans,
+            b"numbers" => Numbers, b"strings" => Strings, b"scalars" => Scalars,
+            b"length" => Length, b"utf8bytelength" => Utf8ByteLen,
+            b"keys" => Keys, b"keys_unsorted" => KeysUnsorted, b"has" => Has, b"in" => In,
+            b"tostring" => ToString, b"tonumber" => ToNumber, b"tojson" => ToJson,
+            b"fromjson" => FromJson, b"reverse" => Reverse,
+            b"join" => Join, b"split" => Split, b"ascii_downcase" => Downcase,
+            b"ascii_upcase" => Upcase, b"startswith" => StartsWith, b"endswith" => EndsWith,
+            b"ltrimstr" => LTrimStr, b"rtrimstr" => RTrimStr,
+            b"flatten" => Flatten, b"sort" => Sort, b"sort_by" => SortBy,
+            b"group_by" => GroupBy, b"unique" => Unique, b"unique_by" => UniqueBy,
+            b"min" => Min, b"max" => Max, b"min_by" => MinBy, b"max_by" => MaxBy,
+            b"contains" => Contains, b"inside" => Inside,
+            b"to_entries" => ToEntries, b"from_entries" => FromEntries,
+            b"with_entries" => WithEntries,
+            b"map" => Map, b"map_values" => MapValues, b"add" => Add,
+            b"any" => Any, b"all" => All, b"range" => Range,
+            b"first" => First, b"last" => Last, b"nth" => Nth, b"limit" => Limit,
+            b"recurse" => Recurse, b"paths" => Paths, b"leaf_paths" => LeafPaths,
+            _ => return None,
+        })
+    }
+}
+
+pub(super) fn arg_at(prog: &Program, args: Args, mut n: usize) -> Option<u32> {
+    if n >= args.len as usize { return None; }
+    let mut cur = args.first as usize;
+    loop {
+        let e = prog.entries.as_slice().get(cur)?;
+        if n == 0 { return Some(e.value); }
+        n -= 1;
+        cur = e.link as usize;
+    }
+}
+
+fn has_key(values: &Values, container: Value, key: Value) -> bool {
+    match (container, key) {
+        (Value::Object(id), Value::Text(k)) => values.object_get(id, k).is_some(),
+        (Value::Array(id), Value::Num(n)) => {
+            let t = crate::num::f64_trunc(n);
+            t.is_finite() && t >= 0.0 && (t as usize) < values.array(id).len()
+        }
+        (Value::Array(id), Value::Text(k)) => {
+            values.index_key(k).is_some_and(|i| (i as usize) < values.array(id).len())
+        }
+        _ => false,
+    }
+}
+
+impl Eval {
+    pub(super) fn coerce_text(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
+        -> Result<TextId, QueryFail>
+    {
+        if let Value::Text(id) = v { return Ok(id); }
+        let bytes = self.compact(values, v, meter)?;
+        let units = super::count_units(bytes.as_slice()) as u32;
+        Ok(values.try_text(bytes.as_slice(), units)?)
+    }
+
+    pub(super) fn err_val(&mut self, values: &Values, v: Value, suffix: &[u8], meter: &mut Meter)
+        -> QueryFail
+    {
+        let shown = match self.compact(values, v, meter) {
+            Ok(b) => b,
+            Err(f) => return f,
+        };
+        message(values.budget(), &[kind(v), b" (", shown.as_slice(), b")", suffix])
+    }
+
+    fn key_array(&mut self, values: &mut Values, id: ObjectId, sorted: bool, meter: &mut Meter)
+        -> Result<Value, QueryFail>
+    {
+        values.keys_view(id, sorted, &mut self.keys, meter)?;
+        let out = values.try_array()?;
+        let mut at = 0;
+        while let Some(&k) = self.keys.as_slice().get(at) {
+            meter.member(true, at)?;
+            values.try_push(out, Value::Text(k))?;
+            at += 1;
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn index_array(&self, values: &mut Values, len: usize, meter: &mut Meter)
+        -> Result<Value, QueryFail>
+    {
+        let out = values.try_array()?;
+        for i in 0..len {
+            meter.member(true, i)?;
+            values.try_push(out, Value::Num(i as f64))?;
+        }
+        Ok(Value::Array(out))
+    }
+
+    pub(super) fn builtin(&mut self, name: TextId, args: Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<bool, QueryFail>
+    {
+        let Some(b) = Builtin::from_bytes(values.text(name)) else { return Ok(false); };
+        self.dispatch(b, args, prog, values, meter)?;
+        Ok(true)
+    }
+}
