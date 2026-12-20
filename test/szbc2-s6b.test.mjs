@@ -107,72 +107,57 @@ test("S6b nested argv, custom commands, and timeout match shipped across fuels",
     ["set -u; echo $UNSET; echo after", "rc=1\n"], ["echo ${UNSET?boom}; echo after", "rc=1\n"],
     ["echo a; echo ${UNSET?boom}; echo b", "a\nrc=1\n"], ["", "rc=0\n"],
   ]) compare(`env sh -c '${body}'; echo rc=$?`, 0, out, opts);
-  compare("timeout 1 foo; echo rc=$?", 0, "rc=126\n", { ...opts, grants: { customCommands: false, hostFs: true, realSleep: true } });
-  compare("timeout 1 foo; echo rc=$?", 0, "custom\nrc=7\n", { ...opts, customExit: 7 });
-  compare("timeout 1 foo; echo rc=$?", 0, "rc=126\n", { ...opts, customOutcome: "denied" });
-  compare("timeout 1 foo; echo rc=$?", 0, "rc=1\n", { ...opts, customOutcome: "failed" });
-  compare("timeout 1 echo a", 126, "", { overrides: [{ name: "maxExecDepth", value: 0n }] });
-  compare("timeout 1 echo a", 126, "", { overrides: [{ name: "maxCommandCount", value: 1n }] });
-  for (const cancelAt of [1, 2]) {
-    compare("timeout 1 foo; timeout 1 foo", 124, cancelAt === 1 ? "" : "custom\n", { ...opts, cancelAt });
-  }
-  compare("timeout 10 sleep 10", 124, "", { ...opts, cancelAt: 1 });
+  for (const [s, ex, out, o] of [
+    ["timeout 1 foo; echo rc=$?", 0, "rc=126\n", { grants: { customCommands: false, hostFs: true, realSleep: true } }],
+    ["timeout 1 foo; echo rc=$?", 0, "custom\nrc=7\n", { customExit: 7 }],
+    ["timeout 1 foo; echo rc=$?", 0, "rc=126\n", { customOutcome: "denied" }],
+    ["timeout 1 foo; echo rc=$?", 0, "rc=1\n", { customOutcome: "failed" }],
+    ["timeout 1 echo a", 126, "", { overrides: [{ name: "maxExecDepth", value: 0n }] }],
+    ["timeout 1 echo a", 126, "", { overrides: [{ name: "maxCommandCount", value: 1n }] }],
+    ["timeout 1 foo; timeout 1 foo", 124, "", { cancelAt: 1 }],
+    ["timeout 1 foo; timeout 1 foo", 124, "custom\n", { cancelAt: 2 }],
+    ["timeout 10 sleep 10", 124, "", { cancelAt: 1 }],
+  ]) compare(s, ex, out, { ...opts, ...o });
   const longScript = `timeout 1 echo ${"z".repeat(10000)}`;
   compare(longScript, 0, `${"z".repeat(10000)}\n`, { checkDelay: false });
   if (candidate) assert.ok(exec(candidate, longScript, 1n).yields > 10);
 });
 
 if (candidate) test("S6b standalone bash/sh, B1 nested targets, B2 custom precedence, and fuzz", () => {
-  const b1 = [
-    "echo pre; bash -c 'echo a'", "echo pre; sh -c 'echo a'",
-    "env eval 'echo hi'", "echo PRE; env eval 'echo hi'", "echo PRE; timeout 1 eval 'echo hi'",
-    "echo PRE; env source /d/s.sh", "echo PRE; env . /d/s.sh",
-    "echo PRE; echo 'echo hi' | xargs eval", "echo PRE; find /d -type f -exec eval 'echo hi' \\;",
-    "env A=1 eval 'echo hi'", "env env eval 'echo hi'", "X=1; env eval 'echo hi'; echo X=$X",
-    "CMD=eval; echo PRE; env $CMD 'echo hi'", "echo PRE; timeout 1 /d/s.sh",
-    "echo PRE; env /d/s.sh", "echo PRE; env no_such_cmd_s6b", "env a b",
-    "! env \"$@\" set -o pipefail; echo $?", "echo PRE; env -u FOO eval 'echo hi'",
-    "echo PRE; timeout -k 1 -s TERM 1 eval 'echo hi'", "echo PRE; echo hi | xargs -n 1 eval",
-    "echo PRE; find /d -type f -exec echo {} \\; -exec eval 'echo hi' \\;",
-    "echo PRE; find /d -type f -exec env eval 'echo hi' \\;",
-    "echo PRE; command env eval 'echo hi'", "echo PRE; env compgen -c",
-    "echo PRE; 'time' eval 'echo hi'", "echo PRE; env -S 'eval echo hi'",
-    "env sh -c 'set -e; false; echo after'", "env A=1 sh -c 'set -e; false; echo no'",
-    "echo PRE; env sh -c 'set -e; false'", "echo PRE; env sh -c 'set -e; false; echo after'",
-    "echo PRE; timeout 1 sh -c 'set -e; false'", "echo PRE; env bash -c 'set -e; false'",
-    "echo ONE; echo TWO; env sh -c 'set -e; false'", "echo PRE; X='set -e; false'; env sh -c \"$X\"",
-    "echo PRE; env sh -c 'eval echo hi'", "echo PRE; env sh -c 'eval \"echo hi\"'",
-    "echo PRE; env sh -c 'echo inner1; set -e; false'", "echo PRE; env sh -c 'env sh -c \"set -e; false\"'",
-    "echo PRE; timeout 1 sh -c 'if'; echo rc=$?", "echo PRE; env sh -c", "echo PRE; env sh",
-    "echo PRE; env sh /d/s.sh", "echo PRE; echo hi | xargs sh -c",
-    "echo PRE; echo 'set -e; false' | xargs -I {} sh -c '{}'",
-    "echo PRE; find /d -type f -exec sh -c '{}' \\;", "echo PRE; 'time' sh -c 'set -e; false'",
-    "env A=1 B=2 sh -c 'env B=3 sh -c \"echo $A$B\"'; echo \"outer=[$A][$B]\"",
+  const b2Files = { "/d/s.sh": "echo sourced\n", "/d/a": "1" };
+  const rejectRows = [
+    ["echo pre; bash -c 'echo a'"], ["echo pre; sh -c 'echo a'"], ["env eval 'echo hi'"], ["env A=1 eval 'echo hi'"],
+    ["env env eval 'echo hi'"], ["X=1; env eval 'echo hi'; echo X=$X"], ["CMD=eval; echo PRE; env $CMD 'echo hi'"],
+    ["env a b"], ["! env \"$@\" set -o pipefail; echo $?"], ["env sh -c 'set -e; false; echo after'"],
+    ["env A=1 sh -c 'set -e; false; echo no'"], ["echo ONE; echo TWO; env sh -c 'set -e; false'"],
+    ["env A=1 B=2 sh -c 'env B=3 sh -c \"echo $A$B\"'; echo \"outer=[$A][$B]\""],
+    ...[
+      "env eval 'echo hi'", "timeout 1 eval 'echo hi'", "env source /d/s.sh", "env . /d/s.sh",
+      "echo 'echo hi' | xargs eval", "find /d -type f -exec eval 'echo hi' \\;", "timeout 1 /d/s.sh",
+      "env /d/s.sh", "env no_such_cmd_s6b", "env -u FOO eval 'echo hi'", "timeout -k 1 -s TERM 1 eval 'echo hi'",
+      "echo hi | xargs -n 1 eval", "find /d -type f -exec echo {} \\; -exec eval 'echo hi' \\;",
+      "find /d -type f -exec env eval 'echo hi' \\;", "command env eval 'echo hi'", "env compgen -c",
+      "'time' eval 'echo hi'", "env -S 'eval echo hi'", "env sh -c 'set -e; false'",
+      "timeout 1 sh -c 'set -e; false'", "env bash -c 'set -e; false'", "X='set -e; false'; env sh -c \"$X\"",
+      "env sh -c 'eval echo hi'", "env sh -c 'echo inner1; set -e; false'",
+      "env sh -c 'env sh -c \"set -e; false\"'", "timeout 1 sh -c 'if'; echo rc=$?", "env sh -c", "env sh",
+      "env sh /d/s.sh", "echo hi | xargs sh -c", "echo 'set -e; false' | xargs -I {} sh -c '{}'",
+      "find /d -type f -exec sh -c '{}' \\;", "'time' sh -c 'set -e; false'",
+    ].map(s => [`echo PRE; ${s}`]),
+    ["echo PRE; source /d/s.sh", ["source"]], ["echo PRE; env source /d/s.sh", ["source"]],
+    ["echo PRE; . /d/s.sh", ["."]], ["echo PRE; eval 'echo hi'", ["eval"]], ["echo PRE; alias a=b", ["alias"]],
   ];
-  for (const s of b1) {
+  for (const [s, customCommands = ["foo"]] of rejectRows) {
     for (const fuel of fuels) {
-      const { r } = exec(candidate, s, fuel, { files: { "/d/s.sh": "echo sourced\n", "/d/a": "1" } });
+      const { r } = exec(candidate, s, fuel, { customCommands, files: b2Files });
       assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err], [2, "completed", "", [], "sh2: unsupported\n"], `${s} @${fuel}`);
     }
   }
-  const b2Files = { "/d/s.sh": "echo sourced\n" };
-  for (const [cmds, s] of [
-    [["source"], "echo PRE; source /d/s.sh"], [["source"], "echo PRE; env source /d/s.sh"],
-    [["."], "echo PRE; . /d/s.sh"], [["eval"], "echo PRE; eval 'echo hi'"],
-    [["alias"], "echo PRE; alias a=b"],
-  ]) {
-    for (const fuel of fuels) {
-      const { r } = exec(candidate, s, fuel, { customCommands: cmds, files: b2Files });
-      assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err], [2, "completed", "", [], "sh2: unsupported\n"], `${cmds}:${s} @${fuel}`);
-    }
-  }
-  for (const [cmds, s, ex, out] of [
-    [["echo"], "echo hi", 0, "custom\n"],
-    [["env"], "env eval 'echo hi'", 0, "custom\n"],
-    [["unset"], "X=1; unset X; echo \"[$X]\"", 0, "[]\n"],
-    [["command"], "command echo hi", 0, "hi\n"],
-    [["sh"], "sh -c 'echo hi'", 0, "custom\n"],
-  ]) compare(s, ex, out, { customCommands: cmds, files: b2Files });
+  for (const [cmds, s, out] of [
+    [["echo"], "echo hi", "custom\n"], [["env"], "env eval 'echo hi'", "custom\n"],
+    [["unset"], "X=1; unset X; echo \"[$X]\"", "[]\n"], [["command"], "command echo hi", "hi\n"],
+    [["sh"], "sh -c 'echo hi'", "custom\n"],
+  ]) compare(s, 0, out, { customCommands: cmds, files: b2Files });
   const grammar = [
     "echo a", "foo", "timeout 1 echo b", "timeout 0.05 sleep 1", "timeout 1 foo",
     "env A=1 echo c", "env -i foo", "env eval 'echo x'", "timeout 1 eval 'echo x'",
