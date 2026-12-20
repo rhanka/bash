@@ -42,6 +42,9 @@ impl Pool {
         else if a >= self.src_len { self.extra.get(a - self.src_len..b - self.src_len) }
         else { None }
     }
+    pub(super) fn clone_in(&self, live: &Budget) -> Result<Self, MemError> {
+        Ok(Self { src: bytes_in(&self.src, live)?, extra: bytes_in(&self.extra, live)?, src_len: self.src_len })
+    }
 }
 
 const REQ_FS: u8 = 1;
@@ -50,6 +53,37 @@ const REQ_CLOCK: u8 = 3;
 const REQ_FETCH: u8 = 4;
 const REQ_DATA: u8 = 5;
 const REQ_CUSTOM: u8 = 6;
+
+pub(super) struct PreChunk {
+    pub(super) src: KBytes,
+    pub(super) compiled: Option<(Pool, KRc<Chunk>, KVec<(u32, u32, u32)>)>,
+}
+
+pub(super) struct PreSaved {
+    pub(super) pool: Pool,
+    pub(super) front: compile::Front,
+    pub(super) chunk: KRc<Chunk>,
+    pub(super) fn_spans: KVec<(u32, u32, u32)>,
+}
+
+pub(super) struct Saved {
+    floor: usize,
+    line: u32,
+    pool: Pool,
+    front: compile::Front,
+    run: dispatch::Run,
+    writing: Option<Emitter>,
+    checking: Option<Check>,
+    chunk: Option<KRc<Chunk>>,
+    fns: KVec<(u32, u32, u32, u32)>,
+    fn_spans: KVec<(u32, u32, u32)>,
+    aliases: KVec<alias_unit::AliasFrame>,
+    kept_units: KVec<alias_unit::KeptUnit>,
+    cur_unit: u32,
+    own_end: u32,
+    unit_seq: u32,
+    alias_seq: u32,
+}
 
 pub(super) struct Machine {
     pool: Pool,
@@ -61,7 +95,7 @@ pub(super) struct Machine {
     fs_ops: KVec<(u8, u32)>,
     writing: Option<Emitter>,
     checking: Option<Check>,
-    chunk: Option<Chunk>,
+    chunk: Option<KRc<Chunk>>,
     // Defined functions: (name_a, name_b, body_pc, unit_id); compile-time body spans for `type`.
     fns: KVec<(u32, u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
@@ -71,6 +105,11 @@ pub(super) struct Machine {
     own_end: u32,
     unit_seq: u32,
     alias_seq: u32,
+    saved: KVec<KBox<Saved>>,
+    pub(super) nested_queue: KVec<(KBytes, u8)>,
+    pub(super) nested_chunks: KVec<PreChunk>,
+    pub(super) outer_saved: Option<KBox<PreSaved>>,
+    pub(super) cur_nested: Option<(KBytes, u8)>,
 }
 
 impl Machine {
@@ -81,6 +120,9 @@ impl Machine {
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
             fn_spans: KVec::new_in(live), aliases: KVec::new_in(live), kept_units: KVec::new_in(live),
             cur_unit: 0, own_end: u32::MAX, unit_seq: 0, alias_seq: 0,
+            saved: KVec::new_in(live),
+            nested_queue: KVec::new_in(live), nested_chunks: KVec::new_in(live),
+            outer_saved: None, cur_nested: None,
         }
     }
 }
@@ -212,15 +254,104 @@ impl Fiber {
         self.finish_msg(2, Status::Completed, None, true, &[b"sh2: unsupported\n"]);
         self.done_step()
     }
-    pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Step {
+    pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Result<Option<Step>, Fail> {
         let mut t = Diagnostic::new();
         t.push(b"bash: ");
         if col == u32::MAX { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
         else { t.push(b"syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": "); }
         for p in parts { t.push(p); }
         t.push(b"\n");
+        if self.bc_in_nested() {
+            self.write_out(Chan::Stderr, t.bytes())?;
+            self.last_exit = 2;
+            self.bc_pop_script();
+            return Ok(None);
+        }
         self.finish_msg(2, Status::Completed, None, true, &[t.bytes()]);
-        self.done_step()
+        Ok(Some(self.done_step()))
+    }
+
+    pub(super) fn bc_in_nested(&self) -> bool { !self.vm.bc.saved.is_empty() }
+    pub(super) fn bc_nested_floor(&self) -> usize { self.vm.bc.saved.last().map_or(0, |s| s.floor) }
+    pub(super) fn bc_saved_above(&self, len: usize) -> bool {
+        self.vm.bc.saved.last().is_some_and(|s| len < s.floor)
+    }
+
+    pub(in crate::fiber) fn bc_push_script(&mut self, src: KBytes, floor: usize) -> Result<(), Fail> {
+        let mut pool = Pool::new(&self.live);
+        pool.src = src;
+        let m = &mut self.vm.bc;
+        let saved = Saved {
+            floor,
+            line: self.current_line,
+            pool: core::mem::replace(&mut m.pool, pool),
+            front: core::mem::replace(&mut m.front, compile::Front::new(&self.live)),
+            run: core::mem::replace(&mut m.run, dispatch::Run::new(&self.live)),
+            writing: m.writing.replace(Emitter::new(&self.live)),
+            checking: m.checking.take(),
+            chunk: m.chunk.take(),
+            fns: core::mem::replace(&mut m.fns, KVec::new_in(&self.live)),
+            fn_spans: core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)),
+            aliases: core::mem::replace(&mut m.aliases, KVec::new_in(&self.live)),
+            kept_units: core::mem::replace(&mut m.kept_units, KVec::new_in(&self.live)),
+            cur_unit: core::mem::take(&mut m.cur_unit),
+            own_end: core::mem::replace(&mut m.own_end, u32::MAX),
+            unit_seq: core::mem::take(&mut m.unit_seq),
+            alias_seq: core::mem::take(&mut m.alias_seq),
+        };
+        m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
+        self.current_line = 1;
+        Ok(())
+    }
+
+    pub(super) fn bc_pop_script(&mut self) -> bool {
+        let Some(saved) = self.vm.bc.saved.pop() else { return false; };
+        let Saved {
+            line, pool, front, run, writing, checking, chunk, fns, fn_spans,
+            aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq, ..
+        } = KBox::into_inner(saved);
+        let m = &mut self.vm.bc;
+        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans) =
+            (pool, front, run, writing, checking, chunk, fns, fn_spans);
+        (m.aliases, m.kept_units, m.cur_unit, m.own_end, m.unit_seq, m.alias_seq) =
+            (aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq);
+        self.current_line = line;
+        true
+    }
+
+    pub(in crate::fiber) fn bc_push_precompiled(&mut self, src: &[u8], floor: usize) -> Result<Option<bool>, Fail> {
+        let Some(pos) = self.vm.bc.nested_chunks.iter().position(|p| p.src.as_slice() == src) else {
+            return Ok(None);
+        };
+        let Some((pool, chunk, fn_spans)) = self.vm.bc.nested_chunks.get(pos).and_then(|p| p.compiled.as_ref()) else {
+            return Ok(Some(false));
+        };
+        let pool = pool.clone_in(&self.live)?;
+        let chunk = chunk.clone();
+        let mut spans = KVec::with_capacity_in(fn_spans.len(), &self.live)?;
+        spans.try_extend_from_slice(fn_spans)?;
+        let m = &mut self.vm.bc;
+        let saved = Saved {
+            floor,
+            line: self.current_line,
+            pool: core::mem::replace(&mut m.pool, pool),
+            front: core::mem::replace(&mut m.front, compile::Front::new(&self.live)),
+            run: core::mem::replace(&mut m.run, dispatch::Run::new(&self.live)),
+            writing: m.writing.take(),
+            checking: m.checking.take(),
+            chunk: core::mem::replace(&mut m.chunk, Some(chunk)),
+            fns: core::mem::replace(&mut m.fns, KVec::new_in(&self.live)),
+            fn_spans: core::mem::replace(&mut m.fn_spans, spans),
+            aliases: core::mem::replace(&mut m.aliases, KVec::new_in(&self.live)),
+            kept_units: core::mem::replace(&mut m.kept_units, KVec::new_in(&self.live)),
+            cur_unit: core::mem::take(&mut m.cur_unit),
+            own_end: core::mem::replace(&mut m.own_end, u32::MAX),
+            unit_seq: core::mem::take(&mut m.unit_seq),
+            alias_seq: core::mem::take(&mut m.alias_seq),
+        };
+        m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
+        self.current_line = 1;
+        Ok(Some(true))
     }
 }
 
@@ -248,5 +379,7 @@ mod s6a_tests;
 mod s5c_tests;
 #[cfg(test)]
 mod s5c2_tests;
+#[cfg(test)]
+mod s6b_tests;
 #[cfg(test)]
 mod s5c3_tests;

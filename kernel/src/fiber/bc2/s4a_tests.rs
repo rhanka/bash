@@ -66,7 +66,7 @@ fn s4a_quoting_continuations_nul_surrogates_and_late_errors_agree_across_fuels()
         (b"foo; echo \xf0\x9f\x98\x80; fi".as_slice(), b"bash: syntax error: Parse error at 1:15: syntax error near unexpected token `fi'\n"),
         (b"foo; \"set\" -e; echo no".as_slice(), b"sh2: unsupported\n"),
         (b"foo; $'s\\x65t' -e".as_slice(), b"sh2: unsupported\n"),
-        (b"foo; e\\nv echo a".as_slice(), b"sh2: unsupported\n"),
+        (b"foo; b\\ash -c 'echo a'".as_slice(), b"sh2: unsupported\n"),
         (b"foo; echo $\\\n'a\\'", b"sh2: unsupported\n"),
         (b"foo; x=$\\\n'a\\'", b"sh2: unsupported\n"),
         (b"foo; [[ $\\\n'a\\' == \"a'\" ]] && echo y", b"sh2: unsupported\n"),

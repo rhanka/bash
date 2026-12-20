@@ -370,10 +370,7 @@ fn pipelines_isolate_stages_propagate_errors_and_clean_up_on_cancel() -> Test {
 #[test]
 fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
     let unsup: &[&[u8]] = &[
-        b"timeout 1 echo a", b"echo a | timeout 1 cat", b"timeout 1 foo",
-        b"env echo a", b"env A=1 echo a", b"env -i echo a", b"env a b",
-        b"echo a | xargs echo", b"echo \"a b\" | xargs -n 1",
-        b"bash -c \"echo a\"", b"sh -c \"echo a\"", b"echo \"echo a\" | sh", b"bash a b", b"'time' echo a",
+        b"bash -c \"echo a\"", b"sh -c \"echo a\"", b"echo \"echo a\" | sh", b"bash a b",
         b"set -e; false; echo no", b"set -o errexit; true | false; echo no",
         b"set -o pipefail -e; false | true; echo no", b"set -u; if true; then echo $nope; fi; echo after",
         b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"x=-e; set $x",
