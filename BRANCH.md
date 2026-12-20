@@ -21,6 +21,7 @@ Enable `complete`, `compgen`, `compopt` and `history` in the `bc2` candidate eng
   - `kernel/src/fiber/bc2/dispatch/func.rs`
   - `kernel/src/fiber/bc2/s7c_tests.rs`
   - `kernel/src/fiber/bc2/tests.rs`
+  - `kernel/src/fiber/bc2/traps.rs`
   - `kernel/src/fiber/compgen.rs`
   - `kernel/src/fiber/unset.rs`
   - `kernel/src/fiber/vm.rs`
