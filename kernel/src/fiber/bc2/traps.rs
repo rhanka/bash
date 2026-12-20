@@ -9,7 +9,7 @@ pub(super) const TF_ERR: u8 = 1; pub(super) const TF_ERREXIT: u8 = 2; pub(super)
 pub(super) const TF_STAGE: u8 = 8; pub(super) const TF_TOP: u8 = 16; pub(super) const TF_CAP: u8 = 32;
 
 pub(super) struct TrapFrame {
-    pub(super) flags: u8, pub(super) saved_exit: i32, pub(super) pool: Pool, pub(super) chunk: Option<Chunk>,
+    pub(super) flags: u8, pub(super) saved_exit: i32, pub(super) pool: Pool, pub(super) chunk: Option<KRc<Chunk>>,
     pub(super) fns: KVec<(u32, u32, u32)>, pub(super) fn_spans: KVec<(u32, u32, u32)>, pub(super) run: dispatch::Run,
     pub(super) saved_line: u32, pub(super) saved_err_safe: bool, pub(super) prev_source_depth: u64, pub(super) saved_front: compile::Front,
 }
@@ -113,7 +113,7 @@ impl Fiber {
 
     /// Finishes a trap during `prepare_chunk`, finalizing the fiber if it was the top-level trap.
     pub(super) fn bc_trap_close(&mut self) -> Result<Option<Step>, Fail> {
-        if self.bc_trap_finish(false, false)? { return Ok(None); }
+        if self.bc_trap_finish(false, false)? || self.bc_pop_script() { return Ok(None); }
         self.finish(self.last_exit, Status::Completed, None, self.vm.early_exit, None);
         Ok(Some(self.done_step()))
     }

@@ -4865,7 +4865,12 @@ impl Fiber {
         }
         if bc2::is_io_builtin(name) {
             let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
-            if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
+            if matches!(flow, Some(Flow::Exit))
+                || (self.bc_in_nested() && name.as_slice() == b"exit" && matches!(flow, Some(Flow::Next)))
+            {
+                self.vm.exit_script = true;
+                return Ok(BcLook::Done(Some(Flow::Exit)));
+            }
             if flow.is_some() { return Ok(BcLook::Done(flow)); }
         }
         let target = if search.mode.builtin_only {
@@ -4917,6 +4922,10 @@ impl Fiber {
     }
 
     pub(super) fn bc_is_builtin(name: &[u8]) -> bool { builtins::lookup(name).is_some() }
+
+    pub(super) fn bc_is_ext_builtin(name: &[u8]) -> bool {
+        builtins::lookup(name).is_some_and(|id| !builtins::is_pre(id, false) && !builtins::is_post(id, false))
+    }
 
     pub(super) fn bc_builtin_hit(&mut self, name: &[u8]) -> Result<(), Fail> {
         if self.shell.coverage {
@@ -4970,3 +4979,6 @@ impl Fiber {
 #[cfg(feature = "bc2")]
 #[path = "bc2/redir.rs"]
 pub(super) mod bc_redir;
+#[cfg(feature = "bc2")]
+#[path = "bc2/nested.rs"]
+mod bc_nested;
