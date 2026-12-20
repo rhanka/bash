@@ -209,7 +209,7 @@ impl Fiber {
             Some(Flow::Yield) if self.has_active_cmd() => Ok(Some(Step::OutOfFuel)),
             Some(Flow::Exit) if self.vm.exit_script => Ok(None),
             Some(Flow::Fail(f)) => Err(f),
-            _ => Err(Invalid.into()),
+            #[cfg(not(feature = "test-commands"))] _ => Err(Invalid.into()), #[cfg(feature = "test-commands")] other => self.bc_test_flow(other).map(Some).ok_or(Invalid.into()),
         }
     }
 }
@@ -1306,6 +1306,17 @@ impl Fiber {
         a.off += a.fields.add(&ex, values, &a.delims, piece)?;
         if a.off >= seg.bytes.len() { (a.seg, a.off) = (a.seg + 1, 0); }
         Ok(false)
+    }
+}
+
+#[cfg(feature = "test-commands")]
+impl Fiber {
+    fn bc_test_flow(&mut self, flow: Option<Flow>) -> Option<Step> {
+        match flow {
+            Some(Flow::Yield) if matches!(self.state, State::Done) => Some(self.done_step()),
+            Some(Flow::Spin) => { self.state = State::Spin; Some(Step::OutOfFuel) }
+            _ => None,
+        }
     }
 }
 

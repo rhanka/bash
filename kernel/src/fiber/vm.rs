@@ -4888,7 +4888,7 @@ impl Fiber {
             match self.nested_lookup(name, search)? {
                 NLook::OutOfFuel => return Ok(BcLook::Done(None)),
                 NLook::Suspend(path) => { let flow = self.emit_resolve(path)?; self.vm.nested_resolve = flow.is_some(); return Ok(BcLook::Done(flow)); }
-                NLook::Missing => { self.command_error(name, b"command not found", 127)?; return Ok(BcLook::Done(Some(Flow::Next))); }
+                NLook::Missing => { #[cfg(feature = "test-commands")] if let Some(flow) = self.bc_try_test(name, args, search)? { return Ok(BcLook::Done(Some(flow))); } self.command_error(name, b"command not found", 127)?; return Ok(BcLook::Done(Some(Flow::Next))); }
                 NLook::Failed => return Ok(BcLook::Done(Some(Flow::Next))),
                 NLook::Run(Dispatch::Script) => return Ok(BcLook::Done(Some(Flow::Exit))),
                 NLook::Run(command) => command,
@@ -4982,3 +4982,18 @@ pub(super) mod bc_redir;
 #[cfg(feature = "bc2")]
 #[path = "bc2/nested.rs"]
 mod bc_nested;
+
+#[cfg(all(feature = "bc2", feature = "test-commands"))]
+impl Fiber {
+    fn bc_try_test(&mut self, name: &[u8], args: &[KBytes], search: &PathSearch) -> Result<Option<Flow>, Fail> {
+        if search.mode.exec_replace || !name.starts_with(b"__") { return Ok(None); }
+        let mut borrowed = KVec::new_in(&self.live);
+        for arg in args.iter() { borrowed.try_push(arg.as_slice())?; }
+        let Some(flow) = self.exec_test(name, &borrowed) else { return Ok(None); };
+        if matches!(flow, Flow::Exit) {
+            if !self.vm.early_exit { self.update_status()?; }
+            self.vm.exit_script = true;
+        }
+        Ok(Some(flow))
+    }
+}
