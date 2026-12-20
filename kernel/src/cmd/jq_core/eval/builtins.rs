@@ -11,6 +11,8 @@ mod conv;
 mod dispatch;
 mod simple;
 mod stream;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Builtin {

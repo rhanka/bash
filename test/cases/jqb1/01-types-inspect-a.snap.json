@@ -1,6 +1,6 @@
 {
   "case": "jqb1/01-types-inspect-a",
-  "caseHash": "73315f199f50634ac6d6972a2a15b18450569dfd02d413e65e0f6943d12232bd",
+  "caseHash": "64ced0e99a3843b9804b1cf9ccae565dd4a627c97279d6781fa8a4025754cba3",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -22,71 +22,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[false,0,\"\",[],{}]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[null]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[[]]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[{}]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[[],{}]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[false]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[0]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[\"\"]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[null,false,0,\"\"]\n"
+      "stdout": "[[false,0,\"\",[],{}],[null],[[]],[{}],[[],{}],[false],[0],[\"\"],[null,false,0,\"\"]]\n"
     },
     {
       "env": {
