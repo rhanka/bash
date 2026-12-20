@@ -100,7 +100,7 @@ impl Fiber {
                         }
                         if self.bc_alias_pop() { continue; }
                         if in_trap { if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue; }
-                        if m.cap_nest.is_some() { self.last_exit = 0; m.blank_done = true; return Ok(None); }
+                        if self.vm.bc.cap_nest.is_some() { self.last_exit = 0; self.vm.bc.blank_done = true; return Ok(None); }
                         if self.bc_in_nested() { self.last_exit = 0; self.bc_pop_script(); continue; }
                         self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step()));
                     }
@@ -152,7 +152,7 @@ impl Fiber {
                             if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); }
                             continue;
                         }
-                        if m.cap_nest.is_some() && !matches!(end, End::Unsupported) {
+                        if self.vm.bc.cap_nest.is_some() && !matches!(end, End::Unsupported) {
                             let (line, col) = match end { End::Syntax(l, c, _) | End::Unexpected(l, c, _, _) => (l, c), End::Unsupported => (1, 0) };
                             let mut t = Diagnostic::new();
                             t.push(b"bash: syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": ");
