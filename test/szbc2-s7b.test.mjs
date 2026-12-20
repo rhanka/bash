@@ -122,17 +122,19 @@ test("S7b rejects unsupported or dynamic alias definitions pre-effect (B2/B3)", 
   const rows = [
     ["echo start > /probe-file; shopt -s expand_aliases; alias bad='echo $LINENO'; echo pre; bad; echo post"],
     ["echo start > /probe-file; shopt -s expand_aliases; alias bad='echo $PIPESTATUS'; bad"],
-    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='cat <<EOF\nhi\nEOF'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='echo $((LINENO))'; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; alias bad='echo $(echo $LINENO)'; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; v='eval x'; alias bad=\"$v\"; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; v='echo hi'; alias bad=\"$v\"; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; k=bad; alias \"$k\"='echo x'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; p='bad=eval x'; alias \"$p\"; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; alias bad='eval echo x'; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; alias bad='source f'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='exec echo x'; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; BASH_ALIAS_bad='echo $LINENO'; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; c=alias; $c bad='echo $LINENO'; bad"],
     ["echo start > /probe-file; shopt -s expand_aliases; cd /; alias r='echo x > rel'; r"],
-    ["echo start > /probe-file; shopt -s expand_aliases; bad", { env: [{ name: enc("BASH_ALIAS_bad"), value: enc("echo $LINENO") }] }],
+    ["echo start > /probe-file; shopt -s expand_aliases; bad", { env: [{ name: enc("BASH_ALIAS_bad"), value: enc("echo $LINENO"), exported: true }] }],
   ];
   for (const [s, opts] of rows) {
     exec(shipped, s, fuels.at(-1), opts);

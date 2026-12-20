@@ -1584,19 +1584,16 @@ impl Front {
                 } else if self.alias_st {
                     if flags & (lex::W_VAR | lex::W_ARITH | lex::W_GLOB | lex::W_BRACE) != 0 {
                         self.alias_bad = true;
-                    } else if let Some(eq) = text.iter().position(|&b| b == b'=') {
-                        let rhs = text.get(eq + 1..).unwrap_or(b"");
-                        let live = self.frames.budget();
-                        let meta = match alias_unit::unquote_alias_lit(rhs, live)? {
-                            Some(lit) => alias_unit::validate_alias_val(&lit, live, shell, &self.wd, self.nounset, self.alias_depth)?,
-                            None => None,
-                        };
-                        if let Some(m) = meta {
-                            (self.expand_aliases, self.nounset, self.deep, self.cwd_chg, self.has_rel_redir) = (
-                                self.expand_aliases | m.expand_aliases, self.nounset | m.nounset, self.deep | m.deep, self.cwd_chg | m.cwd_chg, self.has_rel_redir | m.has_rel_redir,
-                            );
-                        } else { self.alias_bad = true; }
-                    }
+                    } else if let Some(lit) = alias_unit::unquote_alias_lit(text, self.frames.budget())? {
+                        if let Some(eq) = lit.iter().position(|&b| b == b'=') {
+                            let val = lit.get(eq + 1..).unwrap_or(b"");
+                            if let Some(m) = alias_unit::validate_alias_val(val, self.frames.budget(), shell, &self.wd, self.nounset, self.alias_depth)? {
+                                (self.expand_aliases, self.nounset, self.deep, self.cwd_chg, self.has_rel_redir) = (
+                                    self.expand_aliases | m.expand_aliases, self.nounset | m.nounset, self.deep | m.deep, self.cwd_chg | m.cwd_chg, self.has_rel_redir | m.has_rel_redir,
+                                );
+                            } else { self.alias_bad = true; }
+                        }
+                    } else { self.alias_bad = true; }
                 } else if self.set_st != 0 {
                     if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
                     self.set_st = match self.set_st {
