@@ -77,6 +77,87 @@ function hostNode(hostRoot) {
     });
   });
 }
+
+// name -> { bin, allowedFlags, allowedSubcommands, allowedArgs, hostCwd, maxOutputBytes }
+// allowedArgs maps a subcommand to the allowed argument tuples; the positionals after the
+// subcommand must equal one tuple exactly, element for element.
+const TOOLS = {
+  "host-gh": {
+    bin: "/usr/bin/gh",
+    allowedFlags: [],
+    allowedSubcommands: ["auth", "status"],
+    allowedArgs: { auth: [["status"]], status: [[]] },
+    hostCwd: "/srv/sandbox-work",
+    maxOutputBytes: 1 << 16,
+  },
+};
+
+function exposeTools(table) {
+  return Object.entries(table).map(([name, t]) =>
+    defineCommand(name, async (args, ctx) => {
+      // Flags: every argument starting with "-" must be allow-listed. A flag that takes a
+      // value would need its value parsed and checked here too; this table allows none.
+      for (const a of args) {
+        if (a.startsWith("-") && !t.allowedFlags.includes(a)) {
+          return { stdout: "", stderr: `${name}: flag not allowed: ${a}\n`, exitCode: 2 };
+        }
+      }
+      // Subcommand: the first positional argument must be allow-listed, and a tool that
+      // lists subcommands requires one.
+      const [sub, ...rest] = args.filter((a) => !a.startsWith("-"));
+      if (sub === undefined) {
+        if (t.allowedSubcommands.length > 0) {
+          return { stdout: "", stderr: `${name}: subcommand required\n`, exitCode: 2 };
+        }
+      } else if (!t.allowedSubcommands.includes(sub)) {
+        return { stdout: "", stderr: `${name}: subcommand not allowed: ${sub}\n`, exitCode: 2 };
+      }
+      // Arguments: per subcommand, the remaining positionals must equal one allowed tuple.
+      const allowed = t.allowedArgs?.[sub];
+      if (allowed && !allowed.some((tuple) => tuple.length === rest.length && tuple.every((a, i) => a === rest[i]))) {
+        return { stdout: "", stderr: `${name}: arguments not allowed: ${rest.join(" ")}\n`, exitCode: 2 };
+      }
+      if (ctx.signal?.aborted) {
+        return { stdout: "", stderr: `${name}: execution aborted\n`, exitCode: 124 };
+      }
+      const cap = Math.min(t.maxOutputBytes, ctx.limits.maxOutputSize);
+      return await new Promise((resolve) => {
+        const child = spawn(t.bin, args, {
+          cwd: t.hostCwd,
+          env: { PATH: process.env.PATH ?? "" },
+          stdio: ["pipe", "pipe", "pipe"],
+          signal: ctx.signal,
+          killSignal: "SIGKILL",
+        });
+        let stdout = "", stderr = "", bytes = 0, truncated = false;
+        const onData = (channel) => (chunk) => {
+          if (truncated) return;
+          bytes += Buffer.byteLength(chunk);
+          if (bytes > cap) {
+            truncated = true;
+            child.kill("SIGKILL");
+            child.stdout.destroy();
+            child.stderr.destroy();
+            return;
+          }
+          if (channel === "stdout") stdout += chunk;
+          else stderr += chunk;
+        };
+        child.stdout.on("data", onData("stdout"));
+        child.stderr.on("data", onData("stderr"));
+        child.stdin.on("error", () => {});
+        child.on("error", (e) => {
+          resolve({ stdout, stderr: stderr + `${name}: ${e.message}\n`, exitCode: 127 });
+        });
+        child.on("close", (code) => {
+          if (truncated) stderr += `${name}: output limit exceeded\n`;
+          resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
+        });
+        child.stdin.end(ctx.stdin, "latin1");
+      });
+    }),
+  );
+}
 // --- end mirror ---
 
 const hostRoot = scratch("docs-host");
@@ -176,6 +257,50 @@ test("flag-shaped bypass attempts are refused before spawn", async () => {
   const ok = await b.exec("host-node -e \"console.log('ok')\"");
   assert.equal(ok.exitCode, 0);
   assert.equal(ok.stdout, "ok\n");
+});
+
+test("exposeTools allows and denies exactly the documented invocations", async () => {
+  // Same policy table as the guide; only bin and hostCwd are swapped so the allowed
+  // invocations spawn a harmless program (/bin/true ignores its arguments) in the scratch
+  // directory instead of the real gh against /srv/sandbox-work.
+  const testTools = {
+    "host-gh": { ...TOOLS["host-gh"], bin: "/bin/true", hostCwd: hostRoot },
+  };
+  const b = new Bash({ cwd: "/work", customCommands: exposeTools(testTools) });
+  // Allowed: the two invocations documented in the guide.
+  const authStatus = await b.exec("host-gh auth status");
+  assert.equal(authStatus.exitCode, 0);
+  assert.equal(authStatus.stdout, "");
+  assert.equal(authStatus.stderr, "");
+  const status = await b.exec("host-gh status");
+  assert.equal(status.exitCode, 0);
+  // Denied subcommands.
+  const repo = await b.exec("host-gh repo delete some/repo");
+  assert.equal(repo.exitCode, 2);
+  assert.equal(repo.stderr, "host-gh: subcommand not allowed: repo\n");
+  const api = await b.exec("host-gh api user");
+  assert.equal(api.exitCode, 2);
+  assert.equal(api.stderr, "host-gh: subcommand not allowed: api\n");
+  // Denied arguments per subcommand: the tuple must match exactly.
+  const token = await b.exec("host-gh auth token");
+  assert.equal(token.exitCode, 2);
+  assert.equal(token.stderr, "host-gh: arguments not allowed: token\n");
+  const login = await b.exec("host-gh auth login");
+  assert.equal(login.exitCode, 2);
+  assert.equal(login.stderr, "host-gh: arguments not allowed: login\n");
+  const bareAuth = await b.exec("host-gh auth");
+  assert.equal(bareAuth.exitCode, 2);
+  assert.equal(bareAuth.stderr, "host-gh: arguments not allowed: \n");
+  const extra = await b.exec("host-gh status now");
+  assert.equal(extra.exitCode, 2);
+  assert.equal(extra.stderr, "host-gh: arguments not allowed: now\n");
+  // A bare call and a flag are refused too.
+  const bare = await b.exec("host-gh");
+  assert.equal(bare.exitCode, 2);
+  assert.equal(bare.stderr, "host-gh: subcommand required\n");
+  const flag = await b.exec("host-gh --repo some/repo status");
+  assert.equal(flag.exitCode, 2);
+  assert.equal(flag.stderr, "host-gh: flag not allowed: --repo\n");
 });
 
 test("a cwd that escapes the host root is refused before spawn", async () => {
@@ -280,5 +405,14 @@ test("the guide and this test carry the same wrapper source", () => {
   const doc = readFileSync(join(repoRoot, "docs", "host-programs.md"), "utf8");
   assert.ok(doc.includes(hostNode.toString()), "docs/host-programs.md drifted from the test");
   assert.ok(doc.includes(resolveChildCwd.toString()), "docs/host-programs.md drifted from the test");
+  assert.ok(doc.includes(exposeTools.toString()), "docs/host-programs.md drifted from the test");
   assert.ok(!doc.includes("ALLOWED_FLAGS"), "the unreachable flag set must stay removed");
+  // The policy table lines must match the guide byte for byte.
+  for (const line of [
+    'allowedFlags: [],',
+    'allowedSubcommands: ["auth", "status"],',
+    'allowedArgs: { auth: [["status"]], status: [[]] },',
+  ]) {
+    assert.ok(doc.includes(line), `docs/host-programs.md drifted from the test: ${line}`);
+  }
 });
