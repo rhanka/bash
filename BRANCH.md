@@ -46,6 +46,8 @@ output), reusing native services. Differential tests vs shipped and the oracle a
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
 - **Recorded exceptions**:
   - `BR-S7B-EX1`: update the two `unset`/`unset -f` function rows in `kernel/src/fiber/bc2/tests.rs` that S7b now supports instead of rejecting as `sh2: unsupported`. Impact: test assertions only. Rollback: revert the test-row edit.
+- **Explicit design decision (B2/B3)**:
+  - When `expand_aliases` is active (in script or inherited env), `bc2` rejects at compile time (before any side effect) any non-literal alias definition (e.g. `alias bad="$v"`), any `BASH_ALIAS_*` assignment or unsupported env entry, any dynamic command word (`$c`), and any literal alias value rejected by `bc2`'s own `Front` (including `eval`, `source`, `$LINENO`, `$PIPESTATUS`, here-docs). Literal alias values with syntax/lexer errors stay admitted and are handled at exec time by `bc_alias_compile_err` in parity with shipped.
 
 ## Feedback Loop
 Slice S7b of SZ-BC2 §6. Built on `origin/feat/szbc2-s4c` (`b21478e7105`). Keeps edits local, prefers

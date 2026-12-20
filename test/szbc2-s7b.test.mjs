@@ -117,14 +117,27 @@ test("S7b alias coverage order matches shipped", () => {
   }
 });
 
-test("S7b rejects unsupported alias values pre-effect", () => {
+test("S7b rejects unsupported or dynamic alias definitions pre-effect (B2/B3)", () => {
   if (!candidate) return;
-  for (const s of [
-    "echo pre; shopt -s expand_aliases; alias bad='eval echo x'; bad",
-    "echo pre; shopt -s expand_aliases; alias bad='source f'; bad",
-  ]) {
+  const rows = [
+    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='echo $LINENO'; echo pre; bad; echo post"],
+    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='echo $PIPESTATUS'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='cat <<EOF\nhi\nEOF'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='echo $(echo $LINENO)'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; v='eval x'; alias bad=\"$v\"; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; v='echo hi'; alias bad=\"$v\"; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; k=bad; alias \"$k\"='echo x'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='eval echo x'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; alias bad='source f'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; BASH_ALIAS_bad='echo $LINENO'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; c=alias; $c bad='echo $LINENO'; bad"],
+    ["echo start > /probe-file; shopt -s expand_aliases; cd /; alias r='echo x > rel'; r"],
+    ["echo start > /probe-file; shopt -s expand_aliases; bad", { env: [{ name: enc("BASH_ALIAS_bad"), value: enc("echo $LINENO") }] }],
+  ];
+  for (const [s, opts] of rows) {
+    exec(shipped, s, fuels.at(-1), opts);
     for (const fuel of fuels) {
-      const r = exec(candidate, s, fuel);
+      const r = exec(candidate, s, fuel, opts);
       assert.deepEqual([r.exit, r.status, r.out, r.err, r.calls, r.dirty], [2, "completed", "", "sh2: unsupported\n", [], 0], s);
     }
   }

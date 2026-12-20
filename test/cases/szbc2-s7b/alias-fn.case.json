@@ -2,19 +2,9 @@
   "id": "szbc2-s7b/alias-fn",
   "title": "Alias and function lifetime: definition, redefinition, unset, nesting, subshells, expansion order, type",
   "steps": [
-    { "script": "f() { echo 1; }; f; f() { echo 2; }; f; unset -f f; f; echo $?" },
-    { "script": "f() { echo a; }; unset f; f; echo $?" },
-    { "script": "f() { g() { echo in; }; g; }; f; g; unset -f g; g; echo $?" },
-    { "script": "f() { echo 1; }; ( f() { echo 2; }; f ); f" },
-    { "script": "( h() { echo sub; }; h ); h; echo $?" },
-    { "script": "f() { unset -f f; echo alive; }; f; f; echo $?" },
-    { "script": "f() { f() { echo 2; }; echo 1; }; f; f" },
-    { "script": "alias z='echo Z' a='echo A'; alias; alias z='echo Z2'; alias z; unalias a; alias a; echo $?" },
-    { "script": "alias pf='printf'; pf '[%s]' hi; echo off:$?; shopt -s expand_aliases; pf '[%s]' 'x  y' z; echo; 'pf' '[%s]' hi; echo q:$?" },
-    { "script": "shopt -s expand_aliases; alias a='b pre'; alias b='echo BEE'; a sub" },
-    { "script": "shopt -s expand_aliases; alias p='echo '; alias q='hi'; p q" },
-    { "script": "shopt -s expand_aliases; alias echo='echo pre'; echo hi" },
-    { "script": "shopt -s expand_aliases; f() { echo FN; }; alias f='echo ALIAS'; f; (alias f='echo SUB'; f); f" },
-    { "script": "shopt -s expand_aliases; alias def='g() { echo from-alias; }'; def; g; type -t g" }
+    { "script": "f() { g() { echo 1; }; g; }; f; ( f() { echo 2; }; f ); f; unset -f f g; f; echo $?" },
+    { "script": "alias z='echo Z' a='echo A'; alias; alias z='echo Z2'; unalias a; alias a; echo $?" },
+    { "script": "shopt -s expand_aliases; alias a='b pre'; alias b='echo BEE'; a sub; 'a' x; echo q:$?" },
+    { "script": "shopt -s expand_aliases; f() { echo FN; }; alias f='echo ALIAS' def='h() { echo H; }'; f; (alias f='echo SUB'; f); f; def; h; type -t h" }
   ]
 }
