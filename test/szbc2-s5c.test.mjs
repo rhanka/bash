@@ -81,10 +81,10 @@ const exact = [
 test("SZ-BC2 S5c command substitutions and backquotes match on both cores at each fuel", () => {
   let unsup = 0;
   for (const s of exact) unsup += diff(s, [], true);
-  // Only the stated rejections: an unmodelled builtin in a body, a command name, an unclosed or malformed body,
-  // process substitutions, a fourth level, a backslash in a here-doc backquote, a continued backquote line, and
-  // a backquote inside a braced expansion.
-  if (candidate) assert.equal(unsup, 10);
+  // Only the stated rejections: a command name, an unclosed or malformed body, process substitutions,
+  // a fourth level, a backslash in a here-doc backquote, a continued backquote line, and a backquote inside
+  // a braced expansion (`readonly` inside a substitution is now admitted after S5a).
+  if (candidate) assert.equal(unsup, 9);
 });
 
 // A body opening a command with a redirect, the `$(< file)` shorthand among them, is rejected before any effect
