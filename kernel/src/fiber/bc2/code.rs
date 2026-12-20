@@ -318,7 +318,8 @@ impl Check {
             END_WORD if open => depth.checked_add(1).ok_or(Invalid)?,
             // An inline substitution runs its body from depth zero to the stage end at `b`.
             // Its capture return resumes ten bytes later at the parent depth.
-            CHILD if a | 2 == CAPTURE | 2 => {
+            // Flags: `CAPTURE` (`$(...)`), `CAPTURE | 2` (`<(...)`), `CAPTURE | 4` (`>(...)`).
+            CHILD if a == CAPTURE || a == CAPTURE | 2 || a == CAPTURE | 4 => {
                 let at = b.checked_add(5).ok_or(Invalid)?;
                 let (end, ret) = (decode(&self.code.bytes, b)?, decode(&self.code.bytes, at)?);
                 if (end.op, end.a, end.next, ret.op, ret.a) != (MARK, M_STAGE_END, at, RETURN, CAPTURE) { return Err(Invalid); }

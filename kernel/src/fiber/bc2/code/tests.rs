@@ -152,7 +152,8 @@ fn child_requires_the_declared_domain_and_return_destination() -> Test {
     // The body leaves depth zero at its stage end; the capture resumes at the parent depth.
     // The target must be the stage end mark followed by the capture return.
     let ok = (CAPTURE, 14, 0, M_STAGE_END, CAPTURE);
-    for (kind, end, body, mark, ret) in [ok, (EXIT, 14, 0, M_STAGE_END, CAPTURE), (CAPTURE, 9, 0, M_STAGE_END, CAPTURE),
+    for (kind, end, body, mark, ret) in [ok, (CAPTURE | 2, 14, 0, M_STAGE_END, CAPTURE), (CAPTURE | 4, 14, 0, M_STAGE_END, CAPTURE),
+        (CAPTURE | 6, 14, 0, M_STAGE_END, CAPTURE), (EXIT, 14, 0, M_STAGE_END, CAPTURE), (CAPTURE, 9, 0, M_STAGE_END, CAPTURE),
         (CAPTURE, 14, 1, M_STAGE_END, CAPTURE), (CAPTURE, 14, 0, M_STAGE_END, EXIT), (CAPTURE, 14, 0, M_STMT, CAPTURE)] {
         let mut e = Emitter::new(&live);
         e.emit(CHILD, &[kind, end])?;
@@ -163,7 +164,7 @@ fn child_requires_the_declared_domain_and_return_destination() -> Test {
         e.emit(END_WORD, &[])?;
         e.emit(SET, &[0, 1])?;
         e.emit(RETURN, &[EXIT])?;
-        let valid = (kind, end, body, mark, ret) == ok;
+        let valid = matches!(kind, CAPTURE | 3 | 5) && (end, body, mark, ret) == (14, 0, M_STAGE_END, CAPTURE);
         if validate(e, ROOT, 1).is_ok() != valid { return Err("child signature"); }
     }
     let capture = Entry { result: CAPTURE, ..ROOT };
