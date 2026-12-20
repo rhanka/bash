@@ -1,0 +1,8 @@
+{
+  "id": "szbc2-s7b/alias-fn",
+  "title": "Alias and function lifetime: definition, redefinition, unset, nesting, subshells, expansion order, type",
+  "steps": [
+    { "script": "f() { g() { echo 1; }; g; }; f; ( f() { echo 2; }; f ); f; unset -f f g; f; echo $?; alias z='echo Z' a='echo A'; alias; alias z='echo Z2'; unalias a; alias a; echo $?" },
+    { "script": "shopt -s expand_aliases; alias a='b pre'; alias b='echo BEE'; a sub; 'a' x; echo q:$?; f() { echo FN; }; alias f='echo ALIAS' def='h() { echo H; }'; f; (alias f='echo SUB'; f); f; def; h; type -t h" }
+  ]
+}
