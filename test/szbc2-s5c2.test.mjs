@@ -84,7 +84,8 @@ const exact = [
 test("SZ-BC2 S5c-2 process substitutions and the file shorthand match on both cores at each fuel", () => {
   let unsup = 0;
   for (const s of exact) unsup += diff(s, [], true);
-  if (candidate) assert.equal(unsup, 29);
+  // `echo x > >(cat)` is admitted after S5c-3.
+  if (candidate) assert.equal(unsup, 28);
 });
 
 test("SZ-BC2 S5c-2 just-bash oracle rows replay on both cores at each fuel", () => {

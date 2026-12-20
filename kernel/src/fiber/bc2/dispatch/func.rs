@@ -5,7 +5,7 @@ use crate::limits::I_CALL_DEPTH;
 // A call keeps the caller's stacks, loop/compound-fd counts, positionals, redirections and last argument.
 pub(in crate::fiber::bc2) struct CallFrame {
     ret: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, cundo: usize, stdin_mode: StdinMode,
-    params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64,
+    params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64, out_procs: KVec<(u32, u32, u32)>,
 }
 
 impl Fiber {
@@ -36,6 +36,7 @@ impl Fiber {
         let frame = CallFrame {
             ret: r.pc, values: core::mem::replace(&mut r.values, KVec::new_in(&self.live)), marks: core::mem::replace(&mut r.marks, KVec::new_in(&self.live)),
             loops: r.loops.len(), cundo: r.cundo.len(), stdin_mode: self.fds.input, params: core::mem::replace(&mut self.params, args), undo: r.undo.take(), last, procs: core::mem::take(&mut r.procs),
+            out_procs: core::mem::replace(&mut r.out_procs, KVec::new_in(&self.live)),
         };
         r.calls.try_push(frame)?;
         self.vm.call_depth += 1;
@@ -50,7 +51,7 @@ impl Fiber {
         self.bc_pop_cundo(f.cundo);
         let r = &mut self.vm.bc.run;
         r.loops.truncate(f.loops);
-        (r.values, r.marks, r.undo, r.last, r.pc, r.phase, r.procs) = (f.values, f.marks, f.undo, f.last, f.ret, Phase::Waiting, f.procs);
+        (r.values, r.marks, r.undo, r.last, r.pc, r.phase, r.procs, r.out_procs) = (f.values, f.marks, f.undo, f.last, f.ret, Phase::Waiting, f.procs, f.out_procs);
         (r.started, r.cond, r.ret) = (false, false, false);
         self.params = f.params;
         self.fds.input = f.stdin_mode;

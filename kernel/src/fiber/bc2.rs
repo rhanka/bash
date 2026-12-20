@@ -278,3 +278,5 @@ mod s6a_tests;
 mod s5c_tests;
 #[cfg(test)]
 mod s5c2_tests;
+#[cfg(test)]
+mod s5c3_tests;
