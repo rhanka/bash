@@ -9,7 +9,7 @@ pub(in crate::fiber) fn is_io_builtin(name: &[u8]) -> bool {
         b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return"
             | b"shopt" | b"cd" | b"shift" | b"wait" | b"dirs" | b"pushd" | b"popd"
             | b"let" | b"getopts" | b"read" | b"mapfile" | b"readarray" | b"type"
-            | b"declare" | b"typeset" | b"local" | b"export" | b"readonly"
+            | b"declare" | b"typeset" | b"local" | b"export" | b"readonly" | b"trap"
             | b"compgen" | b"complete" | b"compopt" | b"history"
     )
 }
@@ -26,7 +26,7 @@ pub(in crate::fiber) fn is_wrapper(name: &[u8]) -> bool {
 
 impl Fiber {
     pub(in crate::fiber) fn bc_mark_return(&mut self, args: &[KBytes]) {
-        self.vm.bc.run.ret = !self.vm.bc.run.calls.is_empty() && dispatch::func::ret_ok(args);
+        self.vm.bc.run.ret = (!self.vm.bc.run.calls.is_empty() || self.bc_in_fn_trap()) && dispatch::func::ret_ok(args);
     }
 
     /// Formats a `bc2`-defined function body for `type <name>`.

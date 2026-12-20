@@ -41,9 +41,9 @@ impl Fiber {
         let Some(req) = self.vm.bc.comp_req.take() else { return Ok(false); };
         match req {
             CompReq::Func { body, name, args, collect } => {
-                let unit = self.bc_fn_entry(&name).map_or(self.vm.bc.unit, |e| e.1);
+                let (unit, swap) = self.bc_fn_loc(&name).map_or((self.vm.bc.unit, None), |e| (e.1, e.2));
                 let last = self.vm.bc.run.take_last();
-                if let Err(e) = self.bc_enter(body, unit, &name, args, last) { let _ = self.compgen_restore_comp(&collect); return Err(e); }
+                if let Err(e) = self.bc_enter(body, unit, swap, &name, args, last) { let _ = self.compgen_restore_comp(&collect); return Err(e); }
                 self.vm.bc.run.set_call_comp(collect);
             }
             CompReq::Cmd { cmd, collect } => {
