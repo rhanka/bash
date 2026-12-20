@@ -18,23 +18,8 @@
     },
     {
       "replaceEnv": true,
-      "script": "jq -c keys",
-      "stdin": "{\"b\":1,\"10\":2,\"2\":3,\"a\":4}"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c keys",
-      "stdin": "[10,20,30]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c keys",
-      "stdin": "42"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c keys_unsorted",
-      "stdin": "{\"b\":1,\"10\":2,\"2\":3,\"a\":4}"
+      "script": "jq -c '[(.o|keys),(.a|keys),(.n|keys),(.o|keys_unsorted)]'",
+      "stdin": "{\"o\":{\"b\":1,\"10\":2,\"2\":3,\"a\":4},\"a\":[10,20,30],\"n\":42}"
     },
     {
       "replaceEnv": true,
@@ -48,18 +33,23 @@
     },
     {
       "replaceEnv": true,
-      "script": "jq -c 'in({\"a\":1})'",
-      "stdin": "\"a\""
+      "script": "jq -c '[(\"a\"|in({\"a\":1})),(1|in([10,20])),(5|in([10,20]))]'",
+      "stdin": "null"
     },
     {
       "replaceEnv": true,
-      "script": "jq -c 'in([10,20])'",
-      "stdin": "1"
+      "script": "jq -c '[(.o|has(\"a\",\"b\")),(.o|has(empty)),[.g[]|has(.,\"x\")],(\"a\"|in({\"a\":1},{\"b\":2})),(.s|startswith(\"a\",\"b\")),(.s|endswith(\"c\",\"b\")),(.s|ltrimstr(\"a\",\"b\")),(.s|rtrimstr(\"c\",\"b\")),(.d|split(\",\",\";\")),(.j|join(\"-\",\"+\")),(.f|flatten(1,2))]'",
+      "stdin": "{\"o\":{\"a\":1,\"b\":2},\"g\":[[10,20],{\"x\":1}],\"s\":\"abc\",\"d\":\"a,b;c\",\"j\":[\"a\",\"b\"],\"f\":[[1,[2]]]}"
     },
     {
       "replaceEnv": true,
-      "script": "jq -c 'in([10,20])'",
-      "stdin": "5"
+      "script": "jq -c '[flatten(null),flatten(false),flatten(true),flatten(\"\"),flatten(\"2\"),flatten(\"abc\"),flatten(\"0x2\"),flatten([2]),flatten([]),flatten([1,2]),flatten(2.7),flatten(-0),flatten(\"Infinity\"),(123|flatten({}))]'",
+      "stdin": "[[1,[2,[3]]]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'flatten({})'",
+      "stdin": "[[1,[2]]]"
     }
   ]
 }

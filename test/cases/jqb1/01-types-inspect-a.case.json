@@ -13,47 +13,7 @@
     },
     {
       "replaceEnv": true,
-      "script": "jq -c '[.[] | values]'",
-      "stdin": "[null,false,0,\"\",[],{}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[.[] | nulls]'",
-      "stdin": "[null,false,0,\"\",[],{}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[.[] | arrays]'",
-      "stdin": "[null,false,0,\"\",[],{}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[.[] | objects]'",
-      "stdin": "[null,false,0,\"\",[],{}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[.[] | iterables]'",
-      "stdin": "[null,false,0,\"\",[],{}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[.[] | booleans]'",
-      "stdin": "[null,false,0,\"\",[],{}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[.[] | numbers]'",
-      "stdin": "[null,false,0,\"\",[],{}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[.[] | strings]'",
-      "stdin": "[null,false,0,\"\",[],{}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[.[] | scalars]'",
+      "script": "jq -c '[[.[]|values],[.[]|nulls],[.[]|arrays],[.[]|objects],[.[]|iterables],[.[]|booleans],[.[]|numbers],[.[]|strings],[.[]|scalars]]'",
       "stdin": "[null,false,0,\"\",[],{}]"
     },
     {

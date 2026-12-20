@@ -1,6 +1,6 @@
 {
   "case": "jqb1/01-types-inspect-b",
-  "caseHash": "5fe9543671820720393c8436cae2c7feef9b924d740a565c2340ac152b901a16",
+  "caseHash": "74c2aa0cda21b55b1929020787cd68c0ddb6b96481c939c06d9e825c3bfd54f8",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -30,31 +30,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[\"10\",\"2\",\"a\",\"b\"]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[0,1,2]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "null\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[\"2\",\"10\",\"b\",\"a\"]\n"
+      "stdout": "[[\"10\",\"2\",\"a\",\"b\"],[0,1,2],null,[\"2\",\"10\",\"b\",\"a\"]]\n"
     },
     {
       "env": {
@@ -78,7 +54,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "true\n"
+      "stdout": "[true,true,false]\n"
     },
     {
       "env": {
@@ -86,7 +62,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "true\n"
+      "stdout": "[true,false,[false,false],true,true,true,\"bc\",\"ab\",[\"a\",\"b;c\"],\"a-b\",\"a+b\",[1,[2]],[1,2]]\n"
     },
     {
       "env": {
@@ -94,7 +70,15 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "false\n"
+      "stdout": "[[[1,[2,[3]]]],[[1,[2,[3]]]],[1,[2,[3]]],[[1,[2,[3]]]],[1,2,[3]],[[1,[2,[3]]]],[1,2,[3]],[1,2,[3]],[[1,[2,[3]]]],[[1,[2,[3]]]],[1,2,[3]],[[1,[2,[3]]]],[1,2,3],null]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot convert object to primitive value\n",
+      "stdout": ""
     }
   ]
 }

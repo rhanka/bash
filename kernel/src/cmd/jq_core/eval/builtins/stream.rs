@@ -6,6 +6,21 @@ use super::super::{Eval, Meter, QueryFail, DONE};
 use super::{arg_at, Builtin};
 use crate::mem::KVec;
 
+fn nth_idx(values: &Values, mut v: Value) -> Option<usize> {
+    let mut hops = 0usize;
+    loop {
+        match v {
+            Value::Num(x) if x.is_finite() && x >= 0.0 && x == crate::num::f64_trunc(x) => return Some(x as usize),
+            Value::Text(t) => return values.index_key(t).map(|i| i as usize),
+            Value::Array(id) if values.array(id).len() == 1 && hops < 256 => {
+                hops += 1;
+                v = *values.array(id).first()?;
+            }
+            _ => return None,
+        }
+    }
+}
+
 impl Eval {
     pub(super) fn by_op(&mut self, b: Builtin, args: Args, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
@@ -56,64 +71,84 @@ impl Eval {
             let Some(n_node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(n_node, self.current.input);
         }
+        let msg: &[u8] = if b == Builtin::Nth {
+            b"nth doesn't support negative indices"
+        } else { b"limit doesn't support negative count" };
         if self.current.phase == 1 {
-            let n = match self.last(0) { Some(Value::Num(x)) => x, _ => 0.0 };
-            if n < 0.0 {
-                let msg: &[u8] = if b == Builtin::Nth {
-                    b"nth doesn't support negative indices"
-                } else { b"limit doesn't support negative count" };
-                return Err(message(values.budget(), &[msg]));
+            for j in 0..self.last_len() {
+                let Some(arg) = self.last(j) else { continue };
+                let n = self.to_num(values, arg, meter)?;
+                if n < 0.0 { return Err(message(values.budget(), &[msg])); }
+                if b == Builtin::Nth && args.len == 1 {
+                    let v = match (self.current.input, nth_idx(values, arg)) {
+                        (Value::Array(id), Some(i)) => values.array(id).get(i).copied().unwrap_or(Value::Null),
+                        _ => Value::Null,
+                    };
+                    self.check_slot(self.current.acc.len(), meter)?;
+                    self.acc(v)?;
+                }
             }
-            let idx = if n.is_finite() { crate::num::f64_trunc(n) as usize } else { usize::MAX };
-            self.cut(0);
-            if b == Builtin::Nth && args.len == 1 {
-                let v = match self.current.input {
-                    Value::Array(id) => values.array(id).get(idx).copied().unwrap_or(Value::Null),
-                    _ => Value::Null,
-                };
-                return self.emit(v);
+            if (b == Builtin::Nth && args.len == 1) || self.last_len() == 0 {
+                self.phase(DONE);
+                return Ok(());
             }
-            self.current.mark = idx;
             let Some(gen) = arg_at(prog, args, 1) else { self.phase(DONE); return Ok(()) };
             return self.spawn(gen, self.current.input);
         }
-        let m = self.current.mark;
-        if b == Builtin::Nth {
-            if let Some(v) = self.last(m) { self.emit(v)?; } else { self.phase(DONE); }
-        } else {
-            for j in 0..m.min(self.last_len()) {
-                if let Some(v) = self.last(j) { self.check_slot(self.current.acc.len(), meter)?; self.acc(v)?; }
+        for j in 0..self.len(0) {
+            let Some(arg) = self.get(0, j) else { continue };
+            let n = self.to_num(values, arg, meter)?;
+            if n.is_nan() { continue; }
+            if b == Builtin::Nth {
+                if self.last_len() == 0 { continue; }
+                let v = nth_idx(values, arg).and_then(|i| self.last(i)).unwrap_or(Value::Null);
+                self.check_slot(self.current.acc.len(), meter)?;
+                self.acc(v)?;
+            } else {
+                let m = if n.is_finite() { crate::num::f64_trunc(n) as usize } else { usize::MAX };
+                for k in 0..m.min(self.last_len()) {
+                    if let Some(v) = self.last(k) { self.check_slot(self.current.acc.len(), meter)?; self.acc(v)?; }
+                }
             }
-            self.phase(DONE);
         }
+        self.phase(DONE);
         Ok(())
     }
 
     pub(super) fn range_op(&mut self, args: Args, prog: &Program,
-        _values: &Values, meter: &mut Meter) -> Result<(), QueryFail>
+        values: &Values, meter: &mut Meter) -> Result<(), QueryFail>
     {
+        let nargs = (args.len as usize).min(3);
         let p = self.current.phase as usize;
-        if p < args.len as usize {
+        if p < nargs {
             if let Some(node) = arg_at(prog, args, p) { return self.spawn(node, self.current.input); }
         }
-        let num = |w: usize, def: f64| match self.get(w, 0) { Some(Value::Num(x)) => x, _ => def };
-        let (from, to, step) = match args.len {
-            1 => (0.0, num(0, 0.0), 1.0),
-            2 => (num(0, 0.0), num(1, 0.0), 1.0),
-            3 => (num(0, 0.0), num(1, 0.0), num(2, 0.0)),
-            _ => (0.0, 0.0, 0.0),
-        };
-        if step == 0.0 || !from.is_finite() || !to.is_finite() || !step.is_finite() {
-            self.phase(DONE);
-            return Ok(());
+        if nargs == 0 { self.phase(DONE); return Ok(()); }
+        let mut lists = [KVec::new_in(values.budget()), KVec::new_in(values.budget()), KVec::new_in(values.budget())];
+        for w in 0..nargs {
+            for j in 0..self.len(w) {
+                if let Some(v) = self.get(w, j) { lists[w].try_push(self.to_num(values, v, meter)?)?; }
+            }
         }
-        let mut cur = from;
-        while (step > 0.0 && cur < to) || (step < 0.0 && cur > to) {
-            meter.iteration()?;
-            self.check_slot(self.current.acc.len(), meter)?;
-            self.acc(Value::Num(cur))?;
-            cur += step;
-            if !cur.is_finite() { break; }
+        let (fs, ts, ss) = match nargs {
+            1 => (&[0.0][..], lists[0].as_slice(), &[1.0][..]),
+            2 => (lists[0].as_slice(), lists[1].as_slice(), &[1.0][..]),
+            _ => (lists[0].as_slice(), lists[1].as_slice(), lists[2].as_slice()),
+        };
+        for &from in fs {
+            for &to in ts {
+                for &step in ss {
+                    if step == 0.0 || !from.is_finite() || !to.is_finite() || !step.is_finite() { continue; }
+                    let mut cur = from;
+                    while (step > 0.0 && cur < to) || (step < 0.0 && cur > to) {
+                        meter.iteration()?;
+                        self.check_slot(self.current.acc.len(), meter)?;
+                        self.acc(Value::Num(cur))?;
+                        cur += step;
+                        if !cur.is_finite() { break; }
+                    }
+                }
+            }
         }
         self.phase(DONE);
         Ok(())
