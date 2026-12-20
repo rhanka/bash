@@ -3,7 +3,7 @@
 //! scan step. A run evaluates it once through the shared word evaluator.
 use super::*;
 use crate::fiber::param::{LevelMode, Seg, Src};
-use syntax::{Ast, ParamOp, WordId, WordPart};
+use syntax::{Ast, CaseDir, ParamExpand, ParamOp, RemovalSide, ReplaceAnchor, Span, WordId, WordPart};
 
 /// May expand to a list: an unquoted one needs a whole word.
 pub(super) const P_LIST: u8 = 1;
@@ -105,5 +105,51 @@ impl Fiber {
         let mut ev = self.start_level_word(&ast, Src::Word(w), false, false, if pat { LevelMode::Pattern } else { LevelMode::Scalar })?;
         self.run_sync(&ast, &mut ev)?;
         Ok(Ok(ev.take_scalar(self)))
+    }
+}
+
+fn scan_name(b: &[u8]) -> usize {
+    match b.first().copied() {
+        Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-') => 1,
+        Some(c) if c.is_ascii_digit() => b.iter().take_while(|x| x.is_ascii_digit()).count(),
+        Some(c) if syntax::ident_start(c) => b.iter().take_while(|&&x| syntax::ident_byte(x)).count(),
+        _ => 0,
+    }
+}
+fn split_top(b: &[u8], sep: u8) -> (usize, Option<usize>) {
+    let (mut i, mut pd, mut bd, mut q) = (0usize, 0u32, 0u32, 0u8);
+    while let Some(&c) = b.get(i) {
+        match (q, c) {
+            (b'\'', b'\'') | (b'"', b'"') => q = 0, (b'\'', _) => {}
+            (_, b'\\') => { i += 2; continue; } (0, b'\'' | b'"') => q = c,
+            (0, b'(') => pd += 1, (0, b')') => pd = pd.saturating_sub(1),
+            (0, b'[') => bd += 1, (0, b']') => bd = bd.saturating_sub(1),
+            (0, x) if x == sep && pd == 0 && bd == 0 => return (i, Some(i + 1)),
+            _ => {}
+        }
+        i += 1;
+    }
+    (b.len(), None)
+}
+pub(super) fn push_lit(ast: &mut Ast, parts: &mut KVec<WordPart>, b: &[u8]) -> Result<(), Fail> {
+    if !b.is_empty() { let s = ast.push_bytes(b)?; parts.try_push(WordPart::Literal(s))?; }
+    Ok(())
+}
+pub(super) fn finish_word(ast: &mut Ast, parts: &KVec<WordPart>) -> Result<WordId, Fail> {
+    let ps = ast.parts.len();
+    ast.parts.try_extend_from_slice(parts)?;
+    Ok(ast.push_word(Span::new(ps, ast.parts.len()))?)
+}
+fn bad(ast: &mut Ast, inner: &[u8]) -> Result<Option<u32>, Fail> {
+    let text = ast.push_bytes(inner)?;
+    Ok(Some(ast.push_param(ParamExpand { parameter: text, op: Some(ParamOp::BadSubstitution { text }) })?))
+}
+fn arith(ast: &mut Ast, src: &[u8], live: &Budget) -> Result<Option<syntax::ArithId>, Fail> {
+    let mut dummy = |_: u64| Ok(());
+    match arith_parse::parse_into(ast, src, live, &mut dummy) {
+        Ok(id) => Ok(Some(id)),
+        Err(syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
+        Err(syntax::Error::Work) => Err(Fail::Work),
+        Err(_) => Ok(None),
     }
 }
