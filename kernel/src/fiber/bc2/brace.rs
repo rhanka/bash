@@ -1,31 +1,7 @@
-//! Brace words. The compiler admits a short word that the shared word parser reads with a
-//! brace expansion, whose only expansions are plain parameters. A run expands and globs it
-//! through the shared `brace_job` entry.
+//! Brace word builder for `bc2` without `Ast::parse_arg_word`.
+//! Emits `syntax::Ast` nodes directly for the shared `brace_job` evaluator.
 use super::*;
 use syntax::{BraceItem, Span, WordId, WordPart};
-
-/// `Some(0)` when its braces are literal, otherwise 1 plus 2 when it reads a parameter.
-/// A mixed-case letter range is a command error, which only an argument can report.
-pub(super) fn admit(raw: &[u8], list: bool, live: &Budget) -> Result<Option<u8>, Fail> {
-    if raw.len() > lex::SCAN_STEP { return Ok(None); }
-    let Some((ast, _)) = pexp::parse(raw, true, live, &mut |_| Ok(()))? else { return Ok(None) };
-    if !ast.parts.iter().any(|p| matches!(p, WordPart::BraceExpand(_))) { return Ok(Some(0)); }
-    let seq = |i: &BraceItem| matches!(*i, BraceItem::Range { start_char: Some(a), end_char: Some(b), .. } if a.is_ascii_lowercase() != b.is_ascii_lowercase());
-    let plain = |p: &syntax::ParamExpand| p.op.is_none() && { let n = ast.bytes(p.parameter); syntax::identifier(n) || matches!(n, b"?" | b"#") };
-    let bad = ast.parts.iter().any(|p| matches!(p, WordPart::CommandSubst { .. } | WordPart::ArithExpand { .. } | WordPart::ProcessSubst { .. } | WordPart::TildeExpand { .. }));
-    if bad || raw.iter().any(|c| b"`~".contains(c)) || !ast.param_expands.iter().all(plain) || (list && ast.brace_items.iter().any(seq)) { return Ok(None); }
-    Ok(Some(if ast.param_expands.is_empty() { 1 } else { 3 }))
-}
-
-impl Fiber {
-    pub(super) fn bc_brace(&mut self, raw: &[u8], slot: &mut Option<(KVec<KBytes>, KVec<KBytes>)>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
-        if slot.is_some() {
-            return self.brace_job(&Ast::new_in(&self.live), syntax::WordId(0), slot, out);
-        }
-        let Some((ast, w)) = pexp::parse(raw, true, &self.live, &mut |u| self.charge_work(u).map_err(drop))? else { return Err(Fail::Unsupported("invalid shell chunk")) };
-        self.brace_job(&ast, w, slot, out)
-    }
-}
 
 fn parse_i64(b: &[u8]) -> Option<i64> {
     let (neg, d) = match b.strip_prefix(b"-") { Some(r) => (true, r), None => (false, b) };
@@ -124,4 +100,92 @@ fn parse_dq(ast: &mut Ast, raw: &[u8], i: &mut usize, end: usize, live: &Budget)
     let ps = ast.parts.len();
     ast.parts.try_extend_from_slice(&inner)?; *i = at + 1;
     Ok(Some(WordPart::DoubleQuoted(Span::new(ps, ast.parts.len()))))
+}
+fn parse_word(raw: &[u8], live: &Budget) -> Result<Option<(Ast, WordId, bool)>, Fail> {
+    if raw.iter().any(|c| b"`~".contains(c)) { return Ok(None); }
+    struct Frame { i: usize, end: usize, comma: bool, parts: KVec<WordPart>, items: KVec<BraceItem> }
+    let (mut ast, mut stack) = (Ast::new_in(live), KVec::<Frame>::new_in(live));
+    let mut f = Frame { i: 0, end: raw.len(), comma: false, parts: KVec::new_in(live), items: KVec::new_in(live) };
+    let (mut run, mut has_brace) = (0usize, false);
+    loop {
+        if f.i >= f.end {
+            pexp::push_lit(&mut ast, &mut f.parts, raw.get(run..f.end).unwrap_or(b""))?;
+            let Some(mut parent) = stack.pop() else { let w = pexp::finish_word(&mut ast, &f.parts)?; return Ok(Some((ast, w, has_brace))); };
+            let w = pexp::finish_word(&mut ast, &f.parts)?;
+            f.items.try_push(BraceItem::Word(w))?;
+            let bs = ast.brace_items.len();
+            ast.brace_items.try_extend_from_slice(&f.items)?;
+            parent.parts.try_push(WordPart::BraceExpand(Span::new(bs, ast.brace_items.len())))?;
+            let next = f.end + 1;
+            parent.i = next; run = next; f = parent; continue;
+        }
+        match raw[f.i] {
+            b'\\' if f.i + 1 < f.end => {
+                pexp::push_lit(&mut ast, &mut f.parts, raw.get(run..f.i).unwrap_or(b""))?;
+                let s = ast.push_bytes(raw.get(f.i + 1..f.i + 2).unwrap_or(b""))?;
+                f.parts.try_push(WordPart::Escaped(s))?; f.i += 2; run = f.i;
+            }
+            b'\'' => {
+                pexp::push_lit(&mut ast, &mut f.parts, raw.get(run..f.i).unwrap_or(b""))?;
+                let Some(rel) = raw.get(f.i + 1..f.end).and_then(|r| r.iter().position(|&x| x == b'\'')) else { return Ok(None); };
+                let s = ast.push_bytes(raw.get(f.i + 1..f.i + 1 + rel).unwrap_or(b""))?;
+                f.parts.try_push(WordPart::SingleQuoted(s))?; f.i += 2 + rel; run = f.i;
+            }
+            b'"' => {
+                pexp::push_lit(&mut ast, &mut f.parts, raw.get(run..f.i).unwrap_or(b""))?;
+                let Some(p) = parse_dq(&mut ast, raw, &mut f.i, f.end, live)? else { return Ok(None); };
+                f.parts.try_push(p)?; run = f.i;
+            }
+            b'$' if raw.get(f.i + 1).is_some_and(|&x| matches!(x, b'(' | b'\'' | b'"')) => return Ok(None),
+            b'<' | b'>' if raw.get(f.i + 1) == Some(&b'(') => return Ok(None),
+            b'$' if raw.get(f.i + 1).is_some_and(|&x| x == b'{' || lex::is_var_start(x)) => {
+                pexp::push_lit(&mut ast, &mut f.parts, raw.get(run..f.i).unwrap_or(b""))?;
+                let braced = raw.get(f.i + 1) == Some(&b'{');
+                let Some(p) = push_param(&mut ast, raw, &mut f.i, braced)? else { return Ok(None); };
+                f.parts.try_push(p)?; run = f.i;
+            }
+            b'[' => f.i = find_bracket(raw.get(..f.end).unwrap_or(b""), f.i).map_or(f.i + 1, |e| e + 1),
+            b'{' => {
+                if let Some((close, has_comma)) = scan_brace(raw.get(..f.end).unwrap_or(b""), f.i) {
+                    if has_comma {
+                        pexp::push_lit(&mut ast, &mut f.parts, raw.get(run..f.i).unwrap_or(b""))?;
+                        has_brace = true; let open = f.i; stack.try_push(f)?;
+                        f = Frame { i: open + 1, end: close, comma: true, parts: KVec::new_in(live), items: KVec::new_in(live) };
+                        run = open + 1; continue;
+                    }
+                    if let Some(mut rng) = parse_range(raw.get(f.i..=close).unwrap_or(b"")) {
+                        pexp::push_lit(&mut ast, &mut f.parts, raw.get(run..f.i).unwrap_or(b""))?;
+                        has_brace = true;
+                        if let BraceItem::Range { raw: r, .. } = &mut rng { *r = ast.push_bytes(raw.get(f.i..=close).unwrap_or(b""))?; }
+                        let bs = ast.brace_items.len(); ast.brace_items.try_push(rng)?;
+                        f.parts.try_push(WordPart::BraceExpand(Span::new(bs, ast.brace_items.len())))?;
+                        f.i = close + 1; run = f.i; continue;
+                    }
+                }
+                f.i += 1;
+            }
+            b',' if f.comma => {
+                pexp::push_lit(&mut ast, &mut f.parts, raw.get(run..f.i).unwrap_or(b""))?;
+                let w = pexp::finish_word(&mut ast, &f.parts)?;
+                f.parts.clear(); f.items.try_push(BraceItem::Word(w))?; f.i += 1; run = f.i;
+            }
+            _ => f.i += 1,
+        }
+    }
+}
+/// `Some(0)` when its braces are literal, otherwise 1 plus 2 when it reads a parameter.
+pub(super) fn admit(raw: &[u8], list: bool, live: &Budget) -> Result<Option<u8>, Fail> {
+    if raw.len() > lex::SCAN_STEP { return Ok(None); }
+    let Some((ast, _, has_brace)) = parse_word(raw, live)? else { return Ok(None); };
+    if !has_brace { return Ok(Some(0)); }
+    let seq = |i: &BraceItem| matches!(*i, BraceItem::Range { start_char: Some(a), end_char: Some(b), .. } if a.is_ascii_lowercase() != b.is_ascii_lowercase());
+    if list && ast.brace_items.iter().any(seq) { return Ok(None); }
+    Ok(Some(if ast.param_expands.is_empty() { 1 } else { 3 }))
+}
+impl Fiber {
+    pub(super) fn bc_brace(&mut self, raw: &[u8], slot: &mut Option<(KVec<KBytes>, KVec<KBytes>)>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
+        if slot.is_some() { return self.brace_job(&Ast::new_in(&self.live), WordId(0), slot, out); }
+        let Some((ast, w, _)) = parse_word(raw, &self.live)? else { return Err(Fail::Unsupported("invalid shell chunk")) };
+        self.brace_job(&ast, w, slot, out)
+    }
 }
