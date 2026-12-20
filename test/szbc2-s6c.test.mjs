@@ -106,7 +106,7 @@ if (candidate) test("S6c unmodelled trap actions reject pre-effect and trap/erre
   for (const s of [
     "echo pre; cmd='echo hi'; trap \"$cmd\" EXIT",
     "echo pre; trap 'eval echo x' EXIT",
-    "echo pre; trap 'timeout 1 echo x' EXIT",
+    "echo pre; trap \"sh -c 'echo x'\" EXIT",
     "echo pre; f=-p; trap $f EXIT",
     "echo pre; set -ex; echo ok",
   ]) {

@@ -89,10 +89,11 @@ fn s6c_trap_syntax_error_and_pre_effect_rejections() -> Result<(), &'static str>
             return Err("s6c trap syntax error");
         }
     }
+    agree(b"trap 'timeout 1 echo x' EXIT; exit 2", &[], 2, b"x\n")?;
     for script in [
         b"echo pre; cmd='echo hi'; trap \"$cmd\" EXIT".as_slice(),
         b"echo pre; trap 'eval echo x' EXIT",
-        b"echo pre; trap 'timeout 1 echo x' EXIT",
+        b"echo pre; trap \"sh -c 'echo x'\" EXIT",
         b"echo pre; trap \"echo $(date)\" EXIT",
         b"echo pre; f=-p; trap $f EXIT",
         b"echo pre; set -ex; echo ok",
