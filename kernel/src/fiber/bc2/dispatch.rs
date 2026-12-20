@@ -97,6 +97,15 @@ impl Run {
 }
 
 impl Run {
+    pub(super) fn take_last(&mut self) -> Option<KRc<KBytes>> { self.last.take() }
+    pub(super) fn set_call_comp(&mut self, c: KBox<vm::CompgenCollect>) {
+        if let Some(f) = self.calls.last_mut() { f.comp = Some(c); }
+        self.phase = Phase::Ready;
+    }
+    pub(super) fn set_comp_word_flags(&mut self) { (self.started, self.cond) = (true, true); }
+    pub(super) fn take_values(&mut self, live: &Budget) -> KVec<KBytes> {
+        core::mem::replace(&mut self.values, KVec::new_in(live))
+    }
     // `<` and `>` skip their common prefix one chunk per tick, by whole UTF-16
     // decoder steps whose lookahead both operands share. True while a chunk remains.
     fn skip_prefix(&mut self) -> bool {
@@ -208,8 +217,15 @@ impl Fiber {
             if let Some(step) = self.bc_flush()? { return Ok(Some(step)); }
             if self.vm.exit_script {
                 self.bc_end_io();
-                if self.bc_stage_unwind() { self.vm.exit_script = false; continue; }
-                self.bc_unwind_fds(0, 0); self.update_status()?; return Ok(None);
+                if self.bc_stage_unwind() { self.vm.exit_script = false; self.vm.bc.comp_exit = false; continue; }
+                self.bc_unwind_fds(0, 0);
+                if self.bc_comp_drop_child() { continue; }
+                if self.vm.bc.comp_exit { self.vm.report_initial_env = true; } else { self.update_status()?; }
+                return Ok(None);
+            }
+            if self.vm.bc.chunk.is_none() {
+                if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
+                if self.vm.bc.chunk.is_none() { continue; }
             }
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
@@ -312,6 +328,7 @@ impl Fiber {
                 MARK => self.bc_mark(i.a)?,
                 REDIRECT => if let Some(step) = self.bc_redirect(&i)? { return Ok(Some(step)); },
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
+                    if self.bc_comp_dispatch()? { continue; }
                     self.bc_end_io();
                     let r = &mut self.vm.bc.run;
                     (r.phase, r.subst, r.started, r.fd0, r.fd0_dup, r.redir_err) = (Phase::Ready, false, false, false, false, false);
@@ -319,6 +336,7 @@ impl Fiber {
                     if core::mem::take(&mut r.ret) { self.bc_leave()?; continue; }
                 }
                 INVOKE => {
+                    if r.parent.is_none() && self.bc_comp_in_word() { self.bc_comp_finish_child(true)?; continue; }
                     self.start_call(&i)?;
                     continue;
                 }
@@ -366,7 +384,10 @@ impl Fiber {
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
-                RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
+                RETURN if i.a == EXIT && r.parent.is_none() => {
+                    if !self.vm.bc.comp_stack.is_empty() { self.bc_comp_finish_child(false)?; continue; }
+                    return Ok(None);
+                }
                 RETURN if i.a == code::FUNC => { self.bc_leave()?; continue; }
                 code::DEF => self.bc_define(&i)?,
                 code::BRK => next = self.bc_jump(&i)?,
@@ -649,7 +670,7 @@ impl Fiber {
                     // An associative literal word is neither split nor globbed.
                     if self.vm.bc.run.arr.is_some_and(|a| a.assoc) { return Ok(false); }
                     self.vm.bc.run.split = true;
-                    if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
+                    if !self.vm.bc.run.cond && self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
                     return Ok(false);
                 }
             }

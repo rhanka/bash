@@ -21,6 +21,7 @@ Enable `complete`, `compgen`, `compopt` and `history` in the `bc2` candidate eng
   - `kernel/src/fiber/bc2/dispatch/func.rs`
   - `kernel/src/fiber/bc2/s7c_tests.rs`
   - `kernel/src/fiber/compgen.rs`
+  - `kernel/src/fiber/vm.rs`
   - `test/szbc2-s7c.test.mjs`
   - `test/parity/szbc2-s7c.test.mjs`
   - `test/cases/szbc2-s7c/**`
@@ -33,7 +34,7 @@ Enable `complete`, `compgen`, `compopt` and `history` in the `bc2` candidate eng
 - **Conditional Paths**: none.
 
 ## Plan / Todo
-- [ ] **Lot 0 — Baseline & constraints**: clone, link shared target, commit `BRANCH.md`.
-- [ ] **Lot 1 — Builtin admission & subshell isolation**: admit `history`, `complete`, `compopt`, `compgen`; isolate `comps`/`comp_default` in subshells.
-- [ ] **Lot 2 — `compgen` bc2 hooks**: `-A function`/`-A command` via `bc.fns`, `-F` via `bc2` call frames, `-C` via nested `bc2` chunk, and `-W` substitution support or compile-time guard.
-- [ ] **Lot 3 — Tests & verification**: Rust unit tests, `test/szbc2-s7c.test.mjs`, oracle snapshots under `test/cases/szbc2-s7c/`, `test/parity/szbc2-s7c.test.mjs`, build, size delta, bundle.
+- [x] **Lot 0 — Baseline & constraints**: clone, link shared target, commit `BRANCH.md`.
+- [x] **Lot 1 — Builtin admission & subshell isolation**: admit `history`, `complete`, `compopt`, `compgen`; isolate `comps`/`comp_default` in subshells.
+- [x] **Lot 2 — `compgen` bc2 hooks**: `-A function`/`-A command` via `bc.fns`, `-F` via `bc2` call frames, `-C` via nested `bc2` chunk, and `-W` substitution support with compile-time guard.
+- [x] **Lot 3 — Tests & verification**: Rust unit tests, `test/szbc2-s7c.test.mjs`, oracle snapshots under `test/cases/szbc2-s7c/`, `test/parity/szbc2-s7c.test.mjs`, build, size delta, bundle.

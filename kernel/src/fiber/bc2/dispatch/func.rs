@@ -6,6 +6,7 @@ use crate::limits::I_CALL_DEPTH;
 pub(in crate::fiber::bc2) struct CallFrame {
     ret: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, cundo: usize, stdin_mode: StdinMode,
     params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64,
+    pub(super) comp: Option<KBox<vm::CompgenCollect>>,
 }
 
 impl Fiber {
@@ -28,13 +29,14 @@ impl Fiber {
         m.fns.iter().find(|&&(a, b, _)| m.pool.slice(a as usize, b as usize) == Some(name)).map(|e| e.2)
     }
 
-    pub(super) fn bc_enter(&mut self, body: u32, name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
+    pub(in crate::fiber::bc2) fn bc_enter(&mut self, body: u32, name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
         if self.vm.call_depth >= self.shell.lim.vals[I_CALL_DEPTH] { return Err(Fail::CallDepth(bytes_in(name, &self.live)?)); }
         let r = &mut self.vm.bc.run;
         r.calls.try_reserve(1)?;
         let frame = CallFrame {
             ret: r.pc, values: core::mem::replace(&mut r.values, KVec::new_in(&self.live)), marks: core::mem::replace(&mut r.marks, KVec::new_in(&self.live)),
             loops: r.loops.len(), cundo: r.cundo.len(), stdin_mode: self.fds.input, params: core::mem::replace(&mut self.params, args), undo: r.undo.take(), last, procs: core::mem::take(&mut r.procs),
+            comp: None,
         };
         r.calls.try_push(frame)?;
         self.vm.call_depth += 1;
@@ -54,6 +56,7 @@ impl Fiber {
         self.params = f.params;
         self.fds.input = f.stdin_mode;
         self.vm.call_depth = self.vm.call_depth.saturating_sub(1);
+        if let Some(c) = f.comp { self.bc_comp_resume(c)?; }
         Ok(())
     }
 
@@ -67,6 +70,7 @@ impl Fiber {
             self.params = f.params;
             self.fds.input = f.stdin_mode;
             self.vm.call_depth = self.vm.call_depth.saturating_sub(1);
+            if let Some(c) = f.comp { self.bc_comp_unwind(&c); }
         }
         self.bc_proc_end();
         self.bc_pop_cundo(cundo_to);

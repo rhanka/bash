@@ -7,6 +7,7 @@ mod brace;
 mod builtins;
 pub(super) use builtins::{is_io_builtin, is_wrapper};
 mod code;
+mod comp;
 mod compile;
 mod diag;
 mod dispatch;
@@ -61,15 +62,19 @@ pub(super) struct Machine {
     // Defined functions: name span and body start; compile-time body source spans for `type`.
     fns: KVec<(u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
+    comp_req: Option<comp::CompReq>,
+    comp_stack: KVec<comp::CompSaved>,
+    comp_exit: bool,
 }
 
 impl Machine {
+    pub(in crate::fiber) fn active(&self) -> bool { self.chunk.is_some() }
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
-            fn_spans: KVec::new_in(live),
+            fn_spans: KVec::new_in(live), comp_req: None, comp_stack: KVec::new_in(live), comp_exit: false,
         }
     }
 }
@@ -229,6 +234,8 @@ mod s4b3_tests;
 mod s4c_tests;
 #[cfg(test)]
 mod s7a_tests;
+#[cfg(test)]
+mod s7c_tests;
 #[cfg(test)]
 mod s6a_tests;
 #[cfg(test)]
