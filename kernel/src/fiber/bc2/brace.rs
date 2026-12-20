@@ -1,6 +1,6 @@
 //! Brace words. The compiler admits a short word that the shared word parser reads with a
-//! brace expansion, whose only expansions are plain parameters. A run expands it once
-//! through the shared brace expansion, whose fields neither split nor glob.
+//! brace expansion, whose only expansions are plain parameters. A run expands and globs it
+//! through the shared `brace_job` entry.
 use super::*;
 use syntax::{BraceItem, WordPart};
 
@@ -18,10 +18,11 @@ pub(super) fn admit(raw: &[u8], list: bool, live: &Budget) -> Result<Option<u8>,
 }
 
 impl Fiber {
-    pub(super) fn bc_brace(&mut self, raw: &[u8]) -> Result<KVec<KBytes>, Fail> {
+    pub(super) fn bc_brace(&mut self, raw: &[u8], slot: &mut Option<(KVec<KBytes>, KVec<KBytes>)>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
+        if slot.is_some() {
+            return self.brace_job(&Ast::new_in(&self.live), syntax::WordId(0), slot, out);
+        }
         let Some((ast, w)) = pexp::parse(raw, true, &self.live, &mut |u| self.charge_work(u).map_err(drop))? else { return Err(Fail::Unsupported("invalid shell chunk")) };
-        let mut out = KVec::new_in(&self.live);
-        self.expand_brace_word_args(&ast, w, &mut out)?;
-        Ok(out)
+        self.brace_job(&ast, w, slot, out)
     }
 }

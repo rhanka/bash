@@ -67,6 +67,8 @@ pub(super) struct Run {
     undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
     // A shared redirection setup parked on a host exchange.
     rs: Option<vm::bc_redir::BcRedir>,
+    // A brace word waiting on a host-mount listing.
+    brace: Option<(KVec<KBytes>, KVec<KBytes>)>,
     // An open array literal (ASET..AEND), its cached element list and declare flags.
     pub(super) arr: Option<ArrR>, pub(super) elems: Option<KVec<KBytes>>, pub(super) dflags: u16,
     pub(super) stash: Option<KBox<Stash>>, pub(super) dfail: bool,
@@ -83,7 +85,7 @@ impl Run {
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
-            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None }
+            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None, brace: None }
     }
 }
 
@@ -161,7 +163,7 @@ impl Fiber {
         r.loops.truncate(loops);
         r.segs.clear();
         r.field.clear();
-        (r.phase, r.last, r.asm, r.rd, r.arr, r.stash, r.elems, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, 0, pc);
+        (r.phase, r.last, r.asm, r.rd, r.arr, r.stash, r.elems, r.brace, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, None, 0, pc);
         (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.redir_err, r.subst) = (0, 0, false, false, false, false, false, false, false, false);
         true
     }
@@ -253,7 +255,10 @@ impl Fiber {
                 continue;
             }
             match i.op {
-                LIT | QUOTED | VAR | QVAR => if self.bc_piece(&i)? { continue; },
+                LIT | QUOTED | VAR | QVAR => if self.bc_piece(&i)? {
+                    if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
+                    continue;
+                },
                 END_WORD => if !self.bc_end_word()? {
                     if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
                     continue;
@@ -602,13 +607,22 @@ impl Fiber {
                 }
             }
             if self.vm.bc.run.esc == M_BRACE {
+                let mut slot = self.vm.bc.run.brace.take();
+                let mut out = KVec::new_in(&self.live);
                 let pool = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
-                let v = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|w| self.bc_step(|f| f.bc_brace(w)));
+                let res = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|w| self.bc_step(|f| f.bc_brace(w, &mut slot, &mut out)));
                 self.vm.bc.pool = pool;
-                let mut v = match v { Err(f @ Fail::BraceSeq(_)) => return self.bc_abort(f), v => v? };
-                let r = &mut self.vm.bc.run;
-                for f in v.as_mut_slice() { r.values.try_push(core::mem::replace(f, KBytes::new_in(&self.live)))?; }
-                return Ok(false);
+                match res {
+                    Err(f @ Fail::BraceSeq(_)) => return self.bc_abort(f),
+                    Ok(false) => { self.vm.bc.run.brace = slot; return Ok(true); }
+                    Ok(true) => {
+                        self.vm.glob_cache.clear();
+                        let r = &mut self.vm.bc.run;
+                        for f in out.as_mut_slice() { r.values.try_push(core::mem::replace(f, KBytes::new_in(&self.live)))?; }
+                        return Ok(false);
+                    }
+                    Err(e) => { self.vm.glob_cache.clear(); return Err(e); }
+                }
             }
             let m = &mut self.vm.bc;
             let name = m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?;
@@ -784,7 +798,7 @@ impl Fiber {
         r.segs.clear();
         r.field.clear();
         // Every per-word register restarts: the skipped END_WORD never clears them.
-        (r.held, r.asm, r.rd, r.abort, r.arr, r.elems) = (None, None, None, true, None, None);
+        (r.held, r.asm, r.rd, r.abort, r.arr, r.elems, r.brace) = (None, None, None, true, None, None, None);
         (r.esc, r.extra) = (0, 0);
         (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.redir_err, r.dflags) = (0, 0, false, false, false, false, false, false, 0);
         Ok(false)
@@ -956,7 +970,13 @@ impl Fiber {
             let segs = core::mem::replace(&mut r.segs, KVec::new_in(&self.live));
             let mut values = core::mem::replace(&mut r.values, KVec::new_in(&self.live));
             let mut asm = r.asm.take();
-            if r.meta && !self.opts.noglob {
+            let empty = |s: &Seg| s.bytes.is_empty() && s.kind != Kind::Break;
+            if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty())
+                && segs.iter().all(empty)
+                && segs.iter().any(|s| matches!(s.kind, Kind::Split | Kind::Field))
+            {
+                self.vm.bc.run.values = values;
+            } else if self.vm.bc.run.meta && !self.opts.noglob {
                 let (mark, len) = (self.vm.glob_ops, values.len());
                 match self.bc_step(|f| f.finish_fields(&Ast::new_in(&f.live), &segs, &mut values, false)) {
                     Err(Fail::GlobHost) => {
