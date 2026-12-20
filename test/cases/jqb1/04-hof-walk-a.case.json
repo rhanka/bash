@@ -1,0 +1,80 @@
+{
+  "id": "jqb1/04-hof-walk-a",
+  "title": "jq PR 1 HOF, stream, recurse, and paths builtins (a)",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map(.+1)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map(select(. > 1))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map(.+1)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map_values(.+1)'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map_values(., .+10)'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map_values(., .+10)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c add",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c add",
+      "stdin": "[\"a\",\"b\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c add",
+      "stdin": "[{\"a\":1},{\"b\":2,\"a\":3}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c add",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'any, all'",
+      "stdin": "[true,false]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'any(. > 2), all(. > 0)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'any(.[]; . > 2), all(.[]; . > 0)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c -n '[range(4)], [range(2; 5)], [range(0; 10; 3)], [range(5; 0; -2)], [range(0; 5; 0)]'",
+      "stdin": ""
+    }
+  ]
+}
