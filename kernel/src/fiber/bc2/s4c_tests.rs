@@ -66,12 +66,14 @@ fn s4c_syntax_nul_braces_lineno_and_late_failures() -> Test {
         (b"echo $\0(x)", 2, b"", b"bash: syntax error: Parse error at 1:8: syntax error near unexpected token `('\n"),
         (b"echo $\0{x}", 0, b"$\0{x}\n", b""),
         (b"echo {a}", 0, b"{a}\n", b""),
-        (b"echo {a,b}", 2, b"", b"sh2: unsupported\n"),
+        (b"echo {a,b}", 0, b"a b\n", b""),
         (b"echo a\necho ${LINENO:-d}", 0, b"a\n2\n", b""),
         (b"echo a\necho b\nv=$(echo ${LINENO:-0})\necho \"${LINENO:-0}:$v\"", 0, b"a\nb\n4:1\n", b""),
         (b"echo before; foo; echo ${x", 2, b"", b"bash: syntax error: Parse error at 0:0: unexpected EOF while looking for matching '}'\n"),
         (b"echo before; foo; a=(1 2", 2, b"", b"bash: syntax error: Parse error at 1:25: Expected RPAREN, got EOF\n"),
         (b"echo before; foo; echo $LINENO", 2, b"", b"sh2: unsupported\n"),
+        (b"if ;; do\na", 2, b"", b"sh2: unsupported\n"),
+        (b"while ;; do\na", 2, b"", b"sh2: unsupported\n"),
     ];
     for &(s, code, want_o, want_e) in cases { agree(s, code, want_o, want_e)?; }
     Ok(())

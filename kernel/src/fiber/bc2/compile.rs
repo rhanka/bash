@@ -1281,7 +1281,8 @@ impl Front {
                     }
                     OP_BIN => return Ok(Some(End::Unsupported)),
                     lex::OP_CASE if self.frames.last() == Some(&12) => return self.case_term(op.unwrap_or(b""), code),
-                    lex::OP_CASE => return Ok(Some(End::Unexpected(line, col, start, end))),
+                    lex::OP_CASE if self.frames.is_empty() => return Ok(Some(End::Unexpected(line, col, start, end))),
+                    lex::OP_CASE => return Ok(Some(End::Unsupported)),
                     OP_LP if !self.had_cmd => if let Some(e) = self.open(0, code)? { return Ok(Some(e)); },
                     OP_RP => {
                         if !self.had_cmd && (self.sc.is_some() || self.pipe.active || self.pipe.neg) { return Ok(Some(End::Unsupported)); }
