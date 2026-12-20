@@ -64,9 +64,14 @@ pub(super) const M_DECL: u32 = 27;
 pub(super) const M_GLOB: u32 = 28;
 pub(super) const M_BRACE: u32 = 29;
 pub(super) const M_LINE: u32 = 30;
+// Errexit/ERR check, dynamic in_cond push/pop, and short-circuit errexit-safe mark.
+pub(super) const M_CHECK: u32 = 31;
+pub(super) const M_C_PUSH: u32 = 32;
+pub(super) const M_C_POP: u32 = 33;
+pub(super) const M_SAFE: u32 = 34;
 // Command word and first argument word are bare unquoted literals (exec-time alias candidates).
-pub(super) const M_ALIAS: u32 = 31;
-pub(super) const M_ALIAS_ARG: u32 = 32;
+pub(super) const M_ALIAS: u32 = 35;
+pub(super) const M_ALIAS_ARG: u32 = 36;
 // A packed declare mark always has this bit above the low M_DECL byte; a bare M_DECL stays invalid.
 const M_DECL_PACK: u32 = 0x100;
 pub(super) fn pack_decl(flags: u16) -> u32 { M_DECL | M_DECL_PACK | (u32::from(flags) << 9) }

@@ -38,9 +38,7 @@ impl Fiber {
     /// Reads the source bytes of a `bc2` function across root and kept alias units.
     pub(super) fn bc_unit_slice(&self, unit: u32, s: u32, e: u32) -> Option<&[u8]> {
         let m = &self.vm.bc;
-        if unit == m.cur_unit { return m.pool.slice(s as usize, e as usize); }
-        if let Some(f) = m.aliases.iter().find(|f| f.unit == unit) { return f.pool.slice(s as usize, e as usize); }
-        m.kept_units.iter().find(|u| u.id == unit).and_then(|u| u.pool.slice(s as usize, e as usize))
+        slice_in(&m.pool, m.cur_unit, &m.aliases, &m.kept_units, unit, s, e)
     }
 
     pub(super) fn bc_unit_span(&self, unit: u32, body_pc: u32) -> Option<(u32, u32)> {
@@ -50,6 +48,12 @@ impl Fiber {
             else { &m.kept_units.iter().find(|u| u.id == unit)?.fn_spans };
         spans.iter().find(|&&(pc, _, _)| pc == body_pc).map(|&(_, s, e)| (s, e))
     }
+}
+
+pub(super) fn slice_in<'a>(pool: &'a Pool, cur: u32, aliases: &'a [AliasFrame], kept: &'a [KeptUnit], unit: u32, s: u32, e: u32) -> Option<&'a [u8]> {
+    if unit == cur { return pool.slice(s as usize, e as usize); }
+    if let Some(f) = aliases.iter().find(|f| f.unit == unit) { return f.pool.slice(s as usize, e as usize); }
+    kept.iter().find(|u| u.id == unit).and_then(|u| u.pool.slice(s as usize, e as usize))
 }
 
 /// Flags propagated from a validated literal alias body back into the enclosing `Front`.

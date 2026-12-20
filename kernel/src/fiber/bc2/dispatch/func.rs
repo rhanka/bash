@@ -5,7 +5,7 @@ use crate::limits::I_CALL_DEPTH;
 // A call keeps the caller's stacks, loop/compound-fd counts, positionals, redirections and last argument.
 pub(in crate::fiber::bc2) struct CallFrame {
     ret: u32, unit: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, cundo: usize, stdin_mode: StdinMode,
-    params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64, out_procs: KVec<(u32, u32, u32)>,
+    params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64, out_procs: KVec<(u32, u32, u32)>, cond_depth: u32, trap_swap: Option<usize>,
 }
 
 impl Fiber {
@@ -29,19 +29,32 @@ impl Fiber {
         self.vm.bc.fns.iter().copied().find(|&(a, b, _, u)| self.bc_unit_slice(u, a, b) == Some(name))
     }
 
-    pub(in crate::fiber) fn bc_fn(&self, name: &[u8]) -> Option<u32> {
-        self.bc_fn_entry(name).map(|e| e.2)
+    pub(in crate::fiber::bc2) fn bc_fn_entry_loc(&self, name: &[u8]) -> Option<((u32, u32, u32, u32), Option<usize>)> {
+        if let Some(e) = self.bc_fn_entry(name) { return Some((e, None)); }
+        for (idx, tf) in self.vm.bc.traps.iter().enumerate().rev() {
+            if let Some(e) = tf.fns.iter().copied().find(|&(a, b, _, u)| {
+                alias_unit::slice_in(&tf.pool, tf.cur_unit, &tf.aliases, &tf.kept_units, u, a, b) == Some(name)
+            }) {
+                return Some((e, Some(idx)));
+            }
+        }
+        None
     }
 
-    pub(in crate::fiber::bc2) fn bc_enter_entry(&mut self, entry: (u32, u32, u32, u32), name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
+    pub(in crate::fiber) fn bc_fn(&self, name: &[u8]) -> Option<u32> {
+        self.bc_fn_entry_loc(name).map(|e| e.0.2)
+    }
+
+    pub(in crate::fiber::bc2) fn bc_enter_entry(&mut self, entry: (u32, u32, u32, u32), swap: Option<usize>, name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
         let (_, _, body, unit) = entry;
         if self.vm.call_depth >= self.shell.lim.vals[I_CALL_DEPTH] { return Err(Fail::CallDepth(bytes_in(name, &self.live)?)); }
+        self.vm.bc.run.calls.try_reserve(1)?;
+        if let Some(idx) = swap { self.bc_trap_swap(idx); }
         let caller_unit = self.vm.bc.cur_unit;
         let r = &mut self.vm.bc.run;
-        r.calls.try_reserve(1)?;
         let frame = CallFrame {
             ret: r.pc, unit: caller_unit, values: core::mem::replace(&mut r.values, KVec::new_in(&self.live)), marks: core::mem::replace(&mut r.marks, KVec::new_in(&self.live)),
-            loops: r.loops.len(), cundo: r.cundo.len(), stdin_mode: self.fds.input, params: core::mem::replace(&mut self.params, args), undo: r.undo.take(), last, procs: core::mem::take(&mut r.procs),
+            loops: r.loops.len(), cundo: r.cundo.len(), stdin_mode: self.fds.input, params: core::mem::replace(&mut self.params, args), undo: r.undo.take(), last, procs: core::mem::take(&mut r.procs), cond_depth: r.cond_depth, trap_swap: swap,
             out_procs: core::mem::replace(&mut r.out_procs, KVec::new_in(&self.live)),
         };
         r.calls.try_push(frame)?;
@@ -55,33 +68,36 @@ impl Fiber {
     }
 
     // The caller's invocation completes next, with its own redirections and last argument.
-    pub(in crate::fiber::bc2) fn bc_leave_pub(&mut self) -> Result<(), Fail> { self.bc_leave() }
-
-    pub(super) fn bc_leave(&mut self) -> Result<(), Fail> {
+    pub(in crate::fiber::bc2) fn bc_leave(&mut self) -> Result<(), Fail> {
         let f = self.vm.bc.run.calls.pop().ok_or(Invalid)?;
         self.bc_pop_cundo(f.cundo);
         self.bc_swap_unit(f.unit)?;
         let r = &mut self.vm.bc.run;
         r.loops.truncate(f.loops);
-        (r.values, r.marks, r.undo, r.last, r.pc, r.phase, r.procs, r.out_procs) = (f.values, f.marks, f.undo, f.last, f.ret, Phase::Waiting, f.procs, f.out_procs);
+        (r.values, r.marks, r.undo, r.last, r.pc, r.phase, r.procs, r.out_procs, r.cond_depth) = (f.values, f.marks, f.undo, f.last, f.ret, Phase::Waiting, f.procs, f.out_procs, f.cond_depth);
         (r.started, r.cond, r.ret) = (false, false, false);
         self.params = f.params;
         self.fds.input = f.stdin_mode;
         self.vm.call_depth = self.vm.call_depth.saturating_sub(1);
+        self.traps.clamp_err_depth(self.vm.call_depth);
+        if let Some(idx) = f.trap_swap { self.bc_trap_swap(idx); }
         Ok(())
     }
 
     // Unwinds open call frames and compound redirections in LIFO order down to a stage or top level.
-    pub(super) fn bc_unwind_fds(&mut self, cundo_to: usize, calls_to: usize) {
+    pub(in crate::fiber::bc2) fn bc_unwind_fds(&mut self, cundo_to: usize, calls_to: usize) {
         while self.vm.bc.run.calls.len() > calls_to {
             let Some(f) = self.vm.bc.run.calls.pop() else { break };
             self.bc_pop_cundo(f.cundo);
             if let Some(u) = f.undo { self.fds.restore(u); }
             let _ = self.bc_swap_unit(f.unit);
             self.vm.bc.run.procs |= f.procs;
+            self.vm.bc.run.cond_depth = f.cond_depth;
             self.params = f.params;
             self.fds.input = f.stdin_mode;
             self.vm.call_depth = self.vm.call_depth.saturating_sub(1);
+            self.traps.clamp_err_depth(self.vm.call_depth);
+            if let Some(idx) = f.trap_swap { self.bc_trap_swap(idx); }
         }
         self.bc_proc_end();
         self.bc_pop_cundo(cundo_to);
@@ -95,12 +111,16 @@ impl Fiber {
         if let Some(&base) = r.marks.get(slots) { r.values.truncate(base); }
         r.marks.truncate(slots);
         let mut cundo_to = r.cundo.len();
-        for _ in 0..i.a >> 16 { cundo_to = r.loops.pop().ok_or(Invalid)?.cundo; }
+        let mut cond = r.cond_depth;
+        for _ in 0..i.a >> 16 {
+            let popped = r.loops.pop().ok_or(Invalid)?;
+            (cundo_to, cond) = (popped.cundo, popped.cond_depth);
+        }
         if let Some(l) = r.loops.last_mut() {
             l.status = 0;
-            if i.a >> 16 == 0 { cundo_to = l.cundo; }
+            if i.a >> 16 == 0 { (cundo_to, cond) = (l.cundo, l.cond_depth); }
         }
-        (r.started, r.cond, self.last_exit) = (false, false, 0);
+        (r.started, r.cond, r.cond_depth, self.last_exit) = (false, false, cond, 0);
         self.bc_pop_cundo(cundo_to);
         Ok(i.b)
     }

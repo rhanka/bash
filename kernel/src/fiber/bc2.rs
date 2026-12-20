@@ -19,6 +19,8 @@ mod pexp;
 mod quote;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) mod sites;
+mod traps;
+mod traps_pre;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 /// Combined immutable source (`0..src_len`) and appended decoded/continuation bytes (`src_len..`).
@@ -83,6 +85,7 @@ pub(super) struct Saved {
     own_end: u32,
     unit_seq: u32,
     alias_seq: u32,
+    traps: KVec<traps::TrapFrame>,
 }
 
 pub(super) struct Machine {
@@ -105,6 +108,8 @@ pub(super) struct Machine {
     own_end: u32,
     unit_seq: u32,
     alias_seq: u32,
+    traps: KVec<traps::TrapFrame>,
+    trap_pre: Option<KBox<traps::TrapPre>>,
     saved: KVec<KBox<Saved>>,
     pub(super) nested_queue: KVec<(KBytes, u8)>,
     pub(super) nested_chunks: KVec<PreChunk>,
@@ -120,6 +125,7 @@ impl Machine {
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
             fn_spans: KVec::new_in(live), aliases: KVec::new_in(live), kept_units: KVec::new_in(live),
             cur_unit: 0, own_end: u32::MAX, unit_seq: 0, alias_seq: 0,
+            traps: KVec::new_in(live), trap_pre: None,
             saved: KVec::new_in(live),
             nested_queue: KVec::new_in(live), nested_chunks: KVec::new_in(live),
             outer_saved: None, cur_nested: None,
@@ -298,6 +304,7 @@ impl Fiber {
             own_end: core::mem::replace(&mut m.own_end, u32::MAX),
             unit_seq: core::mem::take(&mut m.unit_seq),
             alias_seq: core::mem::take(&mut m.alias_seq),
+            traps: core::mem::replace(&mut m.traps, KVec::new_in(&self.live)),
         };
         m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
         self.current_line = 1;
@@ -308,11 +315,11 @@ impl Fiber {
         let Some(saved) = self.vm.bc.saved.pop() else { return false; };
         let Saved {
             line, pool, front, run, writing, checking, chunk, fns, fn_spans,
-            aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq, ..
+            aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq, traps, ..
         } = KBox::into_inner(saved);
         let m = &mut self.vm.bc;
-        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans) =
-            (pool, front, run, writing, checking, chunk, fns, fn_spans);
+        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans, m.traps) =
+            (pool, front, run, writing, checking, chunk, fns, fn_spans, traps);
         (m.aliases, m.kept_units, m.cur_unit, m.own_end, m.unit_seq, m.alias_seq) =
             (aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq);
         self.current_line = line;
@@ -348,6 +355,7 @@ impl Fiber {
             own_end: core::mem::replace(&mut m.own_end, u32::MAX),
             unit_seq: core::mem::take(&mut m.unit_seq),
             alias_seq: core::mem::take(&mut m.alias_seq),
+            traps: core::mem::replace(&mut m.traps, KVec::new_in(&self.live)),
         };
         m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
         self.current_line = 1;
@@ -375,6 +383,8 @@ mod s7a_tests;
 mod s7b_tests;
 #[cfg(test)]
 mod s6a_tests;
+#[cfg(test)]
+mod s6c_tests;
 #[cfg(test)]
 mod s5c_tests;
 #[cfg(test)]
