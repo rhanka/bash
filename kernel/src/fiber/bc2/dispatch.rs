@@ -22,13 +22,13 @@ struct Loop { kind: u32, status: i32, iter: u64, at: usize, cundo: usize }
 struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 
 // Saved parent scope for one active isolated pipeline stage.
-struct Stage {
+pub(super) struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
-    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32)>,
+    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, aliases: usize, tearing: bool, left: usize, pub(super) shell: bool, fns: KVec<(u32, u32, u32, u32)>,
 }
 
 // One active multi-stage pipeline and its buffered hand-off between stages.
-struct Pipe { input: Option<KChunks>, stage: Option<KBox<Stage>> }
+pub(super) struct Pipe { input: Option<KChunks>, pub(super) stage: Option<KBox<Stage>> }
 
 // Field assembly of a split word, resumed one piece per tick.
 struct Asm { fields: Fields, delims: Delimiters, ready: bool, split: bool, seg: usize, off: usize }
@@ -43,7 +43,7 @@ struct RedirRead { path: KBytes, target: KBytes, fd: u32, size: u64, off: u64, b
 struct StdinPrep { call: KBox<Call>, ready: vm::BcReady, buf: KChunks, at: u64 }
 struct BcLease { prior: KChunks, pos: Option<(KRc<OpenFile>, u64)>, fd0: FdEntry }
 
-enum Phase {
+pub(super) enum Phase {
     Ready,
     PrepStdin(KBox<StdinPrep>),
     Start(KBox<Call>, vm::BcReady),
@@ -54,8 +54,8 @@ enum Phase {
 pub(super) struct Run {
     pc: u32,
     off: usize,
-    phase: Phase,
-    last: Option<KRc<KBytes>>,
+    pub(super) phase: Phase,
+    pub(super) last: Option<KRc<KBytes>>,
     field: KBytes,
     pub(super) values: KVec<KBytes>,
     // Runtime start of each completed static word. Splitting decouples the two counts.
@@ -64,10 +64,10 @@ pub(super) struct Run {
     // A condition keeps primary results private until its end publishes the last.
     truth: i32, cmp: usize,
     // A substitution's run holds its parent; the parent receives the capture.
-    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool,
+    pub(super) parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool,
     // A process capture keeps its descriptor and the prior status; a command owns the descriptors it took.
     proc: Option<(u32, i32)>, procs: u64, pub(super) abort: bool, loops: KVec<Loop>,
-    prep: Option<StagePrep>, pipes: KVec<Pipe>,
+    prep: Option<StagePrep>, pub(super) pipes: KVec<Pipe>,
     pub(super) undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, pub(super) fd0: bool, pub(super) fd0_dup: bool, redir_err: bool,
     // A shared redirection setup parked on a host exchange.
     rs: Option<vm::bc_redir::BcRedir>,
@@ -82,6 +82,8 @@ pub(super) struct Run {
     pub(super) cundo: KVec<Option<FdUndo>>,
     // Saved caller `current_line` across inline command substitutions.
     saved_line: u32,
+    // Exec-time alias candidate flags and coverage segment marks for the current command.
+    alias_cmd: bool, alias_arg0: bool, cov_mark: usize, cov_bounds: KVec<usize>,
 }
 
 impl Run {
@@ -91,7 +93,8 @@ impl Run {
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, proc: None, procs: 0, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, fd0_dup: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
-            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None, brace: None, saved_line: 1 }
+            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None, brace: None, saved_line: 1,
+            alias_cmd: false, alias_arg0: false, cov_mark: 0, cov_bounds: KVec::new_in(live) }
     }
 }
 
@@ -143,20 +146,36 @@ impl Fiber {
             args.try_push(core::mem::replace(value, KBytes::new_in(&self.live)))?;
         }
         self.args.clear();
-        if let Some(body) = self.bc_fn(&name) { return self.bc_enter(body, &name, args, last); }
+        let alias_cmd = core::mem::take(&mut self.vm.bc.run.alias_cmd);
+        let alias_arg0 = core::mem::take(&mut self.vm.bc.run.alias_arg0);
+        let cov_mark = core::mem::take(&mut self.vm.bc.run.cov_mark);
+        let cov_bounds = core::mem::replace(&mut self.vm.bc.run.cov_bounds, KVec::new_in(&self.live));
+        if alias_cmd && self.bc_try_alias(&name, &args, alias_arg0, cov_mark, &cov_bounds)? { return Ok(()); }
+        self.bc_alias_mark_dispatch();
+        if let Some(entry) = self.bc_fn_entry(&name) { return self.bc_enter_entry(entry, &name, args, last); }
         self.vm.bc.run.ret = name.as_slice() == b"return" && !self.vm.bc.run.calls.is_empty() && func::ret_ok(&args);
         if !is_wrapper(&name) { self.bc_builtin_hit(&name)?; }
-        let call = Call { name, args, search: vm::PathSearch::default() };
-        let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
-        self.vm.bc.run.phase = Phase::Lookup(call);
         self.vm.bc.run.last = last;
+        self.bc_start_lookup(name, args)
+    }
+
+    pub(super) fn bc_start_lookup(&mut self, name: KBytes, args: KVec<KBytes>) -> Result<(), Fail> {
+        let call = KBox::try_new_in(Call { name, args, search: vm::PathSearch::default() }, &self.live).map_err(|(_, e)| e)?;
+        self.vm.bc.run.phase = Phase::Lookup(call);
         Ok(())
+    }
+
+    pub(super) fn bc_stage_unwind_pub(&mut self) -> bool { self.bc_stage_unwind() }
+
+    fn bc_cur_chunk(&self) -> Result<&code::Chunk, Fail> {
+        self.vm.bc.chunk.as_ref().ok_or(Invalid.into())
     }
 
     // Leaves the innermost stage for its end with open commands, calls and FDs unwound.
     fn bc_stage_unwind(&mut self) -> bool {
         let Some(stage) = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()) else { return false };
-        let (pc, vals, marks, loops, cundo, calls) = (stage.end_pc, stage.vals, stage.marks, stage.loops, stage.cundo, stage.calls);
+        let (pc, vals, marks, loops, cundo, calls, aliases) = (stage.end_pc, stage.vals, stage.marks, stage.loops, stage.cundo, stage.calls, stage.aliases);
+        self.bc_alias_unwind(aliases);
         self.bc_end_io();
         self.bc_unwind_fds(cundo, calls);
         self.bc_clear_redir_io();
@@ -166,8 +185,9 @@ impl Fiber {
         r.loops.truncate(loops);
         r.segs.clear();
         r.field.clear();
+        r.cov_bounds.clear();
         (r.phase, r.last, r.held, r.asm, r.rd, r.rs, r.arr, r.stash, r.elems, r.brace, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, None, None, None, 0, pc);
-        (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.fd0_dup, r.redir_err, r.subst) = (0, 0, false, false, false, false, false, false, false, false, false);
+        (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.fd0_dup, r.redir_err, r.subst, r.alias_cmd, r.alias_arg0) = (0, 0, false, false, false, false, false, false, false, false, false, false, false);
         true
     }
 
@@ -208,11 +228,15 @@ impl Fiber {
             if self.vm.exit_script {
                 self.bc_end_io();
                 if self.bc_stage_unwind() { self.vm.exit_script = false; continue; }
+                self.bc_alias_unwind(0);
                 self.bc_unwind_fds(0, 0); self.update_status()?; return Ok(None);
             }
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
+            if self.vm.bc.chunk.is_none() {
+                if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
+            }
+            let i = self.bc_cur_chunk()?.at(self.vm.bc.run.pc)?;
             let m = &mut self.vm.bc;
-            let i = m.chunk.as_ref().ok_or(Invalid)?.at(m.run.pc)?;
             if matches!(m.run.phase, Phase::PrepStdin(_)) {
                 let Phase::PrepStdin(prep) = core::mem::replace(&mut m.run.phase, Phase::Ready) else { return Err(Invalid.into()) };
                 let Some((call, ready)) = self.bc_prep_stdin(prep)? else { return Ok(Some(Step::OutOfFuel)); };
@@ -252,7 +276,7 @@ impl Fiber {
                         r.marks.truncate(i.a as usize);
                     }
                     LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT | code::RSAVE | ASET | ASETA | ELEM | APND | DECL => {}
-                    MARK if i.a == code::M_RENTRY || i.a == M_GLOB || i.a == M_BRACE || decl_mark_flags(i.a).is_some() || code::line_mark(i.a).is_some() => {}
+                    MARK if i.a == code::M_RENTRY || i.a == M_GLOB || i.a == M_BRACE || i.a == code::M_ALIAS || i.a == code::M_ALIAS_ARG || decl_mark_flags(i.a).is_some() || code::line_mark(i.a).is_some() => {}
                     _ => return Err(Invalid.into()),
                 }
                 if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
@@ -273,6 +297,8 @@ impl Fiber {
                 END_WORD => if !self.bc_end_word()? {
                     if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
                     continue;
+                } else if self.shell.coverage && self.vm.bc.run.started && !self.vm.bc.run.cond {
+                    self.vm.bc.run.cov_bounds.try_push(self.coverage.len())?;
                 },
                 SET | APND => {
                     let base = r.marks.pop().ok_or(Invalid)?;
@@ -361,11 +387,15 @@ impl Fiber {
                     // a decl-only command keeps the status its DECL op already set.
                     let assigned = if r.fd0 { 0 } else if r.subst { self.last_exit } else { 0 };
                     let st = if i.a == code::ASSIGNED { assigned } else if i.a == code::KEEP { self.last_exit } else { i.a as i32 };
-                    (self.last_exit, r.started, r.subst, r.fd0, r.fd0_dup, r.redir_err) = (st, false, false, false, false, false);
+                    r.cov_bounds.clear();
+                    (self.last_exit, r.started, r.subst, r.fd0, r.fd0_dup, r.redir_err, r.alias_cmd, r.alias_arg0) = (st, false, false, false, false, false, false, false);
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
-                RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
+                RETURN if i.a == EXIT && r.parent.is_none() => {
+                    if self.bc_alias_pop() { continue; }
+                    return Ok(None);
+                }
                 RETURN if i.a == code::FUNC => { self.bc_leave()?; continue; }
                 code::DEF => self.bc_define(&i)?,
                 code::BRK => next = self.bc_jump(&i)?,
@@ -456,6 +486,8 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        if op == code::M_ALIAS { self.vm.bc.run.alias_cmd = true; return Ok(()); }
+        if op == code::M_ALIAS_ARG { self.vm.bc.run.alias_arg0 = true; return Ok(()); }
         let r = &mut self.vm.bc.run;
         if op == M_GLOB { r.split = true; return Ok(()); }
         if op == M_BRACE { r.esc = op; return Ok(()); }
@@ -546,7 +578,7 @@ impl Fiber {
                 let r = &mut self.vm.bc.run;
                 let stage = Stage {
                     env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
-                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), tearing: false, left: 0, shell: i.a == 2, fns,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), aliases: self.vm.bc.aliases.len(), tearing: false, left: 0, shell: i.a == 2, fns,
                 };
                 let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
                 r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
@@ -625,9 +657,22 @@ impl Fiber {
                 (r.open, r.start) = (true, r.values.len());
                 let prev = if i.op == QUOTED && i.a == i.b && i.a > 0 && i.a as usize != self.vm.bc.pool.src_len { self.vm.bc.pool.byte(i.a as usize - 1) } else { None };
                 r.word_kind = match prev { Some(b'=') => 1, Some(b'>' | b'<') => 2, _ => 0 };
-                // A bare assignment status follows only substitutions of its own command.
-                if !r.started { (r.started, r.subst, r.cmd_base) = (true, false, r.start); self.bc_count("bash:cmd:SimpleCommand")?; }
-                else if r.word_kind == 0 && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
+        if !self.vm.bc.run.started {
+            let r = &mut self.vm.bc.run;
+            (r.started, r.subst, r.cmd_base, r.cov_mark) = (true, false, r.start, self.coverage.len());
+            r.cov_bounds.clear();
+            if self.bc_alias_pre_cmd() {
+                let count = self.work.cmds.get().checked_add(1).ok_or(Fail::CommandCount)?;
+                if count > self.shell.lim.vals[I_COMMAND_COUNT] { return Err(Fail::CommandCount); }
+                self.work.cmds.set(count);
+            } else {
+                self.bc_count("bash:cmd:SimpleCommand")?;
+            }
+        } else if self.vm.bc.run.word_kind == 0 && !self.vm.bc.run.cond
+            && !(self.vm.bc.run.calls.is_empty() && self.vm.bc.run.parent.is_none() && i.a >= self.vm.bc.own_end)
+        {
+            self.hit_coverage("bash:expansion:word_glob")?;
+        }
                 if self.vm.bc.run.word_kind == 2 {
                     let r = &self.vm.bc.run;
                     let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
