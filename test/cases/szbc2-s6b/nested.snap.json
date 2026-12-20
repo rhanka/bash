@@ -1,6 +1,6 @@
 {
   "case": "szbc2-s6b/nested",
-  "caseHash": "4ff2d8b10271016fe08fb7c557300a2fe12edda8e07a164998c1992467a40f71",
+  "caseHash": "e667bb58b5fa30921fd7861ecb32d603ccf628011b14ef3645390e21dfc09ddb",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -65,8 +65,8 @@
         "X": "1"
       },
       "exitCode": 0,
-      "stderr": "bash: no_such_cmd_s6b: command not found\n",
-      "stdout": "a\nb\n1\n127\n"
+      "stderr": "",
+      "stdout": "a\nb\n1\n"
     },
     {
       "env": {

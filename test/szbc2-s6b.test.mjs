@@ -77,12 +77,14 @@ test("S6b nested argv, custom commands, and timeout match shipped across fuels",
     ["env echo a", 0, "a\n"],
     ["env A=1 echo a", 0, "a\n"],
     ["X=1; env -i foo; echo $X", 0, "custom\n1\n"],
-    ["env a b", 127, ""],
-    ["! env \"$@\" set -o pipefail; echo $?", 0, "1\n"],
+    ["env -u X echo a", 0, "a\n"],
+    ["timeout -s TERM -k 1 1 echo a", 0, "a\n"],
     ["echo a | xargs echo", 0, "a\n"],
     ["echo \"a b\" | xargs -n 1", 0, "a\nb\n"],
     ["echo \"x y\" | xargs -n 1 foo", 0, "custom\ncustom\n"],
+    ["echo a | xargs -d '\\n' echo", 0, "a\n"],
     ["find /d -type f -exec echo {} \\; | sort", 0, "/d/a\n/d/b\n"],
+    ["find /d -type f -exec env echo {} \\; | sort", 0, "/d/a\n/d/b\n"],
     ["find /d -type f -exec foo {} +", 0, "custom\n"],
     ["'time' echo a", 0, "a\n"],
     ["timeout 1 sh -c 'echo inner; sleep 2; echo no'; echo rc=$?", 0, "rc=124\n"],
@@ -105,17 +107,52 @@ test("S6b nested argv, custom commands, and timeout match shipped across fuels",
   if (candidate) assert.ok(exec(candidate, longScript, 1n).yields > 10);
 });
 
-if (candidate) test("S6b standalone bash/sh stay rejected pre-effect and fuzz matches shipped", () => {
-  for (const s of ["echo pre; bash -c 'echo a'", "echo pre; sh -c 'echo a'"]) {
-    for (const fuel of [1n, 4096n, fuels.at(-1)]) {
-      const { r } = exec(candidate, s, fuel);
-      assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err], [2, "completed", "", [], "sh2: unsupported\n"], s);
+if (candidate) test("S6b standalone bash/sh, B1 nested targets, B2 custom precedence, and fuzz", () => {
+  const b1 = [
+    "echo pre; bash -c 'echo a'", "echo pre; sh -c 'echo a'",
+    "env eval 'echo hi'", "echo PRE; env eval 'echo hi'", "echo PRE; timeout 1 eval 'echo hi'",
+    "echo PRE; env source /d/s.sh", "echo PRE; env . /d/s.sh",
+    "echo PRE; echo 'echo hi' | xargs eval", "echo PRE; find /d -type f -exec eval 'echo hi' \\;",
+    "env A=1 eval 'echo hi'", "env env eval 'echo hi'", "X=1; env eval 'echo hi'; echo X=$X",
+    "CMD=eval; echo PRE; env $CMD 'echo hi'", "echo PRE; timeout 1 /d/s.sh",
+    "echo PRE; env /d/s.sh", "echo PRE; env no_such_cmd_s6b", "env a b",
+    "! env \"$@\" set -o pipefail; echo $?", "echo PRE; env -u FOO eval 'echo hi'",
+    "echo PRE; timeout -k 1 -s TERM 1 eval 'echo hi'", "echo PRE; echo hi | xargs -n 1 eval",
+    "echo PRE; find /d -type f -exec echo {} \\; -exec eval 'echo hi' \\;",
+    "echo PRE; find /d -type f -exec env eval 'echo hi' \\;",
+    "echo PRE; command env eval 'echo hi'", "echo PRE; env compgen -c",
+    "echo PRE; 'time' eval 'echo hi'", "echo PRE; env -S 'eval echo hi'",
+  ];
+  for (const s of b1) {
+    for (const fuel of fuels) {
+      const { r } = exec(candidate, s, fuel, { files: { "/d/s.sh": "echo sourced\n", "/d/a": "1" } });
+      assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err], [2, "completed", "", [], "sh2: unsupported\n"], `${s} @${fuel}`);
     }
   }
+  const b2Files = { "/d/s.sh": "echo sourced\n" };
+  for (const [cmds, s] of [
+    [["source"], "echo PRE; source /d/s.sh"], [["source"], "echo PRE; env source /d/s.sh"],
+    [["."], "echo PRE; . /d/s.sh"], [["eval"], "echo PRE; eval 'echo hi'"],
+    [["alias"], "echo PRE; alias a=b"],
+  ]) {
+    for (const fuel of fuels) {
+      const { r } = exec(candidate, s, fuel, { customCommands: cmds, files: b2Files });
+      assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err], [2, "completed", "", [], "sh2: unsupported\n"], `${cmds}:${s} @${fuel}`);
+    }
+  }
+  for (const [cmds, s, ex, out] of [
+    [["echo"], "echo hi", 0, "custom\n"],
+    [["env"], "env eval 'echo hi'", 0, "custom\n"],
+    [["unset"], "X=1; unset X; echo \"[$X]\"", 0, "[]\n"],
+    [["command"], "command echo hi", 0, "hi\n"],
+    [["sh"], "sh -c 'echo hi'", 0, "custom\n"],
+  ]) compare(s, ex, out, { customCommands: cmds, files: b2Files });
   const grammar = [
     "echo a", "foo", "timeout 1 echo b", "timeout 0.05 sleep 1", "timeout 1 foo",
-    "env A=1 echo c", "env -i foo", "echo x | xargs echo", "echo y | xargs foo",
-    "find /d -type f -exec echo {} +", "'time' echo t", ";", "&&", "||", "|",
+    "env A=1 echo c", "env -i foo", "env eval 'echo x'", "timeout 1 eval 'echo x'",
+    "echo x | xargs echo", "echo y | xargs foo", "echo z | xargs eval",
+    "find /d -type f -exec echo {} +", "find /d -type f -exec eval {} \\;",
+    "'time' echo t", ";", "&&", "||", "|",
   ];
   let seed = 0x6b6b4321;
   const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);

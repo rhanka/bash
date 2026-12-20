@@ -17,7 +17,7 @@ fn spawn_s6b(script: &[u8], grants: u8, overrides: &[(&str, u64)], files: &[(&[u
         }
         vfs.op(Op::WriteFile { path: p, data: d, offset: None, truncate: true, mode: None, mtime_ms: None }).map_err(|_| "write")?;
     }
-    let cfg = Config { profile: 1, grants, custom_commands: &["foo"], overrides, ..Config::default() };
+    let cfg = Config { profile: 1, grants, custom_commands: &["foo", "source", "."], overrides, ..Config::default() };
     Fiber::spawn(KRc::try_new_in(Shell::create(vfs, &cfg, 1 << 30).map_err(|_| "shell")?, &meta).map_err(|_| "owner")?, None, &Opts { script, ..Opts::default() }).map_err(|_| "fiber")
 }
 
@@ -138,5 +138,27 @@ fn s6b_cancel_denied_failed_and_long_timeout_pipe() -> Test {
     let mut f = spawn_s6b(&big, G_CUSTOM, &[], &[])?;
     let (r, _) = drive(&mut f, 1, 0, b"", false, 0)?;
     if r.exit != 0 || out(&f).len() != 10_001 { return Err("s6b long flush"); }
+
+    // B1/B2: dynamic/eval/source/./script nested targets and custom source/. reject pre-effect.
+    for s in [
+        b"echo PRE; env eval 'echo hi'".as_slice(),
+        b"echo PRE; timeout 1 eval 'echo hi'",
+        b"echo PRE; env source /d/s.sh",
+        b"echo PRE; env . /d/s.sh",
+        b"echo PRE; echo hi | xargs eval",
+        b"echo PRE; find /d -type f -exec eval {} \\;",
+        b"echo PRE; timeout 1 /d/s.sh",
+        b"CMD=eval; echo PRE; env $CMD 'echo hi'",
+        b"echo PRE; source /d/s.sh",
+        b"echo PRE; . /d/s.sh",
+    ] {
+        for fuel in FUELS {
+            let mut f = spawn_s6b(s, G_CUSTOM, &[], &[(b"/d/s.sh", b"echo s\n")])?;
+            let (r, calls) = drive(&mut f, fuel, 0, b"", false, 0)?;
+            if r.exit != 2 || r.status != Status::Completed || !out(&f).is_empty() || calls != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" {
+                return Err("s6b pre-effect reject");
+            }
+        }
+    }
     Ok(())
 }
