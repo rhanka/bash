@@ -11,13 +11,18 @@ import { Bash, defineCommand } from "../dist/js/index.js";
 import { repoRoot, scratch } from "./helpers.mjs";
 
 // --- begin mirror of docs/host-programs.md (the drift test below keeps the two identical) ---
+// True when target is the root itself or sits under root + sep; a sibling prefix whose
+// name merely starts with the root string (like "/srv/sandbox-work-other") fails.
+function insideRoot(root, target) {
+  return target === root || target.startsWith(root + sep);
+}
+
 // Maps the virtual cwd into hostRoot, rejecting anything that escapes it.
 function resolveChildCwd(hostRoot, cwd) {
   if (!cwd.startsWith("/") || cwd.split("/").includes("..")) return null;
   const root = resolve(hostRoot);
   const target = resolve(root, "." + cwd);
-  if (target !== root && !target.startsWith(root + sep)) return null;
-  return target;
+  return insideRoot(root, target) ? target : null;
 }
 
 function hostNode(hostRoot) {
@@ -328,11 +333,12 @@ test("a cwd that escapes the host root is refused before spawn", async () => {
   assert.equal(resolveChildCwd(hostRoot, ""), null);
   assert.equal(resolveChildCwd(hostRoot, "/work/../../etc"), null);
   assert.equal(resolveChildCwd(hostRoot, "/work/.."), null);
-  // A sibling prefix must not pass: root + sep, not a bare startsWith(root).
-  // resolve(hostRoot + "/.." + basename) would sit next to the root; the sep check stops it.
+  // The root + sep check itself, exercised directly: a sibling prefix shares the root
+  // string but is not the root and not under root + sep.
   const root = resolve(hostRoot);
-  const siblingCwd = "/.." + root.slice(root.lastIndexOf(sep)) + "-other";
-  assert.equal(resolveChildCwd(hostRoot, siblingCwd), null);
+  assert.equal(insideRoot(root, root), true);
+  assert.equal(insideRoot(root, join(root, "work")), true);
+  assert.equal(insideRoot(root, root + "-other"), false);
   assert.ok(join(hostRoot, "work").startsWith(root + sep));
   // The wrapper refuses a hostile ctx.cwd before spawn (mock ctx, no shell involved).
   const command = hostNode(hostRoot);
@@ -399,8 +405,11 @@ test("aborting the execution kills the host child with SIGKILL", async () => {
   const b = newShell();
   const ac = new AbortController();
   // Single quotes inside the JS: the kernel's double-quoted word keeps them intact.
+  // The child ignores SIGTERM on purpose: only the SIGKILL of killSignal can stop it,
+  // so the ESRCH poll below proves the abort did not rely on a SIGTERM it could ignore.
   const js =
     "require('fs').writeFileSync('" + pidFile + "', String(process.pid));" +
+    " process.on('SIGTERM', () => {});" +
     " setTimeout(() => console.log('late'), 30000)";
   const pending = b.exec("host-node -e " + JSON.stringify(js), { signal: ac.signal });
   // Wait until the child has written its pid, then abort.
@@ -436,6 +445,7 @@ test("the guide and this test carry the same wrapper source", () => {
   const doc = readFileSync(join(repoRoot, "docs", "host-programs.md"), "utf8");
   assert.ok(doc.includes(hostNode.toString()), "docs/host-programs.md drifted from the test");
   assert.ok(doc.includes(resolveChildCwd.toString()), "docs/host-programs.md drifted from the test");
+  assert.ok(doc.includes(insideRoot.toString()), "docs/host-programs.md drifted from the test");
   assert.ok(doc.includes(exposeTools.toString()), "docs/host-programs.md drifted from the test");
   assert.ok(!doc.includes("ALLOWED_FLAGS"), "the unreachable flag set must stay removed");
   // The policy table lines must match the guide byte for byte.

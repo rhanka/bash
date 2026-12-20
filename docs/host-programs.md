@@ -57,13 +57,18 @@ import { Bash, defineCommand } from "@sentropic/bash";
 // The only host directory the child may see. The embedder picks it; the virtual cwd is mapped into it.
 const HOST_ROOT = "/srv/sandbox-work";
 
+// True when target is the root itself or sits under root + sep; a sibling prefix whose
+// name merely starts with the root string (like "/srv/sandbox-work-other") fails.
+function insideRoot(root, target) {
+  return target === root || target.startsWith(root + sep);
+}
+
 // Maps the virtual cwd into hostRoot, rejecting anything that escapes it.
 function resolveChildCwd(hostRoot, cwd) {
   if (!cwd.startsWith("/") || cwd.split("/").includes("..")) return null;
   const root = resolve(hostRoot);
   const target = resolve(root, "." + cwd);
-  if (target !== root && !target.startsWith(root + sep)) return null;
-  return target;
+  return insideRoot(root, target) ? target : null;
 }
 
 function hostNode(hostRoot) {
@@ -155,13 +160,15 @@ Notes on the mapping:
   `ctx.fs.readFile()` and pass the content to the child (via stdin, an argument or a temp file you
   create yourself). Never pass a virtual path straight to a host program: it would resolve on the
   host filesystem.
-- `resolveChildCwd` rejects a relative `ctx.cwd`, any `..` segment, and anything whose
-  `path.resolve`d absolute path is neither the root itself nor under `root + path.sep` — so
-  `/work` maps inside the root while `/../etc` or a sibling prefix like `/srv/sandbox-work-other`
-  cannot escape it. **Symlink caveat:** `path.resolve` is purely lexical; a symlink inside
-  `HOST_ROOT` pointing outside it would still be followed by the child. If the directory tree is
-  not fully under your control, canonicalize both sides with `fs.realpathSync` (when the target
-  exists) and compare the real paths the same way.
+- `resolveChildCwd` rejects a relative `ctx.cwd` and any `..` segment, then maps the rest
+  under the root and double-checks the result with `insideRoot`: the resolved target must be
+  the root itself or under `root + path.sep`, so a sibling prefix like
+  `/srv/sandbox-work-other` cannot pass even though it starts with the root string (the `..`
+  rejection already stops `/../etc`; the `insideRoot` check is defense in depth behind it).
+  **Symlink caveat:** `path.resolve` is purely lexical; a symlink inside `HOST_ROOT` pointing
+  outside it would still be followed by the child. If the directory tree is not fully under
+  your control, canonicalize both sides with `fs.realpathSync` (when the target exists) and
+  compare the real paths the same way.
 - The output cap is a single counter of **raw bytes** (`chunk.length` on the `Buffer` chunks,
   no `setEncoding`) shared by stdout and stderr, because that is what the kernel charges
   against `maxOutputSize`. Counting string lengths or capping each stream separately would let
@@ -317,7 +324,11 @@ itself, as the `hostNode` example above does.
 ## Test
 
 `test/docs-host.test.mjs` runs the single-tool example above against a harmless host program
-(`node -e`) and checks the output, the exit code, stdin piping, the positional argument policy,
-cwd containment, the shared output byte cap, abort handling (verifying the child process is
-gone) and the not-found case. A drift test fails if the wrapper source in this guide and in the
-test ever diverge.
+(`node -e`) and checks the output, the exit code, stdin piping, the positional argument policy
+(including the `<file> -e`, `-e -e` and `--input-type=module -e` bypass attempts, proving a
+smuggled script file is never executed), cwd containment (including the `root + path.sep`
+check directly), the shared output byte cap with the truncation notice kept inside the
+`maxOutputSize` budget, abort handling (the child ignores `SIGTERM`, so the test proves
+`SIGKILL` was required and the child process is gone) and the not-found case. It also runs
+the `exposeTools` helper against the documented `host-gh` invocations, allowed and denied.
+A drift test fails if the wrapper sources in this guide and in the test ever diverge.
