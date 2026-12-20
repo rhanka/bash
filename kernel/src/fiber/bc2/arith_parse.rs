@@ -198,3 +198,95 @@ fn step_val<'a>(ast: &mut Ast, src: &[u8], rest: &'a [u8], at: &mut usize, depth
     Ok(Ok(false))
 }
 
+/// Parses an arithmetic expression into an existing `Ast` without `syntax::parser`.
+pub(super) fn parse_into(ast: &mut Ast, src: &[u8], budget: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<ArithId, Error> {
+    let (mut ops, mut vals) = (KVec::<Op>::new_in(budget), KVec::<ArithId>::new_in(budget));
+    let (mut at, mut depth, mut expect_val, mut last_tok) = (0usize, 0u32, true, b"".as_slice());
+    skip_ws(src, &mut at);
+    if at >= src.len() { return Ok(ast.push_arith(ArithExpr::Number(0))?); }
+    loop {
+        work(1).map_err(|()| Error::Work)?;
+        skip_ws(src, &mut at);
+        let rest = src.get(at..).unwrap_or(b"");
+        if expect_val {
+            match step_val(ast, src, rest, &mut at, &mut depth, &mut ops, &mut vals, &mut last_tok, budget)? {
+                Ok(ev) => { expect_val = ev; continue; }
+                Err(id) => return Ok(id),
+            }
+        }
+        if rest.starts_with(b"++") || rest.starts_with(b"--") {
+            let op = if rest.starts_with(b"++") { ArithUnaryOp::Inc } else { ArithUnaryOp::Dec };
+            if let Some(operand) = vals.pop() { vals.try_push(ast.push_arith(ArithExpr::Unary { op, operand, prefix: false })?)?; }
+            at += 2; continue;
+        }
+        if rest.first() == Some(&b'[') {
+            let err = match vals.last().and_then(|id| ast.arith_nodes.get(id.0 as usize).copied()) {
+                Some(ArithExpr::ArrayElement { array, index: Some(index), .. }) => ArithExpr::DoubleSubscript { array, index },
+                _ => ArithExpr::NumberSubscript { number: Span::empty(), error_token: ast.push_bytes(rest)? },
+            };
+            return Ok(ast.push_arith(err)?);
+        }
+        reduce_unaries(ast, &mut ops, &mut vals)?;
+        match rest.first().copied() {
+            None => {
+                reduce_expr(ast, &mut ops, &mut vals, false)?;
+                if !ops.is_empty() { return syn_err(ast, b"syntax error: missing ')'", b""); }
+                return Ok(match vals.pop() { Some(id) => id, None => ast.push_arith(ArithExpr::Number(0))? });
+            }
+            Some(b')') => {
+                reduce_expr(ast, &mut ops, &mut vals, false)?;
+                let nested = match ops.pop() {
+                    Some(Op::Paren) => { depth = depth.saturating_sub(1); at += 1; false }
+                    Some(Op::Nested(b')')) if rest.get(1) == Some(&b')') => { depth = depth.saturating_sub(1); at += 2; true }
+                    _ => return syn_err(ast, b"syntax error", rest),
+                };
+                if let Some(id) = vals.pop() { vals.try_push(ast.push_arith(if nested { ArithExpr::Nested(id) } else { ArithExpr::Group(id) })?)?; }
+            }
+            Some(b']') => {
+                reduce_expr(ast, &mut ops, &mut vals, false)?;
+                match ops.pop() {
+                    Some(Op::Sub(array)) => {
+                        depth = depth.saturating_sub(1);
+                        let index = vals.pop();
+                        vals.try_push(ast.push_arith(ArithExpr::ArrayElement { array, index, string_key: None })?)?; at += 1;
+                    }
+                    Some(Op::Nested(b']')) => {
+                        depth = depth.saturating_sub(1);
+                        if let Some(id) = vals.pop() { vals.try_push(ast.push_arith(ArithExpr::Nested(id))?)?; } at += 1;
+                    }
+                    _ => return syn_err(ast, b"syntax error", rest),
+                }
+            }
+            Some(b'?') => { reduce_bin(ast, &mut ops, &mut vals, 0, false)?; ops.try_push(Op::TernQ)?; last_tok = b"?"; at += 1; expect_val = true; }
+            Some(b':') => {
+                reduce_expr(ast, &mut ops, &mut vals, false)?;
+                if !matches!(ops.pop(), Some(Op::TernQ)) { return syn_err(ast, b"syntax error: invalid arithmetic operator", rest); }
+                ops.try_push(Op::TernC)?; last_tok = b":"; at += 1; expect_val = true;
+            }
+            Some(b',') => { reduce_expr(ast, &mut ops, &mut vals, true)?; ops.try_push(Op::Comma)?; last_tok = b","; at += 1; expect_val = true; }
+            _ => {
+                if let Some((op, len)) = peek_assign(rest) {
+                    let Some(lhs) = vals.pop() else { return syn_err(ast, b"attempted assignment to non-variable", rest); };
+                    let (v, s, k) = match ast.arith_nodes.get(lhs.0 as usize).copied() {
+                        Some(ArithExpr::Var { name, has_dollar: false }) => (name, None, None),
+                        Some(ArithExpr::ArrayElement { array, index, string_key }) => (array, index, string_key),
+                        _ => return syn_err(ast, b"attempted assignment to non-variable", rest),
+                    };
+                    last_tok = rest.get(..len).unwrap_or(b"");
+                    ops.try_push(Op::Assign(op, v, s, k))?; at += len; expect_val = true;
+                } else if let Some((op, prec, len)) = peek_bin(rest) {
+                    reduce_bin(ast, &mut ops, &mut vals, prec, op == ArithBinOp::Pow)?;
+                    last_tok = rest.get(..len).unwrap_or(b"");
+                    ops.try_push(Op::Bin(op, prec))?; at += len; expect_val = true;
+                } else { return syn_err(ast, b"syntax error: invalid arithmetic operator", rest); }
+            }
+        }
+    }
+}
+
+/// Parses a standalone arithmetic expression into `(Ast, ArithId)`.
+pub(in crate::fiber) fn parse(src: &[u8], budget: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<(Ast, ArithId), Error> {
+    let mut ast = Ast::new_in(budget);
+    let id = parse_into(&mut ast, src, budget, work)?;
+    Ok((ast, id))
+}

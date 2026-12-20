@@ -2,6 +2,7 @@
 //! host epochs and finalization. No candidate call enters the frame loop.
 use super::*;
 
+pub(super) mod arith_parse;
 mod arrays;
 mod brace;
 mod builtins;
