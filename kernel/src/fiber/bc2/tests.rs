@@ -617,10 +617,10 @@ fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
     let _ = f.shell.root.op(Op::WriteFile { path: b"/big", data: &[b'q'; 8192], offset: None, truncate: true, mode: None, mtime_ms: None });
     for _ in 0..8 { if !matches!(f.run(1), Step::OutOfFuel) { return Err("cancel yield"); } }
     if f.cancel(CancelReason::Aborted).status != Status::Aborted || f.active.is_some() || f.vm.bc.chunk.is_some() { return Err("s2c1 cancel"); }
-    // S2c-2 admits literal device, host-mount and descriptor targets; dynamic targets still reject.
+    // S2c-2 admits literal device, host-mount and descriptor targets; S6a adds `0<&3`; dynamic targets still reject.
     for script in [b"echo a; f=/m/f; echo hi > \"$f\"".as_slice(), b"echo a; f=/dev/null; echo hi > \"$f\"",
         b"echo a > /o; f=/dev/null; echo hi > \"$f\"", b"f=/dev/null; echo hi > /o > \"$f\"", b"echo a; echo hi > \"$(echo /o)\"",
-        b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi 0<&3", b"foo; echo hi >&$x",
+        b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi >&$x",
         b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a | cat", b"foo; f() { echo a; } > /a; f"] {
         for fuel in [1, u64::MAX] {
             let mut f = spawn(script, &[])?; f.shell.root.mount_host(b"/m", 7).map_err(|_| "mount")?;

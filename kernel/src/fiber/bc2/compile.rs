@@ -213,30 +213,27 @@ const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-
 
 // Rejects non-literal redirect targets before any command executes. A literal target
 // reaches the shared device, host-mount and descriptor services at run time.
-fn static_redir_bad(src: &Pool, w: (u32, u32, u8), dup0: bool, live: &Budget) -> Result<bool, Fail> {
+fn static_redir_bad(src: &Pool, w: (u32, u32, u8)) -> Result<bool, Fail> {
     let (start, end, flags) = w;
     if flags & lex::W_VAR != 0 { return Ok(true); }
     let raw = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
-    let mut unq = KBytes::new_in(live);
-    let target = if flags & lex::W_SPECIAL == 0 { raw } else {
+    if flags & lex::W_SPECIAL != 0 {
         if raw.len() > 2048 { return Ok(true); }
         let (mut i, mut q) = (0, 0u8);
         while let Some(&b) = raw.get(i) {
-            if q == 2 { if b == b'\'' { q = 0; } else { unq.try_push(b)?; } i += 1; continue; }
+            if q == 2 { if b == b'\'' { q = 0; } i += 1; continue; }
             match (b, raw.get(i + 1).copied()) {
                 (b'\'', _) if q == 0 => { q = 2; i += 1; }
                 (b'"', _) => { q ^= 1; i += 1; }
                 (b'\\', Some(b'\n')) => i += 2,
-                (b'\\', Some(c)) if q == 0 || matches!(c, b'$' | b'`' | b'"' | b'\\') => { unq.try_push(c)?; i += 2; }
+                (b'\\', Some(c)) if q == 0 || matches!(c, b'$' | b'`' | b'"' | b'\\') => { i += 2; }
                 (b'$' | b'`', _) => return Ok(true),
                 _ if q == 0 && matches!(b, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') => return Ok(true),
-                _ => { unq.try_push(b)?; i += 1; }
+                _ => { i += 1; }
             }
         }
-        unq.as_slice()
-    };
-    let fd = target.strip_suffix(b"-").filter(|d| !d.is_empty()).unwrap_or(target);
-    Ok(dup0 && !fd.is_empty() && fd.iter().all(u8::is_ascii_digit) && !matches!(fd, b"0" | b"1" | b"2"))
+    }
+    Ok(false)
 }
 
 // Line and pipeline status variables are not maintained by this engine yet.
@@ -1098,25 +1095,26 @@ impl Front {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
         }
         if self.fdef != 0 { return self.fdef_tok(tok, src, code); }
+        let orig = tok;
         // A substitution body ends at its first closing parenthesis, never at the end of
         // input — except for a `)` closing an open array literal, or a backquote body's end.
-        let tok = match tok {
-            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
-            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() && !self.eof => { self.eof = true; Tok::Eof(line, col) }
+        let (tok, close_eof) = match tok {
+            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => (t, false),
+            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() && !self.eof => (Tok::Eof(line, col), true),
             Tok::Op { kind: OP_RP, .. } if self.arr.is_none() => return Ok(Some(End::Unsupported)),
             Tok::Eof(..) if self.capture && !self.eof => return Ok(Some(End::Unsupported)),
-            t => t,
+            t => (t, false),
         };
         if self.child.is_some() {
             let e = self.step_child(src, shell, code)?;
-            self.pending = Some(tok);
+            self.pending = Some(orig);
             return Ok(e);
         }
         if self.scan.is_some() {
             let requeue = self.scan.as_ref().is_some_and(|s| s.kind == K_REDIR || s.kind >= K_BODY);
             return match self.scan_word(src, shell, code)? {
-                Ok(false) => { self.pending = Some(tok); Ok(None) }
-                Ok(true) => { if requeue { self.pending = Some(tok); } Ok(None) }
+                Ok(false) => { self.pending = Some(orig); Ok(None) }
+                Ok(true) => { if requeue { self.pending = Some(orig); } Ok(None) }
                 Err(e) => Ok(Some(e)),
             };
         }
@@ -1164,8 +1162,7 @@ impl Front {
                         if u64::from(e - s) > cap { return Ok(Some(End::Unsupported)); }
                         (s, e, if flags & W_QUOTED != 0 { W_QUOTED } else { W_SPECIAL })
                     };
-                    // A duplication into fd 0 from a descriptor above 2 is not modelled.
-                    if (mode < 3 || mode > 5) && static_redir_bad(src, (start, end, flags), mode > 9 && mode_fd & 15 == 0, self.frames.budget())? {
+                    if (mode < 3 || mode > 5) && static_redir_bad(src, (start, end, flags))? {
                         return Ok(Some(End::Unsupported));
                     }
                     self.redirs.try_push((mode_fd, op_end, start, end, flags))?; self.has_redir = true; Ok(None)
@@ -1184,14 +1181,15 @@ impl Front {
                 self.redir_idx += 1;
                 code.emit(QUOTED, &[op_end, op_end])?;
                 let kind = match mode_fd >> 4 { 3 => K_HERE, 4 | 5 => K_BODY, _ => K_REDIR };
-                if let Some(e) = self.word(tok, (start, end, flags), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
-                if self.pending.is_none() { self.pending = Some(tok); }
+                if let Some(e) = self.word(orig, (start, end, flags), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
+                if self.pending.is_none() { self.pending = Some(orig); }
                 return Ok(None);
             }
             self.redirs.clear();
             self.redir_idx = 0;
             if self.cskip.is_some() { self.cred_close(code)?; }
         }
+        if close_eof { self.eof = true; }
         match tok {
             Tok::Eof(l, c) => {
                 if self.arr.is_some() { return Ok(Some(End::Syntax(l, c, EOF_MSGS[0]))); }
@@ -1225,7 +1223,7 @@ impl Front {
                 let op = src.slice(start as usize, end as usize);
                 if kind == OP_REDIR {
                     // A substitution body opening a command with a redirect (the `$(< file)` shorthand) is a later seam.
-                    if header || self.cred_bad() || self.lj != 0 || (self.capture && self.word == 0 && !self.closed) { return Ok(Some(End::Unsupported)); }
+                    if header || self.cred_bad() || self.lj != 0 || self.decl.is_some() || (self.capture && self.word == 0 && !self.closed) { return Ok(Some(End::Unsupported)); }
                     if !self.had_cmd { self.begin_stage(code)?; self.had_cmd = true; }
                     let (mode, def) = match op {
                         Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0),
@@ -1235,8 +1233,8 @@ impl Front {
                         Some(b">&") => (if self.redir_fd.is_some() { 10 } else { 12 }, 1), Some(b"<&") => (11, 0),
                         _ => return Err(code::Fault::Invalid.into()),
                     };
-                    // The empty piece opening a target follows a `<`, which marks it a redirect word.
-                    self.expect_redir = Some(((mode << 4) | self.redir_fd.take().unwrap_or(def), end - u32::from(mode == 5)));
+                    // The empty piece opening a target follows a `<` or `>`, marking it a redirect word.
+                    self.expect_redir = Some(((mode << 4) | self.redir_fd.take().unwrap_or(def), end - u32::from(mode >= 5)));
                     return Ok(None);
                 }
                 self.closed = false;
@@ -1357,7 +1355,7 @@ impl Front {
                         b"local" => D_LOCAL,
                         _ => D_DECLARE,
                     };
-                    if self.fdepth > 0 { return Ok(Some(End::Unsupported)); } // function scope: unmodelled
+                    if self.fdepth > 0 || self.has_redir { return Ok(Some(End::Unsupported)); } // function scope / redirected decl: unmodelled
                     self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0 });
                     if kind == D_LOCAL {
                         // `local` outside a function reports once per command, before any
