@@ -65,6 +65,10 @@ const S8B_COV = [
   "set -- 'a b' '' 'c d'; IFS=:; printf '<%s>' \"$@\" \"$*\" \"p$@s\" $@ $*; echo",
   "cat <(echo hi); x=$(< nofile); echo $?",
   "echo 2 >&1; set -C; echo 3 >|f; { echo 1; nosuch; echo 2; } >/f 2>&1",
+  "awk 'BEGIN { x=\"kept\"; print (\"no_such_cmd\" | getline x),x; print (\"true\" | getline x),x; print (\"\" | getline x),x }'",
+  "awk 'BEGIN { print (1 ? \"kept\" : \"echo wrong > leak\" | getline x),x; print (0 ? \"skip\" : \"echo chosen\" | getline x),x }'",
+  "awk 'BEGIN { print (1 ? \"echo left\" | getline v : \"echo right\" | getline v),v; print ((1 ? \"echo grouped\" : \"echo other\") | getline),$0 }'",
+  "a=(x); declare a[9007199254740991]=edge; echo \"max:$?:${#a[@]}\"; declare a[9007199254740992]=over; echo \"over:$?:${#a[@]}:${a[9007199254740991]}\"; typeset a[9223372036854775807]=imax ok=1; echo \"imax:$?:${#a[@]}:$ok\"",
 ];
 
 test("S8b residual site spans match shipped strictly", () => {
@@ -88,7 +92,7 @@ if (candMod) test("S8b zero anaDiff, traceDiff and covDiff on full corpus", () =
       assert.deepEqual(analyzeSites(ic, lims, s.script, 100000), analyzeSites(is, lims, s.script, 100000), `ana:${f}:${s.script}`);
       if (noFiles && s.script.length <= 2048) {
         const es = runExec(is.engine, s.script), ec = runExec(ic.engine, s.script);
-        if (!es.done || !ec.done || (ec.exit === 2 && ec.err === "sh2: unsupported\n") || es.exit !== ec.exit || es.out !== ec.out || es.err !== ec.err) continue;
+        if (!es.done || !ec.done || (ec.exit === 2 && ec.err === "sh2: unsupported\n")) continue;
         execMatch++;
         assert.deepEqual(ec.trace, es.trace, `trace:${f}:${s.script}`);
         assert.deepEqual(ec.cov.map((i) => nc[i]), es.cov.map((i) => ns[i]), `cov:${f}:${s.script}`);
