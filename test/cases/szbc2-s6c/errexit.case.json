@@ -6,6 +6,7 @@
     { "script": "set -o pipefail -e; false && echo no; false || echo l; false | true; echo no" },
     { "script": "set -e; f(){ false; echo in; }; if false; then echo no; fi; while false; do echo no; done; if f; then echo y; else echo n; fi; f; echo no" },
     { "script": "set -e; (false; echo no) || echo caught; x=$(echo hi; false; echo no); echo no" },
-    { "script": "set -e; (set +e; false; echo sub); echo s:$?; set +e; false; echo ok" }
+    { "script": "set -e; (set +e; false; echo sub); echo s:$?; set +e; false; echo ok" },
+    { "script": "(set -e; false; echo no); echo bare:$?; (set -e; true && false; echo no); echo and:$?; (set -e; false || false; echo no); echo or:$?; (set -e; f(){ false; echo in; }; f && echo yes; echo after); echo fand:$?; set -e; (false; echo no); echo no" }
   ]
 }

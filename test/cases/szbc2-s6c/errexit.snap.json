@@ -1,6 +1,6 @@
 {
   "case": "szbc2-s6c/errexit",
-  "caseHash": "60043bc91f918fec4a67fa8d3e3969f68a549ed4e0926c79f3511a0144c9edb5",
+  "caseHash": "9fb60a69782d35bb48cfe6a90d32e3b49896e2a17bd0123fd314e079bcb554a7",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -108,6 +108,26 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "sub\ns:0\nok\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:errexit:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": "bare:1\nand:1\nor:1\nfand:1\n"
     }
   ]
 }
