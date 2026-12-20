@@ -14,6 +14,7 @@ mod fdsched;
 mod lex;
 mod pexp;
 mod quote;
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(super) mod sites;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
