@@ -21,7 +21,7 @@ impl Fiber {
         for &(a, b, _, u) in m.fns.iter() {
             if let Some(n) = m.unit_pool(u).and_then(|p| p.slice(a as usize, b as usize)) { names.try_push(bytes_in(n, &self.live)?)?; }
         }
-        for n in names.iter() { self.compgen_push_charged(out, n)?; }
+        for n in names.iter() { self.bc_compgen_push(out, n)?; }
         Ok(())
     }
     pub(in crate::fiber) fn bc_comp_start_f(&mut self, body: u32, name: KBytes, args: KVec<KBytes>, collect: vm::CompgenCollect) -> Result<(), Fail> {
@@ -43,7 +43,7 @@ impl Fiber {
             CompReq::Func { body, name, args, collect } => {
                 let (unit, swap) = self.bc_fn_loc(&name).map_or((self.vm.bc.unit, None), |e| (e.1, e.2));
                 let last = self.vm.bc.run.take_last();
-                if let Err(e) = self.bc_enter(body, unit, swap, &name, args, last) { let _ = self.compgen_restore_comp(&collect); return Err(e); }
+                if let Err(e) = self.bc_enter(body, unit, swap, &name, args, last) { let _ = self.bc_compgen_restore(&collect); return Err(e); }
                 self.vm.bc.run.set_call_comp(collect);
             }
             CompReq::Cmd { cmd, collect } => {
@@ -82,11 +82,11 @@ impl Fiber {
         Ok(())
     }
     pub(super) fn bc_comp_resume(&mut self, mut c: KBox<vm::CompgenCollect>) -> Result<(), Fail> {
-        self.compgen_collect_reply(&mut c)?;
-        self.compgen_restore_comp(&c)?;
-        self.compgen_advance(&mut c).map(drop)
+        self.bc_compgen_reply(&mut c)?;
+        self.bc_compgen_restore(&c)?;
+        self.bc_compgen_advance(&mut c)
     }
-    pub(super) fn bc_comp_unwind(&mut self, c: &vm::CompgenCollect) { let _ = self.compgen_restore_comp(c); }
+    pub(super) fn bc_comp_unwind(&mut self, c: &vm::CompgenCollect) { let _ = self.bc_compgen_restore(c); }
     fn bc_pop_comp_unit(&mut self, prev_unit: u32, child_unit: u32, word_mode: bool, front: compile::Front, checking: Option<Check>, run: dispatch::Run, noglob: bool, line: u32) {
         let m = &mut self.vm.bc;
         let (child_pool, child_chunk, child_spans) = (core::mem::replace(&mut m.pool, Pool::new(&self.live)), m.chunk.take(), core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)));
@@ -106,9 +106,9 @@ impl Fiber {
         if let Some((idx, saved_fd1)) = pipe {
             self.vm.bc.comp_exit = true;
             self.fds.std[1] = saved_fd1;
-            if self.compgen_drain_pipe(&mut collect, idx).is_ok() { let _ = self.compgen_finish(&mut collect, true); }
+            if self.compgen_drain_pipe(&mut collect, idx).is_ok() { let _ = self.bc_compgen_finish(&mut collect, true); }
         }
-        let _ = self.compgen_restore_comp(&collect);
+        let _ = self.bc_compgen_restore(&collect);
         true
     }
     pub(super) fn bc_comp_finish_child(&mut self, word_done: bool) -> Result<(), Fail> {
@@ -121,7 +121,7 @@ impl Fiber {
         } else if word_mode {
             self.compgen_finish_bc_word(&mut collect, &child_vals)?;
         }
-        self.compgen_advance(&mut collect).map(drop)
+        self.bc_compgen_advance(&mut collect)
     }
     pub(super) fn bc_comp_in_word(&self) -> bool { self.vm.bc.comp_stack.last().is_some_and(|s| s.word_mode) }
 }
