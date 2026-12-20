@@ -6,6 +6,7 @@ use crate::limits::I_CALL_DEPTH;
 pub(in crate::fiber::bc2) struct CallFrame {
     ret: u32, unit: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, cundo: usize, stdin_mode: StdinMode,
     params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64, out_procs: KVec<(u32, u32, u32)>, cond_depth: u32, trap_swap: Option<usize>,
+    pub(super) comp: Option<KBox<vm::CompgenCollect>>,
 }
 
 impl Fiber {
@@ -45,8 +46,7 @@ impl Fiber {
         self.bc_fn_entry_loc(name).map(|e| e.0.2)
     }
 
-    pub(in crate::fiber::bc2) fn bc_enter_entry(&mut self, entry: (u32, u32, u32, u32), swap: Option<usize>, name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
-        let (_, _, body, unit) = entry;
+    pub(in crate::fiber::bc2) fn bc_enter(&mut self, body: u32, unit: u32, swap: Option<usize>, name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
         if self.vm.call_depth >= self.shell.lim.vals[I_CALL_DEPTH] { return Err(Fail::CallDepth(bytes_in(name, &self.live)?)); }
         self.vm.bc.run.calls.try_reserve(1)?;
         self.hit_coverage("bash:cmd:Group")?;
@@ -57,6 +57,7 @@ impl Fiber {
             ret: r.pc, unit: caller_unit, values: core::mem::replace(&mut r.values, KVec::new_in(&self.live)), marks: core::mem::replace(&mut r.marks, KVec::new_in(&self.live)),
             loops: r.loops.len(), cundo: r.cundo.len(), stdin_mode: self.fds.input, params: core::mem::replace(&mut self.params, args), undo: r.undo.take(), last, procs: core::mem::take(&mut r.procs), cond_depth: r.cond_depth, trap_swap: swap,
             out_procs: core::mem::replace(&mut r.out_procs, KVec::new_in(&self.live)),
+            comp: None,
         };
         r.calls.try_push(frame)?;
         self.vm.call_depth += 1;
@@ -81,6 +82,7 @@ impl Fiber {
         self.vm.call_depth = self.vm.call_depth.saturating_sub(1);
         self.traps.clamp_err_depth(self.vm.call_depth);
         if let Some(idx) = f.trap_swap { self.bc_trap_swap(idx); }
+        if let Some(c) = f.comp { self.bc_comp_resume(c)?; }
         Ok(())
     }
 
@@ -98,6 +100,7 @@ impl Fiber {
             self.vm.call_depth = self.vm.call_depth.saturating_sub(1);
             self.traps.clamp_err_depth(self.vm.call_depth);
             if let Some(idx) = f.trap_swap { self.bc_trap_swap(idx); }
+            if let Some(c) = f.comp { self.bc_comp_unwind(&c); }
         }
         self.bc_proc_end();
         self.bc_pop_cundo(cundo_to);

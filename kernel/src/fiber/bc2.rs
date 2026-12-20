@@ -10,6 +10,7 @@ mod brace;
 mod builtins;
 pub(super) use builtins::{is_io_builtin, is_wrapper};
 mod code;
+mod comp;
 mod compile;
 mod diag;
 mod dispatch;
@@ -93,6 +94,7 @@ pub(super) struct Saved {
     own_end: u32,
     unit_seq: u32,
     alias_seq: u32,
+    comp_stack: KVec<comp::CompSaved>,
     traps: KVec<traps::TrapFrame>,
 }
 
@@ -108,7 +110,7 @@ pub(super) struct Machine {
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<KRc<Chunk>>,
-// Defined functions: (name_a, name_b, body_pc, unit_id); compile-time body spans for `type`.
+    // Defined functions: (name start, name end, body pc, unit id); body spans for `type`.
     fns: KVec<(u32, u32, u32, u32)>,
     cap_nest: Option<KBox<BcCapture>>,
     fn_spans: KVec<(u32, u32, u32)>,
@@ -118,6 +120,9 @@ pub(super) struct Machine {
     own_end: u32,
     unit_seq: u32,
     alias_seq: u32,
+    comp_req: Option<comp::CompReq>,
+    comp_stack: KVec<comp::CompSaved>,
+    comp_exit: bool,
     traps: KVec<traps::TrapFrame>,
     trap_pre: Option<KBox<traps::TrapPre>>,
     saved: KVec<KBox<Saved>>,
@@ -128,14 +133,16 @@ pub(super) struct Machine {
 }
 
 impl Machine {
+    pub(in crate::fiber) fn active(&self) -> bool { self.chunk.is_some() }
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, blank_done: false, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
-cap_nest: None,
+            cap_nest: None,
             fn_spans: KVec::new_in(live), aliases: KVec::new_in(live), kept_units: KVec::new_in(live),
             cur_unit: 0, own_end: u32::MAX, unit_seq: 0, alias_seq: 0,
+            comp_req: None, comp_stack: KVec::new_in(live), comp_exit: false,
             traps: KVec::new_in(live), trap_pre: None,
             saved: KVec::new_in(live),
             nested_queue: KVec::new_in(live), nested_chunks: KVec::new_in(live),
@@ -347,6 +354,7 @@ impl Fiber {
             own_end: core::mem::replace(&mut m.own_end, u32::MAX),
             unit_seq: core::mem::take(&mut m.unit_seq),
             alias_seq: core::mem::take(&mut m.alias_seq),
+            comp_stack: core::mem::replace(&mut m.comp_stack, KVec::new_in(&self.live)),
             traps: core::mem::replace(&mut m.traps, KVec::new_in(&self.live)),
         };
         m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
@@ -358,11 +366,11 @@ impl Fiber {
         let Some(saved) = self.vm.bc.saved.pop() else { return false; };
         let Saved {
             line, pool, front, run, writing, checking, chunk, fns, fn_spans,
-            aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq, traps, ..
+            aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq, comp_stack, traps, ..
         } = KBox::into_inner(saved);
         let m = &mut self.vm.bc;
-        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans, m.traps) =
-            (pool, front, run, writing, checking, chunk, fns, fn_spans, traps);
+        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans, m.comp_stack, m.traps) =
+            (pool, front, run, writing, checking, chunk, fns, fn_spans, comp_stack, traps);
         (m.aliases, m.kept_units, m.cur_unit, m.own_end, m.unit_seq, m.alias_seq) =
             (aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq);
         self.current_line = line;
@@ -398,6 +406,7 @@ impl Fiber {
             own_end: core::mem::replace(&mut m.own_end, u32::MAX),
             unit_seq: core::mem::take(&mut m.unit_seq),
             alias_seq: core::mem::take(&mut m.alias_seq),
+            comp_stack: core::mem::replace(&mut m.comp_stack, KVec::new_in(&self.live)),
             traps: core::mem::replace(&mut m.traps, KVec::new_in(&self.live)),
         };
         m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
@@ -424,6 +433,8 @@ mod s4c_tests;
 mod s7a_tests;
 #[cfg(test)]
 mod s7b_tests;
+#[cfg(test)]
+mod s7c_tests;
 #[cfg(test)]
 mod s6a_tests;
 #[cfg(test)]
