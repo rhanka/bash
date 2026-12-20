@@ -4941,3 +4941,8 @@ impl Fiber {
         self.eval_cond_binary(*ops.get(op as usize).ok_or(Fail::Unsupported("invalid shell chunk"))?, l, r)
     }
 }
+
+// Declared last so that no shipped source line moves.
+#[cfg(feature = "bc2")]
+#[path = "bc2/redir.rs"]
+pub(super) mod bc_redir;

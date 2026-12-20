@@ -617,10 +617,10 @@ fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
     let _ = f.shell.root.op(Op::WriteFile { path: b"/big", data: &[b'q'; 8192], offset: None, truncate: true, mode: None, mtime_ms: None });
     for _ in 0..8 { if !matches!(f.run(1), Step::OutOfFuel) { return Err("cancel yield"); } }
     if f.cancel(CancelReason::Aborted).status != Status::Aborted || f.active.is_some() || f.vm.bc.chunk.is_some() { return Err("s2c1 cancel"); }
-    for script in [b"foo; echo hi > /m/f".as_slice(), b"foo; echo hi >> /m/f", b"foo; cat < /m/f", b"echo a; f=/m/f; echo hi > \"$f\"",
-        b"foo; echo hi > /dev/null", b"foo; cat < /dev/zero", b"echo a; f=/dev/null; echo hi > \"$f\"",
+    // S2c-2 admits literal device, host-mount and descriptor targets; dynamic targets still reject.
+    for script in [b"echo a; f=/m/f; echo hi > \"$f\"".as_slice(), b"echo a; f=/dev/null; echo hi > \"$f\"",
         b"echo a > /o; f=/dev/null; echo hi > \"$f\"", b"f=/dev/null; echo hi > /o > \"$f\"", b"echo a; echo hi > \"$(echo /o)\"",
-        b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi 1>&2",
+        b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi 0<&3", b"foo; echo hi >&$x",
         b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a | cat", b"foo; f() { echo a; } > /a; f"] {
         for fuel in [1, u64::MAX] {
             let mut f = spawn(script, &[])?; f.shell.root.mount_host(b"/m", 7).map_err(|_| "mount")?;
@@ -630,10 +630,12 @@ fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
             { return Err("s2c1 unsup"); }
         }
     }
-    let mut f = spawn(b"echo a; echo hi > /o", &[])?;
-    f.opts.noclobber = true;
-    let r = finish(&mut f, 1)?;
-    if r.exit != 2 || f.work.cmds.get() != 0 || !output(&f).is_empty() || f.stderr_chunk(64) != b"sh2: unsupported\n" { return Err("s2c1 noclobber"); }
+    // Noclobber, devices and descriptor duplication run through the shared services at each slice.
+    for fuel in [1, 7, u64::MAX] {
+        let mut f = spawn(b"echo a > /o; set -C; echo b > /o; echo $?; echo c >| /o 2>/dev/null; echo d 1>&2 2>&-; cat < /o >&2", &[])?;
+        let r = finish(&mut f, fuel)?;
+        if r.exit != 0 || output(&f) != b"1\n" || f.stderr_chunk(128) != b"bash: /o: cannot overwrite existing file\nd\nc\n" { return Err("s2c2 noclobber"); }
+    }
     Ok(())
 }
 

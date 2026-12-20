@@ -178,6 +178,8 @@ impl Fiber {
                 })
             }
             (Pending::Kernel, REQ_FS, Outcome::Failed(_)) => true,
+            // Like shipped, a redirection reads any other reply as an I/O error.
+            (Pending::Redirect | Pending::RedirRead, REQ_FS, _) => true,
             (Pending::Kernel, REQ_DONE, Outcome::Completed | Outcome::Failed(_)) => true,
             (Pending::Kernel, REQ_CLOCK, Outcome::Clock { .. } | Outcome::Failed(_)) => true,
             (Pending::Kernel, REQ_FETCH, Outcome::FetchReply(_) | Outcome::FetchError(_)) => true,
