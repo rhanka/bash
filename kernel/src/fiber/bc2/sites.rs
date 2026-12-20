@@ -46,9 +46,14 @@ fn is_cond_un(w: &[u8]) -> bool {
 }
 fn is_assign(raw: &[u8]) -> Option<bool> {
     let lhs = raw.get(..raw.iter().position(|&c| c == b'=')?)?;
-    if lhs.iter().any(|&c| matches!(c, b'\'' | b'"' | b'\\' | b'$' | b'`')) { return None; }
     let base = lhs.strip_suffix(b"+").unwrap_or(lhs);
-    if identifier(base) { Some(false) } else if base.contains(&b'[') && base.ends_with(b"]") && base.split(|&c| c == b'[').next().is_some_and(identifier) { Some(true) } else { None }
+    let head = base.split(|&c| c == b'[').next().unwrap_or(b"");
+    if head.iter().any(|&c| matches!(c, b'\'' | b'"' | b'\\' | b'$' | b'`')) { return None; }
+    if identifier(base) { return Some(false); }
+    let (lb, mut d, mut esc) = (base.iter().position(|&c| c == b'[')?, 0u32, false);
+    if !base.ends_with(b"]") || !identifier(head) { return None; }
+    for (i, &c) in base.get(lb..).unwrap_or(b"").iter().enumerate() { if esc { esc = false; } else if c == b'\\' { esc = true; } else if c == b'[' { d += 1; } else if c == b']' { d -= 1; if d == 0 { return (lb + i + 1 == base.len()).then_some(true); } } }
+    None
 }
 fn sl(src: &[u8], s: usize, e: usize) -> &[u8] { src.get(s..e.min(src.len())).unwrap_or(b"") }
 fn fpush_bytes(fbuf: &mut [u8], st: &mut Fold, b: &[u8]) { if let Some(slot) = fbuf.get_mut(st.len..st.len + b.len()) { slot.copy_from_slice(b); } st.len += b.len(); }
@@ -60,6 +65,44 @@ fn is_brace_expand(s: &[u8]) -> bool {
         match c { b'{' => d += 1, b'}' => { d -= 1; if d == 0 { return comma || dots; } } b',' if d == 1 => comma = true, b'.' if d == 1 && inner.get(i + 1) == Some(&b'.') => dots = true, _ => {} }
     }
     false
+}
+fn has_opq(b: &[u8]) -> bool { b.iter().any(|&c| matches!(c, b'$' | b'`' | b'<' | b'>')) }
+fn skip_q(src: &[u8], mut i: usize, lim: usize, q: u8) -> usize {
+    while i < lim { match src.get(i) { Some(b'\\') if q == b'"' => i = (i + 2).min(lim), Some(&c) if c == q => return i + 1, _ => i += 1 } }
+    i
+}
+fn find_glob_bracket(raw: &[u8]) -> Option<usize> {
+    let mut i = 1 + usize::from(matches!(raw.get(1), Some(b'!' | b'^')));
+    if raw.get(i) == Some(&b']') { i += 1; }
+    while i < raw.len() {
+        match raw.get(i).copied().unwrap_or(0) {
+            b'\\' if i + 1 < raw.len() => i += 2,
+            b'[' if raw.get(i + 1).is_some_and(|c| matches!(c, b':' | b'.' | b'=')) => { let d = raw[i + 1]; i += 2; while i + 1 < raw.len() && !(raw[i] == d && raw[i + 1] == b']') { i += 1; } i = (i + 2).min(raw.len()); }
+            b']' => return Some(i), _ => i += 1,
+        }
+    }
+    None
+}
+fn sub_assign_end(src: &[u8], start: usize, lim: usize) -> Option<usize> {
+    let (mut i, mut d) = (start + 1, 1u32);
+    while i < lim && d > 0 { match src.get(i).copied()? { b'\\' => i += 2, q @ (b'\'' | b'"') => i = skip_q(src, i + 1, lim, q), b'[' => { d += 1; i += 1; } b']' => { d -= 1; i += 1; } b'\n' => return None, _ => i += 1 } }
+    (d == 0 && matches!(src.get(i..), Some([b'=', ..]) | Some([b'+', b'=', ..]))).then_some(i)
+}
+fn scan_tok_end(src: &[u8], start: usize, mut i: usize, lim: usize, mut sub_end: usize) -> usize {
+    let mut qd = false;
+    while i < lim {
+        let c = src.get(i).copied().unwrap_or(0); if i >= sub_end && is_delim(c) { break; }
+        match c {
+            b'\\' => i = (i + 2).min(lim),
+            q @ (b'\'' | b'"') => { qd = true; i = skip_q(src, i + 1, lim, q); }
+            b'$' if matches!(src.get(i + 1), Some(b'(' | b'{')) => { let (o, cl) = if src.get(i + 1) == Some(&b'(') { (b'(', b')') } else { (b'{', b'}') }; let mut d = 1u32; i += 2; while i < lim && d > 0 { match src.get(i) { Some(b'\\') => i += 2, Some(&x) if x == o => { d += 1; i += 1; } Some(&x) if x == cl => { d -= 1; i += 1; } _ => i += 1 } } }
+            b'`' => { i += 1; while i < lim { match src.get(i) { Some(b'\\') => i += 2, Some(b'`') => { i += 1; break; } _ => i += 1 } } }
+            b'[' if !qd && i >= sub_end && identifier(sl(src, start, i)) => { if let Some(e) = sub_assign_end(src, i, lim) { sub_end = e; i = e; } else { i += 1; } }
+            b'=' if !qd && i >= sub_end && src.get(i + 1) == Some(&b'(') && is_assign(sl(src, start, i + 1)).is_some() => { let mut d = 1u32; i += 2; while i < lim && d > 0 { match src.get(i) { Some(b'\\') => i += 2, Some(b'(') => { d += 1; i += 1; } Some(b')') => { d -= 1; i += 1; } _ => i += 1 } } }
+            _ => i += 1,
+        }
+    }
+    i
 }
 
 impl<'a, 'w> Ctx<'a, 'w> {
@@ -127,29 +170,40 @@ impl<'a, 'w> Ctx<'a, 'w> {
     fn heredocs(&mut self) -> Result<(), Error> {
         let hds = core::mem::replace(&mut self.hds, KVec::new_in(self.budget));
         for hd in hds.iter() {
-            let (bs, mut be, mut joined, mut lines) = (self.pos, self.pos, false, KVec::<(usize, usize)>::new_in(self.budget));
+            let (bs, mut be, mut joined, mut found, mut lines) = (self.pos, self.pos, false, false, KVec::<(usize, usize)>::new_in(self.budget));
             while self.pos < self.src.len() {
                 let ls = self.pos; while let Some(b) = self.peek() { self.bump(); if b == b'\n' { break; } }
                 let (le, nl) = (self.pos, self.pos > ls && self.src.get(self.pos - 1) == Some(&b'\n'));
                 let l0 = sl(self.src, ls, le).strip_suffix(b"\n").unwrap_or(sl(self.src, ls, le));
                 let l = if hd.strip { let s = l0.iter().position(|&b| b != b'\t').unwrap_or(l0.len()); l0.get(s..).unwrap_or(b"") } else { l0 };
                 self.charge(1 + ((le - ls) as u64).div_ceil(32))?; be = le;
-                if l == hd.delim.as_slice() { break; }
+                if l == hd.delim.as_slice() { found = true; break; }
                 self.hd_used = self.hd_used.saturating_add((le - ls) as u64);
                 if self.hd_used > self.hd_lim { return Err(Error::Work); }
                 if !hd.quoted { if nl && l.iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1 { joined = true; } lines.try_push((ls, le))?; }
             }
             if hd.quoted || lines.is_empty() { continue; }
             let sv = (self.pos, self.line, self.col);
-            if joined {
+            if joined || !found {
                 let (mut pd, mut sub) = (false, false);
-                for &(ls, le) in lines.iter() { let (mut i, mut esc) = (ls, false); while i < le { let c = self.src.get(i).copied().unwrap_or(0); i += 1; if esc { esc = false; pd = false; continue; } if c == b'\\' { esc = true; continue; } if c == b'`' || (pd && c == b'(' && self.src.get(i).copied() != Some(b'(')) { sub = true; } pd = c == b'$'; } }
+                for &(ls, le) in lines.iter() {
+                    let (mut i, mut esc) = (ls, false);
+                    while i < le {
+                        let c = self.src.get(i).copied().unwrap_or(0); i += 1;
+                        if esc { esc = false; pd = false; continue; }
+                        if c == b'\\' { esc = true; continue; }
+                        if c == b'`' || (pd && c == b'(' && self.src.get(i).copied() != Some(b'(')) { sub = true; }
+                        if pd && c == b'{' && sl(self.src, i, le).iter().take_while(|&&x| x != b'}').any(|&x| x == b'[' || x == b'@') { sub = true; }
+                        pd = c == b'$';
+                    }
+                }
                 if sub { self.opaque_site(Span::new(bs, be))?; }
             } else {
                 for &(ls, le) in lines.iter() {
                     self.pos = ls;
                     while self.pos < le { match self.peek() { Some(b'\\') => { self.bump(); if self.pos < le { self.bump(); } self.charge(1)?; } Some(b'$') | Some(b'`') if !self.scan_dollar(true, &mut Fold { len: 0, dyn_: true, pilot: false, opaque: false }, le)? => { self.bump(); } Some(b'$') | Some(b'`') => {} _ => { self.bump(); } } }
                 }
+                if core::mem::take(&mut self.word_opq) { self.opaque_site(Span::new(bs, be))?; }
             }
             (self.pos, self.line, self.col) = sv;
         }
