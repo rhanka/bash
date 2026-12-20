@@ -7,7 +7,7 @@ pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super
 // Unquoted glob bytes (`*`, `?`, `[`) and an unquoted `{`.
 pub(super) const W_GLOB: u8 = 64; pub(super) const W_BRACE: u8 = 128;
 pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_REDIR: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6; pub(super) const OP_CASE: u8 = 7;
-const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1;
+const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1; const Q_BQ: u8 = b'`';
 
 #[derive(Clone, Copy)]
 pub(super) enum Tok { Eof(u32, u32), Newline(u32, u32), Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
@@ -246,6 +246,9 @@ impl Lex {
                             self.flags |= W_SPECIAL;
                         }
                     }
+                    // A backquoted span skips quotes and escaped bytes up to its closing backquote.
+                    Some(b'\\') if top == Q_BQ && next == Some(b'\n') => return Err(LexErr::Unsupported),
+                    Some(b'`') if matches!(top, Q_DQ | Q_PAREN) => { if top == Q_PAREN { self.paren_ws = false; } self.push(Q_BQ)?; self.adv(pool, &mut rem, true)?; }
                     Some(b'`') if top != Q_SQ && top != Q_ANSIC => return Err(LexErr::Unsupported),
                     Some(b'\\') if top != Q_SQ && top != Q_ANSIC && next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
                     Some(b'\\') if top != Q_SQ && top != Q_ANSIC => { if top == Q_PAREN { self.paren_ws = false; } self.prev_dollar = false; self.adv2(pool, &mut rem, true)?; }
@@ -319,7 +322,10 @@ impl Lex {
                     }
                     return self.end_word(pool);
                 }
-                (_, Some(b'`')) => return Err(LexErr::Unsupported),
+                (_, Some(b'`')) => {
+                    (self.flags, self.ident, self.prev_dollar) = (self.flags | W_SPECIAL | W_VAR, false, false);
+                    self.push(Q_BQ)?; self.adv(pool, &mut rem, true)?;
+                }
                 (_, Some(b'\\')) if next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
                 (_, Some(b'\\')) => { (self.flags, self.ident, self.prev_dollar) = (self.flags | W_QUOTED | W_SPECIAL, false, false); self.adv2(pool, &mut rem, true)?; }
                 // A quote, escape or expansion before `=` makes the word a command name.

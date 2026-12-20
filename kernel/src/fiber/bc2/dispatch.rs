@@ -2,7 +2,7 @@
 use super::*;
 use super::arrays::{arr_list, ArrR, Stash, F_FIRST};
 use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
-use crate::fiber::array::I_LOOP_ITER;
+use crate::fiber::array::{I_LOOP_ITER, I_SUBST_DEPTH};
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
 use crate::fiber::param::{push_escaped, Kind, Seg};
@@ -365,6 +365,10 @@ impl Fiber {
                 }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
                     let pc = r.pc;
+                    // Each enclosing capture holds its parent: the depth is that chain, at most three.
+                    let (mut depth, mut up, cap) = (0u64, r.parent.as_deref(), self.shell.lim.vals[I_SUBST_DEPTH]);
+                    while let Some(p) = up { (depth, up) = (depth + 1, p.parent.as_deref()); }
+                    if depth >= cap { return Err(Fail::SubstDepth { proc: false, cap }); }
                     let parent = core::mem::replace(r, Run::new(&self.live));
                     let r = &mut self.vm.bc.run;
                     (r.parent, r.pc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc);
@@ -381,6 +385,9 @@ impl Fiber {
                     if !buf.is_empty() { continue; }
                     let mut out = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
                     out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+                    // The captured text obeys the string limit like shipped, in UTF-16 units.
+                    let lim = self.shell.lim.vals[I_STRING_LENGTH];
+                    if out.len() as u64 > lim.saturating_mul(3) || (out.len() as u64 > lim && syntax::utf16_len(&out) > lim) { return Err(Fail::StringLength); }
                     *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
                     let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(r.pc)?;
                     if c.op != CHILD { return Err(Invalid.into()); }
@@ -762,7 +769,7 @@ impl Fiber {
         if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) {
             return self.bc_step(|f| f.eval_arith_text(e));
         }
-        if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
+        if matches!(span.first(), Some(b'(' | b'`')) { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
         // `${#name}` is a length; a bare `$#` stays the positional count via `scalar`.
         if let Some(rest) = span.strip_prefix(b"#") {
             if !rest.is_empty() { return self.bc_step(|f| super::arrays::bc_length(f, rest)); }
