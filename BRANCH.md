@@ -24,6 +24,7 @@ Enable `complete`, `compgen`, `compopt` and `history` in the `bc2` candidate eng
   - `kernel/src/fiber/compgen.rs`
   - `kernel/src/fiber/unset.rs`
   - `kernel/src/fiber/vm.rs`
+  - `test/szbc2-s6b.test.mjs`
   - `test/szbc2-s7c.test.mjs`
   - `test/parity/szbc2-s7c.test.mjs`
   - `test/cases/szbc2-s7c/**`
