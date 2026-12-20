@@ -127,7 +127,7 @@ fn every_successor_and_return_must_be_provable() -> Test {
         (RETURN, &[CAPTURE][..]), (JUMP, &[0]), (STATUS, &[42]), (LIT, &[1, 0]),
         (VAR, &[0, 4]), (QVAR, &[1, 1]), (END_WORD, &[]), (INVOKE, &[0, 0]),
         (INVOKE, &[u32::MAX, 1]), (SET, &[0, 1]), (REDIRECT, &[1, 0]), (ITER, &[1, 0]),
-        (STAGE, &[3, 0]), (STAGE, &[0, 1]), (MARK, &[M_RREST + 1]), (TEST, &[0, 1]),
+        (STAGE, &[3, 0]), (STAGE, &[0, 1]), (MARK, &[M_BRACE + 1]), (TEST, &[0, 1]),
     ] {
         let mut e = Emitter::new(&live);
         e.emit(op, args)?;
@@ -177,7 +177,7 @@ fn child_requires_the_declared_domain_and_return_destination() -> Test {
 #[test]
 fn mixed_word_and_redirection_consume_exactly_their_slots() -> Test {
     let live = budget(1 << 20)?;
-    for fd in [2, 96] {
+    for fd in [2, 207, 208] {
         let mut e = Emitter::new(&live);
         e.emit(VAR, &[0, 1])?;
         e.emit(QUOTED, &[1, 2])?;
@@ -188,7 +188,7 @@ fn mixed_word_and_redirection_consume_exactly_their_slots() -> Test {
         e.emit(REDIRECT, &[fd, 1])?;
         e.emit(INVOKE, &[0, 1])?;
         e.emit(RETURN, &[EXIT])?;
-        if validate(e, ROOT, 3).is_ok() != (fd < 96) { return Err("redirect"); }
+        if validate(e, ROOT, 3).is_ok() != (fd < 208) { return Err("redirect"); }
     }
     Ok(())
 }

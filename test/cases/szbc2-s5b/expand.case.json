@@ -1,0 +1,16 @@
+{
+  "id": "szbc2-s5b/expand",
+  "title": "S5b IFS field splitting, brace expansion and pathname globbing",
+  "steps": [
+    { "script": "x='a b  c'; printf '<%s>' $x; echo; IFS=:; x='a:b::c:'; printf '<%s>' $x; echo; IFS=': '; x=' a : b::c '; printf '<%s>' $x; echo" },
+    { "script": "IFS=; x='a b'; printf '<%s>' $x; echo; IFS=x; x=axxb; printf '<%s>' $x ''; echo; IFS=' '; x=''; printf '<%s>' $x \"$x\" $x$x; echo" },
+    { "script": "echo {a,b} x{a,b}y a{,}b {,} x{,} {a,b}\"\" {a,{b,c}}d {a,b}{1,2}; echo {1..5} {5..1} {a..e} {1..10..3} {a..e..2} {1..3..0}" },
+    { "script": "echo {01..3} {-2..2} {001..010..3} {-5..5..-2} {1..-1} {0..10..2} {10..0..3} {a..z..5} {z..a..5}" },
+    { "script": "echo '{a,b}' {'a',b} \"{a,b}\"{c,d} {{a,b},c} {a,b}{c,{d,e}}; echo { a,b } {a..} {1.5..3} {aa..cc} {a} {} a{b }{ [{a,b}] {a,b}[c]" },
+    { "script": "x={a,b}; y=a*; echo \"$x\" \"$y\"; x='a b'; echo {1,2}$x \"{1,2}$x\" {$x,b}; for i in {a..c}{1,2}; do echo $i; done" },
+    { "script": "echo {a..Z}; echo $?; echo {1..10000} | wc -w" },
+    { "script": "mkdir -p g && cd g && touch a b .h ab ac && echo * .*; echo ? a? a[bc] [[:alpha:]]*; echo nomatch* *.md [z] a[ [a" },
+    { "script": "cd g && touch 'a b' && echo a*; echo a\\* 'a'* \"a*\"; for f in a*; do echo \"[$f]\"; done; x=a; echo $x* \"$x\"* '$x'*" },
+    { "script": "mkdir -p g/d/e && touch g/d/e/f g/d/.g && echo g/d/*/* g/d/.* g/d/*; touch g/c; echo g/{a,c} g/[ab]" }
+  ]
+}

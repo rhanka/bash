@@ -60,7 +60,10 @@ pub(super) const M_CFOR: u32 = 24;
 pub(super) const M_RENTRY: u32 = 25;
 pub(super) const M_RREST: u32 = 26;
 pub(super) const M_DECL: u32 = 27;
-pub(super) const M_LINE: u32 = 28;
+// A word that globs without splitting, and a brace word evaluated at once.
+pub(super) const M_GLOB: u32 = 28;
+pub(super) const M_BRACE: u32 = 29;
+pub(super) const M_LINE: u32 = 30;
 // A packed declare mark always has this bit above the low M_DECL byte; a bare M_DECL stays invalid.
 const M_DECL_PACK: u32 = 0x100;
 pub(super) fn pack_decl(flags: u16) -> u32 { M_DECL | M_DECL_PACK | (u32::from(flags) << 9) }
@@ -333,7 +336,7 @@ impl Check {
             AEND if a <= slots => a * 2,
             INVOKE if b != 0 && a.checked_add(b) == Some(slots) => a * 2,
             TEST if (b & 3) == 1 + u32::from(b >> 2 < T_Z || b >> 2 == T_CASE) && b >> 2 <= T_CINIT && a.checked_add(b & 3) == Some(slots) => (a + u32::from(b >> 2 == T_CASE)) * 2,
-            REDIRECT if a < 96 && b.checked_add(1) == Some(slots) => b * 2,
+            REDIRECT if a < 208 && b.checked_add(1) == Some(slots) => b * 2,
             ITER if a <= slots => {
                 // The iterator retains its list and pushes one element, popping the list at exhaustion.
                 self.join(b, a * 2)?;
@@ -360,7 +363,7 @@ impl Check {
                 self.join(b, (a & 0xFFFF) * 2)?;
                 depth
             }
-            MARK if a <= M_RREST || decl_mark_flags(a).is_some() || line_mark(a).is_some() => depth,
+MARK if (a <= M_BRACE && a != M_DECL) || decl_mark_flags(a).is_some() || line_mark(a).is_some() => depth,
             RSAVE => {
                 self.join(a, depth)?;
                 depth

@@ -105,7 +105,7 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
-  for (const script of ["foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *",
+  for (const script of ["foo; echo ~", "foo; echo " + "x".repeat(4096) + "; echo ~",
     "foo; x=1 echo", "foo; echo x$@", "foo; for ((a;b)); do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o | cat"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
@@ -569,7 +569,9 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   // Stage B constructs admitted by S2b must match the shipped engine.
   const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket",
     "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-case", "a/unsupported-param-default",
-    "a/unsupported-function"]);
+    "a/unsupported-function",
+    // S2c-2: literal host-mount and descriptor redirections.
+    "a/unsupported-redirect-out", "a/unsupported-append", "a/unsupported-redirect-in", "a/unsupported-fd"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
     const old = admitted.has(c.id) ? await runCase(inp, { kernel: baseK }) : null;
@@ -682,15 +684,14 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
   }
   if (!candidate) return;
   for (const [s, ov] of [
-    ["foo; echo hi > /m/f", []], ["foo; echo hi >> /m/f", []], ["foo; cat < /m/f", []], ["echo a; f=/m/x; echo hi > \"$f\"", []],
-    ["foo; echo hi > /dev/null", []], ["foo; echo hi > /dev/stdout", []], ["foo; cat < /dev/zero", []],
-    ["echo a; f=/dev/null; echo hi > \"$f\"", []], ["echo a > /zz; f=/dev/null; echo hi > \"$f\"", []],
+    // S2c-2 admits literal device, host-mount and descriptor targets (test/szbc2-s2c2.test.mjs).
+    ["echo a; f=/m/x; echo hi > \"$f\"", []], ["echo a; f=/dev/null; echo hi > \"$f\"", []], ["echo a > /zz; f=/dev/null; echo hi > \"$f\"", []],
     ["f=/dev/null; echo hi > /a > \"$f\"", []], ["echo a; echo hi > \"$(echo /a)\"", []],
     ["echo a; echo hi > \"${u:-/m/x}\"", []], ["echo a; echo hi > \"$(echo /dev/null)\"", []],
     ["[ -f /a ] 1> \"$x\"", []], ["[ -f /a ] 1> \"$x\"", [{ name: "maxArrayElements", value: 2n }]],
-    ["foo; echo hi 1>&2", []], ["foo; echo hi &> /a", []], ["foo; echo hi >| /a", []], ["foo; cat <> /a", []],
+    ["foo; echo hi 0<&3", []], ["foo; echo hi >&$f", []],
     ["foo; cat <<EOF; echo\nhi\nEOF", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
-    ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo *", []],
+    ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo ~", []],
     ["foo; if true; then echo a; fi > /a | cat", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; exit; }; f", []],
   ])
     for (const fuel of fuels) assert.deepEqual([execVfs(candidate, s, fuel, 0, ov)].map(c => [c.exit, c.err, c.out, c.calls.length, c.dirty.length])[0], [2, "sh2: unsupported\n", "", 0, 0], `${s} @${fuel}`);

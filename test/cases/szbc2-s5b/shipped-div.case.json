@@ -1,0 +1,18 @@
+{
+  "id": "szbc2-s5b/shipped-div",
+  "title": "S5b expansion rows where the shipped core differs from the reference; the candidate reproduces the shipped core",
+  "steps": [
+    {
+      "script": "x=''; printf '<%s>' $x \"$x\" ''$x; echo"
+    },
+    {
+      "script": "echo {a\\,b,c}"
+    },
+    {
+      "script": "touch ab ac && echo a? a[^b] a[!b]"
+    },
+    {
+      "script": "touch k1 k2 && echo k{1,2}*"
+    }
+  ]
+}

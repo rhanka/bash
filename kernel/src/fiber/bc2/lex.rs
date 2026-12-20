@@ -3,7 +3,12 @@
 use super::*;
 use syntax::{DEPTH_CAP, TOKEN_CAP};
 pub(super) const SCAN_STEP: usize = 128;
-pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_IO: u8 = 8; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32; pub(super) const W_EOF_NL: u8 = 64;
+pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super) const W_EQ: u8 = 4; pub(super) const W_IO: u8 = 8; pub(super) const W_VAR: u8 = 16; pub(super) const W_ARITH: u8 = 32;
+// Unquoted glob bytes (`*`, `?`, `[`) and an unquoted `{`.
+pub(super) const W_GLOB: u8 = 64; pub(super) const W_BRACE: u8 = 128;
+// A here-doc body at EOF lacking its trailing newline; only ever set on a redirect
+// target flag word, which the compiler widens to u16 (word flags stay u8).
+pub(super) const W_EOF_NL: u16 = 256;
 pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_REDIR: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6; pub(super) const OP_CASE: u8 = 7;
 const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1;
 
@@ -55,9 +60,12 @@ fn arith_cmd_odd(b: &[u8]) -> bool {
         })
 }
 // Inside `[[ ]]` a single `<` or `>` compares strings.
-fn op_match(a: u8, b: u8, cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
+fn op_match(a: u8, b: u8, third: bool, cond: bool) -> Result<Option<(u8, usize)>, LexErr> {
     Ok(match (a, b) {
         (b'<' | b'>', c) if cond && !matches!(c, b'<' | b'>' | b'(' | b'&' | b'|') => Some((OP_CMP, 1)),
+        // Descriptor, both-stream, read-write and clobber operators; `&>>` takes a third byte.
+        (b'&', b'>') if !cond => Some((OP_REDIR, 2 + usize::from(third))),
+        (b'<', b'&' | b'>') | (b'>', b'&' | b'|') if !cond => Some((OP_REDIR, 2)),
         (b'&', b'>') | (b'|', b'&') | (b'(', b'(')
         | (b'<', b'<' | b'&' | b'>' | b'(') | (b'>', b'&' | b'|' | b'(') => return Err(LexErr::Unsupported),
         (b';', _) => Some((OP_SEMI, 1)),
@@ -315,7 +323,7 @@ impl Lex {
                     while self.at < end { self.adv(pool, &mut rem, false)?; }
                     return self.emit(Tok::Word { start, end: end as u32, flags: W_SPECIAL | W_ARITH, line, col });
                 }
-                (0, Some(c)) => if let Some((kind, len)) = op_match(c, next.unwrap_or(0), self.cond)? {
+                (0, Some(c)) => if let Some((kind, len)) = op_match(c, next.unwrap_or(0), self.byte(pool, self.at + 2) == Some(b'>'), self.cond)? {
                     let (start, line, col) = (self.at as u32, self.line, self.col);
                     for _ in 0..len { self.adv(pool, &mut rem, false)?; }
                     return self.emit(Tok::Op { kind, start, end: self.at as u32, line, col });
@@ -362,7 +370,7 @@ impl Lex {
                     if self.at == self.tok_s { self.ident = syntax::ident_start(c); }
                     else if c == b'=' && self.flags & W_EQ == 0 { if self.ident { self.flags |= W_EQ; } }
                     else if self.flags & W_EQ == 0 { self.ident &= syntax::ident_byte(c); }
-                    if matches!(c, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') { self.flags |= W_SPECIAL; }
+                    if matches!(c, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') { self.flags |= W_SPECIAL | match c { b'{' => W_BRACE, b'~' | b'}' => 0, _ => W_GLOB }; }
                     self.adv(pool, &mut rem, true)?;
                 }
             }
