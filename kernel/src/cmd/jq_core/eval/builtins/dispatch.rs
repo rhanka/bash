@@ -62,7 +62,10 @@ impl Eval {
                 self.emit(v)?;
             }
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
-            | Contains | Inside | Flatten => self.arg_op(b, args, prog, values, meter)?,
+            | Contains | Inside | Flatten | Index | RIndex | Indices => self.arg_op(b, args, prog, values, meter)?,
+            AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
+            | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
+            Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,
             Map | MapValues | WithEntries => self.map_op(b, args, prog, values, meter)?,
             Any | All => self.any_all(b, args, prog, values, meter)?,
             First | Last => self.first_last(b, args, prog, values, meter)?,
@@ -91,19 +94,19 @@ impl Eval {
                 }
                 _ => Ok(Value::Bool(false)),
             },
-            Builtin::LTrimStr | Builtin::RTrimStr => match (input, arg) {
-                (Value::Text(a), Value::Text(b_id)) => {
-                    let (hay, nd) = (values.text(a), values.text(b_id));
-                    meter.charge(nd.len() as u64)?;
-                    let Some(s) = (if b == Builtin::LTrimStr { hay.strip_prefix(nd) } else { hay.strip_suffix(nd) })
-                        else { return Ok(input) };
-                    let mut tmp = KBytes::new_in(values.budget());
-                    tmp.try_extend_from_slice(s)?;
-                    let units = count_units(tmp.as_slice()) as u32;
-                    Ok(Value::Text(values.try_text(tmp.as_slice(), units)?))
-                }
-                _ => Ok(input),
-            },
+            Builtin::LTrimStr | Builtin::RTrimStr => {
+                let Value::Text(a) = input else { return Ok(input) };
+                let b_id = self.coerce_text(values, arg, meter)?;
+                let (hay, nd) = (values.text(a), values.text(b_id));
+                meter.charge(nd.len() as u64)?;
+                let Some(s) = (if b == Builtin::LTrimStr { hay.strip_prefix(nd) } else { hay.strip_suffix(nd) })
+                    else { return Ok(input) };
+                let mut tmp = KBytes::new_in(values.budget());
+                tmp.try_extend_from_slice(s)?;
+                let units = count_units(tmp.as_slice()) as u32;
+                Ok(Value::Text(values.try_text(tmp.as_slice(), units)?))
+            }
+            Builtin::Index | Builtin::RIndex | Builtin::Indices => self.search_op(b, arg, values, meter),
             Builtin::Split => {
                 let Value::Text(src) = input else { return Ok(Value::Null) };
                 let sep = self.coerce_text(values, arg, meter)?;

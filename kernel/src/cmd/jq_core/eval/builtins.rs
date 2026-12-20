@@ -9,7 +9,12 @@ mod cmp;
 mod contains;
 mod conv;
 mod dispatch;
+mod fmt;
+mod fmt_seq;
 mod hof;
+mod re_stream;
+mod regex;
+mod search;
 mod simple;
 mod stream;
 mod walk;
@@ -25,6 +30,8 @@ pub(super) enum Builtin {
     Flatten, Sort, SortBy, GroupBy, Unique, UniqueBy, Min, Max, MinBy, MaxBy, Contains, Inside,
     ToEntries, FromEntries, WithEntries,
     Map, MapValues, Add, Any, All, Range, First, Last, Nth, Limit, Recurse, Paths, LeafPaths,
+    AtBase64, AtBase64d, AtUri, AtCsv, AtTsv, AtSh, AtHtml, AtText, Ascii, Explode, Implode,
+    Index, RIndex, Indices, Test, Match, Capture, Scan, Splits, Sub, Gsub,
 }
 
 impl Builtin {
@@ -36,7 +43,7 @@ impl Builtin {
             b"numbers" => Numbers, b"strings" => Strings, b"scalars" => Scalars,
             b"length" => Length, b"utf8bytelength" => Utf8ByteLen,
             b"keys" => Keys, b"keys_unsorted" => KeysUnsorted, b"has" => Has, b"in" => In,
-            b"tostring" => ToString, b"tonumber" => ToNumber, b"tojson" => ToJson,
+            b"tostring" => ToString, b"tonumber" => ToNumber, b"tojson" | b"@json" => ToJson,
             b"fromjson" => FromJson, b"reverse" => Reverse,
             b"join" => Join, b"split" => Split, b"ascii_downcase" => Downcase,
             b"ascii_upcase" => Upcase, b"startswith" => StartsWith, b"endswith" => EndsWith,
@@ -51,9 +58,20 @@ impl Builtin {
             b"any" => Any, b"all" => All, b"range" => Range,
             b"first" => First, b"last" => Last, b"nth" => Nth, b"limit" => Limit,
             b"recurse" => Recurse, b"paths" => Paths, b"leaf_paths" => LeafPaths,
+            b"@base64" => AtBase64, b"@base64d" => AtBase64d, b"@uri" => AtUri,
+            b"@csv" => AtCsv, b"@tsv" => AtTsv, b"@sh" => AtSh, b"@html" => AtHtml,
+            b"@text" => AtText, b"ascii" => Ascii, b"explode" => Explode, b"implode" => Implode,
+            b"index" => Index, b"rindex" => RIndex, b"indices" => Indices,
+            b"test" => Test, b"match" => Match, b"capture" => Capture, b"scan" => Scan,
+            b"splits" => Splits, b"sub" => Sub, b"gsub" => Gsub,
             _ => return None,
         })
     }
+}
+
+pub(super) fn text_of(values: &mut Values, bytes: &[u8]) -> Result<Value, QueryFail> {
+    let units = super::count_units(bytes) as u32;
+    Ok(Value::Text(values.try_text(bytes, units)?))
 }
 
 pub(super) fn arg_at(prog: &Program, args: Args, mut n: usize) -> Option<u32> {

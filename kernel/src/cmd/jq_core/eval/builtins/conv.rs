@@ -15,7 +15,7 @@ impl Eval {
                 meter.charge(bytes.len() as u64)?;
                 if !bytes.iter().all(|b| b.is_ascii_whitespace()) {
                     if let Some(n) = crate::num::parse_f64_strict(bytes) {
-                        return Ok(Value::Num(n));
+                        return Ok(Value::Num(if n == 0.0 { 0.0 } else { n }));
                     }
                 }
                 let shown = self.compact(values, v, meter)?;
