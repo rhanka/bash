@@ -53,6 +53,10 @@ pub(super) const KIND_SHIFT: u16 = 10;
 // The first operand of a declare command resets its sticky failure.
 pub(super) const F_FIRST: u16 = 1 << 12;
 pub(super) const F_TYPESET: u16 = 1 << 13;
+// Marks every compiled declare operand even when all other flag bits are zero.
+pub(super) const F_DECL: u16 = 1 << 14;
+// Carries word_glob hits (or skips the next raw assign word's hit) before INVOKE.
+pub(super) const F_WG_ONLY: u16 = 1 << 15;
 pub(super) const D_DECLARE: u8 = 0;
 pub(super) const D_READONLY: u8 = 1;
 pub(super) const D_EXPORT: u8 = 2;

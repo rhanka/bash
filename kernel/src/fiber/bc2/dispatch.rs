@@ -494,6 +494,15 @@ impl Fiber {
         }
         // A declare mark packs its flags behind the sentinel bit above the low M_DECL byte.
         if let Some(fl) = decl_mark_flags(op) {
+            if fl == arrays::F_WG_ONLY {
+                let wg = code::decl_mark_wg(op);
+                if wg > 0 {
+                    for _ in 0..wg { self.hit_coverage("bash:expansion:word_glob")?; }
+                } else {
+                    self.vm.bc.run.dflags = arrays::F_WG_ONLY;
+                }
+                return Ok(());
+            }
             let r = &mut self.vm.bc.run;
             (r.dflags, r.dfail) = (fl, r.dfail && fl & F_FIRST == 0);
             let kind = ((fl >> arrays::KIND_SHIFT) & 3) as u8;
@@ -692,7 +701,9 @@ impl Fiber {
                 let nx = self.vm.bc.chunk.as_ref().and_then(|c| c.at(i.next).ok());
                 let imp_for = i.op == LIT && i.a == i.b && i.a as usize >= self.vm.bc.pool.src_len
                     && nx.as_ref().is_some_and(|n| n.op == VAR && self.vm.bc.pool.slice(n.a as usize, n.b as usize) == Some(b"@"));
-                let decl_stub = r.dflags != 0 && i.op == QUOTED && i.a == i.b;
+                let skip_wg = r.dflags == arrays::F_WG_ONLY;
+                if skip_wg { r.dflags = 0; }
+                let decl_stub = skip_wg || (r.dflags != 0 && i.op == QUOTED && i.a == i.b);
                 // A bare assignment status follows only substitutions of its own command.
                 if !r.started { (r.started, r.subst, r.cmd_base) = (true, false, r.start); self.bc_count("bash:cmd:SimpleCommand")?; }
                 else if r.word_kind == 0 && !r.cond && !imp_for && !decl_stub { self.hit_coverage("bash:expansion:word_glob")?; }
@@ -710,7 +721,7 @@ impl Fiber {
                     if self.vm.bc.run.arr.is_some_and(|a| a.assoc) { return Ok(false); }
                     self.vm.bc.run.split = true;
                     let skip_ws = nx.is_some_and(|nx| {
-                        (nx.op == CHILD && nx.a & 2 != 0)
+                        (nx.op == CHILD && nx.a & 6 != 0)
                             || (matches!(nx.op, VAR | QVAR) && self.vm.bc.pool.slice(nx.a as usize, nx.b as usize)
                                 .is_some_and(|n| matches!(n, b"@" | b"*" | b"$@" | b"$*") || (n.first() != Some(&b'#') && arr_list(n).is_some())))
                     });

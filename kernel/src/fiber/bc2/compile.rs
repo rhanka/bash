@@ -201,8 +201,8 @@ impl NormHd {
 struct ArrLit { base: u32, w0: usize, ns: u32, ne: u32 }
 // A declare-family command in progress: kind, attribute flags, option state, arg count, name span and raw fallback.
 #[derive(Clone, Copy)]
-struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32, wg: u8, first_pc: u32, ns: u32, ne: u32, raw: bool }
-use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_TYPESET, F_UPPER, F_VAL, KIND_SHIFT};
+struct DeclSt { kind: u8, flags: u16, opts: bool, no_arr: bool, args: u32, wg: u8, first_pc: u32, ns: u32, ne: u32, raw: bool }
+use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_DECL, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_TYPESET, F_UPPER, F_VAL, F_WG_ONLY, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
@@ -522,6 +522,7 @@ impl Front {
             } else if d.args == 0 && !d.raw && d.kind != D_LOCAL {
                 code.emit(LIT, &[d.ns, d.ne])?;
                 code.emit(END_WORD, &[])?;
+                if d.wg > 0 { code.emit(MARK, &[pack_decl(F_WG_ONLY) | (u32::from(d.wg) << 25)])?; }
                 self.word = 1;
             }
         }
@@ -866,6 +867,15 @@ impl Front {
         self.had_cmd = true;
         Ok(None)
     }
+    // Matches shipped exec_assign_builtin's word_glob pre-pass (vm.rs:2766-2773).
+    fn is_decl_assign(text: &[u8], flags: u8) -> bool {
+        flags & (lex::W_QUOTED | lex::W_SPECIAL) != lex::W_QUOTED
+            && !matches!(text.first(), Some(b'"' | b'\'' | b'\\'))
+            && text.iter().position(|&b| b == b'=').is_some_and(|eq| {
+                let lhs = text.get(..eq).unwrap_or(b"");
+                syntax::identifier(lhs.strip_suffix(b"+").unwrap_or(lhs))
+            })
+    }
     // One operand of a declare-family command: an option word, or `name[=value]`.
     fn decl_word(&mut self, tok: lex::Tok, w: (u32, u32, u8), src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::W_VAR;
@@ -884,6 +894,8 @@ impl Front {
                     d.opts = true;
                 }
             }
+            if flags & W_VAR != 0 { return Ok(Some(End::Unsupported)); }
+            if d.opts && Self::is_decl_assign(text, flags) { code.emit(MARK, &[pack_decl(F_WG_ONLY)])?; }
             self.decl = Some(d);
             return self.word(tok, (start, end, flags), K_ARG, (0, 0), src, shell, code);
         }
@@ -892,24 +904,35 @@ impl Front {
         if d.args == 0 && !d.opts && text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
             if d.wg == 127 { return Ok(Some(End::Unsupported)); }
             if text == b"--" { d.opts = true; d.wg += 1; self.decl = Some(d); return Ok(None); }
-            if text.first() == Some(&b'+') {
-                if text.contains(&b'n') { return Ok(Some(End::Unsupported)); }
-                if d.kind != D_DECLARE || !text.iter().skip(1).any(|&b| matches!(b, b'f' | b'F')) {
-                    d.wg += 1;
-                    self.decl = Some(d);
-                    return Ok(None);
-                }
+            if text.contains(&b'n') { return Ok(Some(End::Unsupported)); }
+            let plus = text.first() == Some(&b'+');
+            if plus && d.kind == D_LOCAL {
+                d.wg += 1;
+                self.decl = Some(d);
+                return Ok(None);
             }
-            let mut bad = text.first() == Some(&b'+');
-            if !bad {
-                for &f in &text[1..] {
-                    let bit = match f {
-                        b'a' => F_INDEX, b'A' => F_ASSOC, b'i' => F_INT, b'l' => F_LOWER, b'u' => F_UPPER,
-                        b'r' => F_READONLY, b'x' => F_EXPORT, b'g' => 0,
-                        b'n' => return Ok(Some(End::Unsupported)),
-                        _ => { bad = true; 0 }
-                    };
-                    d.flags |= bit;
+            if plus && d.kind != D_DECLARE {
+                if text.iter().skip(1).any(|&b| matches!(b, b'i' | b'l' | b'u' | b'x')) {
+                    return Ok(Some(End::Unsupported));
+                }
+                d.wg += 1;
+                self.decl = Some(d);
+                return Ok(None);
+            }
+            let mut bad = false;
+            for &f in &text[1..] {
+                match (plus, f) {
+                    (false, b'a') => d.flags |= F_INDEX,
+                    (true, b'a') => d.no_arr = true,
+                    (false, b'A') => d.flags |= F_ASSOC,
+                    (false, b'i') => d.flags |= F_INT,
+                    (false, b'l') => { if d.kind == D_DECLARE { d.flags &= !F_UPPER; } d.flags |= F_LOWER; }
+                    (false, b'u') => { if d.kind == D_DECLARE { d.flags &= !F_LOWER; } d.flags |= F_UPPER; }
+                    (false, b'r') => d.flags |= F_READONLY,
+                    (false, b'x') => d.flags |= F_EXPORT,
+                    (false, b'g') | (true, b'i' | b'r' | b'f' | b'F') => {}
+                    (true, b'x') => return Ok(Some(End::Unsupported)),
+                    _ => { bad = true; break; }
                 }
             }
             if bad {
@@ -920,6 +943,7 @@ impl Front {
                 }
                 code.emit(LIT, &[d.ns, d.ne])?;
                 code.emit(END_WORD, &[])?;
+                if d.wg > 0 { code.emit(MARK, &[pack_decl(F_WG_ONLY) | (u32::from(d.wg) << 25)])?; }
                 code.emit(LIT, &[start, end])?;
                 code.emit(END_WORD, &[])?;
                 self.word = 2;
@@ -934,10 +958,7 @@ impl Front {
         let eq = text.iter().position(|&b| b == b'=');
         let lhs = text.get(..eq.unwrap_or(text.len())).unwrap_or(b"");
         let Some((base, append)) = assign_lhs(lhs) else { return Ok(Some(End::Unsupported)) };
-        let is_assign = flags & (lex::W_QUOTED | lex::W_SPECIAL) != lex::W_QUOTED
-            && eq.is_some()
-            && syntax::identifier(base);
-        if !is_assign {
+        if !Self::is_decl_assign(text, flags) {
             if d.wg == 127 { return Ok(Some(End::Unsupported)); }
             d.wg += 1;
         }
@@ -950,7 +971,7 @@ impl Front {
             self.decl = Some(d);
             return Ok(None);
         }
-        let mut fl = d.flags | (u16::from(d.kind) << KIND_SHIFT);
+        let mut fl = d.flags | (u16::from(d.kind) << KIND_SHIFT) | F_DECL;
         if append { fl |= F_APP; }
         if d.args == 1 { fl |= F_FIRST; d.first_pc = code.pc()?; }
         self.decl = Some(d);
@@ -958,13 +979,15 @@ impl Front {
             Some(rel) => {
                 let eq = start + rel as u32;
                 fl |= F_VAL;
-                code.emit(MARK, &[pack_decl(fl)])?;
                 if eq + 1 == end && src.byte(end as usize) == Some(b'(') {
+                    if d.no_arr { return Ok(Some(End::Unsupported)); }
+                    code.emit(MARK, &[pack_decl(fl)])?;
                     code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
                     self.arr = Some(ArrLit { base: self.depth, w0: self.word, ns, ne });
                     self.asg = true;
                     return Ok(None);
                 }
+                code.emit(MARK, &[pack_decl(fl)])?;
                 code.emit(QUOTED, &[eq + 1, eq + 1])?;
                 self.word(tok, (eq + 1, end, flags), K_DECL, (ns, ne), src, shell, code)
             }
@@ -1536,7 +1559,7 @@ impl Front {
                         _ => D_DECLARE,
                     };
                     if self.fdepth > 0 || self.has_redir { return Ok(Some(End::Unsupported)); } // function scope / redirected decl: unmodelled
-                    let mut d = DeclSt { kind, flags: if text == b"typeset" { F_TYPESET } else { 0 }, opts: false, args: 0, wg: 0, first_pc: u32::MAX, ns: start, ne: end, raw: false };
+                    let mut d = DeclSt { kind, flags: if text == b"typeset" { F_TYPESET } else { 0 }, opts: false, no_arr: false, args: 0, wg: 0, first_pc: u32::MAX, ns: start, ne: end, raw: false };
                     if kind == D_LOCAL {
                         // `local` outside a function reports once per command, before any
                         // operand; decl_word then consumes the operands without effect.
