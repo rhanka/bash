@@ -5,6 +5,7 @@ use super::*;
 mod arrays;
 mod code;
 mod compile;
+mod diag;
 mod dispatch;
 mod lex;
 mod pexp;
@@ -194,7 +195,7 @@ impl Fiber {
     pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Step {
         let mut t = Diagnostic::new();
         t.push(b"bash: ");
-        if col == 0 { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
+        if col == u32::MAX { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
         else { t.push(b"syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": "); }
         for p in parts { t.push(p); }
         t.push(b"\n");
@@ -213,3 +214,5 @@ mod s4b2_tests;
 mod tests;
 #[cfg(test)]
 mod s4b3_tests;
+#[cfg(test)]
+mod s4c_tests;
