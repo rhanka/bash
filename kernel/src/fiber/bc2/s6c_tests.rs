@@ -90,6 +90,21 @@ fn s6c_trap_syntax_error_and_pre_effect_rejections() -> Result<(), &'static str>
         }
     }
     agree(b"trap 'timeout 1 echo x' EXIT; exit 2", &[], 2, b"x\n")?;
+    for (script, exit, want_out, want_err) in [
+        (b"echo pre; trap 'fi' EXIT; echo top".as_slice(), 0, b"pre\ntop\n".as_slice(), b"bash: trap: Parse error at 1:1: syntax error near unexpected token `fi'\n".as_slice()),
+        (b"echo pre; trap 'echo \"unterm' EXIT; echo top", 2, b"pre\ntop\n", b"bash: line 1: unexpected EOF while looking for matching `\"'\n"),
+        (b"echo pre; trap 'if true; then }; fi' EXIT; exit 7", 7, b"pre\n", b"bash: trap: Parse error at 1:15: syntax error near unexpected token `fi'\n"),
+        (b"echo pre; trap 'echo > )' EXIT; exit 7", 7, b"pre\n", b"bash: trap: Parse error at 1:8: Expected redirection target\n"),
+        (b"echo pre; trap 'echo \"unterm' ERR; false; echo after", 2, b"pre\n", b"bash: line 1: unexpected EOF while looking for matching `\"'\n"),
+    ] {
+        for fuel in FUELS {
+            let mut f = spawn(script, &[])?;
+            let r = finish(&mut f, fuel)?;
+            if r.exit != exit || out(&f) != want_out || f.stderr_chunk(256) != want_err {
+                return Err("s6c trap diag parity");
+            }
+        }
+    }
     for script in [
         b"echo pre; cmd='echo hi'; trap \"$cmd\" EXIT".as_slice(),
         b"echo pre; trap 'eval echo x' EXIT",
@@ -97,6 +112,37 @@ fn s6c_trap_syntax_error_and_pre_effect_rejections() -> Result<(), &'static str>
         b"echo pre; trap \"echo $(date)\" EXIT",
         b"echo pre; f=-p; trap $f EXIT",
         b"echo pre; set -ex; echo ok",
+        b"echo pre; trap 'echo )' EXIT; echo top",
+        b"echo pre; trap 'echo a; }' EXIT; echo top",
+        b"echo pre; trap 'echo )' ERR; false; echo after",
+        b"echo pre; trap 'echo )' 0; echo top",
+        b"echo pre; trap 'echo )' INT; echo top",
+        b"echo pre; trap -- 'echo )' EXIT; echo top",
+        b"echo pre; trap \"echo )\" EXIT; echo top",
+        b"echo pre; trap 'trap \"echo )\" EXIT' EXIT; echo top",
+    ] {
+        reject_pre_effect(script)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn s6c_nested_trap_actions_prevalidated_from_child_fronts() -> Result<(), &'static str> {
+    // A trap set inside a substitution child front must reach the parent's
+    // compile-time pre-validation: valid actions still agree with the
+    // reference behaviour, unparsable ones reject before any effect.
+    agree(b"x=`trap 'echo ok' EXIT; echo cap`; echo \"[$x]:$?\"", &[], 0, b"[cap\nok]:0\n")?;
+    agree(b"x=$(echo outer $(trap 'echo ok' EXIT; echo inner)); echo \"[$x]:$?\"", &[], 0, b"[outer inner ok]:0\n")?;
+    agree(b"cap=$(trap 'echo cap' EXIT; echo body); echo \"cap:$cap\"", &[], 0, b"cap:body\ncap\n")?;
+    for script in [
+        b"x=$(trap 'echo hi; echo )' EXIT; echo cap); echo \"[$x]:$?\"".as_slice(),
+        b"x=`trap 'echo hi; echo )' EXIT; echo cap`; echo \"[$x]:$?\"",
+        b"cat <(trap 'echo hi; echo )' EXIT; echo cap)",
+        b"x=$(cat <(trap 'echo hi; echo )' EXIT; echo cap)); echo \"[$x]:$?\"",
+        b"echo pre; x=$(foo; trap 'echo )' EXIT; echo cap); echo \"[$x]:$?\"",
+        b"x=$(trap 'echo hi; echo )' INT; echo cap); echo \"[$x]:$?\"",
+        b"x=$(trap 'trap \"echo inner; echo )\" EXIT; echo outer' EXIT; echo cap); echo \"[$x]:$?\"",
+        b"x=$(trap 'echo hi > /f; echo )' EXIT; echo cap); echo \"[$x]:$?\"",
     ] {
         reject_pre_effect(script)?;
     }
