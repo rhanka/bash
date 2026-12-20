@@ -81,14 +81,14 @@ const exact = [
 test("SZ-BC2 S5c command substitutions and backquotes match on both cores at each fuel", () => {
   let unsup = 0;
   for (const s of exact) unsup += diff(s, [], true);
-  // Only the stated rejections: a command name, an unclosed or malformed body, process substitutions,
+  // Only the stated rejections: a command name, an unclosed or malformed body, output process substitution,
   // a fourth level, a backslash in a here-doc backquote, a continued backquote line, and a backquote inside
-  // a braced expansion (`readonly` inside a substitution is now admitted after S5a).
-  if (candidate) assert.equal(unsup, 9);
+  // a braced expansion (`readonly` is admitted after S5a; input process substitution after S5c-2).
+  if (candidate) assert.equal(unsup, 8);
 });
 
-// A body opening a command with a redirect, the `$(< file)` shorthand among them, is rejected before any effect
-// in every context (S5c-2 implements the shorthand).
+// A body opening a command with a redirect is rejected before any effect in every context, except the
+// unquoted plain-target `$(< file)` shorthand that S5c-2 models.
 const shorthand = [
   "echo content > f; echo $(< f) $(<f) $( < f ) \"$(< f)\"", "echo content > f; x=$( < f ); echo \"[$x]\" $?",
   "echo content > f; echo $(< f)g; echo a$(< f)b", "echo content > f; [[ $(< f) == content ]] && echo y",
@@ -99,7 +99,8 @@ const shorthand = [
 ];
 
 test("SZ-BC2 S5c a substitution body opening with a redirect is rejected before effects", () => {
-  for (const s of shorthand) assert.equal(diff(s, [], true), Boolean(candidate), s);
+  const unsup = shorthand.flatMap((s, k) => diff(s, [], true) ? [k] : []);
+  if (candidate) assert.deepEqual(unsup, [7, 12, 13]);
 });
 
 test("SZ-BC2 S5c just-bash oracle rows replay on both cores at each fuel", () => {
