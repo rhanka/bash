@@ -488,7 +488,7 @@ impl Front {
             arr: None, decl: None,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
-            fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
+            fdef: 0, fname: (0, 0), fdepth: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
             hd_nl: 0, last_line: 0, deferred: None, word_only: 0,
             in_alias: false, expand_aliases: false, alias_st: false, alias_bad: false, alias_depth: 0, dyn_cmd: false,
         }
