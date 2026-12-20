@@ -27,12 +27,18 @@ Shrink the candidate command-site analysis path (`kernel/src/fiber/bc2/sites.rs`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `kernel/src/fiber/bc2/lex.rs`
   - `test/szbc2-sh8.test.mjs`
+  - `kernel/src/fiber/sites.rs`
+  - `kernel/src/fiber/syntax.rs`
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
 - Note (scope/measurement): `bc2::lex` and `bc2::compile` currently reject bash constructs required by `analyzeSites` (`coproc`, `select`, `time`, prefix assignments, `&>`, `|&`, arbitrary `((...))`, extglobs, arbitrary `${...}`/`=~`, heredoc/backquote edge cases, opaque root recovery). Integrating full `Report` collection into `bc2::lex`/`bc2::compile` with zero S8a/S8b diffs exceeds the 850-line slice cap and risks S7b/S7c conflicts. This PR cuts the measured bloat in `bc2::sites` directly (`Result<T, u8>` error code, zero `KBytes` error strings, drop unused `line`/`col` tracking, table-driven lookups, reuse `quote::utf8_len` / `util::parse_u64` / `syntax::ident_*`, eliminate standalone `bump`/`peek`/`peek_at` calls) and documents the measured split/gap to the 10 KB opt target.
+- `BR-SH8-EX1` (paths: `kernel/src/fiber/sites.rs`, `kernel/src/fiber/syntax.rs`, `test/szbc2-sh8.test.mjs`):
+  - Reason: Round-1 review found that the standalone `bc2::sites` scanner diverged from shipped `meter.work` (including admission flips on malformed function-keyword inputs and 9,430/9,445 corpus scripts because it uses a single-pass scanner instead of `Ast::parse_analysis` + `Report::walk`). Delegating `Report::analyze` to `Ast::parse_analysis` + `Report::walk` under `--features bc2` guarantees exact shipped `analyzeSites`, `meter.work`, and admission outcomes on every input while `fiber::syntax` remains linked.
+  - Impact: Default shipped core (`default = []`) is byte-identical. Switched `--features bc2` core shrinks further (`-20,439 B` raw / `-10,620 B` Node gz-9 vs `256f909c91`; `-32,068 B` raw / `-13,020 B` Node gz-9 vs base `ef0730a7db`). The compacted `bc2::sites` scanner (including the `open_f()` `stmt_cmd = false` parity fix toward shipped) is retained with `#![allow(dead_code)]` for future reuse once `fiber::syntax` is unlinked.
+  - Rollback: Revert the delegation commit on `kernel/src/fiber/sites.rs`, `kernel/src/fiber/syntax.rs`, and the `#![allow(dead_code)]` attribute in `kernel/src/fiber/bc2/sites.rs`.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
