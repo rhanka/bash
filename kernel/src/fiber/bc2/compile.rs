@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_CHECK, M_COND, M_C_POP, M_C_PUSH, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAFE, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 
 // Whether `text` holds `name` as a whole identifier.
 fn has_ident(text: &[u8], name: &[u8]) -> bool {
@@ -62,15 +62,34 @@ impl Fiber {
                 self.vm.bc.front.redir_need(self.cwd.len())
             } else { 1 };
             self.bc_step(|f| f.charge_work(need))?;
+            let in_trap = !self.vm.bc.traps.is_empty();
             let m = &mut self.vm.bc;
             m.front.nounset |= self.opts.nounset;
             if let Some(check) = m.checking.as_mut() {
                 if check.step()? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }
                 continue;
             }
+            if !in_trap && m.front.stage == 3 {
+                if m.trap_pre.is_some() {
+                    if self.bc_trap_pre_step()? == Some(false) { return Ok(Some(self.unsupported())); }
+                    continue;
+                }
+                if let Some(act) = m.front.trap_acts.pop() {
+                    let pre = KBox::try_new_in(traps::TrapPre::new(act, &self.live), &self.live).map_err(|(_, e)| e)?;
+                    m.trap_pre = Some(pre);
+                    continue;
+                }
+                let m = &mut self.vm.bc;
+                m.fn_spans = core::mem::replace(&mut m.front.fn_spans, KVec::new_in(&self.live));
+                m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.pool.len())?);
+                continue;
+            }
             match m.front.stage {
                 0 => if m.front.step_scan(&m.pool.src)? {
-                    if m.front.blank { self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step())); }
+                    if m.front.blank {
+                        if in_trap { if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue; }
+                        self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step()));
+                    }
                     let fast = self.raw_script || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
                     let units = m.front.units;
                     if !fast { m.front.begin_norm(); } else if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); } else {
@@ -97,6 +116,15 @@ impl Fiber {
                             m.front.err = Some(end);
                             continue;
                         }
+                        if in_trap {
+                            match end {
+                                End::Syntax(l, c, msg) => self.bc_trap_diag(l, c, msg)?,
+                                End::Unexpected(l, c, _, _) => self.bc_trap_diag(l, c, b"unexpected token")?,
+                                End::Unsupported => {}
+                            }
+                            if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); }
+                            continue;
+                        }
                         return Ok(Some(match end {
                             End::Unsupported => self.unsupported(),
                             End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg]),
@@ -108,7 +136,7 @@ impl Fiber {
                             }
                         }));
                     }
-                    if m.front.stage == 3 {
+                    if in_trap && m.front.stage == 3 {
                         m.fn_spans = core::mem::replace(&mut m.front.fn_spans, KVec::new_in(&self.live));
                         m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.pool.len())?);
                     }
@@ -116,7 +144,12 @@ impl Fiber {
                     match m.front.lex.step(&mut m.pool) {
                         Ok(tok) => m.front.pending = tok,
                         Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                        Err(lex::LexErr::Unsupported) if in_trap => { if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue; }
                         Err(lex::LexErr::Unsupported) => return Ok(Some(self.unsupported())),
+                        Err(lex::LexErr::Syntax { line, col, msg }) if in_trap => {
+                            self.bc_trap_diag(line, col, msg)?;
+                            if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue;
+                        }
                         Err(lex::LexErr::Syntax { line, col, msg }) => return Ok(Some(self.bc_syntax(line, col, &[msg]))),
                     }
                 },
@@ -136,9 +169,9 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool, wrap_st: u8, shopt_st: u8, cwd_chg: bool, has_rel_redir: bool,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, trap_st: u8, pub(super) trap_depth: u8, pub(super) trap_acts: KVec<KBytes>, unset_args: bool, wrap_st: u8, shopt_st: u8, cwd_chg: bool, has_rel_redir: bool,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
-    child: Option<KBox<Front>>, capture: bool, eof: bool, wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
+    child: Option<KBox<Front>>, capture: bool, eof: bool, pub(super) wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u16)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
@@ -190,7 +223,7 @@ struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32, ns: u32, ne: u32, r
 use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
-struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
+struct PipeState { p_jump: Option<Patch>, p_start: u32, jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
 // One open compound: pending false branch, outer `&&`/`||` site, end patch base, loop head, for header and outer pipe.
 #[derive(Default)]
 // A C-style for keeps its step span in `name`; a case keeps its pending `;&` jump in `fall`.
@@ -320,7 +353,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false, wrap_st: 0, shopt_st: 0, cwd_chg: false, has_rel_redir: false,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, trap_st: 0, trap_depth: 0, trap_acts: KVec::new_in(live), unset_args: false, wrap_st: 0, shopt_st: 0, cwd_chg: false, has_rel_redir: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, eof: false, wd: KBytes::new_in(live), nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
@@ -430,6 +463,10 @@ impl Front {
     }
     fn begin_stage(&mut self, code: &mut Emitter) -> Result<(), Fail> {
         if self.pipe.jump.is_none() {
+            if !self.pipe.active {
+                self.pipe.p_jump = Some(code.branch(JUMP, 0)?);
+                self.pipe.p_start = code.pc()?;
+            }
             self.pipe.jump = Some(code.branch(JUMP, 0)?);
             self.pipe.start = code.pc()?;
         }
@@ -520,15 +557,18 @@ impl Front {
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
-        (self.word, self.set_st, self.unset_args, self.wrap_st, self.shopt_st, self.asg, self.has_redir) = (0, 0, false, 0, 0, false, false); Ok(None)
+        (self.word, self.set_st, self.trap_st, self.unset_args, self.wrap_st, self.shopt_st, self.asg, self.has_redir) = (0, 0, 0, false, 0, 0, false, false); Ok(None)
     }
-    fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn end_pipe(&mut self, and_or: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
         (self.pvar, self.pfatal, self.gjmp, self.cok) = (false, false, false, false);
         let ran = self.pipe.active || self.pipe.jump.is_some();
         if !ran {
             return Ok(self.pipe.neg.then_some(End::Unsupported));
         }
+        let neg = self.pipe.neg;
+        let wrap = neg;
+        let p_jump = self.pipe.p_jump.take();
         if self.pipe.active {
             if self.pipe.jump.is_none() { return Ok(Some(End::Unsupported)); }
             self.finish_stage(false, code)?;
@@ -539,22 +579,47 @@ impl Front {
             if self.pipe.simple { code.emit(MARK, &[M_PIPE_ONE])?; }
         }
         self.pipe.simple = false;
-        if self.pipe.neg {
+        if neg {
             code.emit(NOT, &[])?;
             self.pipe.neg = false;
         }
-        if let Some(site) = self.sc.take() { code.patch(site, code.pc()?)?; }
+        if let Some(pj) = p_jump {
+            if wrap {
+                let over = code.branch(JUMP, 0)?;
+                code.patch(pj, code.pc()?)?;
+                code.emit(MARK, &[M_C_PUSH])?;
+                code.emit(JUMP, &[self.pipe.p_start])?;
+                code.patch(over, code.pc()?)?;
+                code.emit(MARK, &[M_C_POP])?;
+            } else {
+                code.patch(pj, self.pipe.p_start)?;
+            }
+        }
+        if let Some(site) = self.sc.take() {
+            if and_or {
+                code.patch(site, code.pc()?)?;
+            } else {
+                let skip = code.branch(JUMP, 0)?;
+                code.patch(site, code.pc()?)?;
+                code.emit(MARK, &[M_SAFE])?;
+                code.patch(skip, code.pc()?)?;
+            }
+        }
         Ok(None)
     }
     fn end_stmt(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        if let Some(e) = self.end_pipe(code)? { return Ok(Some(e)); }
-        if self.stmt && self.frames.is_empty() { code.emit(MARK, &[M_STMT])?; }
+        if let Some(e) = self.end_pipe(false, code)? { return Ok(Some(e)); }
+        if self.stmt {
+            code.emit(MARK, &[M_CHECK])?;
+            if self.frames.is_empty() { code.emit(MARK, &[M_STMT])?; }
+        }
         self.stmt &= !self.frames.is_empty();
         Ok(None)
     }
     fn check_cmd(&mut self, text: &[u8], shell: &Shell) -> bool {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
+        self.trap_st = u8::from(!custom && text == b"trap");
         self.unset_args = !custom && text == b"unset";
         self.shopt_st = u8::from(text == b"shopt");
         self.wrap_st = if !custom && text == b"command" { 1 } else if !custom && text == b"builtin" { 2 } else { 0 };
@@ -595,7 +660,7 @@ impl Front {
         if st & 6 == 6 {
             if special { return false; }
             if text == b"nounset" { self.nounset = true; return true; }
-            return text == b"pipefail";
+            return matches!(text, b"pipefail" | b"errexit");
         }
         true
     }
@@ -1021,12 +1086,14 @@ impl Front {
             if op != M_FOR { code.emit(MARK, &[op])?; }
             o.top = code.pc()?;
             if k == 4 && op != M_FOR { code.emit(MARK, &[M_TOP])?; }
+            if op != M_FOR { code.emit(MARK, &[M_C_PUSH])?; }
             return Ok(Some(None));
         }
         let Some(o) = self.opens.last_mut() else { return if closing { unexpected } else { Ok(None) } };
         let next = match (text, top) {
             // An empty condition tests the prior status.
             (b"then", Some(2)) => {
+                code.emit(MARK, &[M_C_POP])?;
                 o.site = Some(code.branch(JNZ, 0)?);
                 3
             }
@@ -1039,7 +1106,7 @@ impl Front {
                 self.ends.try_push(code.branch(JUMP, 0)?)?;
                 if let Some(site) = o.site.take() { code.patch(site, code.pc()?)?; }
                 o.els = text == b"else";
-                if o.els { 3 } else { 2 }
+                if o.els { 3 } else { code.emit(MARK, &[M_C_PUSH])?; 2 }
             }
             (b"fi", Some(3)) | (b"done", Some(5)) => {
                 if count == o.n { return unexpected; }
@@ -1075,6 +1142,7 @@ impl Front {
                         code.emit(SET, &[o.name.0, o.name.1])?;
                     }
                 } else {
+                    code.emit(MARK, &[M_C_POP])?;
                     o.site = Some(code.branch(if o.until { JZ } else { JNZ }, 0)?);
                 }
                 5
@@ -1398,7 +1466,7 @@ impl Front {
                         self.had_cmd = false;
                     }
                     OP_BIN if self.had_cmd && matches!(op, Some(b"&&" | b"||")) => {
-                        if let Some(e) = self.end_pipe(code)? { return Ok(Some(e)); }
+                        if let Some(e) = self.end_pipe(true, code)? { return Ok(Some(e)); }
                         self.sc = Some(code.branch(if op == Some(b"&&") { JNZ } else { JZ }, 0)?);
                         self.had_cmd = false;
                     }
@@ -1540,15 +1608,39 @@ impl Front {
                     if !self.check_wrap_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
                 } else if self.shopt_st != 0 {
                     if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
+                } else if self.trap_st != 0 {
+                    if self.trap_st != 2 {
+                        if flags & W_VAR != 0 { return Ok(Some(End::Unsupported)); }
+                        if self.trap_st == 1 && text == b"--" { self.trap_st = 3; }
+                        else if self.trap_st == 1 && text.len() > 1 && text.first() == Some(&b'-') { self.trap_st = 2; }
+                        else if matches!(self.trap_st, 1 | 3) {
+                            if !traps::is_reset(text) && !text.is_empty() {
+                                let mut act = KBytes::new_in(self.frames.budget());
+                                if flags & (W_QUOTED | W_SPECIAL) == W_QUOTED || flags & (W_QUOTED | W_SPECIAL) == 0 {
+                                    act.try_extend_from_slice(text)?;
+                                } else {
+                                    let raw = src.slice(start as usize, end as usize).unwrap_or(b"");
+                                    if !traps::decode_dquote(raw, &mut act)? { return Ok(Some(End::Unsupported)); }
+                                }
+                                if !act.is_empty() { self.trap_acts.try_push(act)?; }
+                            }
+                            self.trap_st = 4;
+                        }
+                    }
                 } else if self.set_st != 0 {
                     if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
                     self.set_st = match self.set_st {
                         1 if text == b"--" => 0,
                         1 | 2 if matches!(text, b"-u" | b"+u" | b"nounset") => { self.nounset = true; 1 }
+                        1 | 2 if matches!(text, b"-e" | b"+e" | b"errexit") => 1,
                         1 if matches!(text, b"-o" | b"+o") => 2,
                         // The shared redirection services read noclobber when each target opens.
                         1 if matches!(text, b"-C" | b"+C") => 1,
                         2 if text == b"noclobber" => 1,
+                        1 if text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && text[1..].iter().all(|&b| matches!(b, b'e' | b'u' | b'C')) => {
+                            if text[1..].contains(&b'u') { self.nounset = true; }
+                            1
+                        }
                         1 if matches!(text.first(), Some(b'-' | b'+')) => return Ok(Some(End::Unsupported)),
                         1 => 0,
                         _ if text == b"pipefail" => 1,
