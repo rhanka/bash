@@ -37,6 +37,10 @@ context, and resolves to `{ stdout, stderr, exitCode }`:
 - `ctx.limits` — the resolved `ExecutionLimits` (`maxOutputSize`, `maxExecutionTimeMs`,
   `maxStringLength`, ...).
 
+Note that `BashOptions` also has opt-in sandboxed `javascript` (`node`/`js-exec`) and `python`
+(`python3`/`python`) flags: those run inside the sandbox, which is a different thing from exposing
+a real host executable as described here.
+
 ## Example: wrapping one host program
 
 The example below exposes `node -e <script>` under the name `host-node`. It is deliberately
@@ -271,20 +275,26 @@ example above does.
   second shell would re-interpret metacharacters (`;`, `` ` ``, `$()`, `>`).
 - **No `"*"` wildcard.** Do not "allow all flags" or "allow any argument" to keep the example
   short. An allow-list that accepts everything is no allow-list: `node` with arbitrary arguments
-  is arbitrary code execution, `gh` with arbitrary arguments can touch your repositories.
+  is arbitrary code execution, `gh` with arbitrary arguments can touch your repositories. Check
+  flags, subcommands and positional arguments — an allow-list that only looks at arguments
+  starting with `-` lets `host-gh repo delete ...` straight through.
 - **No host path from the script.** Do not pass `ctx.cwd` or a script argument directly as a host
-  path. Map virtual paths through a fixed host root you control, and reject anything that
-  escapes it (`..`, absolute host paths).
+  path. Map virtual paths through a fixed host root you control, resolve both sides with
+  `path.resolve`, and reject anything that is not the root itself or under `root + path.sep`
+  (canonicalize with `fs.realpathSync` if symlinks are a concern).
 - **No inherited environment or stdio.** Do not spawn with the default `env`/`stdio`: the child
   would see your secrets and your terminal. Pass a minimal `env` and explicit pipes.
 - **No unbounded output.** A child that prints without limit can exhaust the host memory before
-  the kernel's `maxOutputSize` applies. Cap stdout and stderr yourself, from `ctx.limits`.
+  the kernel's `maxOutputSize` applies. Cap stdout and stderr yourself, from `ctx.limits`, with
+  one shared UTF-8 byte counter.
 - **No ignoring `ctx.signal`.** Without it, an aborted or timed-out execution leaves the host
-  process running.
+  process running. Pass the signal with `killSignal: "SIGKILL"` so the child cannot survive the
+  abort by ignoring `SIGTERM`.
 
 ## Test
 
 `test/docs-host.test.mjs` runs the single-tool example above against a harmless host program
-(`node -e`) and checks the output, the exit code, stdin piping, the argument allow-list, the
-output cap, abort handling and the not-found case. A drift test fails if the wrapper source in
-this guide and in the test ever diverge.
+(`node -e`) and checks the output, the exit code, stdin piping, the positional argument policy,
+cwd containment, the shared output byte cap, abort handling (verifying the child process is
+gone) and the not-found case. A drift test fails if the wrapper source in this guide and in the
+test ever diverge.
