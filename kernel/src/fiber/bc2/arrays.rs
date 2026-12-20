@@ -53,7 +53,6 @@ pub(super) const KIND_SHIFT: u16 = 10;
 // The first operand of a declare command resets its sticky failure.
 pub(super) const F_FIRST: u16 = 1 << 12;
 pub(super) const F_TYPESET: u16 = 1 << 13;
-pub(super) const F_SUB: u16 = 1 << 14;
 pub(super) const D_DECLARE: u8 = 0;
 pub(super) const D_READONLY: u8 = 1;
 pub(super) const D_EXPORT: u8 = 2;

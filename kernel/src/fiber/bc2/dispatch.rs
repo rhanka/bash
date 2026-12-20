@@ -245,7 +245,12 @@ impl Fiber {
                     else { return Err(Invalid.into()) };
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
                 // this instruction parked. The shared driver resumes active frames.
-                if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
+                match self.poll_call(call) {
+                    Ok(Some(step)) => return Ok(Some(step)),
+                    Ok(None) => {}
+                    Err(f @ Fail::Readonly(_)) => { self.bc_cmd_fail(Err(f))?; }
+                    Err(f) => return Err(f),
+                }
                 if self.vm.bc.chunk.is_none() { continue; }
                 continue;
             }
@@ -472,12 +477,7 @@ impl Fiber {
                 let start = !r.started;
                 r.started = true;
                 if start { self.bc_count("bash:cmd:SimpleCommand")?; }
-                if fl & F_FIRST != 0 && (fl & (arrays::F_INDEX | arrays::F_ASSOC | arrays::F_INT | arrays::F_LOWER | arrays::F_UPPER | arrays::F_SUB) != 0 || (kind == arrays::D_DECLARE && fl & (arrays::F_READONLY | arrays::F_EXPORT) != 0)) {
-                    self.hit_coverage("bash:expansion:word_glob")?;
-                }
-                if fl & F_FIRST != 0 && kind == arrays::D_DECLARE && fl & arrays::F_VAL == 0 {
-                    self.hit_coverage("bash:expansion:word_glob")?;
-                }
+                for _ in 0..code::decl_mark_wg(op) { self.hit_coverage("bash:expansion:word_glob")?; }
                 let feat = match kind { arrays::D_READONLY => "bash:builtin:readonly", arrays::D_EXPORT => "bash:builtin:export", arrays::D_LOCAL => "bash:builtin:local", _ if fl & arrays::F_TYPESET != 0 => "bash:builtin:typeset", _ => "bash:builtin:declare" };
                 self.hit_coverage(feat)?;
             }
@@ -668,9 +668,7 @@ impl Fiber {
                 let nx = self.vm.bc.chunk.as_ref().and_then(|c| c.at(i.next).ok());
                 let imp_for = i.op == LIT && i.a == i.b && i.a as usize >= self.vm.bc.pool.src_len
                     && nx.as_ref().is_some_and(|n| n.op == VAR && self.vm.bc.pool.slice(n.a as usize, n.b as usize) == Some(b"@"));
-                let decl_stub = r.dflags != 0 && i.op == QUOTED && i.a == i.b
-                    && ((((r.dflags >> arrays::KIND_SHIFT) & 3) as u8 == arrays::D_LOCAL)
-                        || ((((r.dflags >> arrays::KIND_SHIFT) & 3) as u8 == arrays::D_DECLARE) && r.dflags & arrays::F_VAL == 0));
+                let decl_stub = r.dflags != 0 && i.op == QUOTED && i.a == i.b;
                 // A bare assignment status follows only substitutions of its own command.
                 if !r.started { (r.started, r.subst, r.cmd_base) = (true, false, r.start); self.bc_count("bash:cmd:SimpleCommand")?; }
                 else if r.word_kind == 0 && !r.cond && !imp_for && !decl_stub { self.hit_coverage("bash:expansion:word_glob")?; }
