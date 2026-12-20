@@ -80,16 +80,8 @@ impl<'a, 'w> Ctx<'a, 'w> {
     fn tick(&mut self) -> Result<(), Error> { self.tokens += 1; if self.tokens > TOKEN_CAP { Err(Error::Work) } else { self.charge(1) } }
     fn skip_ws(&mut self) -> Result<(), Error> {
         let mut run = 0u64;
-        loop {
-            match self.peek() {
-                Some(b) if is_ws(b) => { self.bump(); run += 1; if run % SCAN_STEP as u64 == 0 { self.charge(1)?; } }
-                Some(b'\\') if self.peek_at(1) == Some(b'\n') => { self.bump(); self.bump(); self.charge(1)?; }
-                Some(b'#') => { while self.peek().is_some_and(|c| c != b'\n') { self.bump(); run += 1; if run % 32 == 0 { self.charge(1)?; } } break; }
-                _ => break,
-            }
-        }
-        if run > 0 { self.charge(run.div_ceil(32))?; }
-        Ok(())
+        loop { match self.peek() { Some(b) if is_ws(b) => { self.bump(); run += 1; if run % SCAN_STEP as u64 == 0 { self.charge(1)?; } } Some(b'\\') if self.peek_at(1) == Some(b'\n') => { self.bump(); self.bump(); self.charge(1)?; } Some(b'#') => { while self.peek().is_some_and(|c| c != b'\n') { self.bump(); run += 1; if run % 32 == 0 { self.charge(1)?; } } break; } _ => break } }
+        if run > 0 { self.charge(run.div_ceil(32))?; } Ok(())
     }
     fn opaque_site(&mut self, span: Span) -> Result<(), Error> {
         self.report.opaque = true; self.report.pilot = false;
@@ -128,42 +120,38 @@ impl<'a, 'w> Ctx<'a, 'w> {
         Ok(self.report.sites.try_push(Site { span: c.span, dynamic: c.dyn_, indeterminate: c.indet, name: c.name, args: c.args })?)
     }
     fn close_coproc(&mut self, end: usize) -> Result<(), Error> {
-        if let Some(f) = self.frames.last().filter(|f| f.kind == F_COPR && f.phase == 2) {
-            let start = f.start; self.frames.pop(); self.d_pop(); self.opaque_site(Span::new(start, end))?;
-        }
+        let mut e = end; while e > 0 && is_ws(self.src.get(e - 1).copied().unwrap_or(0)) { e -= 1; }
+        while let Some(f) = self.frames.last().filter(|f| f.kind == F_COPR && f.phase == 2) { let start = f.start; self.frames.pop(); self.d_pop(); self.opaque_site(Span::new(start, e.max(start)))?; }
         Ok(())
     }
     fn heredocs(&mut self) -> Result<(), Error> {
         let hds = core::mem::replace(&mut self.hds, KVec::new_in(self.budget));
         for hd in hds.iter() {
+            let (bs, mut be, mut joined, mut lines) = (self.pos, self.pos, false, KVec::<(usize, usize)>::new_in(self.budget));
             while self.pos < self.src.len() {
-                let ls = self.pos;
-                while let Some(b) = self.peek() { self.bump(); if b == b'\n' { break; } }
-                let raw_len = self.pos - ls;
-                let is_end = {
-                    let l = sl(self.src, ls, self.pos);
-                    let l = l.strip_suffix(b"\n").unwrap_or(l);
-                    let l = if hd.strip { let s = l.iter().position(|&b| b != b'\t').unwrap_or(l.len()); l.get(s..).unwrap_or(b"") } else { l };
-                    l == hd.delim.as_slice()
-                };
-                self.charge(1 + (raw_len as u64).div_ceil(32))?;
-                if is_end { break; }
-                self.hd_used = self.hd_used.saturating_add(raw_len as u64);
+                let ls = self.pos; while let Some(b) = self.peek() { self.bump(); if b == b'\n' { break; } }
+                let (le, nl) = (self.pos, self.pos > ls && self.src.get(self.pos - 1) == Some(&b'\n'));
+                let l0 = sl(self.src, ls, le).strip_suffix(b"\n").unwrap_or(sl(self.src, ls, le));
+                let l = if hd.strip { let s = l0.iter().position(|&b| b != b'\t').unwrap_or(l0.len()); l0.get(s..).unwrap_or(b"") } else { l0 };
+                self.charge(1 + ((le - ls) as u64).div_ceil(32))?; be = le;
+                if l == hd.delim.as_slice() { break; }
+                self.hd_used = self.hd_used.saturating_add((le - ls) as u64);
                 if self.hd_used > self.hd_lim { return Err(Error::Work); }
-                if !hd.quoted {
-                    let sv = (self.pos, self.line, self.col); self.pos = ls;
-                    let end = ls + raw_len;
-                    while self.pos < end {
-                        match self.peek() {
-                            Some(b'\\') => { self.bump(); if self.pos < end { self.bump(); } self.charge(1)?; }
-                            Some(b'$') | Some(b'`') if !self.scan_dollar(true, &mut Fold { len: 0, dyn_: true, pilot: false, opaque: false }, end)? => { self.bump(); }
-                            Some(b'$') | Some(b'`') => {}
-                            _ => { self.bump(); }
-                        }
-                    }
-                    (self.pos, self.line, self.col) = sv;
+                if !hd.quoted { if nl && l.iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1 { joined = true; } lines.try_push((ls, le))?; }
+            }
+            if hd.quoted || lines.is_empty() { continue; }
+            let sv = (self.pos, self.line, self.col);
+            if joined {
+                let (mut pd, mut sub) = (false, false);
+                for &(ls, le) in lines.iter() { let (mut i, mut esc) = (ls, false); while i < le { let c = self.src.get(i).copied().unwrap_or(0); i += 1; if esc { esc = false; pd = false; continue; } if c == b'\\' { esc = true; continue; } if c == b'`' || (pd && c == b'(' && self.src.get(i).copied() != Some(b'(')) { sub = true; } pd = c == b'$'; } }
+                if sub { self.opaque_site(Span::new(bs, be))?; }
+            } else {
+                for &(ls, le) in lines.iter() {
+                    self.pos = ls;
+                    while self.pos < le { match self.peek() { Some(b'\\') => { self.bump(); if self.pos < le { self.bump(); } self.charge(1)?; } Some(b'$') | Some(b'`') if !self.scan_dollar(true, &mut Fold { len: 0, dyn_: true, pilot: false, opaque: false }, le)? => { self.bump(); } Some(b'$') | Some(b'`') => {} _ => { self.bump(); } } }
                 }
             }
+            (self.pos, self.line, self.col) = sv;
         }
         Ok(())
     }
@@ -180,28 +168,18 @@ impl<'a, 'w> Ctx<'a, 'w> {
     fn scan_bt(&mut self, bs: usize, lim: usize) -> Result<(), Error> {
         self.d_push()?;
         let (mut esc, mut closed) = (false, false);
-        while self.pos < lim {
-            let b = self.bump().unwrap_or(0); self.charge(1)?;
-            if b == b'\\' { esc = true; if self.pos < lim { self.bump(); } continue; }
-            if b == b'`' { closed = true; break; }
-        }
+        while self.pos < lim { let b = self.bump().unwrap_or(0); self.charge(1)?; if b == b'\\' { esc = true; if self.pos < lim { self.bump(); } continue; } if b == b'`' { closed = true; break; } }
         if !closed { self.d_pop(); return Err(self.err("unexpected EOF while looking for matching ``'")); }
         let be = self.pos;
         if esc { self.d_pop(); return self.opaque_site(Span::new(bs, be)); }
         let (r, toks, hdu, opq, mut sfns, mut ssites) = {
             let mut sub = Ctx::new(sl(self.src, 0, be - 1), self.hd_lim, self.budget, self.work);
             (sub.pos, sub.line, sub.col, sub.tokens, sub.depth, sub.hd_used, sub.report.pilot) = (bs + 1, self.line, self.col, self.tokens, self.depth, self.hd_used, false);
-            let r = sub.run(None);
-            (r, sub.tokens, sub.hd_used, sub.report.opaque, sub.fns, sub.report.sites)
+            (sub.run(None), sub.tokens, sub.hd_used, sub.report.opaque, sub.fns, sub.report.sites)
         };
-        (self.tokens, self.hd_used) = (toks, hdu); self.d_pop(); r?;
-        self.report.opaque |= opq; self.report.pilot = false;
-        for f in sfns.iter() { self.fns.try_push(*f)?; }
-        sfns.clear();
-        while let Some(s) = ssites.pop() {
-            if self.report.sites.len() == SITE_CAP { return Err(Error::Work); }
-            self.report.sites.try_push(s)?;
-        }
+        (self.tokens, self.hd_used) = (toks, hdu); self.d_pop(); r?; self.report.opaque |= opq; self.report.pilot = false;
+        for f in sfns.iter() { self.fns.try_push(*f)?; } sfns.clear();
+        while let Some(s) = ssites.pop() { if self.report.sites.len() == SITE_CAP { return Err(Error::Work); } self.report.sites.try_push(s)?; }
         Ok(())
     }
     fn scan_subst(&mut self, close: u8, lim: usize) -> Result<(), Error> {
@@ -307,76 +285,37 @@ impl<'a, 'w> Ctx<'a, 'w> {
         while self.pos < lim {
             match self.peek().unwrap_or(0) {
                 b'"' => { self.bump(); closed = true; break; }
-                b'\\' => {
-                    self.bump();
-                    match self.peek() {
-                        Some(b'\n') => { self.bump(); }
-                        Some(c) if matches!(c, b'$' | b'`' | b'"' | b'\\') => { let s = self.pos; self.bump_u(); fpush_src(&mut self.fbuf, st, self.src, s, self.pos); }
-                        _ => fpush_bytes(&mut self.fbuf, st, b"\\"),
-                    }
-                    self.charge(1)?;
-                }
+                b'\\' => { self.bump(); match self.peek() { Some(b'\n') => { self.bump(); } Some(c) if matches!(c, b'$' | b'`' | b'"' | b'\\') => { let s = self.pos; self.bump_u(); fpush_src(&mut self.fbuf, st, self.src, s, self.pos); } _ => fpush_bytes(&mut self.fbuf, st, b"\\") } self.charge(1)?; }
                 b'$' | b'`' if self.scan_dollar(true, st, lim)? => {}
                 b'$' if self.peek_at(1).is_some_and(is_var_start) => {
-                    self.bump(); let ns = self.pos;
-                    if ident_start(self.peek().unwrap_or(0)) { while self.peek().is_some_and(is_idb) { self.bump(); } } else { self.bump(); }
-                    let simple = identifier(sl(self.src, ns, self.pos));
-                    self.charge((self.pos.saturating_sub(ns) as u64).div_ceil(32))?;
-                    st.dyn_ = true; st.pilot &= simple;
+                    self.bump(); let ns = self.pos; if ident_start(self.peek().unwrap_or(0)) { while self.peek().is_some_and(is_idb) { self.bump(); } } else { self.bump(); }
+                    let simple = identifier(sl(self.src, ns, self.pos)); self.charge((self.pos.saturating_sub(ns) as u64).div_ceil(32))?; st.dyn_ = true; st.pilot &= simple;
                 }
                 _ => { let s = self.pos; self.bump_u(); fpush_src(&mut self.fbuf, st, self.src, s, self.pos); self.charge(1)?; }
             }
         }
-        if !closed { return Err(self.err("unexpected EOF while looking for matching `\"'")); }
-        Ok(())
+        if !closed { return Err(self.err("unexpected EOF while looking for matching `\"'")); } Ok(())
     }
     fn scan_ansic(&mut self, st: &mut Fold, lim: usize) -> Result<(), Error> {
-        st.pilot = false; self.report.pilot = false;
-        let (mut run, mut closed) = (AnsiRun::default(), false);
-        self.sbuf.clear();
-        let mut end = self.pos;
-        let mut esc = false;
-        while end < lim {
-            let c = *self.src.get(end).unwrap_or(&0);
-            if esc { esc = false; end += 1; continue; }
-            if c == b'\\' { esc = true; end += 1; continue; }
-            if c == b'\'' { break; }
-            end += 1;
-        }
-        let body_end = end;
-        while self.pos < body_end {
-            let used = decode_ansic_step(sl(self.src, self.pos, body_end.min(self.pos + 6)), &mut run, &mut self.sbuf)?;
-            if used == 0 { break; }
-            for _ in 0..used { self.bump(); }
-            self.charge(1)?;
-        }
-        if self.peek() == Some(b'\'') { self.bump(); closed = true; }
-        run.flush(&mut self.sbuf)?;
+        st.pilot = false; self.report.pilot = false; self.sbuf.clear();
+        let (mut run, mut closed, mut end, mut esc) = (AnsiRun::default(), false, self.pos, false);
+        while end < lim { let c = *self.src.get(end).unwrap_or(&0); if esc { esc = false; } else if c == b'\\' { esc = true; } else if c == b'\'' { break; } end += 1; }
+        while self.pos < end { let used = decode_ansic_step(sl(self.src, self.pos, end.min(self.pos + 6)), &mut run, &mut self.sbuf)?; if used == 0 { break; } for _ in 0..used { self.bump(); } self.charge(1)?; }
+        if self.peek() == Some(b'\'') { self.bump(); closed = true; } run.flush(&mut self.sbuf)?;
         if !closed { return Err(self.err("unexpected EOF while looking for matching `''")); }
-        if core::str::from_utf8(self.sbuf.as_slice()).is_err() { st.opaque = true; }
-        fpush_bytes(&mut self.fbuf, st, self.sbuf.as_slice());
-        Ok(())
+        if core::str::from_utf8(self.sbuf.as_slice()).is_err() { st.opaque = true; } fpush_bytes(&mut self.fbuf, st, self.sbuf.as_slice()); Ok(())
     }
     fn scan_extglob(&mut self, lim: usize) -> Result<(), Error> {
         let (mut d, mut dqs, mut bad, mut pi, mut parens) = (0u32, 0u32, false, 0usize, [false; 65]);
         while self.pos < lim {
             let b = self.peek().unwrap_or(0); self.charge(1)?;
             if b == b'"' { self.bump(); if dqs > 0 { self.d_pop(); dqs -= 1; } else { self.d_push()?; dqs += 1; } continue; }
-            if is_ext(b) && self.peek_at(1) == Some(b'(') {
-                self.d_push()?; d += 1; if let Some(s) = parens.get_mut(pi) { *s = true; } pi += 1;
-                self.bump(); self.bump(); continue;
-            }
+            if is_ext(b) && self.peek_at(1) == Some(b'(') { self.d_push()?; d += 1; if let Some(s) = parens.get_mut(pi) { *s = true; } pi += 1; self.bump(); self.bump(); continue; }
             if b == b'(' { if let Some(s) = parens.get_mut(pi) { *s = false; } pi += 1; self.bump(); continue; }
-            if b == b')' && pi > 0 {
-                pi -= 1; if parens.get(pi).copied().unwrap_or(false) { self.d_pop(); d -= 1; }
-                self.bump(); if d == 0 { break; } continue;
-            }
-            if matches!(b, b'$' | b'`' | b'<' | b'>') { bad = true; }
-            self.bump_u();
+            if b == b')' && pi > 0 { pi -= 1; if parens.get(pi).copied().unwrap_or(false) { self.d_pop(); d -= 1; } self.bump(); if d == 0 { break; } continue; }
+            if matches!(b, b'$' | b'`' | b'<' | b'>') { bad = true; } self.bump_u();
         }
-        while dqs > 0 { self.d_pop(); dqs -= 1; }
-        if bad { self.word_opq = true; }
-        Ok(())
+        while dqs > 0 { self.d_pop(); dqs -= 1; } if bad { self.word_opq = true; } Ok(())
     }
     fn scan_word(&mut self, lim: usize) -> Result<(Span, Option<KBytes>, bool, bool, bool), Error> {
         let (start, mut quoted) = (self.pos, false);
