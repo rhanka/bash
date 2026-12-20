@@ -5,14 +5,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { Bash, defineCommand } from "../dist/js/index.js";
 import { repoRoot, scratch } from "./helpers.mjs";
 
 // --- begin mirror of docs/host-programs.md (the drift test below keeps the two identical) ---
-const ALLOWED_FLAGS = new Set(["-e", "--input-type=module"]);
-
 // Maps the virtual cwd into hostRoot, rejecting anything that escapes it.
 function resolveChildCwd(hostRoot, cwd) {
   if (!cwd.startsWith("/") || cwd.split("/").includes("..")) return null;
@@ -24,10 +22,10 @@ function resolveChildCwd(hostRoot, cwd) {
 
 function hostNode(hostRoot) {
   return defineCommand("host-node", async (args, ctx) => {
-    // Positional policy: -e <script> only. The flag must be present and no other positional
-    // argument (a script file, an extra operand) is allowed.
-    const e = args.indexOf("-e");
-    if (e === -1 || args.length !== 2 || args.some((a) => a.startsWith("-") && !ALLOWED_FLAGS.has(a))) {
+    // Positional policy: exactly `-e <script>`, nothing else. `-e` must lead the arguments
+    // and the script must not look like a flag: node executes the first non-flag argument
+    // as a script file, so `host-node <file> -e` would run <file> and ignore `-e`.
+    if (args.length !== 2 || args[0] !== "-e" || args[1].startsWith("-")) {
       return { stdout: "", stderr: `host-node: arguments not allowed: ${args.join(" ")}\n`, exitCode: 2 };
     }
     const childCwd = resolveChildCwd(hostRoot, ctx.cwd);
@@ -121,7 +119,7 @@ test("arguments outside the allow-list are refused before spawn", async () => {
   assert.equal(flag.exitCode, 2);
   assert.equal(flag.stdout, "");
   assert.equal(flag.stderr, "host-node: arguments not allowed: -p 1+1\n");
-  // A positional script file is refused: -e must be present and no other operand allowed.
+  // A positional script file is refused: -e must lead and be the only flag.
   const positional = await b.exec("host-node script.js");
   assert.equal(positional.exitCode, 2);
   assert.equal(positional.stdout, "");
@@ -131,6 +129,53 @@ test("arguments outside the allow-list are refused before spawn", async () => {
   const bare = await b.exec("host-node");
   assert.equal(bare.exitCode, 2);
   assert.equal(bare.stdout, "");
+});
+
+test("a script file smuggled in before -e is never executed", async () => {
+  // evil.js writes a marker when node executes it; the guard must refuse before spawn.
+  const marker = join(hostRoot, "executed-marker");
+  const evil = join(hostRoot, "work", "evil.js");
+  rmSync(marker, { force: true });
+  writeFileSync(evil, `require("fs").writeFileSync(${JSON.stringify(marker)}, "pwned");\n`);
+  const b = newShell();
+  // Relative script file first: node would run it and push "-e" into its argv.
+  const rel = await b.exec("host-node evil.js -e");
+  assert.equal(rel.exitCode, 2);
+  assert.equal(rel.stdout, "");
+  assert.equal(rel.stderr, "host-node: arguments not allowed: evil.js -e\n");
+  // Absolute script file first, through the command directly.
+  const command = hostNode(hostRoot);
+  const abs = await command.execute([evil, "-e"], {
+    cwd: "/work",
+    signal: new AbortController().signal,
+    limits: { maxOutputSize: 1 << 20 },
+    stdin: "",
+  });
+  assert.equal(abs.exitCode, 2);
+  assert.equal(abs.stdout, "");
+  assert.equal(abs.stderr, `host-node: arguments not allowed: ${evil} -e\n`);
+  assert.equal(existsSync(marker), false, "the smuggled script file was executed");
+});
+
+test("flag-shaped bypass attempts are refused before spawn", async () => {
+  const b = newShell();
+  // "-e" as the script: node would parse it as another flag, not as code.
+  const double = await b.exec("host-node -e -e");
+  assert.equal(double.exitCode, 2);
+  assert.equal(double.stdout, "");
+  assert.equal(double.stderr, "host-node: arguments not allowed: -e -e\n");
+  // "--input-type=module" before "-e": only the exact 2-argument shape is allowed.
+  const inputType = await b.exec("host-node --input-type=module -e");
+  assert.equal(inputType.exitCode, 2);
+  assert.equal(inputType.stdout, "");
+  assert.equal(
+    inputType.stderr,
+    "host-node: arguments not allowed: --input-type=module -e\n",
+  );
+  // The exact allowed shape still runs.
+  const ok = await b.exec("host-node -e \"console.log('ok')\"");
+  assert.equal(ok.exitCode, 0);
+  assert.equal(ok.stdout, "ok\n");
 });
 
 test("a cwd that escapes the host root is refused before spawn", async () => {
@@ -235,5 +280,5 @@ test("the guide and this test carry the same wrapper source", () => {
   const doc = readFileSync(join(repoRoot, "docs", "host-programs.md"), "utf8");
   assert.ok(doc.includes(hostNode.toString()), "docs/host-programs.md drifted from the test");
   assert.ok(doc.includes(resolveChildCwd.toString()), "docs/host-programs.md drifted from the test");
-  assert.ok(doc.includes(`const ALLOWED_FLAGS = new Set(["-e", "--input-type=module"]);`));
+  assert.ok(!doc.includes("ALLOWED_FLAGS"), "the unreachable flag set must stay removed");
 });

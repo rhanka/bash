@@ -57,8 +57,6 @@ import { Bash, defineCommand } from "@sentropic/bash";
 // The only host directory the child may see. The embedder picks it; the virtual cwd is mapped into it.
 const HOST_ROOT = "/srv/sandbox-work";
 
-const ALLOWED_FLAGS = new Set(["-e", "--input-type=module"]);
-
 // Maps the virtual cwd into hostRoot, rejecting anything that escapes it.
 function resolveChildCwd(hostRoot, cwd) {
   if (!cwd.startsWith("/") || cwd.split("/").includes("..")) return null;
@@ -70,10 +68,10 @@ function resolveChildCwd(hostRoot, cwd) {
 
 function hostNode(hostRoot) {
   return defineCommand("host-node", async (args, ctx) => {
-    // Positional policy: -e <script> only. The flag must be present and no other positional
-    // argument (a script file, an extra operand) is allowed.
-    const e = args.indexOf("-e");
-    if (e === -1 || args.length !== 2 || args.some((a) => a.startsWith("-") && !ALLOWED_FLAGS.has(a))) {
+    // Positional policy: exactly `-e <script>`, nothing else. `-e` must lead the arguments
+    // and the script must not look like a flag: node executes the first non-flag argument
+    // as a script file, so `host-node <file> -e` would run <file> and ignore `-e`.
+    if (args.length !== 2 || args[0] !== "-e" || args[1].startsWith("-")) {
       return { stdout: "", stderr: `host-node: arguments not allowed: ${args.join(" ")}\n`, exitCode: 2 };
     }
     const childCwd = resolveChildCwd(hostRoot, ctx.cwd);
@@ -138,6 +136,11 @@ console.log(r.exitCode); // 0
 
 Notes on the mapping:
 
+- The argument guard pins the shape to exactly `-e <script>`: `-e` must be `args[0]` and the
+  script must not start with `-`. Checking only that `-e` appears *somewhere* would let
+  `host-node <file> -e` through, and node would execute `<file>` as a script (everything
+  after the script name lands in its `argv`, flags included). A script that starts with
+  `-` is refused too: it would be parsed as another flag, not as code.
 - The child's `cwd` is a **host** directory (the virtual cwd mapped under `HOST_ROOT`), so a
   script that writes files through the host program writes into that host directory, not into the
   virtual FS. If you want the child to read virtual files, copy them out first with
