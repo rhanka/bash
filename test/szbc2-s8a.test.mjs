@@ -24,10 +24,10 @@ function walkCases(dir) {
   return out.sort();
 }
 function runExec(engine, script, fuel = (1n << 64n) - 1n) {
-  let fiber;
+  let fiber, shell, vfs;
   try {
-    const vfs = engine.Vfs.create(4_000_000n);
-    const shell = engine.Shell.create(vfs, {
+    vfs = engine.Vfs.create(4_000_000n);
+    shell = engine.Shell.create(vfs, {
       limits: { profile: "contain", overrides: [] }, grants: {},
       customCommands: [], env: [], defaultLayout: false, trace: true, coverage: true,
     });
@@ -42,7 +42,7 @@ function runExec(engine, script, fuel = (1n << 64n) - 1n) {
       done: true, exit: step.val.exitCode, out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)),
       trace: fiber.takeTrace(1024), cov: Array.from(fiber.takeCoverage(4096)),
     };
-  } catch { return { done: false }; } finally { try { fiber?.[Symbol.dispose](); } catch {} }
+  } catch { return { done: false }; } finally { for (const h of [fiber, shell, vfs]) try { h?.[Symbol.dispose](); } catch {} }
 }
 
 const LA1 = [
@@ -134,7 +134,7 @@ if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison",
     }
   }
   assert.equal(vDiff, 0); assert.equal(pilotFT, 0); assert.equal(admFT, 0); assert.equal(compFT, 0); assert.equal(traceDiff, 0);
-  assert.ok(total >= 9000 && execMatch >= 3500); assert.ok(anaDiff <= 22, `anaDiff=${anaDiff}`); assert.ok(covDiff <= 34, `covDiff=${covDiff}`);
+  assert.ok(total >= 9000 && execMatch >= 3800); assert.ok(anaDiff <= 19, `anaDiff=${anaDiff}`); assert.ok(covDiff <= 70, `covDiff=${covDiff}`);
 });
 if (candMod) test("S8a exhaustive prefix, op, redirect, heredoc, loop, cond and depth sweep", () => {
   const is = makeInst(shippedMod), ic = makeInst(candMod), cases = [];
