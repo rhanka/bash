@@ -15,6 +15,8 @@ mod lex;
 mod pexp;
 mod quote;
 pub(super) mod sites;
+mod traps;
+mod traps_pre;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 /// Combined immutable source (`0..src_len`) and appended decoded/continuation bytes (`src_len..`).
@@ -61,6 +63,8 @@ pub(super) struct Machine {
     // Defined functions: name span and body start; compile-time body source spans for `type`.
     fns: KVec<(u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
+    traps: KVec<traps::TrapFrame>,
+    trap_pre: Option<KBox<traps::TrapPre>>,
 }
 
 impl Machine {
@@ -69,7 +73,7 @@ impl Machine {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
-            fn_spans: KVec::new_in(live),
+            fn_spans: KVec::new_in(live), traps: KVec::new_in(live), trap_pre: None,
         }
     }
 }
@@ -231,6 +235,8 @@ mod s4c_tests;
 mod s7a_tests;
 #[cfg(test)]
 mod s6a_tests;
+#[cfg(test)]
+mod s6c_tests;
 #[cfg(test)]
 mod s5c_tests;
 #[cfg(test)]
