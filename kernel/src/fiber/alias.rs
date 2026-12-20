@@ -172,24 +172,24 @@ impl Fiber {
     }
 }
 
-struct ValueShape {
-    single: bool,
-    name_only: bool,
-    argc: usize,
-    named: bool,
-    lit_assign: bool,
+pub(super) struct ValueShape {
+    pub(super) single: bool,
+    pub(super) name_only: bool,
+    pub(super) argc: usize,
+    pub(super) named: bool,
+    pub(super) lit_assign: bool,
     /// Last statement's final simple (pipeline last stage or sole command):
     /// the rendered arguments belong to it whatever precedes it (B2).
-    target_key: u32,
-    target_argc: usize,
-    target_named: bool,
+    pub(super) target_key: u32,
+    pub(super) target_argc: usize,
+    pub(super) target_named: bool,
 }
 
 impl Fiber {
     /// Presence check without copying the value: expansion is on, the name is not being
     /// expanded, and a non-empty `BASH_ALIAS_<name>` exists.
     #[inline(always)]
-    fn alias_present(&self, name: &[u8]) -> Result<bool, Fail> {
+    pub(super) fn alias_present(&self, name: &[u8]) -> Result<bool, Fail> {
         if !self.shopt.expand_aliases || self.vm.alias_active.iter().any(|n| n.as_slice() == name) {
             return Ok(false);
         }
@@ -198,7 +198,7 @@ impl Fiber {
     }
 
     /// The alias value, or empty when absent (a present value is never empty).
-    fn alias_value(&mut self, name: &[u8]) -> Result<KBytes, Fail> {
+    pub(super) fn alias_value(&mut self, name: &[u8]) -> Result<KBytes, Fail> {
         if !self.alias_present(name)? {
             return Ok(KBytes::new_in(&self.live));
         }
@@ -221,7 +221,7 @@ impl Fiber {
     /// reference) and, for the trailing-blank rule, a bare command name with no
     /// assignments, arguments or redirections of its own.
     #[inline(never)]
-    fn value_shape(&mut self, value: &[u8]) -> ValueShape {
+    pub(super) fn value_shape(&mut self, value: &[u8]) -> ValueShape {
         let mut shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, target_key: u32::MAX, target_argc: 0, target_named: false };
         let max_hd = crate::limits::index_of("maxHeredocSize")
             .and_then(|i| self.shell.lim.vals.get(i).copied())
@@ -302,7 +302,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn alias_check(&self, total: u64, name: &[u8]) -> Result<(), Fail> {
+    pub(super) fn alias_check(&self, total: u64, name: &[u8]) -> Result<(), Fail> {
         let str_cap = self.shell.lim.vals[I_STRING_LENGTH];
         if total > str_cap {
             return Err(self.alias_cap_fail(name, b"string length", str_cap, "maxStringLength")?);
@@ -316,7 +316,7 @@ impl Fiber {
 
     /// `maxSourceDepth` for an expansion, enforced before the value is parsed (§S-L6b1-1).
     #[inline(never)]
-    fn alias_depth_check(&self, name: &[u8]) -> Result<(), Fail> {
+    pub(super) fn alias_depth_check(&self, name: &[u8]) -> Result<(), Fail> {
         let depth_cap = self.shell.lim.vals[I_SOURCE_DEPTH];
         if self.vm.source_depth < depth_cap {
             return Ok(());
@@ -334,7 +334,7 @@ impl Fiber {
     /// alias expansion and aborts through `alias_syntax_abort` (B3). `Ok(true)`
     /// means the abort was contained; `Err` carries the fatal failure.
     #[inline(never)]
-    fn alias_syntax_fail(&mut self, line: u32, col: u32, message: &[u8]) -> Result<bool, Fail> {
+    pub(super) fn alias_syntax_fail(&mut self, line: u32, col: u32, message: &[u8]) -> Result<bool, Fail> {
         let mut bare = KBytes::with_capacity_in(message.len() + 24, &self.live)?;
         bare.try_extend_from_slice(b"Parse error at ")?;
         let l = super::expand::number(i64::from(line));
@@ -350,14 +350,14 @@ impl Fiber {
         }
     }
 
-    fn alias_push(&mut self, text: &mut KBytes, chunk: &[u8], name: &[u8]) -> Result<(), Fail> {
+    pub(super) fn alias_push(&mut self, text: &mut KBytes, chunk: &[u8], name: &[u8]) -> Result<(), Fail> {
         self.alias_check(text.len() as u64 + chunk.len() as u64, name)?;
         text.try_extend_from_slice(chunk)?;
         Ok(())
     }
 
     #[inline(never)]
-    fn alias_push_quoted(&mut self, text: &mut KBytes, field: &[u8], name: &[u8]) -> Result<(), Fail> {
+    pub(super) fn alias_push_quoted(&mut self, text: &mut KBytes, field: &[u8], name: &[u8]) -> Result<(), Fail> {
         let mut rendered = KBytes::new_in(&self.scratch);
         quote_shell_word(field, &mut rendered)?;
         self.alias_check(text.len() as u64 + 1 + rendered.len() as u64, name)?;
@@ -601,7 +601,7 @@ impl Fiber {
     /// entered statement's argument-expansion point, just before its dispatch
     /// hit. Returns the reorder record when the tail shape allows rotation.
     #[inline(never)]
-    fn alias_multi_cov(&mut self, cov_mark: usize, cov_bounds: &[usize], record: bool) -> Result<Option<(usize, usize)>, Fail> {
+    pub(super) fn alias_multi_cov(&mut self, cov_mark: usize, cov_bounds: &[usize], record: bool) -> Result<Option<(usize, usize)>, Fail> {
         let sc_id = crate::cmd::coverage_id("bash:cmd:SimpleCommand");
         let cov_len = self.coverage.len();
         let mut prefix: KVec<usize> = KVec::new_in(&self.scratch);
