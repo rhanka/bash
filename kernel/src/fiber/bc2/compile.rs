@@ -586,6 +586,10 @@ impl Front {
         self.unset_args = !custom && text == b"unset";
         self.shopt_st = u8::from(text == b"shopt");
         self.alias_st = !custom && text == b"alias";
+        if !custom && (matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local")
+            || (self.in_alias && matches!(text, b"alias" | b"command" | b"builtin" | b"set" | b"shopt" | b"unset"))
+            || (self.wrap_st != 0 && text == b"alias"))
+        { self.alias_bad = true; }
         self.wrap_st = if !custom && text == b"command" { 1 } else if !custom && text == b"builtin" { 2 } else { 0 };
         self.cwd_chg |= !custom && matches!(text, b"cd" | b"pushd" | b"popd");
         let bad_builtin = !custom && Fiber::bc_is_builtin(text) && !builtins::is_admitted(text);
@@ -1532,6 +1536,7 @@ impl Front {
                     return self.decl_word(tok, (start, end, flags), src, shell, code);
                 }
                 if self.word == 0 && !self.asg && flags & W_QUOTED == 0 && matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local") {
+                    if self.in_alias { self.alias_bad = true; }
                     let kind = match text {
                         b"readonly" => D_READONLY,
                         b"export" => D_EXPORT,
