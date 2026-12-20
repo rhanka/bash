@@ -8,6 +8,8 @@ use super::{kind, Eval, Meter, QueryFail};
 mod conv;
 mod dispatch;
 mod simple;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Builtin {
