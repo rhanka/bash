@@ -296,15 +296,18 @@ pub(super) fn parse_into(ast: &mut Ast, src: &[u8], budget: &Budget, work: &mut 
                     _ => return syn_err(ast, b"syntax error in expression", rest),
                 }
             }
-            Some(b'?') => { reduce_bin(ast, &mut ops, &mut vals, 0, false)?; work(1).map_err(|()| Error::Work)?; ops.try_push(Op::TernQ)?; last_tok = b"?"; at += 1; expect_val = true; }
+            Some(b'?') => { reduce_bin(ast, &mut ops, &mut vals, 0, false)?; work(1).map_err(|()| Error::Work)?; ops.try_push(Op::TernQ)?; last_tok = b""; at += 1; expect_val = true; }
             Some(b':') => {
                 reduce_expr(ast, &mut ops, &mut vals, false)?;
                 if !matches!(ops.pop(), Some(Op::TernQ)) { return syn_err(ast, b"syntax error in expression", rest); }
-                ops.try_push(Op::TernC)?; last_tok = b":"; at += 1; expect_val = true;
+                ops.try_push(Op::TernC)?; last_tok = b""; at += 1; expect_val = true;
             }
             Some(b',') => { reduce_expr(ast, &mut ops, &mut vals, true)?; work(1).map_err(|()| Error::Work)?; ops.try_push(Op::Comma)?; last_tok = b","; at += 1; expect_val = true; }
             _ => {
                 if let Some((op, len)) = peek_assign(rest) {
+                    if matches!(ops.last(), Some(Op::Bin(..) | Op::TernC)) {
+                        return syn_err(ast, b"syntax error in expression", rest);
+                    }
                     let Some(lhs) = vals.pop() else { return syn_err(ast, b"syntax error in expression", rest); };
                     let (v, s, k) = match ast.arith_nodes.get(lhs.0 as usize).copied() {
                         Some(ArithExpr::Var { name, has_dollar: false }) => (name, None, None),
