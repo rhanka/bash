@@ -202,14 +202,35 @@ impl Fiber {
 
 impl Fiber {
     #[inline(never)]
+    fn bc_nested_fail(&mut self, fail: Fail) -> Result<(), Fail> {
+        self.bc_end_io();
+        self.bc_unwind_fds(0, 0);
+        match fail {
+            Fail::Nounset(name) => self.write_error(&name, b"unbound variable")?,
+            Fail::ParamExit(msg) => {
+                if !self.out_len_ok((msg.len() + b"bash: \n".len()) as u64) { return Err(Fail::Output); }
+                for part in [b"bash: ".as_slice(), &msg, b"\n"] { self.write_out(Chan::Stderr, part)?; }
+            }
+            other => return Err(other),
+        }
+        self.last_exit = 1;
+        self.update_status()?;
+        self.bc_pop_script();
+        Ok(())
+    }
+
+    #[inline(never)]
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
         loop {
-            match self.run_vm_inner()? {
-                Some(step) => return Ok(Some(step)),
-                None if self.vm.bc.cap_nest.is_some() => {
+            match self.run_vm_inner() {
+                Err(f @ (Fail::Nounset(_) | Fail::ParamExit(_))) if self.bc_in_nested() => {
+                    self.bc_nested_fail(f)?;
+                    continue;
+                }
+                Ok(None) if self.vm.bc.cap_nest.is_some() => {
                     if let Some(step) = self.bc_capture_exit()? { return Ok(Some(step)); }
                 }
-                None => return Ok(None),
+                other => return other,
             }
         }
     }
@@ -217,13 +238,28 @@ impl Fiber {
     #[inline(never)]
     fn run_vm_inner(&mut self) -> Result<Option<Step>, Fail> {
         loop {
-            if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
+            while self.bc_saved_above(self.vm.frames.len()) {
+                self.bc_proc_end();
+                self.bc_pop_script();
+            }
             if self.vm.bc.blank_done { return Ok(None); }
             if let Some(step) = self.bc_flush()? { return Ok(Some(step)); }
+            if self.vm.frames.len() > self.bc_nested_floor() {
+                if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
+                if let Some(step) = self.bc_nested()? { return Ok(Some(step)); }
+                continue;
+            }
+            if self.vm.bc.chunk.is_none() {
+                if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
+                if self.vm.bc.blank_done { return Ok(None); }
+                continue;
+            }
             if self.vm.exit_script {
                 self.bc_end_io();
                 if self.bc_stage_unwind() { self.vm.exit_script = false; continue; }
-                self.bc_unwind_fds(0, 0); self.update_status()?; return Ok(None);
+                self.bc_unwind_fds(0, 0); self.update_status()?;
+                if self.bc_pop_script() { self.vm.exit_script = false; continue; }
+                return Ok(None);
             }
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
@@ -404,7 +440,10 @@ impl Fiber {
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
-                RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
+                RETURN if i.a == EXIT && r.parent.is_none() => {
+                    if self.bc_pop_script() { continue; }
+                    return Ok(None);
+                }
                 RETURN if i.a == code::FUNC => { self.bc_leave()?; continue; }
                 code::DEF => self.bc_define(&i)?,
                 code::BRK => next = self.bc_jump(&i)?,
