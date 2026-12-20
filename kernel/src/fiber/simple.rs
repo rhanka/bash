@@ -76,10 +76,6 @@ impl CmdFrame for CdFrame {
 }
 
 impl Fiber {
-    pub(super) fn dir_exists(&self, resolved: &[u8]) -> bool {
-        self.shell.root.stat_normalized(resolved).is_ok_and(|st| st.kind == Kind::Dir)
-    }
-
     pub(super) fn cd_fail(&mut self, cmd: &[u8], target: &[u8], not_dir: bool) -> Result<i32, Fail> {
         let mut msg = bytes_in(target, &self.scratch)?;
         msg.try_extend_from_slice(if not_dir { b": Not a directory" } else { b": No such file or directory" })?;
