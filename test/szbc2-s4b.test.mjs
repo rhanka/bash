@@ -77,8 +77,8 @@ const exact = [
 test("SZ-BC2 S4b compounds, here-docs and here-strings match on both cores at each fuel", () => {
   let unsup = 0;
   for (const s of exact) unsup += diff(s, [], true);
-  // Only the stated rejections: unclosed or `;`-terminated here-docs.
-  if (candidate) assert.equal(unsup, 3);
+  // Only the stated rejections: `;`-terminated here-docs (EOF-terminated ones match in S4c).
+  if (candidate) assert.equal(unsup, 2);
 });
 
 test("SZ-BC2 S4b limits trip at the same point on both cores", () => {
