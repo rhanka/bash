@@ -26,6 +26,7 @@ parity of `analyzeSites`, trace and coverage between shipped and candidate.
   - `kernel/src/fiber/bc2/compile.rs`
   - `kernel/src/fiber/bc2/compile/**`
   - `kernel/src/fiber/bc2/arrays.rs`
+  - `kernel/src/fiber/bc2/code.rs`
   - `kernel/src/fiber/vm.rs`
   - `test/szbc2-s8b.test.mjs`
   - `test/cases/szbc2-s8b/**`
@@ -45,7 +46,7 @@ parity of `analyzeSites`, trace and coverage between shipped and candidate.
     conditional path, with reason, impact and rollback strategy.
 
 ## Feedback Loop
-- None yet.
+- **BR08b-EX1** (conditional path `DIVERGENCES.md`): Round-4 review Note 1 and conductor instruction ask to record the pre-existing shipped-vs-oracle divergence on valueless subscript declare operands (`declare a[0]`, etc.) as a known shipped gap to close at S9, without changing shipped behaviour in this PR. Impact: docs-only row `V110` in `DIVERGENCES.md`. Rollback: revert the `DIVERGENCES.md` commit.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
