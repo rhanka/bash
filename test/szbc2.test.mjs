@@ -566,10 +566,11 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   }
   const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
   assert.equal(unsupA.length, 16);
-  // Stage B constructs admitted by S2b must match the shipped engine.
+  // Stage B and S6a constructs admitted by the candidate must match the shipped engine.
   const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket",
     "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-case", "a/unsupported-param-default",
-    "a/unsupported-function"]);
+    "a/unsupported-function", "a/unsupported-redirect-out", "a/unsupported-append", "a/unsupported-redirect-in",
+    "a/unsupported-fd"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
     const old = admitted.has(c.id) ? await runCase(inp, { kernel: baseK }) : null;
