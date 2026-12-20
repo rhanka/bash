@@ -1450,6 +1450,7 @@ impl Front {
         self.has_rel_redir |= c.has_rel_redir;
         self.fn_spans.try_extend_from_slice(&c.fn_spans)?;
         while let Some(s) = c.nested_srcs.pop() { self.nested_srcs.try_push(s)?; }
+        while let Some(a) = c.trap_acts.pop() { self.trap_acts.try_push(a)?; }
         self.child = None;
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;

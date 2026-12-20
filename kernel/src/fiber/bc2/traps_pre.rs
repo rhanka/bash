@@ -44,7 +44,8 @@ impl Fiber {
             let TrapPre { pool, front, em, depth, queue } = &mut **pre;
             let next_act = |pool: &mut Pool, front: &mut compile::Front, em: &mut Emitter, depth: &mut u8, queue: &mut KVec<(KBytes, u8)>| -> Result<Option<bool>, Fail> {
                 let nested = core::mem::replace(&mut front.trap_acts, KVec::new_in(&self.live));
-                if *depth + 1 < MAX_TRAP_CHECK_DEPTH {
+                if !nested.is_empty() {
+                    if *depth + 1 >= MAX_TRAP_CHECK_DEPTH { return Ok(Some(false)); }
                     for a in nested.iter() { queue.try_push((bytes_in(a, &self.live)?, *depth + 1))?; }
                 }
                 let Some((act, d)) = queue.pop() else { return Ok(Some(true)); };
@@ -56,7 +57,8 @@ impl Fiber {
             };
             match front.stage {
                 0 => if front.step_scan(&pool.src)? {
-                    if front.blank || front.units > 1_000_000 { next_act(pool, front, em, depth, queue)? }
+                    if front.blank { next_act(pool, front, em, depth, queue)? }
+                    else if front.units > 1_000_000 { Some(false) }
                     else if self.raw_script || (front.ascii && !front.has_nl && pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' '))) {
                         pool.src_len = pool.src.len(); front.lex.end = pool.src_len; front.stage = 2; None
                     } else { front.begin_norm(); None }
@@ -65,7 +67,7 @@ impl Fiber {
                     if front.norm_hd { Some(false) }
                     else {
                         pool.src = core::mem::replace(&mut front.norm, KBytes::new_in(&self.live));
-                        if front.units > 1_000_000 { next_act(pool, front, em, depth, queue)? }
+                        if front.units > 1_000_000 { Some(false) }
                         else { pool.src_len = pool.src.len(); front.lex.end = pool.src_len; front.stage = 2; None }
                     }
                 } else { None },
@@ -73,6 +75,7 @@ impl Fiber {
                     if front.wd.is_empty() { front.wd.try_extend_from_slice(&self.cwd)?; }
                     match front.step_tok(tok, pool, &self.shell, em)? {
                         Some(compile::End::Unsupported) => Some(false),
+                        Some(compile::End::Unexpected(1, 1, s, e)) if matches!(tok, lex::Tok::Eof(..)) || matches!(pool.slice(s as usize, e as usize), Some(b")" | b"}")) => Some(false),
                         Some(_) => next_act(pool, front, em, depth, queue)?,
                         None if front.stage == 3 => next_act(pool, front, em, depth, queue)?,
                         None => None,
