@@ -166,30 +166,24 @@ Notes on the mapping:
 ## Exposing several tools with a small helper
 
 The helper below lives **in your application**, not in the package. It builds one wrapper per
-tool from a declarative table, so each exposure stays a one-line, auditable decision. Flags,
-subcommands and positional arguments are checked **positionally**: `allowedFlags` is matched
-against arguments that start with `-`, `allowedSubcommands` against the first positional
-argument, and `allowedArgs` against the exact remaining positional arguments.
+tool from a declarative table, so each exposure stays a one-line, auditable decision. Every
+argument is checked before spawn: `allowedFlags` against each argument that starts with `-`,
+`allowedSubcommands` against the first positional argument, and `allowedArgs` — per
+subcommand — against the exact tuple of remaining positional arguments.
 
 ```js
 import { spawn } from "node:child_process";
 import { Bash, defineCommand } from "@sentropic/bash";
 
 // name -> { bin, allowedFlags, allowedSubcommands, allowedArgs, hostCwd, maxOutputBytes }
+// allowedArgs maps a subcommand to the allowed argument tuples; the positionals after the
+// subcommand must equal one tuple exactly, element for element.
 const TOOLS = {
-  "host-node": {
-    bin: process.execPath,
-    allowedFlags: ["-e"],
-    allowedSubcommands: [],
-    allowedArgs: null, // null: any positional args allowed once the flags/subcommands match
-    hostCwd: "/srv/sandbox-work",
-    maxOutputBytes: 1 << 20,
-  },
   "host-gh": {
     bin: "/usr/bin/gh",
-    allowedFlags: ["--repo"],
+    allowedFlags: [],
     allowedSubcommands: ["auth", "status"],
-    allowedArgs: { auth: ["login", "logout", "status"], status: [] },
+    allowedArgs: { auth: [["status"]], status: [[]] },
     hostCwd: "/srv/sandbox-work",
     maxOutputBytes: 1 << 16,
   },
@@ -198,23 +192,26 @@ const TOOLS = {
 function exposeTools(table) {
   return Object.entries(table).map(([name, t]) =>
     defineCommand(name, async (args, ctx) => {
-      // Positional policy: every argument is checked against its slot before spawn.
-      const positionals = [];
+      // Flags: every argument starting with "-" must be allow-listed. A flag that takes a
+      // value would need its value parsed and checked here too; this table allows none.
       for (const a of args) {
-        if (a.startsWith("-")) {
-          if (!t.allowedFlags.includes(a)) {
-            return { stdout: "", stderr: `${name}: flag not allowed: ${a}\n`, exitCode: 2 };
-          }
-        } else {
-          positionals.push(a);
+        if (a.startsWith("-") && !t.allowedFlags.includes(a)) {
+          return { stdout: "", stderr: `${name}: flag not allowed: ${a}\n`, exitCode: 2 };
         }
       }
-      const [sub, ...rest] = positionals;
-      if (sub !== undefined && !t.allowedSubcommands.includes(sub)) {
+      // Subcommand: the first positional argument must be allow-listed, and a tool that
+      // lists subcommands requires one.
+      const [sub, ...rest] = args.filter((a) => !a.startsWith("-"));
+      if (sub === undefined) {
+        if (t.allowedSubcommands.length > 0) {
+          return { stdout: "", stderr: `${name}: subcommand required\n`, exitCode: 2 };
+        }
+      } else if (!t.allowedSubcommands.includes(sub)) {
         return { stdout: "", stderr: `${name}: subcommand not allowed: ${sub}\n`, exitCode: 2 };
       }
+      // Arguments: per subcommand, the remaining positionals must equal one allowed tuple.
       const allowed = t.allowedArgs?.[sub];
-      if (allowed && (rest.length > allowed.length || rest.some((a, i) => a !== allowed[i]))) {
+      if (allowed && !allowed.some((tuple) => tuple.length === rest.length && tuple.every((a, i) => a === rest[i]))) {
         return { stdout: "", stderr: `${name}: arguments not allowed: ${rest.join(" ")}\n`, exitCode: 2 };
       }
       if (ctx.signal?.aborted) {
@@ -263,12 +260,14 @@ const bash = new Bash({ customCommands: exposeTools(TOOLS) });
 ```
 
 Add or remove a tool by editing the `TOOLS` table; each entry states its binary, its allowed
-flags, subcommands and positional arguments, the host directory it may touch and its output cap.
-With the table above, `host-gh auth status` and `host-gh status` are allowed, while
-`host-gh repo delete ...`, `host-gh auth token` and `host-gh api ...` are refused before spawn.
-For a tool whose positional arguments cannot be enumerated (like `host-node -e <script>`), set
-`allowedSubcommands: []` and check the exact argument shape in the wrapper, as the `hostNode`
-example above does.
+flags, its subcommands, the allowed argument tuples per subcommand, the host directory it may
+touch and its output cap. With the table above, `host-gh auth status` and `host-gh status`
+are allowed, while `host-gh auth login`, `host-gh auth token`, `host-gh repo delete ...`,
+`host-gh api ...` and a bare `host-gh` are refused before spawn. A flag that takes a value
+(like `--repo o/r`) would need its value parsed and checked too, which is why this table
+allows no flags at all. For a tool whose arguments cannot be enumerated in the table (like
+`host-node -e <script>`), write a dedicated wrapper that checks the exact argument shape
+itself, as the `hostNode` example above does.
 
 ## What not to do
 
