@@ -1,0 +1,120 @@
+//! Streaming and replacement regex builtins (`scan`, `splits`, `sub`, `gsub`) for JQB PR 2.
+use super::super::super::value::{scalar, Value, Values};
+use super::super::{count_units, Eval, Meter, QueryFail, DONE};
+use super::regex::{cap_at, run_cap};
+use super::text_of;
+use crate::mem::{Budget, KBytes};
+use crate::regex::{Captures, CompiledRegex};
+
+fn expand_repl(repl: &[u8], hay: &[u8], caps: &Captures, out: &mut KBytes) -> Result<(), QueryFail> {
+    let mut i = 0;
+    while let Some(&b) = repl.get(i) {
+        if b == b'$' {
+            if let Some(&d @ b'0'..=b'9') = repl.get(i + 1) {
+                if let Some(s) = cap_at(hay, caps, (d - b'0') as usize) {
+                    out.try_extend_from_slice(s)?;
+                }
+                i += 2;
+                continue;
+            }
+        }
+        out.try_push(b)?;
+        i += 1;
+    }
+    Ok(())
+}
+
+impl Eval {
+    pub(super) fn re_scan(&mut self, re: &mut CompiledRegex, hs: &[u8], budget: &Budget,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
+    {
+        let ncap = re.capture_count();
+        let mut at = 0usize;
+        while at <= hs.len() {
+            meter.iteration()?;
+            let Some(caps) = run_cap(re, hs, at, budget, meter)? else { break };
+            let sp = caps.full();
+            let item = if ncap > 0 {
+                let arr = values.try_array()?;
+                for i in 1..=ncap {
+                    meter.member(true, i - 1)?;
+                    let v = match cap_at(hs, &caps, i) {
+                        Some(s) => text_of(values, s)?,
+                        None => Value::Null,
+                    };
+                    values.try_push(arr, v)?;
+                }
+                Value::Array(arr)
+            } else {
+                text_of(values, hs.get(sp.start..sp.end).unwrap_or(&[]))?
+            };
+            self.check_slot(self.current.acc.len(), meter)?;
+            self.acc(item)?;
+            if sp.end == sp.start {
+                if sp.end >= hs.len() { break; }
+                at = sp.end.saturating_add(scalar(hs, sp.end).1);
+            } else { at = sp.end; }
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
+    pub(super) fn re_splits(&mut self, re: &mut CompiledRegex, hs: &[u8], budget: &Budget,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
+    {
+        let (mut at, mut cur) = (0usize, 0usize);
+        loop {
+            meter.iteration()?;
+            match run_cap(re, hs, at, budget, meter)? {
+                Some(caps) => {
+                    let sp = caps.full();
+                    if sp.end == sp.start { self.current.acc.clear(); break; }
+                    let v = text_of(values, hs.get(cur..sp.start).unwrap_or(&[]))?;
+                    self.check_slot(self.current.acc.len(), meter)?;
+                    self.acc(v)?;
+                    cur = sp.end;
+                    at = sp.end;
+                }
+                None => {
+                    let v = text_of(values, hs.get(cur..).unwrap_or(&[]))?;
+                    self.check_slot(self.current.acc.len(), meter)?;
+                    self.acc(v)?;
+                    break;
+                }
+            }
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+
+    pub(super) fn re_sub(&mut self, re: &mut CompiledRegex, hs: &[u8], global: bool, budget: &Budget,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
+    {
+        let repl_id = self.coerce_text(values, self.get(1, 0).unwrap_or(Value::Null), meter)?;
+        let mut repl = KBytes::new_in(budget);
+        repl.try_extend_from_slice(values.text(repl_id))?;
+        let mut out = KBytes::new_in(budget);
+        let (mut at, mut cur) = (0usize, 0usize);
+        while at <= hs.len() {
+            meter.iteration()?;
+            let Some(caps) = run_cap(re, hs, at, budget, meter)? else { break };
+            let sp = caps.full();
+            out.try_extend_from_slice(hs.get(cur..sp.start).unwrap_or(&[]))?;
+            expand_repl(repl.as_slice(), hs, &caps, &mut out)?;
+            meter.string(count_units(out.as_slice()) as u64)?;
+            cur = sp.end;
+            if !global { break; }
+            if sp.end == sp.start {
+                if sp.end >= hs.len() { break; }
+                let step = scalar(hs, sp.end).1;
+                out.try_extend_from_slice(hs.get(sp.end..sp.end + step).unwrap_or(&[]))?;
+                cur = sp.end + step;
+                at = cur;
+            } else { at = sp.end; }
+        }
+        out.try_extend_from_slice(hs.get(cur..).unwrap_or(&[]))?;
+        meter.string(count_units(out.as_slice()) as u64)?;
+        let v = text_of(values, out.as_slice())?;
+        self.emit(v)
+    }
+}
