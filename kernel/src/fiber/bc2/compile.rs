@@ -64,13 +64,17 @@ impl Fiber {
             self.bc_step(|f| f.charge_work(need))?;
             let m = &mut self.vm.bc;
             m.front.nounset |= self.opts.nounset;
+            m.front.expand_aliases |= self.shopt.expand_aliases;
             if let Some(check) = m.checking.as_mut() {
                 if check.step()? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }
                 continue;
             }
             match m.front.stage {
                 0 => if m.front.step_scan(&m.pool.src)? {
-                    if m.front.blank { self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step())); }
+                    if m.front.blank {
+                        if self.bc_alias_pop() { continue; }
+                        self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step()));
+                    }
                     let fast = self.raw_script || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
                     let units = m.front.units;
                     if !fast { m.front.begin_norm(); } else if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); } else {
@@ -97,6 +101,10 @@ impl Fiber {
                             m.front.err = Some(end);
                             continue;
                         }
+                        if !matches!(end, End::Unsupported) && !self.vm.bc.aliases.is_empty() {
+                            if self.bc_alias_compile_err(end, false)? { continue; }
+                            return Ok(Some(self.unsupported()));
+                        }
                         return Ok(Some(match end {
                             End::Unsupported => self.unsupported(),
                             End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg]),
@@ -117,7 +125,12 @@ impl Fiber {
                         Ok(tok) => m.front.pending = tok,
                         Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
                         Err(lex::LexErr::Unsupported) => return Ok(Some(self.unsupported())),
-                        Err(lex::LexErr::Syntax { line, col, msg }) => return Ok(Some(self.bc_syntax(line, col, &[msg]))),
+                        Err(lex::LexErr::Syntax { line, col, msg }) => {
+                            if !self.vm.bc.aliases.is_empty() && self.bc_alias_compile_err(End::Syntax(line, col, msg), true)? {
+                                continue;
+                            }
+                            return Ok(Some(self.bc_syntax(line, col, &[msg])));
+                        }
                     }
                 },
                 _ => return Err(code::Fault::Invalid.into()),
@@ -146,12 +159,14 @@ pub(super) struct Front {
     // Unbound-variable and fatal expansion bookkeeping: see `use_var` and `pexp_ok`.
     pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
     // Definition state, name and body depth; loop jump kind and count, pending jumps, an escaping compound.
-    fdef: u8, fname: (u32, u32), fdepth: u8, fsites: u8, lj: u8, ln: u32, jumps: KVec<(usize, bool, Patch)>, gjmp: bool,
+    fdef: u8, fname: (u32, u32), fdepth: u8, lj: u8, ln: u32, jumps: KVec<(usize, bool, Patch)>, gjmp: bool,
     pub(super) fn_spans: KVec<(u32, u32, u32)>,
     // A closed compound that admits redirects, the pending skip over its redirect entry and that entry.
     cok: bool, cskip: Option<Patch>, cent: u32,
     // Pending EOF-terminated here-doc newline position (`nl - 1` is `\n`), last emitted line, and deferred root `}`/`)`.
     hd_nl: u32, last_line: u32, deferred: Option<End>,
+    // Exec-time alias tracking for compile-time validation (SZ-BC2 S7b).
+    pub(super) in_alias: bool, pub(super) expand_aliases: bool, alias_st: bool, alias_bad: bool,
 }
 // Normalizer here-docs: source delimiter spans with tab stripping, the head, a body line in progress
 // with its deferred tabs, matched delimiter bytes and mismatch, verbatim operand bytes, a line begun outside quotes.
@@ -328,8 +343,9 @@ impl Front {
             arr: None, decl: None,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
-            fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
+            fdef: 0, fname: (0, 0), fdepth: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
             hd_nl: 0, last_line: 0, deferred: None,
+            in_alias: false, expand_aliases: false, alias_st: false, alias_bad: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -520,7 +536,7 @@ impl Front {
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
-        (self.word, self.set_st, self.unset_args, self.wrap_st, self.shopt_st, self.asg, self.has_redir) = (0, 0, false, 0, 0, false, false); Ok(None)
+        (self.word, self.set_st, self.unset_args, self.wrap_st, self.shopt_st, self.alias_st, self.asg, self.has_redir) = (0, 0, false, 0, 0, false, false, false); Ok(None)
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -557,10 +573,9 @@ impl Front {
         self.set_st = u8::from(text == b"set");
         self.unset_args = !custom && text == b"unset";
         self.shopt_st = u8::from(text == b"shopt");
+        self.alias_st = !custom && text == b"alias";
         self.wrap_st = if !custom && text == b"command" { 1 } else if !custom && text == b"builtin" { 2 } else { 0 };
         self.cwd_chg |= !custom && matches!(text, b"cd" | b"pushd" | b"popd");
-        // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
-        if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
         let bad_builtin = !custom && Fiber::bc_is_builtin(text) && !builtins::is_admitted(text);
         let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
         !(text.contains(&b'/') || bad_builtin || bad_nested) && self.body_cmd_ok(text)
@@ -597,6 +612,7 @@ impl Front {
             if text == b"nounset" { self.nounset = true; return true; }
             return text == b"pipefail";
         }
+        if st & 2 != 0 && text == b"expand_aliases" { self.expand_aliases = true; }
         true
     }
     fn fin(&mut self, kind: u8, name: (u32, u32), shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
@@ -629,6 +645,11 @@ impl Front {
         let (start, end, flags) = w;
         if kind == K_CMD { self.cmd_buf.clear(); }
         if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.slice(start as usize, end as usize) == Some(b"[")) {
+            if kind == K_ARG && self.word == 0 && self.decl.is_none() && flags & (W_QUOTED | W_SPECIAL) == 0 {
+                code.emit(MARK, &[code::M_ALIAS])?;
+            } else if kind == K_ARG && self.word == 1 && self.decl.is_none() && flags & (W_QUOTED | W_SPECIAL) == 0 {
+                code.emit(MARK, &[code::M_ALIAS_ARG])?;
+            }
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, shell, code);
         }
@@ -834,7 +855,7 @@ impl Front {
         let live = self.frames.budget();
         let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
         (c.capture, c.eof, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, tick, self.nest + 1, 2, body.0, body.1, s.dqe | quoted);
-        (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
+        c.fdepth = self.fdepth;
         (self.child, self.scan) = (Some(c), Some(s));
         Ok(Ok(false))
     }
@@ -1107,7 +1128,8 @@ impl Front {
         if c.lex.at > c.lex.end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
         let at = c.lex.at;
-        (self.deep, self.nounset, self.fsites) = (self.deep | c.deep, self.nounset | c.nounset, c.fsites);
+        (self.deep, self.nounset) = (self.deep | c.deep, self.nounset | c.nounset);
+        (self.expand_aliases, self.alias_bad) = (self.expand_aliases | c.expand_aliases, self.alias_bad | c.alias_bad);
         self.cwd_chg |= c.cwd_chg;
         self.has_rel_redir |= c.has_rel_redir;
         self.fn_spans.try_extend_from_slice(&c.fn_spans)?;
@@ -1343,7 +1365,7 @@ impl Front {
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
                 if let Some(d) = self.deferred.take() { return Ok(Some(d)); }
-                if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) { return Ok(Some(End::Unsupported)); }
+                if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) || (!self.in_alias && self.expand_aliases && self.alias_bad) { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
             }
@@ -1540,6 +1562,11 @@ impl Front {
                     if !self.check_wrap_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
                 } else if self.shopt_st != 0 {
                     if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
+                } else if self.alias_st {
+                    if let Some(eq) = text.iter().position(|&b| b == b'=') {
+                        let rhs = text.get(eq + 1..).unwrap_or(b"");
+                        if !alias_unit::alias_val_ok(rhs) { self.alias_bad = true; }
+                    }
                 } else if self.set_st != 0 {
                     if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
                     self.set_st = match self.set_st {
