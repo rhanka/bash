@@ -7,16 +7,18 @@ import { Bash, INTERNAL, dec, enc, internal } from "./kt.mjs";
 const load = p => new WebAssembly.Module(readFileSync(p));
 const shipped = load(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url));
 const candidate = process.env.SZBC2_CORE && load(process.env.SZBC2_CORE);
+const before = process.env.SZBC2_BEFORE && load(process.env.SZBC2_BEFORE);
 const fuels = [1n, 7n, 4096n, (1n << 64n) - 1n];
 const drain = take => { let s = "", c; while ((c = dec(take(65536)))) s += c; return s; };
 
-function exec(mod, script, fuel, args = []) {
+function exec(mod, script, fuel, args = [], workCap = null) {
   let engine;
   const hooks = internal({ onEngine: e => { engine = e; } });
   hooks.kernel.module = mod;
   new Bash({ [INTERNAL]: hooks });
   const vfs = engine.Vfs.create(1000000n);
-  const shell = engine.Shell.create(vfs, { limits: { profile: "contain", overrides: [] }, grants: { customCommands: false, hostFs: false }, customCommands: [], env: [], defaultLayout: false, trace: false, coverage: false });
+  const overrides = workCap === null ? [] : [{ name: "maxWorkUnits", value: BigInt(workCap) }];
+  const shell = engine.Shell.create(vfs, { limits: { profile: "contain", overrides }, grants: { customCommands: false, hostFs: false }, customCommands: [], env: [], defaultLayout: false, trace: false, coverage: false });
   const fiber = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: args.map(enc), env: [], replaceEnv: false, rawScript: false });
   let step = fiber.run(fuel);
   for (let i = 0; i < 200000 && step.tag !== "done"; i++) {
@@ -41,6 +43,12 @@ const rows = [
   "x=abcdef; echo \"${x:-'q'}\" \"${x:-a\\}b}\" \"${u:-'q'}\" \"${u:-\"q r\"}\" ${x:1:2} ${x: -2} ${x::1} ${x:$((1+1)):2}",
   "f=a/b/c.tar.gz; echo ${f#*/} ${f##*/} ${f%.*} ${f%%.*}; x='a b a'; echo ${x/a/X} ${x//a/X} ${x/#a/X} ${x/%a/X}",
   "x=hello; y=WORLD; echo ${x^} ${x^^} ${x~~} ${y,} ${y,,} ${x@Q} ${x@U}; echo ${#x} ${#u}; pa=1; pb=2; z=pa; echo ${!z} ${!p*}",
+  "echo ${}; x=1; echo ${}; echo a${}b; echo ${}${}; echo $((1+2=3)); echo $((0xff*=2)); echo $((1+2=)); echo $((1?2:3=4))",
+  "x=hello; ref=x; echo ${!ref@Q}; set -- p q; echo ${!?m}; x=abc; echo ${!x:-${u}}; echo ${!x,}; echo ${!x@K}; echo ${!x:-d}",
+  "echo ${!,}; echo ${!,,}; echo ${!%%p}; echo ${!%p}; echo ${!:1:$((2))}; echo ${!:-'s t'}; echo ${!:+a}",
+  "echo $((1 2)); echo $((1 + 2 3)); echo $((1:2)); echo $((a b)); echo $((1++2)); echo $((1?2:3:4)); echo $((!0 a=b))",
+  "echo $((1?2)); echo $(((1?2))); echo $((,1)); echo $((0x)); echo $((1#1)); echo $((65#1)); echo $((10#)); echo $((123a))",
+  "x=abcdef; echo ${x:1:2:3}; echo ${x::1:2}; echo ${x:1 2:3}",
 ];
 
 test("SH7a arith_parse, brace and pexp builders match shipped across fuels", () => {
@@ -51,4 +59,54 @@ test("SH7a arith_parse, brace and pexp builders match shipped across fuels", () 
       if (candidate) assert.deepEqual(exec(candidate, s, fuel), want, `cand @${fuel}: ${s}`);
     }
   }
+});
+
+test("SH7a deterministic fuzz (seed 0x5EED1234, 384 cases) has no regressions", () => {
+  let st = 0x5EED1234 >>> 0;
+  const rng = n => { st = (Math.imul(st, 1664525) + 1013904223) >>> 0; return st % n; };
+  const pick = a => a[rng(a.length)];
+  const arithToks = ["0", "1", "2", "3", "08", "010", "0x", "0xff", "1#1", "10#", "10#abc", "123a", "a", "b", "$a", "$((2))", "+", "-", "*", "/", "%", "**", "++", "--", "!", "~", "&", "|", "^", "<<", ">>", "&&", "||", "==", "!=", "<", ">", "<=", ">=", "?", ":", ",", "=", "+=", "*=", "(", ")", " ", "'a'", "'12'", "'", "${a}"];
+  const paramNames = ["", "x", "u", "ref", "#", "!", "?", "1", "@", "*", "a[0]", "0", "x!"];
+  const paramOps = ["", ":-d", "-d", ":=d", "=d", ":+a", "+a", ":?m", "?m", "#p", "##p", "%p", "%%p", "/a/b", "//a/b", "/#p/q", "/%p/q", ":1", ":1:2", "::1", ": -1", ":1:2:3", ":1 2:3", ":1:$((2))", "^", "^^", ",", ",,", "~", "~~", ",#p", "^[a]", "@Q", "@U", "@L", "@P", "@A", "@K", "@a", "@k", "@u", "@E", "@Z", ":-${u}", ":-$x", ":-\"$@\"", ":-'s t'", ":-a\\}b"];
+  const braceToks = ["{a,b}", "{a,b}{1,2}", "{1..3}", "{01..03}", "{-1..1}", "{a..e..2}", "{z..a..2}", "{a..Z}", "{a,{b,c}}", "{a,b\\}", "[{a,b}]", "{a,b}[c]", "{a..}", "{1..2..}", "{a,b}$x", "\"{a,b}$x\"", "{a\\,b,c}", "{,}", "{}", "{a}"];
+  const max = fuels.at(-1);
+  for (let i = 0; i < 384; i++) {
+    const k = i % 3;
+    let s;
+    if (k === 0) s = `a=2; b=3; echo $((${Array.from({ length: 1 + rng(5) }, () => pick(arithToks)).join("")}))`;
+    else if (k === 1) {
+      const nm = pick(paramNames), op = pick(paramOps), q = rng(3) === 0 ? '"' : "", p = rng(3) === 0 ? "!" : rng(5) === 0 ? "#" : "";
+      s = `x=hello; ref=x; set -- p q; echo ${q}\${${p}${nm}${op}}${q}`;
+    } else s = `x=hi; echo ${pick(braceToks)}`;
+    if (!candidate) continue;
+    const want = exec(shipped, s, max);
+    const got = exec(candidate, s, max);
+    if (before) {
+      if (JSON.stringify(exec(before, s, max)) === JSON.stringify(want)) assert.deepEqual(got, want, `fuzz[${i}]: ${s}`);
+      else if (JSON.stringify(got) !== JSON.stringify(want)) {
+        assert.equal(got.exit, 2, `fuzz[${i}] non-compile-time diff: ${s}`);
+        assert.equal(got.err, "sh2: unsupported\n", `fuzz[${i}]: ${s}`);
+        assert.equal(got.out, "", `fuzz[${i}]: ${s}`);
+      }
+    } else if (got.exit === 2 && got.err === "sh2: unsupported\n") assert.equal(got.out, "", `fuzz[${i}]: ${s}`);
+  }
+});
+
+test("SH7a work caps match baseline candidate", { skip: !candidate || !before }, () => {
+  const max = fuels.at(-1);
+  const minCap = (mod, s) => {
+    const want = JSON.stringify(exec(mod, s, max));
+    let lo = 1, hi = 500;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (JSON.stringify(exec(mod, s, max, [], mid)) === want) hi = mid; else lo = mid + 1; }
+    return lo;
+  };
+  for (const s of [
+    "echo {a,b}{1,2}", "echo {a,b}$x",
+    "x=abcdef; echo ${x:1:2} ${x:-q} ${#x}",
+    "f=a/b/c; echo ${f#*/} ${f##*/}",
+    "x=hello; echo ${x^} ${x@Q} ${x//l/L}",
+    "unset u; echo ${u:-a} ${u:=b}",
+    "x=hello; ref=x; echo \"${!ref@Q}\"",
+    "echo $((1+2*3)) $((4*5))", "echo $((2**3**2))", "echo $((a=b=3))",
+  ]) assert.equal(minCap(candidate, s), minCap(before, s), `work cap: ${s}`);
 });
