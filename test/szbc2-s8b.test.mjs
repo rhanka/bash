@@ -1,0 +1,135 @@
+// Differential S8b tests: zero analyzeSites, trace and coverage diffs between shipped and candidate (--features bc2).
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Instance } from "../host/core/instance.js";
+import { analyzeSites } from "../host/core/analysis.js";
+import { dec, enc, internal } from "./kt.mjs";
+
+const load = (p) => new WebAssembly.Module(readFileSync(p));
+const shippedMod = load(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url));
+const candMod = process.env.SZBC2_CORE && load(process.env.SZBC2_CORE);
+const makeInst = (m) => { const i = new Instance(m, internal()); i.engine.configure(256n << 20n); return i; };
+const lims = { maxLiveBytes: 64 << 20, maxHeredocSize: 16384 };
+const FUELS = [1n, 7n, 4096n, (1n << 64n) - 1n];
+
+function walkCases(dir) {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) out.push(...walkCases(p));
+    else if (e.name.endsWith(".case.json")) out.push(p);
+  }
+  return out.sort();
+}
+function runExec(engine, script, fuel = FUELS.at(-1)) {
+  let fiber, shell, vfs;
+  try {
+    vfs = engine.Vfs.create(4_000_000n);
+    shell = engine.Shell.create(vfs, {
+      limits: { profile: "contain", overrides: [] }, grants: {},
+      customCommands: [], env: [], defaultLayout: false, trace: true, coverage: true,
+    });
+    fiber = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false });
+    let step = fiber.run(fuel);
+    for (let i = 0; i < 5000 && step.tag === "out-of-fuel"; i++) step = fiber.run(fuel);
+    if (step.tag !== "done") return { done: false };
+    return {
+      done: true, exit: step.val.exitCode, out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)),
+      trace: fiber.takeTrace(1024), cov: Array.from(fiber.takeCoverage(4096)),
+    };
+  } catch { return { done: false }; } finally { for (const h of [fiber, shell, vfs]) try { h?.[Symbol.dispose](); } catch {} }
+}
+
+const S8B_SITES = [
+  "declare -a P_ARR=(9)", "declare -a ei=() pi=([0]=a [5]='b \"c\"')", "declare -A z=()", "declare arr3=('a b' x)", "echo a=(1 2)",
+  "$((08)); echo e1:$?; $((1/0)); echo e2:$?; $((1 + )); echo e4:$?; $((1[2])); echo e5:$?",
+  "!(a) ${ x}", ") ${ x}", "pwd; !(a) ${ x}", "echo ${!a[*]}", "echo ${!a[*]-none}", "echo ${!a[@]:-x}",
+  "coproc (( 1 ))", "coproc (( 1 + 2 ))", "coproc (( 1; 2 ))", "coproc J (( 1 ))",
+  "coproc A=1 !", "coproc A=1 ! ", "coproc A=1 ! pwd", "coproc A=1 if true; then pwd; fi", "coproc A=1 { pwd; }",
+  "coproc > /scratch/a if true; then pwd; fi", "coproc > /scratch/a { pwd; }", "coproc A=1 pwd",
+  "[[ !(empty) ]]", "echo {a..} {1.5..3} {aa..cc} {1..3} {a..z..2} {a,b}",
+  "echo `printf \"a\\tb\"` \"`echo \\\"q\\\"`\"",
+  "i\\\nf true; th\\\nen echo ok; f\\\ni; a\\\nb=1; echo $ab",
+];
+
+const S8B_COV = [
+  "greet() { echo -n \"$1\"; }; greet world",
+  "for i in 1 2; do for j in a b; do echo $i$j; continue 2; done; done",
+  "for i in 1 2; do break 5; done; echo $?",
+  "{ echo n; } < nofile; echo $?",
+  "a=(1 2 3 4); a=([3]=x [1]=y); echo ${#a[@]}",
+  "x=; a=(''$x b); echo ${#a[@]}",
+  "declare -a x; declare -A z=(); readonly -a RA=(x); export U=3; local l=1",
+  "set -- 'a b' '' 'c d'; IFS=:; printf '<%s>' \"$@\" \"$*\" \"p$@s\" $@ $*; echo",
+  "cat <(echo hi); x=$(< nofile); echo $?",
+  "echo 2 >&1; set -C; echo 3 >|f; { echo 1; nosuch; echo 2; } >/f 2>&1",
+];
+
+test("S8b residual site spans match shipped strictly", () => {
+  const is = makeInst(shippedMod), ic = candMod ? makeInst(candMod) : null;
+  for (const s of S8B_SITES) {
+    const a = analyzeSites(is, lims, s, 100000);
+    if (ic) assert.deepEqual(analyzeSites(ic, lims, s, 100000), a, s);
+  }
+});
+
+if (candMod) test("S8b zero anaDiff, traceDiff and covDiff on full corpus", () => {
+  const is = makeInst(shippedMod), ic = makeInst(candMod);
+  const ns = is.engine.coverageFeatures(), nc = ic.engine.coverageFeatures();
+  assert.deepEqual(nc, ns);
+  let total = 0, execMatch = 0;
+  for (const f of walkCases("test/cases")) {
+    const c = JSON.parse(readFileSync(f, "utf8")), noFiles = !(c.files && Object.keys(c.files).length > 0);
+    for (const s of c.steps ?? []) {
+      if (typeof s.script !== "string") continue;
+      total++;
+      assert.deepEqual(analyzeSites(ic, lims, s.script, 100000), analyzeSites(is, lims, s.script, 100000), `ana:${f}:${s.script}`);
+      if (noFiles && s.script.length <= 2048) {
+        const es = runExec(is.engine, s.script), ec = runExec(ic.engine, s.script);
+        if (!es.done || !ec.done || (ec.exit === 2 && ec.err === "sh2: unsupported\n") || es.exit !== ec.exit || es.out !== ec.out || es.err !== ec.err) continue;
+        execMatch++;
+        assert.deepEqual(ec.trace, es.trace, `trace:${f}:${s.script}`);
+        assert.deepEqual(ec.cov.map((i) => nc[i]), es.cov.map((i) => ns[i]), `cov:${f}:${s.script}`);
+      }
+    }
+  }
+  assert.ok(total >= 9000 && execMatch >= 3800, `total=${total} execMatch=${execMatch}`);
+});
+
+if (candMod) test("S8b strict zero site diffs on full S8a combinatorial sweep", () => {
+  const is = makeInst(shippedMod), ic = makeInst(candMod), cases = [];
+  for (const p of ["", "A=1 ", "TIMEFORMAT=x ", "> /scratch/a ", "! ", "time ", "time -p ", "A=1 time ", "A=1 ! ", "coproc ", "coproc J ", "coproc A=1 ", "coproc > /scratch/a "])
+    for (const c of ["pwd", "time", "time pwd", "[[ a == a ]]", "[[", "]]", "coproc pwd", "coproc JOB { pwd; }", "if true; then pwd; fi", "select x in a; do pwd; done", "{ pwd; }", "( pwd )", "(( 1 ))", "}", "in"])
+      cases.push(p + c, `if true; then ${p}${c}; fi`, `( ${p}${c} )`, `case y in b) ${p}${c};; esac`);
+  for (const o of [";", "&", "|", "|&", "||", "&&", "\n"]) for (const t of ["", ";", "; pwd", "&", "& pwd", "| pwd", "|| pwd", "&& pwd", "\npwd", ")", "}", ";;", ";&", ";;&", "fi", "done", "esac", "else", "then", "do"])
+    cases.push(`pwd ${o} ${t}`, `if true; then pwd ${o} ${t}`, `{ pwd ${o} ${t}`);
+  for (const c of ["pwd", "cat /scratch/a", "echo"]) for (const o1 of [">", ">>", "<", "1>", "2>", "2&>", "2&>>", "{fd}>", "<<", "<<-", "<<<", "&>", "&>>"]) {
+    cases.push(`${c} ${o1}`, `${c} ${o1};`, `${c} ${o1} && pwd`, `${c} ${o1} ""`, `${c} ${o1} <(echo hi)`, `${c} ${o1} >(cat)`);
+    for (const o2 of [">", ">>", "<", "||", "&&", "|", ";", "&"]) cases.push(`${c} ${o1} ${o2} x`);
+  }
+  for (const h of ["<<EOF", "<<-EOF", "<<'EOF'"]) for (const b of ["$x", "$(echo s)", "`echo s`", "${x}", "$((1))", "b\\\nc", "$(echo s)\nb\\\nc", "${x}\nb\\\nc", "$((1))\nb\\\nc"]) cases.push(`cat ${h}\n${b}\n${h.includes("-") ? "\t" : ""}EOF`);
+  for (const k of ["for", "select"]) for (const v of ["x", "x=1", "fi", "then", "in", "do", "done", "function", "time", "{", "{ ", "{x", "[[", "]]", "123", "$(x)"]) for (const b of ["do pwd; done", "do done", "pwd; done", "done"]) cases.push(`${k} ${v}; ${b}`, `${k} ${v}\n${b}`);
+  for (const b of ["{ pwd; }", "{ }", "{ ; }"]) cases.push(`for ((i=0;i<2;i++)) ${b}`, `for ((i=0;i<2;i++)); ${b}`);
+  for (const op of ["==", "=", "!=", "=~", "<", ">", "-eq"]) for (const rhs of ["a", "!(a)", "\"!(a)\"", "(b)", "^(x|y)+$", "^([a-z]+)=(v.*)$", "<", ">", ""]) cases.push(`[[ a ${op} ${rhs} ]]`, `A=1 [[ a ${op} ${rhs} ]]`, `coproc [[ a ${op} ${rhs} ]]`, `coproc J [[ a ${op} ${rhs} ]]`);
+  for (const d of [62, 63, 64, 65, 66, 67, 68]) cases.push("(".repeat(d) + "pwd" + ")".repeat(d), "( ".repeat(d) + "pwd" + " )".repeat(d), "echo $(( " + "(".repeat(d) + "1" + ")".repeat(d) + " ))", "(( " + "(".repeat(d) + "1" + ")".repeat(d) + " ))", "[[ " + "( ".repeat(d) + "a" + " )".repeat(d) + " ]]");
+  for (const s of new Set(cases)) assert.deepEqual(analyzeSites(ic, lims, s, 100000), analyzeSites(is, lims, s, 100000), s);
+});
+
+if (candMod) test("S8b coverage and trace fuel invariance on S8b shapes", () => {
+  const is = makeInst(shippedMod), ic = makeInst(candMod);
+  const ns = is.engine.coverageFeatures(), nc = ic.engine.coverageFeatures();
+  for (const s of S8B_COV) {
+    const base = runExec(is.engine, s);
+    for (const fuel of FUELS) {
+      const es = runExec(is.engine, s, fuel), ec = runExec(ic.engine, s, fuel);
+      if (!ec.done || (ec.exit === 2 && ec.err === "sh2: unsupported\n")) continue;
+      assert.equal(ec.exit, base.exit, `exit:${fuel}:${s}`);
+      assert.equal(ec.out, base.out, `out:${fuel}:${s}`);
+      assert.equal(ec.err, base.err, `err:${fuel}:${s}`);
+      assert.deepEqual(ec.trace, es.trace, `trace:${fuel}:${s}`);
+      assert.deepEqual(ec.cov.map((i) => nc[i]), es.cov.map((i) => ns[i]), `cov:${fuel}:${s}`);
+    }
+  }
+});
