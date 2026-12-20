@@ -635,4 +635,53 @@ impl<'a, 'w> Ctx<'a, 'w> {
         }
         Ok(())
     }
+    fn run(&mut self, close: Option<u8>) -> Result<(), Error> {
+        let lim = self.src.len();
+        while self.pos < lim {
+            self.skip_ws()?;
+            if self.pos >= lim { break; }
+            let Some(b) = self.peek() else { break };
+            if close == Some(b) && !self.in_cond && self.frames.is_empty() && !self.in_arr {
+                self.flush_cmd()?; self.flush_pending_opaque(self.pos)?; self.bump(); return Ok(());
+            }
+            self.tick()?;
+            if !self.run_op(b, lim)? { self.run_word(lim)?; }
+        }
+        self.flush_cmd()?;
+        if !self.hds.is_empty() { self.heredocs()?; }
+        self.flush_pending_opaque(self.pos)?; self.close_coproc(self.pos)?;
+        if close.is_some() || !self.frames.is_empty() || self.expect_redir.is_some() { return Err(self.err("unexpected EOF")); }
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<(), Error> {
+        for site in self.report.sites.iter_mut() {
+            (self.work)(1).map_err(|()| Error::Work)?;
+            let Some(name) = site.name.as_deref() else { continue };
+            (self.work)((name.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            let mut hidden = !is_closed(name);
+            for &fs in self.fns.iter() { if hidden { break; } let cand = sl(self.src, fs.start as usize, fs.end as usize); (self.work)(1 + if name.len() == cand.len() { name.len() as u64 / 32 } else { 0 }).map_err(|()| Error::Work)?; hidden = cand == name; }
+            site.indeterminate |= hidden; self.report.opaque |= hidden;
+        }
+        self.report.pilot &= !self.report.opaque;
+        for mut i in 1..self.report.sites.len() { while i > 0 { self.charge(1)?; if self.report.sites[i - 1].span.start <= self.report.sites[i].span.start { break; } self.report.sites.swap(i - 1, i); i -= 1; } }
+        Ok(())
+    }
+}
+
+pub(in super::super) fn analyze(
+    source: &[u8], heredoc_limit: u64, budget: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<Report, Error> {
+    if source.len() > SOURCE_CAP { return Err(Error::Work); }
+    let mut c = Ctx {
+        src: source, pos: 0, line: 1, col: 1, tokens: 0, depth: 0,
+        hd_lim: heredoc_limit, hd_used: 0, budget, work,
+        report: Report { pilot: true, opaque: false, sites: KVec::new_in(budget) },
+        fns: KVec::new_in(budget), hds: KVec::new_in(budget), frames: KVec::new_in(budget),
+        in_cond: false, cond_st: 0, cond_un: false, cond_bin: false, stmt_cmd: false, pipe_len: 0, time_p: false,
+        expect_redir: None, redir_fd: None, redir_fd_var: false, cmd: Cmd::new(budget),
+        fbuf: [0; FIELD_CAP], sbuf: KBytes::new_in(budget), in_arr: false, pending_opaque: None, word_opq: false,
+    };
+    c.run(None)?;
+    c.finish()?;
+    Ok(c.report)
 }
