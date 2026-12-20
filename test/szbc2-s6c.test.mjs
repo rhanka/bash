@@ -102,6 +102,48 @@ test("S6c traps, errexit and host-effect yields match shipped at all fuels", () 
   compare("trap 'echo LEAK' EXIT; while :; do :; done", 126, "", { overrides: [{ name: "maxLoopIterations", value: 10n }] });
 });
 
+if (candidate) test("S6c unparsable trap diagnostics with prior effects match shipped or reject pre-effect", () => {
+  for (const s of [
+    "echo pre; foo; trap 'fi' EXIT; echo top",
+    "echo pre; foo; trap 'done' ERR; false; echo after:$?",
+    "echo pre; foo; trap 'if then' EXIT; exit 7",
+    "echo pre; foo; trap 'if true; then }; fi' EXIT; exit 7",
+    "echo pre; foo; trap 'if true; ;' EXIT; exit 7",
+    "echo pre; foo; trap 'echo > )' EXIT; exit 7",
+    "echo pre; foo; trap 'for )' EXIT; exit 7",
+    "echo pre; foo; trap 'echo \"unterm' EXIT; echo top",
+    "echo pre; foo; trap \"echo 'unterm\" EXIT; echo top",
+    "echo pre; foo; trap 'echo \"unterm' ERR; false; echo after:$?",
+    "echo pre; foo; trap 'echo bye' EXIT; trap 'echo \"unterm' ERR; false; echo after",
+    "echo pre; (foo; trap 'echo \"unterm' EXIT; echo sub); echo after:$?",
+    "echo pre; x=$(foo; trap 'echo \"unterm' EXIT; echo cap); echo \"[$x]:$?\"",
+    "echo pre; { foo; trap 'echo \"unterm' EXIT; echo pipe; } | cat; echo after:$?",
+    "echo pre; x=$(foo; trap 'echo )' EXIT; echo cap); echo \"[$x]:$?\"",
+    "echo pre; x=$(foo; trap 'fi' EXIT; echo cap); echo \"[$x]:$?\"",
+  ]) {
+    const want = exec(shipped, s, fuels.at(-1)).r;
+    for (const fuel of fuels) {
+      assert.deepEqual(exec(candidate, s, fuel).r, want, `candidate ${s} @${fuel}`);
+    }
+  }
+  for (const s of [
+    "echo pre; foo; trap 'echo )' EXIT; echo top",
+    "echo pre; foo; trap 'echo a; }' EXIT; echo top",
+    "echo pre; foo; trap 'echo a; )' EXIT; echo top",
+    "echo pre; foo; trap 'echo )' ERR; false; echo after:$?",
+    "echo pre; foo; trap 'echo )' 0; echo top",
+    "echo pre; foo; trap 'echo )' INT; echo top",
+    "echo pre; foo; trap -- 'echo )' EXIT; echo top",
+    "echo pre; foo; trap \"echo )\" EXIT; echo top",
+    "echo pre; foo; trap 'trap \"echo )\" EXIT' EXIT; echo top",
+  ]) {
+    for (const fuel of fuels) {
+      const { r } = exec(candidate, s, fuel);
+      assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err, r.dirty], [2, "completed", "", [], "sh2: unsupported\n", 0], `${s} @${fuel}`);
+    }
+  }
+});
+
 if (candidate) test("S6c unmodelled trap actions reject pre-effect and trap/errexit fuzz matches shipped", () => {
   for (const s of [
     "echo pre; cmd='echo hi'; trap \"$cmd\" EXIT",
