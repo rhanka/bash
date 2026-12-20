@@ -305,9 +305,8 @@ impl Fiber {
                     continue;
                 }
                 self.bc_unwind_fds(0, 0);
-                if self.bc_in_nested() { self.update_status()?; self.bc_pop_script(); self.vm.exit_script = false; continue; }
                 if self.bc_comp_drop_child() { continue; }
-                if self.vm.bc.comp_exit { self.vm.report_initial_env = true; } else { self.update_status()?; }
+                if self.vm.bc.comp_exit && !self.bc_in_nested() { self.vm.report_initial_env = true; } else { self.update_status()?; }
                 if self.traps.can_fire_exit() && self.bc_trap_enter(false, false, traps::TF_TOP)? {
                     self.vm.exit_script = false;
                     continue;

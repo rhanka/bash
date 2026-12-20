@@ -56,7 +56,7 @@ impl Fiber {
         self.bc_fn_loc(name).map(|e| e.0)
     }
 
-    pub(super) fn bc_fn_loc(&self, name: &[u8]) -> Option<(u32, u32, Option<usize>)> {
+    pub(in crate::fiber::bc2) fn bc_fn_loc(&self, name: &[u8]) -> Option<(u32, u32, Option<usize>)> {
         let m = &self.vm.bc;
         if let Some(p) = self.bc_fn_pos(name) {
             let e = m.fns.get(p)?;

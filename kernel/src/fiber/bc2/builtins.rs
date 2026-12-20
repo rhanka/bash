@@ -31,12 +31,17 @@ impl Fiber {
 
     /// Formats a `bc2`-defined function body for `type <name>`.
     pub(in crate::fiber) fn bc_fn_source(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
-        let Some((body_pc, u)) = self.bc_fn_entry(name) else { return Ok(None); };
+        let Some((body_pc, u, swap)) = self.bc_fn_loc(name) else { return Ok(None); };
         let m = &self.vm.bc;
-        let Some(&(_, s, e)) = m.unit_spans(u).and_then(|sp| sp.iter().find(|&&(pc, _, _)| pc == body_pc)) else {
+        let (sp, p) = match swap.and_then(|i| m.traps.get(i)) {
+            Some(tf) if u == tf.unit => (Some(tf.fn_spans.as_slice()), Some(&tf.pool)),
+            Some(tf) => (tf.units.get(u as usize).and_then(|o| o.as_ref().map(|x| x.2.as_slice())), tf.units.get(u as usize).and_then(|o| o.as_ref().map(|x| &x.0))),
+            None => (m.unit_spans(u), m.unit_pool(u)),
+        };
+        let Some(&(_, s, e)) = sp.and_then(|sp| sp.iter().find(|&&(pc, _, _)| pc == body_pc)) else {
             return Ok(None);
         };
-        let raw = m.unit_pool(u).and_then(|p| p.slice(s as usize, e as usize)).unwrap_or(b"").trim_ascii();
+        let raw = p.and_then(|p| p.slice(s as usize, e as usize)).unwrap_or(b"").trim_ascii();
         let mut out = KBytes::new_in(&self.live);
         let mut first = true;
         for line in raw.split(|&b| b == b'\n') {
