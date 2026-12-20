@@ -75,6 +75,7 @@ pub(super) fn pack_decl(flags: u16) -> u32 { M_DECL | M_DECL_PACK | (u32::from(f
 pub(super) fn decl_mark_flags(a: u32) -> Option<u16> {
     if a & 0xFF == M_DECL && a & M_DECL_PACK != 0 { Some((a >> 9) as u16) } else { None }
 }
+pub(super) fn decl_mark_wg(a: u32) -> u8 { (a >> 25) as u8 }
 pub(super) fn pack_line(line: u32) -> u32 { M_LINE | M_DECL_PACK | (line << 9) }
 pub(super) fn line_mark(a: u32) -> Option<u32> {
     if a & 0xFF == M_LINE && a & M_DECL_PACK != 0 { Some(a >> 9) } else { None }
@@ -228,6 +229,15 @@ impl Emitter {
         let start = end.checked_sub(4).ok_or(Invalid)?;
         let bytes = self.bytes.get_mut(start..end).ok_or(Invalid)?;
         bytes.copy_from_slice(&target.to_le_bytes());
+        Ok(())
+    }
+
+    pub(super) fn set_decl_wg(&mut self, pc: u32, wg: u8) -> Result<(), Fault> {
+        let i = decode(&self.bytes, pc)?;
+        if i.op != MARK || decl_mark_flags(i.a).is_none() || wg > 127 { return Err(Invalid); }
+        let a = (i.a & 0x01FF_FFFF) | (u32::from(wg) << 25);
+        let bytes = self.bytes.get_mut(pc as usize + 1..pc as usize + 5).ok_or(Invalid)?;
+        bytes.copy_from_slice(&a.to_le_bytes());
         Ok(())
     }
 }
