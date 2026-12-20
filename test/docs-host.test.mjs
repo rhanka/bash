@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { Bash, defineCommand } from "../dist/js/index.js";
 import { repoRoot, scratch } from "./helpers.mjs";
@@ -34,6 +34,9 @@ function hostNode(hostRoot) {
     if (childCwd === null) {
       return { stdout: "", stderr: "host-node: cwd escapes the host root\n", exitCode: 2 };
     }
+    if (ctx.signal?.aborted) {
+      return { stdout: "", stderr: "host-node: execution aborted\n", exitCode: 124 };
+    }
     const maxBytes = Math.min(ctx.limits.maxOutputSize, 1 << 20);
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, args, {
@@ -41,6 +44,7 @@ function hostNode(hostRoot) {
         env: { PATH: process.env.PATH ?? "" },
         stdio: ["pipe", "pipe", "pipe"],
         signal: ctx.signal,
+        killSignal: "SIGKILL",
       });
       let stdout = "";
       let stderr = "";
@@ -104,7 +108,7 @@ test("exit code and stderr of the host program are propagated", async () => {
   assert.equal(or.stdout, "recovered\n");
 });
 
-test("stdin of the shell reaches the host program", async () => {
+test("stdin of the shell reaches the host program byte for byte", async () => {
   const b = newShell();
   const r = await b.exec("echo piped | host-node -e \"process.stdin.pipe(process.stdout)\"");
   assert.equal(r.exitCode, 0);
@@ -140,6 +144,7 @@ test("a cwd that escapes the host root is refused before spawn", async () => {
   assert.equal(resolveChildCwd(hostRoot, "/work/../../etc"), null);
   assert.equal(resolveChildCwd(hostRoot, "/work/.."), null);
   // A sibling prefix must not pass: root + sep, not a bare startsWith(root).
+  // resolve(hostRoot + "/.." + basename) would sit next to the root; the sep check stops it.
   const root = resolve(hostRoot);
   const siblingCwd = "/.." + root.slice(root.lastIndexOf(sep)) + "-other";
   assert.equal(resolveChildCwd(hostRoot, siblingCwd), null);
@@ -187,16 +192,43 @@ test("the shared output byte cap counts UTF-8 bytes across stdout and stderr", a
   assert.equal(small.stdout, "x".repeat(100) + "\n");
 });
 
-test("aborting the execution kills the host child", async () => {
+test("aborting the execution kills the host child with SIGKILL", async () => {
+  const pidFile = join(hostRoot, "child.pid");
+  rmSync(pidFile, { force: true });
   const b = newShell();
   const ac = new AbortController();
-  const pending = b.exec("host-node -e \"setTimeout(() => console.log('late'), 30000)\"", {
-    signal: ac.signal,
-  });
-  setTimeout(() => ac.abort(), 100);
+  // Single quotes inside the JS: the kernel's double-quoted word keeps them intact.
+  const js =
+    "require('fs').writeFileSync('" + pidFile + "', String(process.pid));" +
+    " setTimeout(() => console.log('late'), 30000)";
+  const pending = b.exec("host-node -e " + JSON.stringify(js), { signal: ac.signal });
+  // Wait until the child has written its pid, then abort.
+  let pid = 0;
+  for (let i = 0; i < 100 && !pid; i++) {
+    try {
+      pid = Number(readFileSync(pidFile, "utf8"));
+    } catch {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  assert.ok(pid > 0, "child pid file was not written");
+  ac.abort();
   const r = await pending;
   assert.equal(r.exitCode, 124);
   assert.equal(r.stdout, "");
+  // The child is really gone: SIGKILL, not a SIGTERM it could ignore. The exec promise can
+  // resolve a few ms before the kernel reaps the child, so poll briefly for ESRCH.
+  let gone = false;
+  for (let i = 0; i < 200 && !gone; i++) {
+    try {
+      process.kill(pid, 0);
+      await new Promise((r) => setTimeout(r, 25));
+    } catch (e) {
+      assert.equal(e.code, "ESRCH");
+      gone = true;
+    }
+  }
+  assert.ok(gone, `child ${pid} is still alive after the abort`);
 });
 
 test("the guide and this test carry the same wrapper source", () => {

@@ -41,8 +41,9 @@ context, and resolves to `{ stdout, stderr, exitCode }`:
 
 The example below exposes `node -e <script>` under the name `host-node`. It is deliberately
 small: a positional argument policy, a cwd mapping from the virtual FS to a host directory the
-embedder chose, stdin/stdout/stderr piping, exit-code propagation, abort handling and a shared
-UTF-8 output byte cap taken from `ctx.limits`. It uses only `node:child_process` — no third-party dependency.
+embedder chose, stdin/stdout/stderr piping, exit-code propagation, abort handling with `SIGKILL`
+and a shared UTF-8 output byte cap taken from `ctx.limits`. It uses only `node:child_process` —
+no third-party dependency.
 
 ```js
 import { spawn } from "node:child_process";
@@ -75,6 +76,9 @@ function hostNode(hostRoot) {
     if (childCwd === null) {
       return { stdout: "", stderr: "host-node: cwd escapes the host root\n", exitCode: 2 };
     }
+    if (ctx.signal?.aborted) {
+      return { stdout: "", stderr: "host-node: execution aborted\n", exitCode: 124 };
+    }
     const maxBytes = Math.min(ctx.limits.maxOutputSize, 1 << 20);
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, args, {
@@ -82,6 +86,7 @@ function hostNode(hostRoot) {
         env: { PATH: process.env.PATH ?? "" },
         stdio: ["pipe", "pipe", "pipe"],
         signal: ctx.signal,
+        killSignal: "SIGKILL",
       });
       let stdout = "";
       let stderr = "";
@@ -142,12 +147,14 @@ Notes on the mapping:
   `HOST_ROOT` pointing outside it would still be followed by the child. If the directory tree is
   not fully under your control, canonicalize both sides with `fs.realpathSync` (when the target
   exists) and compare the real paths the same way.
-
 - The output cap is a single counter of **UTF-8 bytes** (`Buffer.byteLength`) shared by stdout and
   stderr, because that is what the kernel charges against `maxOutputSize`. Counting string
   lengths or capping each stream separately would let non-ASCII output through at up to 3x the
   cap, or 2x the cap across the two streams. Once the cap is hit the child is killed and both
   streams are destroyed, so no further output is accumulated.
+- `killSignal: "SIGKILL"` makes an abort un-ignorable: the default `SIGTERM` lets a child that
+  handles or ignores it keep running after the execution was aborted. Check
+  `ctx.signal?.aborted` before spawning too, so an already-aborted execution never spawns at all.
 
 ## Exposing several tools with a small helper
 
