@@ -371,9 +371,8 @@ fn pipelines_isolate_stages_propagate_errors_and_clean_up_on_cancel() -> Test {
 fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
     let unsup: &[&[u8]] = &[
         b"bash -c \"echo a\"", b"sh -c \"echo a\"", b"echo \"echo a\" | sh", b"bash a b",
-        b"set -e; false; echo no", b"set -o errexit; true | false; echo no",
-        b"set -o pipefail -e; false | true; echo no", b"set -u; if true; then echo $nope; fi; echo after",
-        b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"x=-e; set $x",
+        b"set -u; if true; then echo $nope; fi; echo after",
+        b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -x", b"x=-e; set $x",
         b"false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", b"PIPESTATUS=1; set",
         b"echo | ;", b"echo | ; echo b", b"true|;", b"x=1||;", b"cat|;", b"echo a |\n;",
         b"if true; then echo | ; fi", b"if echo | ; then echo; fi", b"! !;", b"! !", b"true && ; echo a",

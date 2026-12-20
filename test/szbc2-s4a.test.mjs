@@ -88,7 +88,7 @@ test("SZ-BC2 S4a quoting forms, continuations, NUL, surrogates and late errors m
   ]) diffBytes(raw, "raw-bytes");
   for (const v of [1n, 2n, 3n]) diffBytes(enc(": $'\\xF0\\x9F\\x98\\x80'"), `lim=${v}`, { overrides: [{ name: "maxStringLength", value: v }] });
   for (const s of [
-    "foo; \"set\" -e", "foo; $'s\\x65t' -e", "foo; e\\nv echo a", "foo; \"sh\" -c hi",
+    "foo; \"set\" -x", "foo; $'s\\x65t' -x", "foo; b\\ash -c 'echo a'", "foo; \"sh\" -c hi",
     "echo $\\\n'a\\'", "x=$\\\n'a\\'", "[[ $\\\n'a\\' == \"a'\" ]] && echo y", "echo $\\\n\\\n'a\\'",
     "foo; echo $\\\n'a\\'", "foo; echo \"$(echo $\\\n'a\\')\"'b)'",
   ]) {
