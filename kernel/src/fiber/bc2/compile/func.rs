@@ -17,11 +17,11 @@ impl Front {
     pub(super) fn fn_name(&mut self, w: (u32, u32, u8), src: &Pool) -> Option<End> {
         let text = src.slice(w.0 as usize, w.1 as usize).unwrap_or(b"");
         if w.2 & (lex::W_QUOTED | lex::W_SPECIAL | lex::W_EQ | lex::W_IO) != 0 || !syntax::identifier(text) || RESERVED.contains(&text)
-            || Fiber::bc_is_builtin(text) || self.fsites >= 64 || self.pipe.active || self.pipe.neg
+            || Fiber::bc_is_builtin(text) || self.pipe.active || self.pipe.neg
         {
             return Some(End::Unsupported);
         }
-        (self.fname, self.fsites) = ((w.0, w.1), self.fsites + 1);
+        self.fname = (w.0, w.1);
         None
     }
     pub(super) fn fdef_tok(&mut self, tok: lex::Tok, src: &Pool, code: &mut Emitter) -> Result<Option<End>, Fail> {
