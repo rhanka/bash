@@ -1,0 +1,36 @@
+{
+  "id": "szbc2-s5c3/outproc",
+  "title": "S5c-3 output process substitutions >(...): redirects, tee, LIFO order, nesting, statuses, functions, pipelines",
+  "steps": [
+    {
+      "script": "echo x > >(cat); echo st:$?"
+    },
+    {
+      "script": "echo x > >(cat > /o); cat /o"
+    },
+    {
+      "script": "tee >(echo A) >(echo B) <<< hi; echo $?"
+    },
+    {
+      "script": "printf 'a\\nb\\n' | tee >(tr a-z A-Z) >(wc -l)"
+    },
+    {
+      "script": "echo a > >(echo 1) > >(echo 2); echo $?"
+    },
+    {
+      "script": "echo hi > >(echo a; echo b) > /out; cat /out"
+    },
+    {
+      "script": "false; echo >(true) $?; echo hi > >(false; echo c); echo $?"
+    },
+    {
+      "script": "f(){ z=1; echo hi | tee $1 > /f; return 4; }; f >(cat; echo \"[$z]\"); echo $?"
+    },
+    {
+      "script": "echo hi | tee >(cat) | wc -l; echo hi > >(tee >(tr a-z A-Z))"
+    },
+    {
+      "script": "echo hi > >(x=2; echo $x); echo \"[$x]\"; x=$(echo hi > >(cat)); echo \"[$x]\""
+    }
+  ]
+}
