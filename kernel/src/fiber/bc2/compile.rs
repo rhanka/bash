@@ -144,6 +144,8 @@ pub(super) struct Front {
     fdef: u8, fname: (u32, u32), fdepth: u8, fsites: u8, lj: u8, ln: u32, jumps: KVec<(usize, bool, Patch)>, gjmp: bool,
     // A closed compound that admits redirects, the pending skip over its redirect entry and that entry.
     cok: bool, cskip: Option<Patch>, cent: u32,
+    // Pending EOF-terminated here-doc newline position (`nl - 1` is `\n`), last emitted line, and deferred root `}`/`)`.
+    hd_nl: u32, last_line: u32, deferred: Option<End>,
 }
 // Normalizer here-docs: source delimiter spans with tab stripping, the head, a body line in progress
 // with its deferred tabs, matched delimiter bytes and mismatch, verbatim operand bytes, a line begun outside quotes.
@@ -319,6 +321,7 @@ impl Front {
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
             fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, cok: false, cskip: None, cent: 0,
+            hd_nl: 0, last_line: 0, deferred: None,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -440,9 +443,17 @@ impl Front {
         code.patch(skip, code.pc()?)?;
         Ok(())
     }
+    fn emit_line(&mut self, line: u32, code: &mut Emitter) -> Result<(), Fail> {
+        if line != 0 && line != self.last_line && line <= 0x7F_FFFF {
+            code.emit(MARK, &[code::pack_line(line)])?;
+            self.last_line = line;
+        }
+        Ok(())
+    }
     fn push_frame(&mut self, k: u8) -> Result<Option<End>, Fail> {
         if self.frames.len() >= syntax::DEPTH_CAP as usize || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
         self.frames.try_push(k)?;
+        self.last_line = 0;
         let pipe = core::mem::take(&mut self.pipe);
         self.opens.try_push(Open { pipe, sc: self.sc.take(), ..Open::default() })?;
         Ok(None)
@@ -450,6 +461,7 @@ impl Front {
     fn pop_frame(&mut self) -> Result<Open, Fail> {
         self.cok = self.frames.pop() != Some(func::F_BODY);
         self.count += 1;
+        self.last_line = 0;
         (self.closed, self.had_cmd, self.stmt) = (true, true, true);
         let mut o = self.opens.pop().ok_or(code::Fault::Invalid)?;
         (self.gjmp, self.cok) = (o.esc & 1 != 0, self.cok && o.esc == 0);
@@ -544,6 +556,10 @@ impl Front {
             let cmd = core::mem::replace(&mut self.cmd_buf, KBytes::new_in(self.frames.budget()));
             if !self.check_cmd(&cmd, shell) { return Ok(Some(End::Unsupported)); }
         }
+        if kind == K_BODY && self.hd_nl != 0 {
+            let nl = core::mem::take(&mut self.hd_nl);
+            code.emit(QUOTED, &[nl - 1, nl])?;
+        }
         code.emit(END_WORD, &[])?;
         match kind {
             K_ASG => code.emit(SET, &[name.0, name.1])?,
@@ -618,8 +634,9 @@ impl Front {
                 s.at += 1;
                 continue;
             }
-            // A pattern or regex keeps its unquoted operators and a final dollar sign.
-            let lit = s.kind >= K_PAT && !quoted && (matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end));
+            // A pattern or regex keeps its unquoted operators and a final dollar sign; literal `{`/`}` stay text.
+            let lit = (s.kind >= K_PAT && !quoted && (matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end)))
+                || (matches!(b, b'{' | b'}') && !quoted && diag::is_literal_brace(src.slice(s.at, s.end).unwrap_or(b"")));
             if lit || !(matches!(b, b'\\' | b'$' | b'`') || (b == b'"' && s.kind != K_BODY)) && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
                 if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
                 s.at += 1;
@@ -829,6 +846,7 @@ impl Front {
         }
         if text == b"[[" {
             self.begin_stage(code)?;
+            self.emit_line(line, code)?;
             code.emit(MARK, &[M_COND])?;
             (self.cond, self.cneg, self.lex.cond) = (1, false, true);
             return Ok(Some(None));
@@ -842,6 +860,19 @@ impl Front {
             if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(Some(End::Unsupported))); }
             return self.close(code).map(|()| Some(None));
         }
+        if text == b"}" {
+            return Ok(Some(match top {
+                None if self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
+                    if let Some(e) = self.end_stmt(code)? { return Ok(Some(Some(e))); }
+                    (self.had_cmd, self.closed) = (false, false);
+                    if self.deferred.is_none() { self.deferred = Some(End::Unexpected(1, 1, start, end)); }
+                    None
+                }
+                None => Some(End::Unexpected(1, 1, start, end)),
+                Some(t) => Some(diag::close_err(t, line, col, b"RBRACE").unwrap_or(End::Unsupported)),
+            }));
+        }
+        if text == b"esac" && top.is_none() { return Ok(Some(Some(End::Unexpected(line, col, start, end)))); }
         if op == 9 && !closing {
             return Ok(RESERVED.contains(&text).then_some(Some(End::Unsupported)));
         }
@@ -917,10 +948,14 @@ impl Front {
                 }
                 5
             }
-            _ if closing => return Ok(Some(Some(End::Unsupported))),
+            _ if closing => {
+                let got: &[u8] = match text { b"fi" => b"FI", b"done" => b"DONE", _ => b"" };
+                return Ok(Some(Some(top.and_then(|t| diag::close_err(t, line, col, got)).unwrap_or(End::Unsupported))));
+            }
             _ => return Ok(None),
         };
         o.n = self.count;
+        self.last_line = 0;
         if let Some(k) = self.frames.last_mut() { *k = next; }
         Ok(Some(None))
     }
@@ -1045,7 +1080,18 @@ impl Front {
         let tok = match tok {
             t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
             Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() => Tok::Eof(line, col),
-            Tok::Op { kind: OP_RP, .. } if self.arr.is_none() => return Ok(Some(End::Unsupported)),
+            Tok::Op { kind: OP_RP, start, end, line, col } if self.arr.is_none() => {
+                return match self.frames.last().copied() {
+                    None if self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
+                        if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
+                        (self.had_cmd, self.closed) = (false, false);
+                        if self.deferred.is_none() { self.deferred = Some(End::Unexpected(1, 1, start, end)); }
+                        Ok(None)
+                    }
+                    None => Ok(Some(End::Unexpected(1, 1, start, end))),
+                    Some(t) => Ok(Some(diag::close_err(t, line, col, b"RPAREN").unwrap_or(End::Unsupported))),
+                };
+            }
             Tok::Eof(..) if self.capture => return Ok(Some(End::Unsupported)),
             t => t,
         };
@@ -1068,6 +1114,7 @@ impl Front {
                 Tok::Op { kind: OP_LP, .. } => Ok(None),
                 Tok::Op { kind: OP_RP, .. } => self.close_arr(code),
                 Tok::Newline(..) => Ok(None),
+                Tok::Eof(l, c) => Ok(Some(End::Syntax(l, c, EOF_MSGS[0]))),
                 Tok::Word { start, end, flags, .. } => {
                     let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
                     let a = self.arr.ok_or(code::Fault::Invalid)?;
@@ -1104,7 +1151,8 @@ impl Front {
                         let (s, e) = self.lex.body;
                         let cap = crate::limits::index_of("maxHeredocSize").map_or(0, |i| shell.lim.vals[i]);
                         if u64::from(e - s) > cap { return Ok(Some(End::Unsupported)); }
-                        (s, e, if flags & W_QUOTED != 0 { W_QUOTED } else { W_SPECIAL })
+                        let eof_nl = if self.lex.body_nl { lex::W_EOF_NL } else { 0 };
+                        (s, e, if flags & W_QUOTED != 0 { W_QUOTED } else { W_SPECIAL } | eof_nl)
                     };
                     if (noclobber && mode == 0)
                         || (mode < 3 && static_redir_bad(src, (start, end, flags), shell, cwd, self.frames.budget())?)
@@ -1125,7 +1173,8 @@ impl Front {
                 self.redir_idx += 1;
                 code.emit(QUOTED, &[op_end, op_end])?;
                 let kind = match mode_fd >> 4 { 3 => K_HERE, 4 | 5 => K_BODY, _ => K_REDIR };
-                if let Some(e) = self.word(tok, (start, end, flags), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
+                self.hd_nl = if kind == K_BODY && flags & lex::W_EOF_NL != 0 { start } else { 0 };
+                if let Some(e) = self.word(tok, (start, end, flags & !lex::W_EOF_NL), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
                 if self.pending.is_none() { self.pending = Some(tok); }
                 return Ok(None);
             }
@@ -1151,6 +1200,7 @@ impl Front {
                 }
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
+                if let Some(d) = self.deferred.take() { return Ok(Some(d)); }
                 if self.deep && self.nounset && !self.capture { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
@@ -1184,7 +1234,15 @@ impl Front {
                         self.had_cmd = false;
                     }
                     OP_SEMI if !self.frames.is_empty() || self.sc.is_some() || self.pipe.active || self.pipe.neg || self.count >= syntax::TOP_STMT_CAP as u32 => {
-                        return Ok(Some(End::Unsupported));
+                        return Ok(Some(match self.frames.last().copied() {
+                            Some(t @ (2 | 4)) if self.fst == 0 && self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
+                                diag::close_err(t, line, col, b"SEMICOLON").unwrap_or(End::Unsupported)
+                            }
+                            Some(4) if self.fst == 1 && self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
+                                End::Syntax(line, col, b"Expected NAME, got SEMICOLON")
+                            }
+                            _ => End::Unsupported,
+                        }));
                     }
                     OP_BIN if self.had_cmd && op == Some(b"|") => {
                         if self.pfatal || self.lj != 0 || self.gjmp { return Ok(Some(End::Unsupported)); }
@@ -1200,14 +1258,14 @@ impl Front {
                     }
                     OP_BIN => return Ok(Some(End::Unsupported)),
                     lex::OP_CASE if self.frames.last() == Some(&12) => return self.case_term(op.unwrap_or(b""), code),
-                    lex::OP_CASE => return Ok(Some(End::Unsupported)),
+                    lex::OP_CASE => return Ok(Some(End::Unexpected(line, col, start, end))),
                     OP_LP if !self.had_cmd => if let Some(e) = self.open(0, code)? { return Ok(Some(e)); },
                     OP_RP => {
                         if !self.had_cmd && (self.sc.is_some() || self.pipe.active || self.pipe.neg) { return Ok(Some(End::Unsupported)); }
                         if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                         self.close(code)?;
                     }
-                    OP_LP => return Ok(Some(End::Unsupported)),
+                    OP_LP => return Ok(Some(if start > 0 && src.byte(start as usize - 1) == Some(b'=') { End::Unsupported } else { End::Unexpected(line, col, start, end) })),
                     _ => return Ok(Some(End::Unexpected(line, col, start, end))),
                 }
             }
@@ -1282,7 +1340,7 @@ impl Front {
                     self.fdef = 2;
                     return Ok(None);
                 }
-                if !self.had_cmd { self.begin_stage(code)?; }
+                if !self.had_cmd { self.begin_stage(code)?; self.emit_line(line, code)?; }
                 self.had_cmd = true;
                 if self.decl.is_some() {
                     return self.decl_word(tok, (start, end, flags), src, shell, code);
