@@ -5,27 +5,38 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { Bash, defineCommand } from "../dist/js/index.js";
 import { repoRoot, scratch } from "./helpers.mjs";
 
 // --- begin mirror of docs/host-programs.md (the drift test below keeps the two identical) ---
 const ALLOWED_FLAGS = new Set(["-e", "--input-type=module"]);
 
+// Maps the virtual cwd into hostRoot, rejecting anything that escapes it.
+function resolveChildCwd(hostRoot, cwd) {
+  if (!cwd.startsWith("/") || cwd.split("/").includes("..")) return null;
+  const root = resolve(hostRoot);
+  const target = resolve(root, "." + cwd);
+  if (target !== root && !target.startsWith(root + sep)) return null;
+  return target;
+}
+
 function hostNode(hostRoot) {
   return defineCommand("host-node", async (args, ctx) => {
-    for (const a of args) {
-      if (a.startsWith("-") && !ALLOWED_FLAGS.has(a)) {
-        return { stdout: "", stderr: `host-node: argument not allowed: ${a}\n`, exitCode: 2 };
-      }
+    // Positional policy: -e <script> only. The flag must be present and no other positional
+    // argument (a script file, an extra operand) is allowed.
+    const e = args.indexOf("-e");
+    if (e === -1 || args.length !== 2 || args.some((a) => a.startsWith("-") && !ALLOWED_FLAGS.has(a))) {
+      return { stdout: "", stderr: `host-node: arguments not allowed: ${args.join(" ")}\n`, exitCode: 2 };
     }
-    if (ctx.cwd.split("/").includes("..")) {
-      return { stdout: "", stderr: "host-node: cwd escapes the virtual root\n", exitCode: 2 };
+    const childCwd = resolveChildCwd(hostRoot, ctx.cwd);
+    if (childCwd === null) {
+      return { stdout: "", stderr: "host-node: cwd escapes the host root\n", exitCode: 2 };
     }
     const maxOut = Math.min(ctx.limits.maxOutputSize, 1 << 20);
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, args, {
-        cwd: hostRoot + ctx.cwd,
+        cwd: childCwd,
         env: { PATH: process.env.PATH ?? "" },
         stdio: ["pipe", "pipe", "pipe"],
         signal: ctx.signal,
@@ -51,7 +62,8 @@ function hostNode(hostRoot) {
         if (truncated) stderr += "host-node: output limit exceeded\n";
         resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
       });
-      child.stdin.end(ctx.stdin);
+      // ctx.stdin is a latin1 byte string: pass the encoding through, do not re-encode as UTF-8.
+      child.stdin.end(ctx.stdin, "latin1");
     });
   });
 }
@@ -93,10 +105,52 @@ test("stdin of the shell reaches the host program", async () => {
 
 test("arguments outside the allow-list are refused before spawn", async () => {
   const b = newShell();
-  const r = await b.exec("host-node -p 1+1");
-  assert.equal(r.exitCode, 2);
-  assert.equal(r.stdout, "");
-  assert.equal(r.stderr, "host-node: argument not allowed: -p\n");
+  const flag = await b.exec("host-node -p 1+1");
+  assert.equal(flag.exitCode, 2);
+  assert.equal(flag.stdout, "");
+  assert.equal(flag.stderr, "host-node: arguments not allowed: -p 1+1\n");
+  // A positional script file is refused: -e must be present and no other operand allowed.
+  const positional = await b.exec("host-node script.js");
+  assert.equal(positional.exitCode, 2);
+  assert.equal(positional.stdout, "");
+  const extra = await b.exec("host-node -e \"console.log(1)\" extra.js");
+  assert.equal(extra.exitCode, 2);
+  assert.equal(extra.stdout, "");
+  const bare = await b.exec("host-node");
+  assert.equal(bare.exitCode, 2);
+  assert.equal(bare.stdout, "");
+});
+
+test("a cwd that escapes the host root is refused before spawn", async () => {
+  // The kernel hands the wrapper an already-normalized absolute virtual cwd, so the containment
+  // check is defense in depth: exercise resolveChildCwd directly on hostile inputs.
+  assert.equal(resolveChildCwd(hostRoot, "/work"), join(hostRoot, "work"));
+  assert.equal(resolveChildCwd(hostRoot, "/"), resolve(hostRoot));
+  assert.equal(resolveChildCwd(hostRoot, "/../etc"), null);
+  assert.equal(resolveChildCwd(hostRoot, "relative"), null);
+  assert.equal(resolveChildCwd(hostRoot, ""), null);
+  assert.equal(resolveChildCwd(hostRoot, "/work/../../etc"), null);
+  assert.equal(resolveChildCwd(hostRoot, "/work/.."), null);
+  // A sibling prefix must not pass: root + sep, not a bare startsWith(root).
+  const root = resolve(hostRoot);
+  const siblingCwd = "/.." + root.slice(root.lastIndexOf(sep)) + "-other";
+  assert.equal(resolveChildCwd(hostRoot, siblingCwd), null);
+  assert.ok(join(hostRoot, "work").startsWith(root + sep));
+  // The wrapper refuses a hostile ctx.cwd before spawn (mock ctx, no shell involved).
+  const command = hostNode(hostRoot);
+  const hostile = await command.execute(["-e", "console.log(1)"], {
+    cwd: "/../etc",
+    signal: new AbortController().signal,
+    limits: { maxOutputSize: 1 << 20 },
+    stdin: "",
+  });
+  assert.equal(hostile.exitCode, 2);
+  assert.match(hostile.stderr, /cwd escapes/);
+  // A cwd inside the root still works through the shell.
+  const b = newShell();
+  const ok = await b.exec("host-node -e \"console.log(process.cwd())\"");
+  assert.equal(ok.exitCode, 0);
+  assert.equal(ok.stdout, join(hostRoot, "work") + "\n");
 });
 
 test("a program that was never exposed is not found", async () => {
@@ -130,5 +184,6 @@ test("aborting the execution kills the host child", async () => {
 test("the guide and this test carry the same wrapper source", () => {
   const doc = readFileSync(join(repoRoot, "docs", "host-programs.md"), "utf8");
   assert.ok(doc.includes(hostNode.toString()), "docs/host-programs.md drifted from the test");
+  assert.ok(doc.includes(resolveChildCwd.toString()), "docs/host-programs.md drifted from the test");
   assert.ok(doc.includes(`const ALLOWED_FLAGS = new Set(["-e", "--input-type=module"]);`));
 });

@@ -27,8 +27,12 @@ context, and resolves to `{ stdout, stderr, exitCode }`:
 - `ctx.cwd` — the shell's current directory, in the **virtual** filesystem.
 - `ctx.fs` — the virtual filesystem (`IFileSystem`); `ctx.fs.resolvePath(ctx.cwd, p)` maps a
   script-supplied path into it.
-- `ctx.stdin` — the standard input of the command (string).
-- `ctx.env` — the shell environment (`Map`).
+- `ctx.stdin` — the standard input of the command, as a **latin1 byte string** (one byte per code
+  unit). Pass it to `child.stdin.end(ctx.stdin, "latin1")`; the default UTF-8 encoding would
+  re-encode every byte above 0x7F.
+- `ctx.env` — the shell environment (`Map`). With `defineCommand(name, execute, { trusted: false })`
+  it is read-only and `ctx.assignShellVariable` is omitted; the default `trusted: true` lets the
+  command mutate the shell's environment.
 - `ctx.signal` — an `AbortSignal` that fires when the execution is aborted or times out.
 - `ctx.limits` — the resolved `ExecutionLimits` (`maxOutputSize`, `maxExecutionTimeMs`,
   `maxStringLength`, ...).
@@ -36,33 +40,45 @@ context, and resolves to `{ stdout, stderr, exitCode }`:
 ## Example: wrapping one host program
 
 The example below exposes `node -e <script>` under the name `host-node`. It is deliberately
-small: an argument allow-list, a cwd mapping from the virtual FS to a host directory the embedder
-chose, stdin/stdout/stderr piping, exit-code propagation, abort handling and output caps taken
-from `ctx.limits`. It uses only `node:child_process` — no third-party dependency.
+small: a positional argument policy, a cwd mapping from the virtual FS to a host directory the
+embedder chose, stdin/stdout/stderr piping, exit-code propagation, abort handling and output caps
+taken from `ctx.limits`. It uses only `node:child_process` — no third-party dependency.
 
 ```js
 import { spawn } from "node:child_process";
+import { resolve, sep } from "node:path";
 import { Bash, defineCommand } from "@sentropic/bash";
 
-// The only host directory the child may see. The embedder picks it; the virtual cwd is appended to it.
+// The only host directory the child may see. The embedder picks it; the virtual cwd is mapped into it.
 const HOST_ROOT = "/srv/sandbox-work";
 
 const ALLOWED_FLAGS = new Set(["-e", "--input-type=module"]);
 
+// Maps the virtual cwd into hostRoot, rejecting anything that escapes it.
+function resolveChildCwd(hostRoot, cwd) {
+  if (!cwd.startsWith("/") || cwd.split("/").includes("..")) return null;
+  const root = resolve(hostRoot);
+  const target = resolve(root, "." + cwd);
+  if (target !== root && !target.startsWith(root + sep)) return null;
+  return target;
+}
+
 function hostNode(hostRoot) {
   return defineCommand("host-node", async (args, ctx) => {
-    for (const a of args) {
-      if (a.startsWith("-") && !ALLOWED_FLAGS.has(a)) {
-        return { stdout: "", stderr: `host-node: argument not allowed: ${a}\n`, exitCode: 2 };
-      }
+    // Positional policy: -e <script> only. The flag must be present and no other positional
+    // argument (a script file, an extra operand) is allowed.
+    const e = args.indexOf("-e");
+    if (e === -1 || args.length !== 2 || args.some((a) => a.startsWith("-") && !ALLOWED_FLAGS.has(a))) {
+      return { stdout: "", stderr: `host-node: arguments not allowed: ${args.join(" ")}\n`, exitCode: 2 };
     }
-    if (ctx.cwd.split("/").includes("..")) {
-      return { stdout: "", stderr: "host-node: cwd escapes the virtual root\n", exitCode: 2 };
+    const childCwd = resolveChildCwd(hostRoot, ctx.cwd);
+    if (childCwd === null) {
+      return { stdout: "", stderr: "host-node: cwd escapes the host root\n", exitCode: 2 };
     }
     const maxOut = Math.min(ctx.limits.maxOutputSize, 1 << 20);
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, args, {
-        cwd: hostRoot + ctx.cwd,
+        cwd: childCwd,
         env: { PATH: process.env.PATH ?? "" },
         stdio: ["pipe", "pipe", "pipe"],
         signal: ctx.signal,
@@ -88,7 +104,8 @@ function hostNode(hostRoot) {
         if (truncated) stderr += "host-node: output limit exceeded\n";
         resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
       });
-      child.stdin.end(ctx.stdin);
+      // ctx.stdin is a latin1 byte string: pass the encoding through, do not re-encode as UTF-8.
+      child.stdin.end(ctx.stdin, "latin1");
     });
   });
 }
@@ -103,12 +120,21 @@ console.log(r.stdout);   // "2\n"
 console.log(r.exitCode); // 0
 ```
 
-Notes on the mapping: the child's `cwd` is a **host** directory (`HOST_ROOT` + the virtual cwd),
-so a script that writes files through the host program writes into that host directory, not into
-the virtual FS. If you want the child to read virtual files, copy them out first with
-`ctx.fs.readFile()` and pass the content to the child (via stdin, an argument or a temp file you
-create yourself). Never pass a virtual path straight to a host program: it would resolve on the
-host filesystem.
+Notes on the mapping:
+
+- The child's `cwd` is a **host** directory (the virtual cwd mapped under `HOST_ROOT`), so a
+  script that writes files through the host program writes into that host directory, not into the
+  virtual FS. If you want the child to read virtual files, copy them out first with
+  `ctx.fs.readFile()` and pass the content to the child (via stdin, an argument or a temp file you
+  create yourself). Never pass a virtual path straight to a host program: it would resolve on the
+  host filesystem.
+- `resolveChildCwd` rejects a relative `ctx.cwd`, any `..` segment, and anything whose
+  `path.resolve`d absolute path is neither the root itself nor under `root + path.sep` — so
+  `/work` maps inside the root while `/../etc` or a sibling prefix like `/srv/sandbox-work-other`
+  cannot escape it. **Symlink caveat:** `path.resolve` is purely lexical; a symlink inside
+  `HOST_ROOT` pointing outside it would still be followed by the child. If the directory tree is
+  not fully under your control, canonicalize both sides with `fs.realpathSync` (when the target
+  exists) and compare the real paths the same way.
 
 ## Exposing several tools with a small helper
 
