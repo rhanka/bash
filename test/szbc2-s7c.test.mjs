@@ -22,26 +22,19 @@ function exec(mod, script, fuel, opts = {}) {
     vfs.op({ tag: "write-file", val: { path: enc(p), data: enc(d), offset: undefined, truncate: true, mode: undefined, mtimeMs: undefined } });
   }
   const shell = engine.Shell.create(vfs, {
-    limits: { profile: "contain", overrides: opts.overrides ?? [] }, grants: { customCommands: true, hostFs: true },
+    limits: { profile: "contain", overrides: [] }, grants: { customCommands: true, hostFs: true },
     ...(opts.commands ? { commands: opts.commands } : {}), customCommands: ["foo"],
-    env: opts.env ?? [], defaultLayout: opts.defaultLayout ?? false, trace: false, coverage: Boolean(opts.coverage),
+    env: [], defaultLayout: false, trace: false, coverage: Boolean(opts.coverage),
   });
-  const fiber = engine.Fiber.spawn(shell, undefined, {
-    script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false,
-  });
+  const fiber = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false });
   const calls = [], cov = [];
   let step = fiber.run(fuel);
   for (let i = 0; i < 40000 && step.tag !== "done"; i++) {
-    if (step.tag === "out-of-fuel") {
-      if (opts.coverage) cov.push(...fiber.takeCoverage(4096));
-      step = fiber.run(fuel); continue;
-    }
+    if (step.tag === "out-of-fuel") { if (opts.coverage) cov.push(...fiber.takeCoverage(4096)); step = fiber.run(fuel); continue; }
     assert.equal(step.tag, "host-call");
     calls.push(step.val.req.tag);
-    step = step.val.req.tag === "custom-command"
-      ? fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 })
-      : opts.onFs ? fiber.resume(step.val.epoch, opts.onFs(step.val.req.val))
-      : assert.fail(`unexpected host-call: ${step.val.req.tag}`);
+    assert.equal(step.val.req.tag, "custom-command");
+    step = fiber.resume(step.val.epoch, { tag: "command-exit", val: 0 });
   }
   assert.equal(step.tag, "done");
   if (opts.coverage) cov.push(...fiber.takeCoverage(4096));
@@ -64,8 +57,8 @@ function compare(script, status, stdout, opts) {
   }
 }
 
-test("S7c history matches on shipped and candidate across fuels", () => {
-  const rows = [
+test("S7c history, complete, and compopt match across fuels", () => {
+  for (const [s, st, out] of [
     ["history; echo rc:$?", 0, "rc:0\n"],
     ["BASH_HISTORY='[\"one\",\"two\",\"three\"]'; history; echo ---; history 2; echo ---; history 0", 0, "    1  one\n    2  two\n    3  three\n---\n    2  two\n    3  three\n---\n"],
     ["BASH_HISTORY='[\"a\",\"b\"]'; history -c; echo \"[$BASH_HISTORY]\"; history", 0, "[[]]\n"],
@@ -74,12 +67,6 @@ test("S7c history matches on shipped and candidate across fuels", () => {
     ["BASH_HISTORY='[\"x\"]'; command history; builtin history --help >/dev/null; echo rc:$?", 0, "    1  x\nrc:0\n"],
     ["BASH_HISTORY='[\"one\",\"two\"]'; history -- -c; history -awrnpdsc 1", 0, "    1  one\n    2  two\n    1  one\n    2  two\n"],
     ["BASH_HISTORY='[\"\\ud83d\\ude00\"]'; history", 0, "    1  😀\n"],
-  ];
-  for (const [s, st, out] of rows) compare(s, st, out);
-  compare("history; echo rc:$?", 0, "rc:127\n", { commands: ["echo"] });
-});
-test("S7c complete and compopt match on shipped and candidate across fuels", () => {
-  const rows = [
     ["complete -W 'a b' -o nospace -A file -A dir -F fn cmd1; complete -p cmd1", 0, "complete -o nospace -A file -A dir -W 'a b' -F fn cmd1\n"],
     ["complete -W x c1; complete -W y c2; complete -r c1; complete -p c1; echo rc:$?; complete -p", 0, "rc:1\ncomplete -W y c2\n"],
     ["complete -D -W def; complete -p; complete -r; complete -p", 0, "complete -W def -D\n"],
@@ -89,17 +76,16 @@ test("S7c complete and compopt match on shipped and candidate across fuels", () 
     ["compopt; echo rc:$?; compopt -o; echo rc:$?; compopt -o bad x; echo rc:$?", 0, "rc:1\nrc:2\nrc:2\n"],
     ["complete -o nospace -o bashdefault -o nospace d; compopt +o plusdirs d; complete -p d; complete -W x -- -p; complete -p -- -p", 0, "complete -o nospace -o bashdefault d\ncomplete -W x -- -p\n"],
     ["(complete -D -W sub; complete -p); complete -p", 0, "complete -W sub -D\n"],
-  ];
-  for (const [s, st, out] of rows) compare(s, st, out);
+  ]) compare(s, st, out);
+  compare("history; echo rc:$?", 0, "rc:127\n", { commands: ["echo"] });
 });
-test("S7c compgen actions, files, wordlists, -F, and -C match across fuels", () => {
+test("S7c compgen actions, files, wordlists, -F, -C, and B1-B5 match across fuels", () => {
   const files = { "/w/a.txt": "A", "/w/b.txt": "B", "/w/sub/k": "" };
-  const rows = [
+  for (const [s, st, out, opts] of [
     ["cd /w; compgen -f -- a; echo ---; compgen -d; echo ---; compgen -o dirnames -o default -- b", 0, "a.txt\n---\nsub\n---\nb.txt\n", { files }],
     ["MY_V=1; export MY_EX=2; myfn() { :; }; BASH_ALIAS_myal=x; compgen -A variable -- MY_; echo ---; compgen -A export -- MY_; echo ---; compgen -A function -- my; echo ---; compgen -A alias -- my; echo ---; compgen -A user", 0, "MY_EX\nMY_V\n---\nMY_EX\n---\nmyfn\n---\nmyal\n---\nnobody\nroot\n"],
     ["compgen -k -- fi; echo ---; compgen -A shopt -- glob; echo ---; compgen -A builtin -- comp", 0, "fi\n---\nglobasciiranges\nglobstar\n---\ncompgen\ncomplete\ncompopt\n"],
-    ["compgen -W 'foo bar baz' -P '[' -S ']' -X '*a*' -- ''; echo rc:$?", 0, "[foo]\nrc:0\n"],
-    ["compgen -W 'foo bar baz' -X '!*a*'; echo ---; compgen -W 'a b' -- z; echo rc:$?", 0, "bar\nbaz\n---\nrc:1\n"],
+    ["compgen -W 'foo bar baz' -P '[' -S ']' -X '*a*' -- ''; echo rc:$?; compgen -W 'foo bar baz' -X '!*a*'; compgen -W 'a b' -- z; echo rc:$?", 0, "[foo]\nrc:0\nbar\nbaz\nrc:1\n"],
     ["V='one two'; compgen -W '$V three'; echo ---; compgen -W 'a{b,c}d'; echo ---; IFS=:; compgen -W 'x:y:z'", 0, "one\ntwo\nthree\n---\nab\ncd\n---\nx\ny\nz\n"],
     ["compgen -W '$(echo gen1 gen2)'; echo ---; IFS=:; compgen -W '$(echo p:q)'; echo ---; compgen -W '\"$(echo a b)\"'", 0, "gen1\ngen2\n---\np\nq\n---\na b\n"],
     ["compgen -W 'pre$(echo 1 2)post' -- p; echo ---; compgen -W '$(true)' -- x; echo rc:$?", 0, "pre1\n---\nrc:1\n"],
@@ -123,36 +109,39 @@ test("S7c compgen actions, files, wordlists, -F, and -C match across fuels", () 
     ["g() { echo G; }; f() { echo F; compgen -C 'g'; }; compgen -C 'f'", 0, "F\nG\n"],
     ["f() { echo hi; }; compgen -C 'f; exit 3'; echo after:$?", 3, "hi\n"],
     ["f() { echo wf; }; compgen -W '$(f)'; v='$(eval echo x)'; compgen -W '$v' -- ''", 0, "wf\n$(eval\necho\nx)\n"],
-  ];
-  for (const [s, st, out, opts] of rows) compare(s, st, out, opts);
+    ["f() { echo F; }; echo pre; compgen -C 'unset -f f'; echo after; f", 127, "pre\nafter\n"],
+    ["f() { echo F; }; compgen -C 'unset -f f; f'; echo rc:$?; f", 127, undefined],
+    ["f() { echo F; }; compgen -C 'unset -f f; f() { echo F2; }'; f", 0, "F2\n"],
+    ["f() { echo F; }; compgen -C 'f() { echo F2; }; unset -f f'; f", 127, ""],
+    ["f() { echo F; }; (compgen -C 'unset -f f'; f); f", 0, "F\n"],
+    ["f() { echo F; }; unset f; f", 127, ""],
+    ["echo pre; compgen -W '$(echo case)'; compgen -W 'a$(echo xcasey)b'; compgen -W '$(case=1; echo $case)'", 0, "pre\ncase\naxcaseyb\n1\n"],
+    ["echo pre; compgen -C 'compgen -W \"a\"'; compgen -W \"a b\" -- \"a\"", 0, "pre\na\na\n"],
+    ["f() { echo F; }; compgen -C 'compgen -C \"f\"'; compgen -C 'compgen -A function -- \"\"'", 0, "F\nf\n"],
+  ]) compare(s, st, out, opts);
   if (!candidate) return;
   for (const s of [
     "echo pre; compgen -C 'eval echo x'", "echo pre; compgen -W '$(eval echo x)'", "echo pre; x=echo; compgen -C \"$x\"",
     "w='$(eval echo x)'; echo PRE; compgen -W \"$w\" -- ''", "w='$(eval echo x)'; echo PRE; compgen -W $w -- ''",
-    "echo pre; compgen -W 'p$(\\eval echo x)s'", "echo pre; compgen -W 'a $(echo \")\") $(eval x)'",
-    "echo pre; compgen -W 'a`eval echo x`b'", "echo pre; compgen -W 'a' -- \"$opt\"", "opt=-W; echo pre; compgen \"$opt\" 'a'",
-    "f=myfn; echo pre; compgen -F \"$f\"", "echo pre; compgen -C '\\eval echo x'", "echo pre; compgen -C 'e\"\"val echo x'",
-    "echo pre; compgen -C 'x=eval; $x echo hi'", "echo pre; compgen -C 'echo x > $f'", "cd /w; echo pre; compgen -C 'echo x > rel'",
-    "w='$(eval x)'; echo pre; complete -W \"$w\" c", "c='echo x'; echo pre; complete -C \"$c\" c",
-    "f=fn; echo pre; complete -F \"$f\" c", "opt=-W; echo pre; complete \"$opt\" x c",
-  ])
-    for (const fuel of fuels) {
-      const r = exec(candidate, s, fuel);
-      assert.deepEqual([r.exit, r.out, r.err, r.calls, r.dirty], [2, "", "sh2: unsupported\n", [], 0], s);
-    }
+    "echo pre; compgen -W 'p$(\\eval echo x)s'", "echo pre; compgen -W 'a $(echo \")\") $(eval x)'", "echo pre; compgen -W 'a`eval echo x`b'",
+    "echo pre; compgen -W 'a' -- \"$opt\"", "opt=-W; echo pre; compgen \"$opt\" 'a'", "f=myfn; echo pre; compgen -F \"$f\"",
+    "echo pre; compgen -C '\\eval echo x'", "echo pre; compgen -C 'e\"\"val echo x'", "echo pre; compgen -C 'x=eval; $x echo hi'",
+    "echo pre; compgen -C 'echo x > $f'", "cd /w; echo pre; compgen -C 'echo x > rel'", "w='$(eval x)'; echo pre; complete -W \"$w\" c",
+    "c='echo x'; echo pre; complete -C \"$c\" c", "f=fn; echo pre; complete -F \"$f\" c", "opt=-W; echo pre; complete \"$opt\" x c",
+    "echo pre; compgen -W '$(case x in x) echo ok;; esac)'", "echo pre; compgen -C 'compgen -W \"$x\"'",
+  ]) for (const fuel of fuels) {
+    const r = exec(candidate, s, fuel);
+    assert.deepEqual([r.exit, r.out, r.err, r.calls, r.dirty], [2, "", "sh2: unsupported\n", [], 0], s);
+  }
 });
-
 test("S7c coverage IDs and order match shipped across completion and history", () => {
   if (!candidate) return;
-  const scripts = [
+  for (const s of [
     "BASH_HISTORY='[\"a\"]'; history; command history; builtin history",
     "complete -W x c; complete -p c; compopt -o nospace c; complete -r c",
     "compgen -W 'a b'; compgen -W '$(echo g1 g2)'",
     "myfn() { :; }; compgen -A function -- my; compgen -A builtin -- hi",
-  ];
-  for (const s of scripts) {
-    assert.deepEqual(exec(candidate, s, 4096n, { coverage: true }).cov, exec(shipped, s, 4096n, { coverage: true }).cov, s);
-  }
+  ]) assert.deepEqual(exec(candidate, s, 4096n, { coverage: true }).cov, exec(shipped, s, 4096n, { coverage: true }).cov, s);
   // Pre-existing S4b-3 bc2 diff: function bodies do not emit bash:cmd:Group (8).
   const fc = "f() { echo hi; }; compgen -F f; compgen -C 'echo y'";
   assert.deepEqual(exec(candidate, fc, 4096n, { coverage: true }).cov, exec(shipped, fc, 4096n, { coverage: true }).cov.filter(x => x !== 8));

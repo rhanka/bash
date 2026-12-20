@@ -34,5 +34,9 @@ fn s7c_complete_compopt_history_agree_across_fuels() -> Result<(), String> {
     agree(b"f() { echo in-f; }; compgen -C 'f' -- ''; compgen -C 'f() { echo i; }; f'; f", 0, b"in-f\ni\ni\n")?;
     agree(b"g() { echo G; }; f() { echo F; compgen -C 'g'; }; compgen -C 'f'", 0, b"F\nG\n")?;
     agree(b"f() { echo hi; }; compgen -C 'f; exit 3'; echo after:$?", 3, b"hi\n")?;
+    agree(b"f() { echo F; }; echo pre; compgen -C 'unset -f f'; echo after; f", 127, b"pre\nafter\n")?;
+    agree(b"f() { echo F; }; compgen -C 'unset -f f; f() { echo F2; }'; f", 0, b"F2\n")?;
+    agree(b"echo pre; compgen -W '$(echo case)'; compgen -W 'a$(echo xcasey)b'", 0, b"pre\ncase\naxcaseyb\n")?;
+    agree(b"f() { echo F; }; compgen -C 'compgen -W \"a\"'; compgen -C 'compgen -C \"f\"'; compgen -C 'compgen -A function -- \"\"'", 0, b"a\nF\nf\n")?;
     Ok(())
 }
