@@ -62,7 +62,6 @@ impl Fiber {
         self.vm.call_depth += 1;
         self.fds.input = if self.fds.input == StdinMode::Dup { StdinMode::Local } else { StdinMode::Stream };
         self.bc_swap_unit(unit)?;
-        self.hit_coverage("bash:cmd:Group")?;
         let r = &mut self.vm.bc.run;
         (r.pc, r.started, r.fd0, r.fd0_dup) = (body, false, false, false);
         Ok(())
