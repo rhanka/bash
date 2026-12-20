@@ -64,7 +64,7 @@ test("prefixes preserve exit codes 126/127, env, quoting, chaining, and discover
   const b = makeBash({ files: { "/home/user/noexec": { content: "#!/bin/bash\n", mode: 0o644 } } });
   assert.equal((await b.exec("nice no_such_cmd")).exitCode, 127);
   assert.equal((await b.exec("nohup no_such_cmd")).exitCode, 127);
-  assert.equal((await b.exec("nice ./noexec")).exitCode, 126);
+  assert.equal((await b.exec("nice /home/user/noexec")).exitCode, 126);
   assert.equal((await b.exec("FOO=bar nice printenv FOO")).stdout, "bar\n");
   assert.equal((await b.exec("unset PATH; nice printenv PATH")).exitCode, 1);
   const q = await b.exec("nice printf '<%s>' 'a b' \"it's\" ''");
