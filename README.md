@@ -7,4 +7,10 @@ builtins and a default-deny security model. It is benchmarked against just-bash 
 
 Status: bootstrap. Design, spec and plan are in progress under the h2a harness (`rules/MASTER.md`).
 
+Guides:
+
+- [Exposing host programs as commands](docs/host-programs.md) — how an embedder exposes real host
+  programs (`node`, `npm`, `gh`, `docker`, `cargo`, `python3`) as custom commands, with the
+  security model, a ready-to-use `node:child_process` wrapper and the pitfalls to avoid.
+
 License: MIT.
