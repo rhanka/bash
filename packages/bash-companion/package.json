@@ -1,0 +1,29 @@
+{
+  "name": "@sentropic/bash-companion",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Optional zero-dependency companion commands for @sentropic/bash (non-core extensions outside strict just-bash parity).",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./prefixes": {
+      "types": "./types/index.d.ts",
+      "default": "./src/prefixes.js"
+    }
+  },
+  "files": [
+    "src/",
+    "types/",
+    "LICENSE",
+    "README.md"
+  ],
+  "dependencies": {},
+  "devDependencies": {}
+}

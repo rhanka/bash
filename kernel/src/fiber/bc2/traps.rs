@@ -11,7 +11,9 @@ pub(super) const TF_STAGE: u8 = 8; pub(super) const TF_TOP: u8 = 16; pub(super) 
 
 pub(super) struct TrapFrame {
     pub(super) flags: u8, pub(super) saved_exit: i32, pub(super) pool: Pool, pub(super) chunk: Option<KRc<Chunk>>,
-    pub(super) fns: KVec<(u32, u32, u32)>, pub(super) fn_spans: KVec<(u32, u32, u32)>, pub(super) run: dispatch::Run,
+    pub(super) fns: KVec<(u32, u32, u32, u32)>, pub(super) fn_spans: KVec<(u32, u32, u32)>, pub(super) run: dispatch::Run,
+    pub(super) aliases: KVec<alias_unit::AliasFrame>, pub(super) kept_units: KVec<alias_unit::KeptUnit>,
+    pub(super) cur_unit: u32, pub(super) own_end: u32, pub(super) unit_seq: u32, pub(super) alias_seq: u32,
     pub(super) saved_line: u32, pub(super) saved_err_safe: bool, pub(super) prev_source_depth: u64, pub(super) saved_front: compile::Front,
 }
 
@@ -52,6 +54,12 @@ impl Fiber {
             fns: core::mem::replace(&mut m.fns, KVec::new_in(&self.live)),
             fn_spans: core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)),
             run: core::mem::replace(&mut m.run, dispatch::Run::new(&self.live)),
+            aliases: core::mem::replace(&mut m.aliases, KVec::new_in(&self.live)),
+            kept_units: core::mem::replace(&mut m.kept_units, KVec::new_in(&self.live)),
+            cur_unit: core::mem::take(&mut m.cur_unit),
+            own_end: core::mem::replace(&mut m.own_end, u32::MAX),
+            unit_seq: core::mem::take(&mut m.unit_seq),
+            alias_seq: core::mem::take(&mut m.alias_seq),
             saved_line: self.current_line,
             saved_err_safe: core::mem::take(&mut m.run.err_safe),
             prev_source_depth: self.vm.source_depth,
@@ -73,17 +81,26 @@ impl Fiber {
         core::mem::swap(&mut m.chunk, &mut tf.chunk);
         core::mem::swap(&mut m.fns, &mut tf.fns);
         core::mem::swap(&mut m.fn_spans, &mut tf.fn_spans);
+        core::mem::swap(&mut m.aliases, &mut tf.aliases);
+        core::mem::swap(&mut m.kept_units, &mut tf.kept_units);
+        core::mem::swap(&mut m.cur_unit, &mut tf.cur_unit);
+        core::mem::swap(&mut m.own_end, &mut tf.own_end);
+        core::mem::swap(&mut m.unit_seq, &mut tf.unit_seq);
+        core::mem::swap(&mut m.alias_seq, &mut tf.alias_seq);
     }
 
     /// Completes the active trap chunk, restoring the outer chunk/run.
     /// Returns `true` if `run_vm` should continue executing, `false` if the script is done.
     pub(super) fn bc_trap_finish(&mut self, unwind: bool, ret_outer: bool) -> Result<bool, Fail> {
         self.bc_end_io();
+        self.bc_alias_unwind(0);
         self.bc_unwind_fds(0, 0);
         self.bc_clear_redir_io();
         let Some(tf) = self.vm.bc.traps.pop() else { return Ok(false); };
         let m = &mut self.vm.bc;
         (m.pool, m.chunk, m.fns, m.fn_spans, m.run, m.front) = (tf.pool, tf.chunk, tf.fns, tf.fn_spans, tf.run, tf.saved_front);
+        (m.aliases, m.kept_units, m.cur_unit, m.own_end, m.unit_seq, m.alias_seq) =
+            (tf.aliases, tf.kept_units, tf.cur_unit, tf.own_end, tf.unit_seq, tf.alias_seq);
         (m.writing, m.checking) = (Some(Emitter::new(&self.live)), None);
         (self.current_line, self.vm.source_depth, self.vm.bc.run.err_safe) = (tf.saved_line, tf.prev_source_depth, tf.saved_err_safe);
         if tf.flags & TF_ERR != 0 { self.traps.clear_bit(RUN_ERR); }

@@ -128,7 +128,7 @@ if (candidate) test("S6b standalone bash/sh, B1 nested targets, B2 custom preced
       "env eval 'echo hi'", "timeout 1 eval 'echo hi'", "env source /d/s.sh", "env . /d/s.sh", "echo 'echo hi' | xargs eval",
       "find /d -type f -exec eval 'echo hi' \\;", "timeout 1 /d/s.sh", "env /d/s.sh", "env no_such_cmd_s6b",
       "env -u FOO eval 'echo hi'", "timeout -k 1 -s TERM 1 eval 'echo hi'", "echo hi | xargs -n 1 eval",
-      "find /d -type f -exec env eval 'echo hi' \\;", "command env eval 'echo hi'", "env compgen -c", "'time' eval 'echo hi'",
+      "find /d -type f -exec env eval 'echo hi' \\;", "command env eval 'echo hi'", "env fc -l", "'time' eval 'echo hi'",
       "env -S 'eval echo hi'", "env sh -c 'set -x; false'", "timeout 1 sh -c 'set -x; false'", "env bash -c 'set -x; false'",
       "X='set -x; false'; env sh -c \"$X\"", "env sh -c 'eval echo hi'", "env sh -c 'echo inner1; set -x; false'",
       "env sh -c 'env sh -c \"set -x; false\"'", "timeout 1 sh -c 'if'; echo rc=$?", "env sh -c", "env sh", "env sh /d/s.sh",
@@ -136,7 +136,7 @@ if (candidate) test("S6b standalone bash/sh, B1 nested targets, B2 custom preced
       "'time' sh -c 'set -x; false'",
     ].map(s => [`echo PRE; ${s}`]),
     ["echo PRE; source /d/s.sh", ["source"]], ["echo PRE; env source /d/s.sh", ["source"]],
-    ["echo PRE; . /d/s.sh", ["."]], ["echo PRE; eval 'echo hi'", ["eval"]], ["echo PRE; alias a=b", ["alias"]],
+    ["echo PRE; . /d/s.sh", ["."]], ["echo PRE; eval 'echo hi'", ["eval"]],
   ];
   for (const [s, customCommands = ["foo"]] of rejectRows) for (const fuel of fuels) {
     const { r } = exec(candidate, s, fuel, { customCommands, files: b2Files });
