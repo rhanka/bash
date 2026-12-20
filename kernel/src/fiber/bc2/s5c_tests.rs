@@ -4,7 +4,7 @@ use super::*;
 const FUELS: [u64; 4] = [1, 7, 4096, u64::MAX];
 
 // Same exit, output, work and command count at every fuel, within the slice bound.
-fn agree(script: &[u8], over: &[(&str, u64)], exit: i32, want: &[u8]) -> Result<(), &'static str> {
+pub(super) fn agree(script: &[u8], over: &[(&str, u64)], exit: i32, want: &[u8]) -> Result<(), &'static str> {
     let mut first = None;
     for fuel in FUELS {
         let mut f = spawn(script, over)?;
@@ -39,8 +39,8 @@ fn s5c_limits_and_rejections_agree_across_fuels() -> Result<(), &'static str> {
     }
     agree(b"echo $(echo -n abcd; echo -n efgh; echo -n ijkl; echo -n mnop)", &[("maxStringLength", 4)], 126, b"")?;
     // Rejected before any effect: a fourth level, process substitutions, a command name, a body opening with a redirect.
-    for script in [b"echo pre; echo $(echo $(echo $(echo $(echo d))))".as_slice(), b"echo pre; cat <(echo a)", b"echo pre; echo x > >(cat)", b"echo pre; `echo ls`",
-        b"echo c > f; echo $(< f)", b"echo c > f; x=`< f`; echo $x", b"echo c > f; echo $(echo a; 0<f)", b"echo c > f; cat <<E\n$( < f)\nE"] {
+    for script in [b"echo pre; echo $(echo $(echo $(echo $(echo d))))".as_slice(), b"echo pre; echo x > >(cat)", b"echo pre; `echo ls`",
+        b"echo c > f; x=`< f`; echo $x", b"echo c > f; echo $(echo a; 0<f)"] {
         agree(script, &[], 2, b"")?;
     }
     Ok(())
