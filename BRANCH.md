@@ -19,12 +19,14 @@ parity of `analyzeSites`, trace and coverage between shipped and candidate.
   - `BRANCH.md`
   - `kernel/src/fiber/sites.rs`
   - `kernel/src/fiber/syntax.rs`
+  - `kernel/src/fiber/bc2.rs`
   - `kernel/src/fiber/bc2/sites.rs`
   - `kernel/src/fiber/bc2/dispatch.rs`
   - `kernel/src/fiber/bc2/dispatch/**`
   - `kernel/src/fiber/bc2/compile.rs`
   - `kernel/src/fiber/bc2/compile/**`
   - `kernel/src/fiber/bc2/arrays.rs`
+  - `kernel/src/fiber/vm.rs`
   - `test/szbc2-s8b.test.mjs`
   - `test/cases/szbc2-s8b/**`
   - `test/parity/szbc2-s8b.test.mjs`
