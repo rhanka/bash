@@ -42,6 +42,7 @@ fn plain_target_mix(text: &[u8], name: &[u8]) -> bool {
 
 mod forms;
 mod func;
+mod proc;
 
 fn preceding_space(buf: &[u8]) -> bool {
     let left = buf.get(buf.len().saturating_sub(4)..).unwrap_or(b"");
@@ -90,6 +91,7 @@ impl Fiber {
                 2 => if let Some(tok) = m.front.pending.take() {
                     let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
                     let eof = matches!(tok, lex::Tok::Eof(_, _));
+                    if m.front.wd.is_empty() { m.front.wd.try_extend_from_slice(&self.cwd)?; }
                     if let Some(end) = m.front.step_tok(tok, &mut m.pool, &self.shell, code)? {
                         if !eof && !matches!(end, End::Unsupported) {
                             m.front.err = Some(end);
@@ -106,7 +108,10 @@ impl Fiber {
                             }
                         }));
                     }
-                    if m.front.stage == 3 { m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.pool.len())?); }
+                    if m.front.stage == 3 {
+                        m.fn_spans = core::mem::replace(&mut m.front.fn_spans, KVec::new_in(&self.live));
+                        m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.pool.len())?);
+                    }
                 } else {
                     match m.front.lex.step(&mut m.pool) {
                         Ok(tok) => m.front.pending = tok,
@@ -131,9 +136,9 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool, wrap_st: u8, shopt_st: u8, cwd_chg: bool, has_rel_redir: bool,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
-    child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
+    child: Option<KBox<Front>>, capture: bool, eof: bool, wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u16)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
@@ -142,6 +147,7 @@ pub(super) struct Front {
     pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
     // Definition state, name and body depth; loop jump kind and count, pending jumps, an escaping compound.
     fdef: u8, fname: (u32, u32), fdepth: u8, fsites: u8, lj: u8, ln: u32, jumps: KVec<(usize, bool, Patch)>, gjmp: bool,
+    pub(super) fn_spans: KVec<(u32, u32, u32)>,
     // A closed compound that admits redirects, the pending skip over its redirect entry and that entry.
     cok: bool, cskip: Option<Patch>, cent: u32,
     // Pending EOF-terminated here-doc newline position (`nl - 1` is `\n`), last emitted line, and deferred root `}`/`)`.
@@ -178,9 +184,9 @@ impl NormHd {
 // An open `name=(...)` literal: slots base, first element word and append flag.
 #[derive(Clone, Copy)]
 struct ArrLit { base: u32, w0: usize, ns: u32, ne: u32 }
-// A declare-family command in progress: kind, attribute flags, option state and arg count.
+// A declare-family command in progress: kind, attribute flags, option state, arg count, name span and raw fallback.
 #[derive(Clone, Copy)]
-struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32 }
+struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32, ns: u32, ne: u32, raw: bool }
 use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
@@ -213,30 +219,31 @@ const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-
 
 // Rejects non-literal redirect targets before any command executes. A literal target
 // reaches the shared device, host-mount and descriptor services at run time.
-fn static_redir_bad(src: &Pool, w: (u32, u32, u16), dup0: bool, live: &Budget) -> Result<bool, Fail> {
+// Returns (bad, is_relative).
+fn static_redir_bad(src: &Pool, w: (u32, u32, u16)) -> Result<(bool, bool), Fail> {
     let (start, end, flags) = w;
-    if flags & u16::from(lex::W_VAR) != 0 { return Ok(true); }
+    if flags & u16::from(lex::W_VAR) != 0 { return Ok((true, false)); }
     let raw = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
-    let mut unq = KBytes::new_in(live);
-    let target = if flags & u16::from(lex::W_SPECIAL) == 0 { raw } else {
-        if raw.len() > 2048 { return Ok(true); }
+    let mut first = None;
+    if flags & u16::from(lex::W_SPECIAL) != 0 {
+        if raw.len() > 2048 { return Ok((true, false)); }
         let (mut i, mut q) = (0, 0u8);
         while let Some(&b) = raw.get(i) {
-            if q == 2 { if b == b'\'' { q = 0; } else { unq.try_push(b)?; } i += 1; continue; }
+            if q == 2 { if b == b'\'' { q = 0; } else if first.is_none() { first = Some(b); } i += 1; continue; }
             match (b, raw.get(i + 1).copied()) {
                 (b'\'', _) if q == 0 => { q = 2; i += 1; }
                 (b'"', _) => { q ^= 1; i += 1; }
                 (b'\\', Some(b'\n')) => i += 2,
-                (b'\\', Some(c)) if q == 0 || matches!(c, b'$' | b'`' | b'"' | b'\\') => { unq.try_push(c)?; i += 2; }
-                (b'$' | b'`', _) => return Ok(true),
-                _ if q == 0 && matches!(b, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') => return Ok(true),
-                _ => { unq.try_push(b)?; i += 1; }
+                (b'\\', Some(c)) if q == 0 || matches!(c, b'$' | b'`' | b'"' | b'\\') => { if first.is_none() { first = Some(c); } i += 2; }
+                (b'$' | b'`', _) => return Ok((true, false)),
+                _ if q == 0 && matches!(b, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') => return Ok((true, false)),
+                _ => { if first.is_none() { first = Some(b); } i += 1; }
             }
         }
-        unq.as_slice()
-    };
-    let fd = target.strip_suffix(b"-").filter(|d| !d.is_empty()).unwrap_or(target);
-    Ok(dup0 && !fd.is_empty() && fd.iter().all(u8::is_ascii_digit) && !matches!(fd, b"0" | b"1" | b"2"))
+    } else {
+        first = raw.first().copied();
+    }
+    Ok((false, first != Some(b'/')))
 }
 
 // Line and pipeline status variables are not maintained by this engine yet.
@@ -313,15 +320,15 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false, wrap_st: 0, shopt_st: 0, cwd_chg: false, has_rel_redir: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
-            child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
+            child: None, capture: false, eof: false, wd: KBytes::new_in(live), nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
             depth: 0, count: 0, asg: false, closed: false, fst: 0, stmt: false,
             arr: None, decl: None,
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
-            fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, cok: false, cskip: None, cent: 0,
+            fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
             hd_nl: 0, last_line: 0, deferred: None,
         }
     }
@@ -491,12 +498,15 @@ impl Front {
         self.pop_frame().map(drop)
     }
     fn flush_cmd(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        if self.set_st == 2 { return Ok(Some(End::Unsupported)); }
         if self.lj != 0 { return self.loop_jump(code); }
         let decl = self.decl.take();
-        // A bare declare-family call lists variables; only operand forms are modeled.
+        // A bare declare-family call (`declare`, `typeset`, `export`, `readonly`) runs natively.
         if let Some(d) = decl {
-            if d.args == 0 { return Ok(Some(End::Unsupported)); }
+            if d.args == 0 && !d.raw && d.kind != D_LOCAL {
+                code.emit(LIT, &[d.ns, d.ne])?;
+                code.emit(END_WORD, &[])?;
+                self.word = 1;
+            }
         }
         if self.word > 0 || self.asg || self.has_redir || decl.is_some() {
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
@@ -510,7 +520,7 @@ impl Front {
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
-        (self.word, self.set_st, self.unset_args, self.asg, self.has_redir) = (0, 0, false, false, false); Ok(None)
+        (self.word, self.set_st, self.unset_args, self.wrap_st, self.shopt_st, self.asg, self.has_redir) = (0, 0, false, 0, 0, false, false); Ok(None)
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -546,12 +556,48 @@ impl Front {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
         self.unset_args = !custom && text == b"unset";
+        self.shopt_st = u8::from(text == b"shopt");
+        self.wrap_st = if !custom && text == b"command" { 1 } else if !custom && text == b"builtin" { 2 } else { 0 };
+        self.cwd_chg |= !custom && matches!(text, b"cd" | b"pushd" | b"popd");
         // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
         if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
-        let bad_builtin = !custom && Fiber::bc_is_builtin(text)
-            && !matches!(text, b"echo" | b"printf" | b"pwd" | b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return");
+        let bad_builtin = !custom && Fiber::bc_is_builtin(text) && !builtins::is_admitted(text);
         let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
         !(text.contains(&b'/') || bad_builtin || bad_nested) && self.body_cmd_ok(text)
+    }
+    fn check_wrap_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> bool {
+        if self.wrap_st == 3 { return true; }
+        if flags & (lex::W_QUOTED | lex::W_SPECIAL) != 0 { return false; }
+        if self.wrap_st == 1 {
+            if text == b"--" { self.wrap_st = 4; return true; }
+            if text.len() > 1 && text.first() == Some(&b'-') {
+                if text.iter().skip(1).any(|&b| matches!(b, b'v' | b'V')) { self.wrap_st = 3; return true; }
+                if text.iter().skip(1).all(|&b| b == b'p') { return true; }
+            }
+        } else if self.wrap_st == 2 && text == b"--" { self.wrap_st = 4; return true; }
+        self.check_cmd(text, shell)
+    }
+    fn check_shopt_arg(&mut self, text: &[u8], flags: u8) -> bool {
+        let st = self.shopt_st;
+        let special = flags & (lex::W_QUOTED | lex::W_SPECIAL) != 0;
+        if st & 8 == 0 && !special && text == b"--" { self.shopt_st = st | 8; return true; }
+        if st & 8 == 0 && special && st & 2 != 0 { return false; }
+        if st & 8 == 0 && !special && text.len() > 1 && text.first() == Some(&b'-') {
+            let mut next = st;
+            for &b in &text[1..] {
+                if matches!(b, b's' | b'u') { next |= 2; }
+                if b == b'o' { next |= 4; }
+            }
+            self.shopt_st = next;
+            return true;
+        }
+        // Mutating `-o` options must match `set -o` restrictions (fixed `noclobber`/`noglob`).
+        if st & 6 == 6 {
+            if special { return false; }
+            if text == b"nounset" { self.nounset = true; return true; }
+            return text == b"pipefail";
+        }
+        true
     }
     fn fin(&mut self, kind: u8, name: (u32, u32), shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if kind == K_CMD {
@@ -642,7 +688,23 @@ impl Front {
                 if s.kind == K_CMD && src.extra.len() > before { self.cmd_buf.try_extend_from_slice(src.extra.get(before..).unwrap_or(b""))?; }
                 continue;
             }
+            // A backquote body copies unescaped to the pool, a byte per tick, then compiles as a child.
+            if s.q >= 5 {
+                let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
+                match (b, src.byte(s.at + 1).filter(|_| s.at + 1 < s.end)) {
+                    (b'`', _) => { s.q -= 5; return self.open_child(s, (s.ansic_end + src.src_len, src.len()), true, false, code); }
+                    (b'\\', _) if s.kind == K_BODY => return Ok(Err(End::Unsupported)),
+                    (b'\\', Some(c)) if matches!(c, b'$' | b'`' | b'\\') || (c == b'"' && s.q == 6) => { src.extra.try_push(c)?; s.at += 2; }
+                    _ => { src.extra.try_push(b)?; s.at += 1; }
+                }
+                continue;
+            }
             let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
+            // A process substitution, lexed as a whole unquoted argument word, becomes a `/dev/fd` path.
+            if b == b'<' && s.q == 0 {
+                if s.kind != K_ARG || self.nest >= 3 { return Ok(Err(End::Unsupported)); }
+                return self.open_child(s, (s.at + 2, s.end), false, true, code);
+            }
             let quoted = s.q == 1;
             let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST || (s.kind == K_ELEM && !keyed));
             if s.q == 2 {
@@ -700,17 +762,16 @@ impl Front {
                                 self.use_var();
                                 (s.dqe, len) = (s.dqe | quoted, 1 + used);
                             }
-                            // A substitution body compiles inline, at most three levels deep, before its capture.
-                            None if self.nest < 3 && rest.get(1) != Some(&b'(') && (quoted || matches!(s.kind, K_ASG | K_COND | K_HERE)) => {
-                                emit(code, QUOTED, s.at, s.at)?;
-                                self.csite = Some(code.branch(CHILD, 0)?);
-                                let live = self.frames.budget();
-                                let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
-                                (c.capture, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, self.nest + 1, 2, s.at + 2, s.end, s.dqe | quoted);
-                                (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
-                                (self.child, self.scan) = (Some(c), Some(s));
-                                return Ok(Ok(false));
-                            }
+                            None if rest.get(1) != Some(&b'(') && self.subst_ok(s.kind, quoted) => match proc::shorthand(rest) {
+                                Some((lt, e, close)) => {
+                                    let t = src.slice(s.at + 2 + lt, s.at + 1 + e).ok_or(code::Fault::Invalid)?.trim_ascii_start();
+                                    if proc::shorthand_bad(t, shell, &self.wd) { return Ok(Err(End::Unsupported)); }
+                                    if !split { emit(code, QUOTED, s.at, s.at)?; }
+                                    emit(code, if split { VAR } else { QVAR }, s.at + 1 + lt, s.at + 1 + e)?;
+                                    (s.dqe, len) = (s.dqe | quoted, 2 + close);
+                                }
+                                None => return self.open_child(s, (s.at + 2, s.end), false, false, code),
+                            },
                             _ => return Ok(Err(End::Unsupported)),
                         }
                         s.at += len;
@@ -748,6 +809,7 @@ impl Front {
                         },
                     }
                 }
+                (b'`', _) if s.kind != K_CMD && self.subst_ok(s.kind, quoted) => { (s.q, s.run, s.ansic_end, s.at) = (s.q + 5, s.at, src.extra.len(), s.at + 1); continue; }
                 _ => return Ok(Err(End::Unsupported)),
             }
             s.at += len;
@@ -758,6 +820,23 @@ impl Front {
         if s.run < s.at { emit(code, LIT, s.run, s.at)?; }
         if let Some(end) = self.fin(s.kind, s.name, shell, code)? { return Ok(Err(end)); }
         Ok(Ok(true))
+    }
+    // A substitution body compiles inline, at most three levels deep, before its capture.
+    // An unquoted one splits and globs in an argument or a `for` list; a command name is never one.
+    fn subst_ok(&self, kind: u8, quoted: bool) -> bool {
+        self.nest < 3 && kind != K_REDIR && (quoted || matches!(kind, K_ARG | K_ASG | K_LIST | K_COND | K_HERE))
+    }
+    fn open_child(&mut self, mut s: Scan, body: (usize, usize), tick: bool, proc: bool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
+        let quoted = s.q == 1;
+        // A split word is already open: an empty quote would keep an empty capture as a field.
+        if quoted || !matches!(s.kind, K_ARG | K_LIST) { code.emit(QUOTED, &[s.at as u32, s.at as u32])?; }
+        self.csite = Some(code.branch(CHILD, if proc { 2 } else { 0 })?);
+        let live = self.frames.budget();
+        let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
+        (c.capture, c.eof, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, tick, self.nest + 1, 2, body.0, body.1, s.dqe | quoted);
+        (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
+        (self.child, self.scan) = (Some(c), Some(s));
+        Ok(Ok(false))
     }
     // Closes `name=(...)`: the elements were lowered to ELEM ops, AEND finalizes.
     fn close_arr(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
@@ -774,19 +853,52 @@ impl Front {
         let (start, end, flags) = w;
         let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
         let mut d = self.decl.ok_or(code::Fault::Invalid)?;
+        if d.raw {
+            if !d.opts {
+                if flags & (lex::W_QUOTED | lex::W_SPECIAL | W_VAR) != 0 { return Ok(Some(End::Unsupported)); }
+                if text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
+                    if text == b"--" { d.opts = true; }
+                    else if text.contains(&b'n') || (d.kind != D_DECLARE && (text.first() == Some(&b'+') || text.iter().skip(1).any(|&b| b != b'p'))) {
+                        return Ok(Some(End::Unsupported));
+                    }
+                } else {
+                    d.opts = true;
+                }
+            }
+            self.decl = Some(d);
+            return self.word(tok, (start, end, flags), K_ARG, (0, 0), src, shell, code);
+        }
         // Option words are only recognized before the first operand; a later `-x` is
         // an (invalid) identifier operand, which the compiler rejects as unsupported.
         if d.args == 0 && !d.opts && text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
             if text == b"--" { d.opts = true; self.decl = Some(d); return Ok(None); }
-            if text.first() == Some(&b'+') { self.decl = Some(d); return Ok(None); }
+            if text.first() == Some(&b'+') {
+                if text.contains(&b'n') { return Ok(Some(End::Unsupported)); }
+                self.decl = Some(d);
+                return Ok(None);
+            }
+            let mut bad = false;
             for &f in &text[1..] {
                 let bit = match f {
                     b'a' => F_INDEX, b'A' => F_ASSOC, b'i' => F_INT, b'l' => F_LOWER, b'u' => F_UPPER,
                     b'r' => F_READONLY, b'x' => F_EXPORT, b'g' => 0,
-                    // `-p` listings are unmodelled: reject at compile time.
-                    _ => return Ok(Some(End::Unsupported)),
+                    b'n' => return Ok(Some(End::Unsupported)),
+                    _ => { bad = true; 0 }
                 };
                 d.flags |= bit;
+            }
+            if bad {
+                if d.kind == D_LOCAL
+                    || (d.kind != D_DECLARE && (d.flags != 0 || text.iter().skip(1).any(|&b| b != b'p')))
+                {
+                    return Ok(Some(End::Unsupported));
+                }
+                code.emit(LIT, &[d.ns, d.ne])?;
+                code.emit(END_WORD, &[])?;
+                code.emit(LIT, &[start, end])?;
+                code.emit(END_WORD, &[])?;
+                self.word = 2;
+                d.raw = true;
             }
             self.decl = Some(d);
             return Ok(None);
@@ -874,7 +986,7 @@ impl Front {
         if text == b"case" { return self.case_open(code).map(Some); }
         if text == b"esac" && top == Some(12) { return self.case_close(12, code).map(Some); }
         if text == b"function" { self.fdef = 1; return Ok(Some(None)); }
-        if text == b"}" && top == Some(func::F_BODY) { return self.fn_close(code).map(Some); }
+        if text == b"}" && top == Some(func::F_BODY) { return self.fn_close(start, code).map(Some); }
         if text == b"}" && top == Some(1) {
             if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(Some(End::Unsupported))); }
             return self.close(code).map(|()| Some(None));
@@ -981,9 +1093,9 @@ impl Front {
     // One poll of a substitution body lexes or compiles one token, as at top level.
     // Any end inside the body, even a diagnostic, leaves the script unsupported.
     fn step_child(&mut self, src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        let end = self.scan.as_ref().ok_or(code::Fault::Invalid)?.end;
         let c = self.child.as_mut().ok_or(code::Fault::Invalid)?;
         if let Some(tok) = c.pending.take() {
+            if c.wd.is_empty() { c.wd.try_extend_from_slice(&self.wd)?; }
             if c.step_tok(tok, src, shell, code)?.is_some() { return Ok(Some(End::Unsupported)); }
         } else {
             match c.lex.step(src) {
@@ -992,14 +1104,21 @@ impl Front {
                 Err(_) => return Ok(Some(End::Unsupported)),
             }
         }
-        if c.lex.at > end { return Ok(Some(End::Unsupported)); }
+        if c.lex.at > c.lex.end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
         let at = c.lex.at;
         (self.deep, self.nounset, self.fsites) = (self.deep | c.deep, self.nounset | c.nounset, c.fsites);
+        self.cwd_chg |= c.cwd_chg;
+        self.has_rel_redir |= c.has_rel_redir;
+        self.fn_spans.try_extend_from_slice(&c.fn_spans)?;
         self.child = None;
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
-        code.emit(QVAR, &[s.at as u32 + 1, at as u32])?;
+        // A backquote span keeps its quotes and skips the closing one; a split capture is a variable piece.
+        // A process capture span is its parenthesis alone, never an arithmetic `((...))`.
+        let p = src.byte(s.at) == Some(b'<');
+        let (a, at) = if src.byte(s.at) == Some(b'`') { (s.run, s.at + 1) } else { (s.at + 1, at) };
+        code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) && !p { VAR } else { QVAR }, &[a as u32, if p { a + 1 } else { at } as u32])?;
         (s.at, s.run) = (at, at);
         self.scan = Some(s);
         Ok(None)
@@ -1094,11 +1213,25 @@ impl Front {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
         }
         if self.fdef != 0 { return self.fdef_tok(tok, src, code); }
+        let orig = tok;
+        if self.child.is_some() {
+            let e = self.step_child(src, shell, code)?;
+            self.pending = Some(orig);
+            return Ok(e);
+        }
+        if self.scan.is_some() {
+            let requeue = self.scan.as_ref().is_some_and(|s| s.kind == K_REDIR || s.kind >= K_BODY);
+            return match self.scan_word(src, shell, code)? {
+                Ok(false) => { self.pending = Some(orig); Ok(None) }
+                Ok(true) => { if requeue { self.pending = Some(orig); } Ok(None) }
+                Err(e) => Ok(Some(e)),
+            };
+        }
         // A substitution body ends at its first closing parenthesis, never at the end of
-        // input — but a `)` that closes an open array literal belongs to the literal.
-        let tok = match tok {
-            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => t,
-            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() => Tok::Eof(line, col),
+        // input — except for a `)` closing an open array literal, or a backquote body's end.
+        let (tok, close_eof) = match tok {
+            t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => (t, false),
+            Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() && !self.eof => (Tok::Eof(line, col), true),
             Tok::Op { kind: OP_RP, start, end, line, col } if self.arr.is_none() => {
                 return match self.frames.last().copied() {
                     None if self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
@@ -1111,22 +1244,9 @@ impl Front {
                     Some(t) => Ok(Some(diag::close_err(t, line, col, b"RPAREN").unwrap_or(End::Unsupported))),
                 };
             }
-            Tok::Eof(..) if self.capture => return Ok(Some(End::Unsupported)),
-            t => t,
+            Tok::Eof(..) if self.capture && !self.eof => return Ok(Some(End::Unsupported)),
+            t => (t, false),
         };
-        if self.child.is_some() {
-            let e = self.step_child(src, shell, code)?;
-            self.pending = Some(tok);
-            return Ok(e);
-        }
-        if self.scan.is_some() {
-            let requeue = self.scan.as_ref().is_some_and(|s| s.kind == K_REDIR || s.kind >= K_BODY);
-            return match self.scan_word(src, shell, code)? {
-                Ok(false) => { self.pending = Some(tok); Ok(None) }
-                Ok(true) => { if requeue { self.pending = Some(tok); } Ok(None) }
-                Err(e) => Ok(Some(e)),
-            };
-        }
         // Inside `name=(...)`: words are element values, `[k]=v` sets a key.
         if self.arr.is_some() {
             return match tok {
@@ -1173,9 +1293,10 @@ impl Front {
                         let eof_nl = if self.lex.body_nl { lex::W_EOF_NL } else { 0 };
                         (s, e, (if flags & W_QUOTED != 0 { u16::from(W_QUOTED) } else { u16::from(W_SPECIAL) }) | eof_nl)
                     };
-                    // A duplication into fd 0 from a descriptor above 2 is not modelled.
-                    if (mode < 3 || mode > 5) && static_redir_bad(src, (start, end, flags), mode > 9 && mode_fd & 15 == 0, self.frames.budget())? {
-                        return Ok(Some(End::Unsupported));
+                    if mode < 3 || mode > 5 {
+                        let (bad, rel) = static_redir_bad(src, (start, end, flags))?;
+                        if bad { return Ok(Some(End::Unsupported)); }
+                        if mode <= 9 { self.has_rel_redir |= rel; }
                     }
                     self.redirs.try_push((mode_fd, op_end, start, end, flags))?; self.has_redir = true; Ok(None)
                 }
@@ -1194,14 +1315,15 @@ impl Front {
                 code.emit(QUOTED, &[op_end, op_end])?;
                 let kind = match mode_fd >> 4 { 3 => K_HERE, 4 | 5 => K_BODY, _ => K_REDIR };
                 self.hd_nl = if kind == K_BODY && flags & lex::W_EOF_NL != 0 { start } else { 0 };
-                if let Some(e) = self.word(tok, (start, end, (flags & !lex::W_EOF_NL) as u8), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
-                if self.pending.is_none() { self.pending = Some(tok); }
+                if let Some(e) = self.word(orig, (start, end, (flags & !lex::W_EOF_NL) as u8), kind, (mode_fd, 0), src, shell, code)? { return Ok(Some(e)); }
+                if self.pending.is_none() { self.pending = Some(orig); }
                 return Ok(None);
             }
             self.redirs.clear();
             self.redir_idx = 0;
             if self.cskip.is_some() { self.cred_close(code)?; }
         }
+        if close_eof { self.eof = true; }
         match tok {
             Tok::Eof(l, c) => {
                 if self.arr.is_some() { return Ok(Some(End::Syntax(l, c, EOF_MSGS[0]))); }
@@ -1221,7 +1343,7 @@ impl Front {
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
                 if let Some(d) = self.deferred.take() { return Ok(Some(d)); }
-                if self.deep && self.nounset && !self.capture { return Ok(Some(End::Unsupported)); }
+                if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
             }
@@ -1235,7 +1357,8 @@ impl Front {
             Tok::Op { kind, start, end, line, col } => {
                 let op = src.slice(start as usize, end as usize);
                 if kind == OP_REDIR {
-                    if header || self.cred_bad() || self.lj != 0 { return Ok(Some(End::Unsupported)); }
+                    // A substitution body opening a command with a redirect (the `$(< file)` shorthand) is a later seam.
+                    if header || self.cred_bad() || self.lj != 0 || self.decl.is_some() || (self.capture && self.word == 0 && !self.closed) { return Ok(Some(End::Unsupported)); }
                     if !self.had_cmd { self.begin_stage(code)?; self.had_cmd = true; }
                     let (mode, def) = match op {
                         Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0),
@@ -1245,8 +1368,8 @@ impl Front {
                         Some(b">&") => (if self.redir_fd.is_some() { 10 } else { 12 }, 1), Some(b"<&") => (11, 0),
                         _ => return Err(code::Fault::Invalid.into()),
                     };
-                    // The empty piece opening a target follows a `<`, which marks it a redirect word.
-                    self.expect_redir = Some(((mode << 4) | self.redir_fd.take().unwrap_or(def), end - u32::from(mode == 5)));
+                    // The empty piece opening a target follows a `<` or `>`, marking it a redirect word.
+                    self.expect_redir = Some(((mode << 4) | self.redir_fd.take().unwrap_or(def), end - u32::from(mode >= 5)));
                     return Ok(None);
                 }
                 self.closed = false;
@@ -1376,8 +1499,8 @@ impl Front {
                         b"local" => D_LOCAL,
                         _ => D_DECLARE,
                     };
-                    if self.fdepth > 0 { return Ok(Some(End::Unsupported)); } // function scope: unmodelled
-                    self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0 });
+                    if self.fdepth > 0 || self.has_redir { return Ok(Some(End::Unsupported)); } // function scope / redirected decl: unmodelled
+                    self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0, ns: start, ne: end, raw: false });
                     if kind == D_LOCAL {
                         // `local` outside a function reports once per command, before any
                         // operand; decl_word then consumes the operands without effect.
@@ -1413,6 +1536,10 @@ impl Front {
                         return self.word(tok, (start, end, flags), K_CMD, (0, 0), src, shell, code);
                     }
                     if (bare && RESERVED.contains(&text)) || !self.check_cmd(text, shell) { return Ok(Some(End::Unsupported)); }
+                } else if self.wrap_st != 0 {
+                    if !self.check_wrap_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
+                } else if self.shopt_st != 0 {
+                    if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
                 } else if self.set_st != 0 {
                     if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
                     self.set_st = match self.set_st {

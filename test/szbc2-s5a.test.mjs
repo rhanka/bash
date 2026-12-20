@@ -129,8 +129,8 @@ if (candidate) test("S5a part-1 gates lifted by part 2 match shipped at every fu
 });
 
 if (candidate) test("S5a unmodelled forms return unsupported before any effect", () => {
-  const rows = ["echo \"${a[@]:0:2}\"", "a=(1); echo \"${a[@]:1}\"", "echo \"${a[*]:1:2}\"", "declare", "readonly", "export",
-    "declare -p", "declare -p a", "readonly -p", "local", "declare -n x", "a=(1); unset a[0]", "a=(1 2); unset a[-1]", "echo \"${!a[@]}\"", "echo \"${a[@]//x/y}\"",
+  const rows = ["echo \"${a[@]:0:2}\"", "a=(1); echo \"${a[@]:1}\"", "echo \"${a[*]:1:2}\"",
+    "declare -n x", "a=(1); unset a[0]", "a=(1 2); unset a[-1]", "echo \"${!a[@]}\"", "echo \"${a[@]//x/y}\"",
     "a=(1 2); a=([0]=x [1]=\"${a[1]}\")", "a=([n=1]=x \"$n\")", "a=([i++]=x)", "a=(1); a=([a]=x)", "a=([0]=\"$(set)\")",
     "a=5; a=(9 \"$(echo $a)$a\")", "a=5; b=1; a=(7 \"$a$b\")", "a=5; a=(7 \"$a\"$a)", "a=5; a=(7 ${a}${a[0]})"];
   for (const s of rows) for (const fuel of [1n, 4096n, fuels.at(-1)]) {

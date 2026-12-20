@@ -203,7 +203,7 @@ impl Emitter {
         let site = self.pc()?;
         match op {
             JUMP | JZ | JNZ if slot == 0 => self.emit(op, &[NONE])?,
-            CHILD => self.emit(op, &[CAPTURE, NONE])?,
+            CHILD => self.emit(op, &[CAPTURE | slot, NONE])?,
             ITER | STAGE | BRK => self.emit(op, &[slot, NONE])?,
             _ => return Err(Invalid),
         }
@@ -323,7 +323,7 @@ impl Check {
             END_WORD if open => depth.checked_add(1).ok_or(Invalid)?,
             // An inline substitution runs its body from depth zero to the stage end at `b`.
             // Its capture return resumes ten bytes later at the parent depth.
-            CHILD if a == CAPTURE => {
+            CHILD if a | 2 == CAPTURE | 2 => {
                 let at = b.checked_add(5).ok_or(Invalid)?;
                 let (end, ret) = (decode(&self.code.bytes, b)?, decode(&self.code.bytes, at)?);
                 if (end.op, end.a, end.next, ret.op, ret.a) != (MARK, M_STAGE_END, at, RETURN, CAPTURE) { return Err(Invalid); }

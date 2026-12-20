@@ -334,7 +334,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     "echo a | xargs echo", "echo \"a b\" | xargs -n 1", "bash -c \"echo a\"", "sh -c \"echo a\"", "echo \"echo a\" | sh",
     "sh -c \"exit 3\"; echo $?", "bash a b", "'time' echo a",
     "set -e; false; echo no", "set -o errexit; true | false; echo no", "set -o pipefail -e; false | true; echo no",
-    "set -u; if true; then echo $nope; fi", "set -x; echo hi | cat", "set -v; echo a", "set -n; echo a", "'set' -e", "set -o",
+    "set -u; if true; then echo $nope; fi", "set -x; echo hi | cat", "set -v; echo a", "set -n; echo a", "'set' -e",
     "false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", "false | true; true; echo \"[$PIPESTATUS]\"",
     "true|true; echo; echo $PIPESTATUS", "false | true; printf '%s\\n' $PIPESTATUS",
     "echo | ;", "echo | ; echo b", "true|;", "x=1||;", "cat|;", "echo a |\n;", "if true; then echo | ; fi",
@@ -578,11 +578,11 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   }
   const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
   assert.equal(unsupA.length, 16);
-  // Stage B constructs admitted by S2b must match the shipped engine.
+  // Stage B, S5c and S6a constructs admitted by the candidate must match the shipped engine.
   const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket",
     "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-case", "a/unsupported-param-default",
-    "a/unsupported-function",
-    // S2c-2: literal host-mount and descriptor redirections.
+    "a/unsupported-function", "a/unsupported-cmdsub",
+    // S2c-2 / S6a: literal host-mount and descriptor redirections.
     "a/unsupported-redirect-out", "a/unsupported-append", "a/unsupported-redirect-in", "a/unsupported-fd"]);
   for (const c of unsupA) {
     const inp = inputOf(c);
@@ -637,7 +637,7 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
   // S4c admits the comment-in-paren EOF diagnostic: it matches the shipped engine.
   compare("foo; echo \"$(echo #)\"", 2, "");
   for (const script of ["[[ a == ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
-    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$((echo a) )\"", "echo ${u:-$(echo x)}", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\""]) {
+    "echo \"$((echo a) )\"", "echo ${u:-$(echo x)}", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\""]) {
     if (!candidate) break;
     const r = run(candidate, "foo; " + script, 1n);
     assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);
@@ -658,7 +658,7 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
       calls.push(req.tag === "custom-command" ? Number(req.val.inputLen) : req.tag);
       if (req.tag === "custom-command") fiber.pushCallData(epoch, "stdout", enc("FOO\n"));
       if (cancelAt && calls.length === cancelAt) { step = { tag: "done", val: fiber.cancel("aborted") }; break; }
-      step = fiber.resume(epoch, { tag: "command-exit", val: 0 });
+      step = fiber.resume(epoch, req.tag === "fs-batch" ? { tag: "fs", val: req.val.ops.map(() => ({ tag: "err", val: { code: "not-found", path: enc("/m/x") } })) } : { tag: "command-exit", val: 0 });
     }
     assert.equal(step.tag, "done", script);
     const dirty = vfs.takeDirty().map(p => dec(p.path)).sort();
@@ -698,12 +698,12 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
   }
   if (!candidate) return;
   for (const [s, ov] of [
-    // S2c-2 admits literal device, host-mount and descriptor targets (test/szbc2-s2c2.test.mjs).
+    // S2c-2 admits literal device, host-mount and descriptor targets; S6a adds 0<&3.
     ["echo a; f=/m/x; echo hi > \"$f\"", []], ["echo a; f=/dev/null; echo hi > \"$f\"", []], ["echo a > /zz; f=/dev/null; echo hi > \"$f\"", []],
     ["f=/dev/null; echo hi > /a > \"$f\"", []], ["echo a; echo hi > \"$(echo /a)\"", []],
     ["echo a; echo hi > \"${u:-/m/x}\"", []], ["echo a; echo hi > \"$(echo /dev/null)\"", []],
     ["[ -f /a ] 1> \"$x\"", []], ["[ -f /a ] 1> \"$x\"", [{ name: "maxArrayElements", value: 2n }]],
-    ["foo; echo hi 0<&3", []], ["foo; echo hi >&$f", []],
+    ["foo; echo hi >&$f", []],
     ["foo; cat <<EOF; echo\nhi\nEOF", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
     ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo ~", []],
     ["foo; if true; then echo a; fi > /a | cat", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; exit; }; f", []],
