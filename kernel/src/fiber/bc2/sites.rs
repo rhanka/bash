@@ -1,4 +1,5 @@
 //! Candidate command-site analysis reusing bc2's lexer/quote helpers without `Ast::parse_analysis`.
+#![allow(dead_code)]
 use super::super::sites::{Report, Site, SOURCE_CAP};
 use super::super::syntax::{ident_start, identifier, ANALYSIS_ARGV, ANALYSIS_DEPTH, Error, Span, TOKEN_CAP};
 use super::lex::{is_var_start, SCAN_STEP};
