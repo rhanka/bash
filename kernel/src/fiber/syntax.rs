@@ -231,6 +231,11 @@ impl Ast {
         parser::parse_word(source, budget, work, word)
     }
 
+    #[cfg(feature = "bc2")]
+    pub(super) fn parse_arg_word(source: &[u8], budget: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>, word: &mut WordId) -> Result<Self, Error> {
+        parser::parse_arg_word(source, budget, work, word)
+    }
+
     /// Lexes and parses a normalized (or raw) script into a flat-arena `Ast`.
     pub fn parse(
         source: &[u8],

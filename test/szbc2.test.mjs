@@ -105,7 +105,7 @@ if (candidate) test("SZ-BC2 selects a single engine and rejects unsupported inpu
   assert.equal(r.calls.length, 0);
   assert.equal(r.result.exitCode, 2);
   assert.equal(dec(r.err), "sh2: unsupported\n");
-  for (const script of ["foo; echo *", "foo; echo " + "x".repeat(4096) + "; echo *",
+  for (const script of ["foo; echo ~", "foo; echo " + "x".repeat(4096) + "; echo ~",
     "foo; x=1 echo", "foo; echo x$@", "foo; for ((a;b)); do echo; done", "foo; echo a &&", "foo; if true; then echo; fi > o | cat"]) {
     const step = run(candidate, script, 1n);
     assert.equal(step.result.exitCode, 2);
@@ -691,7 +691,7 @@ test("SZ-BC2 S2c-1 VFS redirections, FD cleanup, pipeline errors and rejections 
     ["[ -f /a ] 1> \"$x\"", []], ["[ -f /a ] 1> \"$x\"", [{ name: "maxArrayElements", value: 2n }]],
     ["foo; echo hi 0<&3", []], ["foo; echo hi >&$f", []],
     ["foo; cat <<EOF; echo\nhi\nEOF", []], ["foo; echo hi {fd}>/a", []], ["foo; echo hi 16>/a", []], ["foo; echo hi > $f", []],
-    ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo *", []],
+    ["foo; echo hi > /a*", []], ["foo; echo hi > /a; echo ~", []],
     ["foo; if true; then echo a; fi > /a | cat", []], ["foo; f() { echo a; } > /a; f", []], ["foo; f() { echo a > /a; exit; }; f", []],
   ])
     for (const fuel of fuels) assert.deepEqual([execVfs(candidate, s, fuel, 0, ov)].map(c => [c.exit, c.err, c.out, c.calls.length, c.dirty.length])[0], [2, "sh2: unsupported\n", "", 0, 0], `${s} @${fuel}`);

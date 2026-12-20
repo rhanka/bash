@@ -66,6 +66,9 @@ pub(super) fn pack_decl(flags: u16) -> u32 { M_DECL | M_DECL_PACK | (u32::from(f
 pub(super) fn decl_mark_flags(a: u32) -> Option<u16> {
     if a & 0xFF == M_DECL && a & M_DECL_PACK != 0 { Some((a >> 9) as u16) } else { None }
 }
+// A word that globs without splitting, and a brace word evaluated at once.
+pub(super) const M_GLOB: u32 = 28;
+pub(super) const M_BRACE: u32 = 29;
 
 // TEST operand: operand count in the low two bits, then the operation. Binary
 // operations index the shared condition table; unary ones take one operand.
@@ -355,7 +358,7 @@ impl Check {
                 self.join(b, (a & 0xFFFF) * 2)?;
                 depth
             }
-            MARK if a <= M_RREST || decl_mark_flags(a).is_some() => depth,
+            MARK if (a <= M_BRACE && a != M_DECL) || decl_mark_flags(a).is_some() => depth,
             RSAVE => {
                 self.join(a, depth)?;
                 depth

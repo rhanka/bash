@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 
 // Whether `text` holds `name` as a whole identifier.
 fn has_ident(text: &[u8], name: &[u8]) -> bool {
@@ -131,7 +131,7 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
@@ -311,7 +311,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
@@ -498,7 +498,7 @@ impl Front {
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
-        (self.word, self.set_st, self.asg, self.has_redir) = (0, 0, false, false); Ok(None)
+        (self.word, self.set_st, self.unset_args, self.asg, self.has_redir) = (0, 0, false, false, false); Ok(None)
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -533,6 +533,7 @@ impl Front {
     fn check_cmd(&mut self, text: &[u8], shell: &Shell) -> bool {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
+        self.unset_args = !custom && text == b"unset";
         // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
         if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
         let bad_builtin = !custom && Fiber::bc_is_builtin(text)
@@ -562,14 +563,29 @@ impl Front {
     }
     // Plain and single-quoted words emit one span. Others scan one block per poll.
     fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        use lex::{W_QUOTED, W_SPECIAL, W_VAR};
+        use lex::{W_BRACE, W_GLOB, W_QUOTED, W_SPECIAL, W_VAR};
         let (start, end, flags) = w;
         if kind == K_CMD { self.cmd_buf.clear(); }
         if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.slice(start as usize, end as usize) == Some(b"[")) {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, shell, code);
         }
-        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST || (kind == K_ELEM && name.0 == u32::MAX)) { code.emit(LIT, &[start, start])?; }
+        let split = kind == K_ARG || kind == K_LIST;
+        // An `unset` operand such as `a[0]` names an element: not modelled.
+        if split && flags & (W_GLOB | W_BRACE) != 0 && self.unset_args { return Ok(Some(End::Unsupported)); }
+        if split && flags & W_BRACE != 0 {
+            match brace::admit(src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?, kind == K_LIST, self.frames.budget())? {
+                Some(0) => {}
+                Some(n) => {
+                    if n & 2 != 0 { self.use_var(); }
+                    code.emit(MARK, &[M_BRACE])?; code.emit(VAR, &[start, end])?;
+                    return self.fin(kind, name, shell, code);
+                }
+                None => return Ok(Some(End::Unsupported)),
+            }
+        }
+        if flags & W_VAR != 0 && (split || (kind == K_ELEM && name.0 == u32::MAX)) { code.emit(LIT, &[start, start])?; }
+        else if split && flags & W_GLOB != 0 { code.emit(MARK, &[M_GLOB])?; }
         self.scan = Some(Scan { beg: start as usize, at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: u8::from(kind == K_BODY), dqe: false, kind, name, ansi: quote::AnsiRun::default() });
         match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
@@ -620,7 +636,9 @@ impl Front {
                 continue;
             }
             // A pattern or regex keeps its unquoted operators and a final dollar sign.
-            let lit = s.kind >= K_PAT && !quoted && (matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end));
+            // An argument or list word globs its own bytes; braces left by the compiler and assignment bytes are literal.
+            let lit = !quoted && (if s.kind >= K_PAT { matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end) }
+                else { s.kind <= K_LIST && (matches!(b, b'*' | b'?' | b'[') || (matches!(b, b'{' | b'}') && (s.kind == K_ASG || s.end - s.beg <= lex::SCAN_STEP))) });
             if lit || !(matches!(b, b'\\' | b'$' | b'`') || (b == b'"' && s.kind != K_BODY)) && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
                 if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
                 s.at += 1;

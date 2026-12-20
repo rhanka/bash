@@ -3,6 +3,7 @@
 use super::*;
 
 mod arrays;
+mod brace;
 mod code;
 mod compile;
 mod dispatch;
@@ -211,6 +212,8 @@ mod s4a_tests;
 mod s4b_tests;
 #[cfg(test)]
 mod s4b2_tests;
+#[cfg(test)]
+mod s5b_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
