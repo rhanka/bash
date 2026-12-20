@@ -90,34 +90,42 @@ function hostNode(hostRoot) {
         signal: ctx.signal,
         killSignal: "SIGKILL",
       });
-      let stdout = "";
-      let stderr = "";
+      // Raw Buffer chunks per stream, concatenated once at the end: decoding each chunk
+      // separately would corrupt a UTF-8 sequence split across two chunks.
+      const chunks = { stdout: [], stderr: [] };
       let bytes = 0;
       let truncated = false;
-      // One shared UTF-8 byte counter for stdout + stderr; no setEncoding, so chunks are Buffers.
+      const notice = "host-node: output limit exceeded\n";
+      // One shared byte counter for stdout + stderr (chunk.length on raw Buffers). The
+      // notice bytes are reserved up front so stdout + stderr + notice never exceed the
+      // cap: the kernel charges the returned strings against maxOutputSize and would
+      // replace stderr with its own message if the total went over.
+      const dataCap = Math.max(0, maxBytes - Buffer.byteLength(notice));
       const onData = (channel) => (chunk) => {
         if (truncated) return;
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > maxBytes) {
+        bytes += chunk.length;
+        if (bytes > dataCap) {
           truncated = true;
           child.kill("SIGKILL");
           child.stdout.destroy();
           child.stderr.destroy();
           return;
         }
-        if (channel === "stdout") stdout += chunk;
-        else stderr += chunk;
+        chunks[channel].push(chunk);
       };
       child.stdout.on("data", onData("stdout"));
       child.stderr.on("data", onData("stderr"));
       child.stdin.on("error", () => {});
-      child.on("error", (err) => {
-        resolve({ stdout, stderr: stderr + `host-node: ${err.message}\n`, exitCode: 127 });
-      });
-      child.on("close", (code) => {
-        if (truncated) stderr += "host-node: output limit exceeded\n";
+      const finish = (code) => {
+        const stdout = Buffer.concat(chunks.stdout).toString("utf8");
+        let stderr = Buffer.concat(chunks.stderr).toString("utf8");
+        if (truncated) stderr += notice;
         resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
+      };
+      child.on("error", (err) => {
+        resolve({ stdout: "", stderr: `host-node: ${err.message}\n`, exitCode: 127 });
       });
+      child.on("close", (code) => finish(code));
       // ctx.stdin is a latin1 byte string: pass the encoding through, do not re-encode as UTF-8.
       child.stdin.end(ctx.stdin, "latin1");
     });
@@ -154,11 +162,17 @@ Notes on the mapping:
   `HOST_ROOT` pointing outside it would still be followed by the child. If the directory tree is
   not fully under your control, canonicalize both sides with `fs.realpathSync` (when the target
   exists) and compare the real paths the same way.
-- The output cap is a single counter of **UTF-8 bytes** (`Buffer.byteLength`) shared by stdout and
-  stderr, because that is what the kernel charges against `maxOutputSize`. Counting string
-  lengths or capping each stream separately would let non-ASCII output through at up to 3x the
-  cap, or 2x the cap across the two streams. Once the cap is hit the child is killed and both
-  streams are destroyed, so no further output is accumulated.
+- The output cap is a single counter of **raw bytes** (`chunk.length` on the `Buffer` chunks,
+  no `setEncoding`) shared by stdout and stderr, because that is what the kernel charges
+  against `maxOutputSize`. Counting string lengths or capping each stream separately would let
+  non-ASCII output through at up to 3x the cap, or 2x the cap across the two streams. The
+  chunks are concatenated with `Buffer.concat` and decoded once at the end: decoding each
+  chunk separately would turn a UTF-8 sequence split across two chunks into replacement
+  characters. The truncation notice's bytes are reserved from the cap up front, so the
+  returned stdout + stderr + notice never exceed `maxOutputSize` — otherwise the kernel would
+  replace stderr with its own "total output size exceeded" message and the real error output
+  would be lost. Once the cap is hit the child is killed and both streams are destroyed, so no
+  further output is accumulated.
 - `killSignal: "SIGKILL"` makes an abort un-ignorable: the default `SIGTERM` lets a child that
   handles or ignores it keep running after the execution was aborted. Check
   `ctx.signal?.aborted` before spawning too, so an already-aborted execution never spawns at all.

@@ -44,34 +44,42 @@ function hostNode(hostRoot) {
         signal: ctx.signal,
         killSignal: "SIGKILL",
       });
-      let stdout = "";
-      let stderr = "";
+      // Raw Buffer chunks per stream, concatenated once at the end: decoding each chunk
+      // separately would corrupt a UTF-8 sequence split across two chunks.
+      const chunks = { stdout: [], stderr: [] };
       let bytes = 0;
       let truncated = false;
-      // One shared UTF-8 byte counter for stdout + stderr; no setEncoding, so chunks are Buffers.
+      const notice = "host-node: output limit exceeded\n";
+      // One shared byte counter for stdout + stderr (chunk.length on raw Buffers). The
+      // notice bytes are reserved up front so stdout + stderr + notice never exceed the
+      // cap: the kernel charges the returned strings against maxOutputSize and would
+      // replace stderr with its own message if the total went over.
+      const dataCap = Math.max(0, maxBytes - Buffer.byteLength(notice));
       const onData = (channel) => (chunk) => {
         if (truncated) return;
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > maxBytes) {
+        bytes += chunk.length;
+        if (bytes > dataCap) {
           truncated = true;
           child.kill("SIGKILL");
           child.stdout.destroy();
           child.stderr.destroy();
           return;
         }
-        if (channel === "stdout") stdout += chunk;
-        else stderr += chunk;
+        chunks[channel].push(chunk);
       };
       child.stdout.on("data", onData("stdout"));
       child.stderr.on("data", onData("stderr"));
       child.stdin.on("error", () => {});
-      child.on("error", (err) => {
-        resolve({ stdout, stderr: stderr + `host-node: ${err.message}\n`, exitCode: 127 });
-      });
-      child.on("close", (code) => {
-        if (truncated) stderr += "host-node: output limit exceeded\n";
+      const finish = (code) => {
+        const stdout = Buffer.concat(chunks.stdout).toString("utf8");
+        let stderr = Buffer.concat(chunks.stderr).toString("utf8");
+        if (truncated) stderr += notice;
         resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
+      };
+      child.on("error", (err) => {
+        resolve({ stdout: "", stderr: `host-node: ${err.message}\n`, exitCode: 127 });
       });
+      child.on("close", (code) => finish(code));
       // ctx.stdin is a latin1 byte string: pass the encoding through, do not re-encode as UTF-8.
       child.stdin.end(ctx.stdin, "latin1");
     });
