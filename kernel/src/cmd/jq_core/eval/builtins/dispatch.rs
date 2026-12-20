@@ -93,13 +93,15 @@ impl Eval {
             }
             Builtin::Join => self.join_arr(values, input, arg, meter),
             _ => {
-                let depth = match arg {
-                    Value::Num(n) if n < 0.0 => return Err(super::super::super::json::message(
-                        values.budget(), &[b"flatten depth must not be negative"])),
-                    Value::Num(n) if n.is_finite() => crate::num::f64_trunc(n) as usize,
-                    Value::Num(_) => usize::MAX,
-                    _ => usize::MAX,
-                };
+                if !matches!(input, Value::Array(_)) { return Ok(Value::Null); }
+                let n = self.to_num(values, arg, meter)?;
+                if n < 0.0 {
+                    return Err(super::super::super::json::message(
+                        values.budget(), &[b"flatten depth must not be negative"]));
+                }
+                let depth = if n.is_nan() { 0 }
+                    else if n.is_finite() { crate::num::f64_trunc(n) as usize }
+                    else { usize::MAX };
                 self.flatten_arr(values, input, depth, meter)
             }
         }
@@ -112,14 +114,20 @@ impl Eval {
             let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(node, self.current.input);
         }
-        for i in 0..self.last_len() {
-            if let Some(arg) = self.last(i) {
-                let v = self.str_arg_op(b, arg, values, meter)?;
-                self.check_slot(self.current.acc.len(), meter)?;
-                self.acc(v)?;
+        if matches!(b, Builtin::Join | Builtin::Flatten) {
+            for i in 0..self.last_len() {
+                if let Some(arg) = self.last(i) {
+                    let v = self.str_arg_op(b, arg, values, meter)?;
+                    self.check_slot(self.current.acc.len(), meter)?;
+                    self.acc(v)?;
+                }
             }
+            self.phase(DONE);
+        } else {
+            let arg = self.last(0).unwrap_or(Value::Null);
+            let v = self.str_arg_op(b, arg, values, meter)?;
+            self.emit(v)?;
         }
-        self.phase(DONE);
         Ok(())
     }
 }

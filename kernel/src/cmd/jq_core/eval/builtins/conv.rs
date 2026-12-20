@@ -1,10 +1,57 @@
 //! Conversion, reverse, join, and flatten builtins (JQB PR 1).
 use super::super::super::json::{message, JsonMode, Reader};
-use super::super::super::value::{Cursor, Value, Values};
+use super::super::super::value::{ArrayId, Cursor, Value, Values};
 use super::super::{count_units, put_unit, Eval, Meter, Next, QueryFail};
 use crate::mem::{KBytes, KVec};
 
 impl Eval {
+    pub(super) fn to_num(&mut self, values: &Values, v: Value, meter: &mut Meter)
+        -> Result<f64, QueryFail>
+    {
+        match v {
+            Value::Num(n) => Ok(n),
+            Value::Null | Value::Missing => Ok(0.0),
+            Value::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
+            Value::Text(id) => {
+                let s = values.text(id);
+                meter.charge(s.len() as u64)?;
+                Ok(crate::num::parse_f64_strict(s).unwrap_or(f64::NAN))
+            }
+            Value::Array(id) => self.arr_to_num(values, id, meter),
+            Value::Object(_) => Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
+        }
+    }
+
+    fn arr_to_num(&mut self, values: &Values, root: ArrayId, meter: &mut Meter)
+        -> Result<f64, QueryFail>
+    {
+        let mut stk = KVec::new_in(values.budget());
+        stk.try_push((root, 0usize))?;
+        let mut buf = KBytes::new_in(values.budget());
+        let (mut any, mut bad) = (false, false);
+        while let Some((aid, idx)) = stk.pop() {
+            let Some(&el) = values.array(aid).get(idx) else { continue };
+            stk.try_push((aid, idx + 1))?;
+            meter.iteration()?;
+            if any { bad = true; }
+            any = true;
+            match el {
+                Value::Null | Value::Missing => {}
+                Value::Object(_) => return Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
+                Value::Array(sub) => {
+                    meter.depth(stk.len() as u64)?;
+                    if !values.array(sub).is_empty() { any = false; stk.try_push((sub, 0))?; }
+                }
+                _ if bad => {}
+                Value::Text(t) => buf.try_extend_from_slice(values.text(t))?,
+                other => { let p = self.compact(values, other, meter)?; buf.try_extend_from_slice(p.as_slice())?; }
+            }
+        }
+        if bad { return Ok(f64::NAN); }
+        meter.charge(buf.len() as u64)?;
+        Ok(crate::num::parse_f64_strict(buf.as_slice()).unwrap_or(f64::NAN))
+    }
+
     pub(super) fn tonumber(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
         -> Result<Value, QueryFail>
     {
