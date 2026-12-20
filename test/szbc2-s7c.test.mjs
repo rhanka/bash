@@ -116,10 +116,26 @@ test("S7c compgen actions, files, wordlists, -F, and -C match across fuels", () 
     ["compgen -C 'exit 5' | cat; echo after:$?", 0, "after:0\n"],
     ["compgen -C 'echo a | cat'; compgen -W '$(foo; echo after)'", 0, "a\nafter\n"],
     ["compgen -o; echo rc:$?; compgen -A nope; echo rc:$?; compgen -o nope; echo rc:$?", 0, "rc:2\nrc:2\nrc:2\n"],
+    ["x=1; f() { echo in-f; }; g() { echo in-g; }; compgen -C 'f' -- ''; compgen -C 'g' -- ''", 0, "in-f\nin-g\n"],
+    ["f() { echo outer; }; compgen -C 'f() { echo inner; }; f'; f", 0, "inner\ninner\n"],
+    ["compgen -C 'newf() { echo n; }; newf'; newf", 0, "n\nn\n"],
+    ["f() { echo hi; COMPREPLY=(x); }; compgen -C 'compgen -A function -- f'; compgen -C 'compgen -F f'; compgen -C 'f | cat'; compgen -C '(f)'", 0, "f\nhi\nx\nhi\nhi\n"],
+    ["g() { echo G; }; f() { echo F; compgen -C 'g'; }; compgen -C 'f'", 0, "F\nG\n"],
+    ["f() { echo hi; }; compgen -C 'f; exit 3'; echo after:$?", 3, "hi\n"],
+    ["f() { echo wf; }; compgen -W '$(f)'; v='$(eval echo x)'; compgen -W '$v' -- ''", 0, "wf\n$(eval\necho\nx)\n"],
   ];
   for (const [s, st, out, opts] of rows) compare(s, st, out, opts);
   if (!candidate) return;
-  for (const s of ["echo pre; compgen -C 'eval echo x'", "echo pre; compgen -W '$(eval echo x)'", "echo pre; x=echo; compgen -C \"$x\""])
+  for (const s of [
+    "echo pre; compgen -C 'eval echo x'", "echo pre; compgen -W '$(eval echo x)'", "echo pre; x=echo; compgen -C \"$x\"",
+    "w='$(eval echo x)'; echo PRE; compgen -W \"$w\" -- ''", "w='$(eval echo x)'; echo PRE; compgen -W $w -- ''",
+    "echo pre; compgen -W 'p$(\\eval echo x)s'", "echo pre; compgen -W 'a $(echo \")\") $(eval x)'",
+    "echo pre; compgen -W 'a`eval echo x`b'", "echo pre; compgen -W 'a' -- \"$opt\"", "opt=-W; echo pre; compgen \"$opt\" 'a'",
+    "f=myfn; echo pre; compgen -F \"$f\"", "echo pre; compgen -C '\\eval echo x'", "echo pre; compgen -C 'e\"\"val echo x'",
+    "echo pre; compgen -C 'x=eval; $x echo hi'", "echo pre; compgen -C 'echo x > $f'", "cd /w; echo pre; compgen -C 'echo x > rel'",
+    "w='$(eval x)'; echo pre; complete -W \"$w\" c", "c='echo x'; echo pre; complete -C \"$c\" c",
+    "f=fn; echo pre; complete -F \"$f\" c", "opt=-W; echo pre; complete \"$opt\" x c",
+  ])
     for (const fuel of fuels) {
       const r = exec(candidate, s, fuel);
       assert.deepEqual([r.exit, r.out, r.err, r.calls, r.dirty], [2, "", "sh2: unsupported\n", [], 0], s);
