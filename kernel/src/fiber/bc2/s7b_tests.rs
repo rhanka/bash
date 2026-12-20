@@ -9,9 +9,7 @@ fn agree(script: &[u8], over: &[(&str, u64)], exit: i32, want: &[u8]) -> Test {
         let mut f = spawn(script, over)?;
         let r = finish(&mut f, fuel)?;
         let seen = (r.exit, out(&f), f.work.get(), f.work.cmds.get());
-        if seen.0 != exit || seen.1 != want || first.as_ref().is_some_and(|v| *v != seen) {
-            return Err("s7b case");
-        }
+        if seen.0 != exit || seen.1 != want || first.as_ref().is_some_and(|v| *v != seen) { return Err("s7b case"); }
         first = Some(seen);
     }
     Ok(())
@@ -21,9 +19,7 @@ fn reject(script: &[u8]) -> Test {
     for fuel in FUELS {
         let mut f = spawn(script, &[])?;
         let r = finish(&mut f, fuel)?;
-        if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty()
-            || f.stderr_chunk(64) != b"sh2: unsupported\n"
-        {
+        if r.exit != 2 || f.work.cmds.get() != 0 || !f.stdout.is_empty() || f.stderr_chunk(64) != b"sh2: unsupported\n" {
             return Err("s7b pre-effect reject");
         }
     }
@@ -66,6 +62,26 @@ fn s7b_alias_lifetime_expansion_and_limits() -> Test {
         b"from-alias\nfunction\n")?;
     agree(b"shopt -s expand_aliases; alias bad='if'; (bad; echo no); echo rc:$?", &[], 0, b"rc:1\n")?;
     agree(b"shopt -s expand_aliases; alias big='echo AAAAAAAAAA'; big xxxxxxxxxx", &[("maxStringLength", 16)], 126, b"")?;
-    reject(b"echo pre; shopt -s expand_aliases; alias bad='eval echo x'; bad")?;
+    for s in [
+        &b"echo pre; shopt -s expand_aliases; alias bad='eval echo x'; bad"[..],
+        b"echo pre; shopt -s expand_aliases; alias al='alias'; v='echo $LINENO'; al e=\"$v\"; e",
+        b"echo pre; shopt -s expand_aliases; alias d='declare'; d BASH_ALIAS_e='echo $LINENO'; e",
+        b"echo pre; shopt -s expand_aliases; alias d=\"'declare'\"; d BASH_ALIAS_e='echo $LINENO'; e",
+        b"echo pre; shopt -s expand_aliases; alias t='typeset'; t BASH_ALIAS_e='echo $LINENO'; e",
+        b"echo pre; shopt -s expand_aliases; alias e='export'; e BASH_ALIAS_x='echo $LINENO'; x",
+        b"echo pre; shopt -s expand_aliases; alias r='readonly'; r BASH_ALIAS_x='echo $LINENO'; x",
+        b"echo pre; shopt -s expand_aliases; alias l='local'; f() { l BASH_ALIAS_x='echo $LINENO'; x; }; f",
+        b"echo pre; shopt -s expand_aliases; alias a2='a1'; alias a1='alias'; v='echo $LINENO'; a2 e=\"$v\"; e",
+        b"echo pre; shopt -s expand_aliases; alias a='b'; alias b='echo $LINENO'; a",
+        b"echo pre; shopt -s expand_aliases; alias c='command'; c alias e='echo $LINENO'; e",
+        b"echo pre; shopt -s expand_aliases; alias b='builtin'; b declare BASH_ALIAS_e='echo $LINENO'; e",
+        b"echo pre; shopt -s expand_aliases; alias s='set'; s -e",
+        b"echo pre; shopt -s expand_aliases; alias o='shopt'; o -o errexit",
+        b"echo pre; shopt -s expand_aliases; alias u='unset'; u a*",
+        b"echo pre; shopt -s expand_aliases; f() { alias al='alias'; }; f; al e='echo $LINENO'; e",
+        b"echo pre; shopt -s expand_aliases; f() { alias bad='echo $LINENO'; }; f; bad",
+        b"echo pre; shopt -s expand_aliases; 'declare' BASH_ALIAS_e='echo $LINENO'; e",
+        b"echo pre; shopt -s expand_aliases; command declare BASH_ALIAS_e='echo $LINENO'; e",
+    ] { reject(s)?; }
     Ok(())
 }
