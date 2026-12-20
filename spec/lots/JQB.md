@@ -34,7 +34,7 @@ parsing a prelude on every invocation).
 
 | PR | Builtins | Count | Est. LOC | Est. gzip delta |
 |---|---|---:|---:|---:|
-| **PR 1 (this PR)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | ~600-800 | ~+4-7 KB |
+| **PR 1 (this PR)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
 | PR 2 | Remaining helpers, search, control & structural combinators | 21 | ~450-650 | ~+3-5 KB |
 | PR 3 | Format strings (`@*`), `ascii`, codepoint conversions | 12 | ~400-550 | ~+3-5 KB |
 | PR 4 | Regex string builtins (`test`, `match`, `capture`, `scan`, `sub`, `gsub`, `splits`) | 7 | ~400-700 | ~+3-6 KB |
@@ -99,4 +99,5 @@ parsing a prelude on every invocation).
 - `from_entries`: accepts `key`/`name`/`Name`/`k` (stringified) and `value`/`Value`/`v` (default `null`).
 - `range`: `step == 0` -> empty; `recurse(f)` stops on `null`; `recurse(f; cond)` checks `cond` first.
 - `leaf_paths`: empty containers emit nothing; scalars emit `[[]]`.
+- `reverse` on strings reverses UTF-16 code units (lone surrogates render escaped per `V-L15a1-1`).
 - Non-matching builtins fall through to `user_call` so user `def`s keep shadowing builtins.
