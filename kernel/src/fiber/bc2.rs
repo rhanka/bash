@@ -2,6 +2,9 @@
 //! host epochs and finalization. No candidate call enters the frame loop.
 use super::*;
 
+mod alias;
+mod alias_err;
+mod alias_unit;
 mod arrays;
 mod brace;
 mod builtins;
@@ -57,9 +60,15 @@ pub(super) struct Machine {
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<Chunk>,
-    // Defined functions: name span and body start; compile-time body source spans for `type`.
-    fns: KVec<(u32, u32, u32)>,
+    // Defined functions: (name_a, name_b, body_pc, unit_id); compile-time body spans for `type`.
+    fns: KVec<(u32, u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
+    aliases: KVec<alias_unit::AliasFrame>,
+    kept_units: KVec<alias_unit::KeptUnit>,
+    cur_unit: u32,
+    own_end: u32,
+    unit_seq: u32,
+    alias_seq: u32,
 }
 
 impl Machine {
@@ -68,7 +77,8 @@ impl Machine {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
-            fn_spans: KVec::new_in(live),
+            fn_spans: KVec::new_in(live), aliases: KVec::new_in(live), kept_units: KVec::new_in(live),
+            cur_unit: 0, own_end: u32::MAX, unit_seq: 0, alias_seq: 0,
         }
     }
 }
@@ -228,6 +238,8 @@ mod s4b3_tests;
 mod s4c_tests;
 #[cfg(test)]
 mod s7a_tests;
+#[cfg(test)]
+mod s7b_tests;
 #[cfg(test)]
 mod s6a_tests;
 #[cfg(test)]
