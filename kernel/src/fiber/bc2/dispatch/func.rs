@@ -29,6 +29,7 @@ impl Fiber {
 
     pub(super) fn bc_enter(&mut self, body: u32, name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
         if self.vm.call_depth >= self.shell.lim.vals[I_CALL_DEPTH] { return Err(Fail::CallDepth(bytes_in(name, &self.live)?)); }
+        self.hit_coverage("bash:cmd:Group")?;
         let r = &mut self.vm.bc.run;
         r.calls.try_reserve(1)?;
         let frame = CallFrame {
@@ -56,11 +57,13 @@ impl Fiber {
     // A loop jump drops the inner values and loop entries, then lands with status 0.
     pub(super) fn bc_jump(&mut self, i: &Insn) -> Result<u32, Fail> {
         self.bc_count("bash:cmd:SimpleCommand")?;
+        if i.a & (1 << 30) != 0 { self.hit_coverage("bash:expansion:word_glob")?; }
+        self.hit_coverage(if i.a >> 31 != 0 { "bash:builtin:continue" } else { "bash:builtin:break" })?;
         let r = &mut self.vm.bc.run;
         let slots = (i.a & 0xFFFF) as usize;
         if let Some(&base) = r.marks.get(slots) { r.values.truncate(base); }
         r.marks.truncate(slots);
-        for _ in 0..i.a >> 16 { r.loops.pop().ok_or(Invalid)?; }
+        for _ in 0..(i.a >> 16) & 0x3FFF { r.loops.pop().ok_or(Invalid)?; }
         if let Some(l) = r.loops.last_mut() { l.status = 0; }
         (r.started, r.cond, self.last_exit) = (false, false, 0);
         Ok(i.b)

@@ -106,7 +106,7 @@ impl Front {
         if slots > 0xFFFF || self.jumps.len() >= lex::SCAN_STEP || self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
         for o in self.opens.get_mut(idx + 1..).unwrap_or_default() { o.esc |= 1; }
         (self.count, self.stmt) = (self.count + 1, true);
-        let site = code.branch(BRK, slots | pops << 16)?;
+        let site = code.branch(BRK, slots | pops << 16 | (u32::from(self.ln > 0) << 30) | (u32::from(cont) << 31))?;
         self.jumps.try_push((idx, cont, site))?;
         Ok(None)
     }
