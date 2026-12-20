@@ -70,7 +70,7 @@ impl Fiber {
             }
             match m.front.stage {
                 0 => if m.front.step_scan(&m.pool.src)? {
-                    if m.front.blank { self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step())); }
+                    if m.front.blank { if m.cap_nest.is_some() { self.last_exit = 0; m.blank_done = true; return Ok(None); } self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step())); }
                     let fast = self.raw_script || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
                     let units = m.front.units;
                     if !fast { m.front.begin_norm(); } else if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); } else {
@@ -96,6 +96,21 @@ impl Fiber {
                         if !eof && !matches!(end, End::Unsupported) {
                             m.front.err = Some(end);
                             continue;
+                        }
+                        if m.cap_nest.is_some() && !matches!(end, End::Unsupported) {
+                            let (line, col) = match end { End::Syntax(l, c, _) | End::Unexpected(l, c, _, _) => (l, c), End::Unsupported => (1, 0) };
+                            let mut t = Diagnostic::new();
+                            t.push(b"bash: syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": ");
+                            match end {
+                                End::Syntax(_, _, msg) => t.push(msg),
+                                End::Unexpected(_, _, s, e) => { let raw = self.vm.bc.pool.slice(s as usize, e as usize).unwrap_or(b"?"); t.push(b"syntax error near unexpected token `"); t.push(raw.get(..raw.len().min(8)).unwrap_or(b"?")); t.push(b"'"); }
+                                End::Unsupported => {}
+                            }
+                            t.push(b"\n");
+                            self.write_out(Chan::Stderr, t.bytes())?;
+                            self.last_exit = 2;
+                            self.vm.bc.blank_done = true;
+                            return Ok(None);
                         }
                         return Ok(Some(match end {
                             End::Unsupported => self.unsupported(),
@@ -181,7 +196,7 @@ struct ArrLit { base: u32, w0: usize, ns: u32, ne: u32 }
 // A declare-family command in progress: kind, attribute flags, option state and arg count.
 #[derive(Clone, Copy)]
 struct DeclSt { kind: u8, flags: u16, opts: bool, args: u32 }
-use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_UPPER, F_VAL, KIND_SHIFT};
+use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_SUB, F_TYPESET, F_UPPER, F_VAL, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
 struct PipeState { jump: Option<Patch>, start: u32, active: bool, neg: bool, simple: bool }
@@ -825,6 +840,7 @@ impl Front {
         let mut fl = d.flags | (u16::from(d.kind) << KIND_SHIFT);
         if append { fl |= F_APP; }
         if d.args == 1 { fl |= F_FIRST; }
+        if d.kind == D_DECLARE && base.contains(&b'[') { fl |= F_SUB; }
         self.decl = Some(d);
         match eq {
             Some(rel) => {
@@ -1358,7 +1374,7 @@ impl Front {
                         _ => D_DECLARE,
                     };
                     if self.fdepth > 0 { return Ok(Some(End::Unsupported)); } // function scope: unmodelled
-                    self.decl = Some(DeclSt { kind, flags: 0, opts: false, args: 0 });
+                    self.decl = Some(DeclSt { kind, flags: if text == b"typeset" { F_TYPESET } else { 0 }, opts: false, args: 0 });
                     if kind == D_LOCAL {
                         // `local` outside a function reports once per command, before any
                         // operand; decl_word then consumes the operands without effect.

@@ -43,6 +43,14 @@ const REQ_FETCH: u8 = 4;
 const REQ_DATA: u8 = 5;
 const REQ_CUSTOM: u8 = 6;
 
+struct BcCapture {
+    parent: KBox<Machine>,
+    frame: KBox<dyn CmdFrame>,
+    env: Env,
+    stdin: KChunks,
+    io: fdio::ParkedIo,
+}
+
 pub(super) struct Machine {
     pool: Pool,
     front: compile::Front,
@@ -50,20 +58,23 @@ pub(super) struct Machine {
     end: u64,
     s_last: u64,
     req_kind: u8,
+    blank_done: bool,
     fs_ops: KVec<(u8, u32)>,
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<Chunk>,
     // Defined functions: name span and body start.
     fns: KVec<(u32, u32, u32)>,
+    cap_nest: Option<KBox<BcCapture>>,
 }
 
 impl Machine {
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             pool: Pool::new(live), front: compile::Front::new(live),
-            run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
+            run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, blank_done: false, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
+            cap_nest: None,
         }
     }
 }
@@ -189,6 +200,38 @@ impl Fiber {
         };
         if !ok { return Err(CallError::BadState); }
         Ok(())
+    }
+
+    pub(super) fn bc_capture_enter(&mut self, frame: Option<KBox<dyn CmdFrame>>, argv: KVec<KBytes>, src: KBytes) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_SOURCE_BYTES];
+        if src.len() as u64 > cap || syntax::utf16_len(&src) > cap { return Err(Fail::SourceBytes(cap)); }
+        let caller = frame.or_else(|| self.active.take()).ok_or(Fail::Unsupported("nested: missing caller"))?;
+        self.vm.nested_state.try_reserve(1)?;
+        self.vm.pipes.try_reserve(2)?;
+        let io = self.vm.io.park();
+        let env = self.enter_nested_script(b"bash", argv)?;
+        let stdin = core::mem::replace(&mut self.stdin, KChunks::new_in(&self.live));
+        self.fds.std[0] = FdEntry::Stdin;
+        self.capture_nested_output()?;
+        let (end, s_last) = (self.vm.bc.end, self.vm.bc.s_last);
+        let mut child = Machine::new(&self.live);
+        (child.end, child.s_last, child.pool.src) = (end, s_last, src);
+        let parent = KBox::try_new_in(core::mem::replace(&mut self.vm.bc, child), &self.live).map_err(|(_, e)| e)?;
+        let nest = KBox::try_new_in(BcCapture { parent, frame: caller, env, stdin, io }, &self.live).map_err(|(_, e)| e)?;
+        self.vm.bc.cap_nest = Some(nest);
+        Ok(())
+    }
+
+    pub(super) fn bc_capture_exit(&mut self) -> Result<Option<Step>, Fail> {
+        let Some(nest) = self.vm.bc.cap_nest.take() else { return Ok(None) };
+        let (end, s_last) = (self.vm.bc.end, self.vm.bc.s_last);
+        let BcCapture { parent, frame, env, stdin, io } = KBox::into_inner(nest);
+        self.vm.bc = KBox::into_inner(parent);
+        (self.vm.bc.end, self.vm.bc.s_last, self.vm.exit_script) = (end, s_last, false);
+        self.restore_nested(false, Some(env), Some(stdin), io);
+        self.vm.pipes.pop();
+        let mut stdout = self.vm.pipes.pop().ok_or(Fail::Unsupported("nested: missing output"))?;
+        self.step_command(frame, Some(Outcome::Captured(&mut stdout)))
     }
 
     pub(super) fn unsupported(&mut self) -> Step {

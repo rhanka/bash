@@ -52,6 +52,8 @@ pub(super) const F_APP: u16 = 1 << 9;
 pub(super) const KIND_SHIFT: u16 = 10;
 // The first operand of a declare command resets its sticky failure.
 pub(super) const F_FIRST: u16 = 1 << 12;
+pub(super) const F_TYPESET: u16 = 1 << 13;
+pub(super) const F_SUB: u16 = 1 << 14;
 pub(super) const D_DECLARE: u8 = 0;
 pub(super) const D_READONLY: u8 = 1;
 pub(super) const D_EXPORT: u8 = 2;
@@ -298,8 +300,38 @@ impl Fiber {
             // indexed attribute applies only to valueless operands (`declare -a c=1`
             // keeps the scalar), while `-A` also converts a valued operand to assoc.
             if self.is_readonly(base) { return self.ro_fail(base, kind, false); }
+            let mut decl_idx = None;
+            if kind == D_DECLARE && !self.arrays.is_assoc(base) && flags & F_ASSOC == 0 {
+                if let Some((_, sub)) = split_sub(&name) {
+                    let v = if !sub.is_empty() && sub.iter().all(u8::is_ascii_digit) {
+                        sub.iter().fold(0u64, |a, &b| a.saturating_mul(10).saturating_add(u64::from(b - b'0')))
+                    } else {
+                        let f = self.eval_arith_str(sub)?;
+                        if f < 0.0 { self.last_exit = i32::from(self.vm.bc.run.dfail); return Ok(()); }
+                        if f > array::MAX_SAFE_INT as f64 { u64::MAX } else { f as u64 }
+                    };
+                    if v > array::MAX_SAFE_INT {
+                        let line = expand::number(i64::from(self.current_line.max(1)));
+                        self.diag(&[b"line ", line.bytes(), b": ", &name, b": bad array subscript"], 1)?;
+                        self.vm.bc.run.dfail = true;
+                        return Ok(());
+                    }
+                    decl_idx = Some(v);
+                }
+            }
             self.decl_flags_apply(base, flags & !(F_READONLY | F_INDEX))?;
-            if kind != D_DECLARE && flags & F_APP == 0 && base.len() == name.len() && self.arrays.arrays.contains_key(base) {
+            if let Some(idx) = decl_idx {
+                let (cap, append) = (self.shell.lim.vals[I_ARRAY_ELEMENTS], flags & F_APP != 0);
+                let v = self.apply_var_attrs(base, value)?;
+                self.append_fits(base, Ok(idx), &v, append)?;
+                if let Some(pos) = self.env.position(base).filter(|_| !self.arrays.arrays.contains_key(base)) {
+                    let (_, prev) = self.env.remove_at(pos);
+                    let arr = self.arrays.ensure_indexed(base, &self.live)?;
+                    arr.set_indexed(0, &prev.value, false, cap, &self.live)?;
+                }
+                let arr = self.arrays.ensure_indexed(base, &self.live)?;
+                arr.set_indexed(idx, &v, append, cap, &self.live)?;
+            } else if kind != D_DECLARE && flags & F_APP == 0 && base.len() == name.len() && self.arrays.arrays.contains_key(base) {
                 // `readonly`/`export` set a scalar beside an array of the same name.
                 let v = self.apply_var_attrs(base, value)?;
                 let ex = self.opts.allexport || self.arrays.has_attr(base, VarAttrs::EXPORTED) || self.env.get(base).is_some_and(|e| e.exported);

@@ -202,8 +202,22 @@ impl Fiber {
 impl Fiber {
     #[inline(never)]
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
-        if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
         loop {
+            match self.run_vm_inner()? {
+                Some(step) => return Ok(Some(step)),
+                None if self.vm.bc.cap_nest.is_some() => {
+                    if let Some(step) = self.bc_capture_exit()? { return Ok(Some(step)); }
+                }
+                None => return Ok(None),
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn run_vm_inner(&mut self) -> Result<Option<Step>, Fail> {
+        loop {
+            if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
+            if self.vm.bc.blank_done { return Ok(None); }
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             if let Some(step) = self.bc_flush()? { return Ok(Some(step)); }
             let m = &mut self.vm.bc;
@@ -220,6 +234,7 @@ impl Fiber {
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
                 // this instruction parked. The shared driver resumes active frames.
                 if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
+                if self.vm.bc.chunk.is_none() { continue; }
                 if self.vm.exit_script {
                     self.bc_end_io();
                     self.update_status()?;
@@ -438,13 +453,13 @@ impl Fiber {
                 let start = !r.started;
                 r.started = true;
                 if start { self.bc_count("bash:cmd:SimpleCommand")?; }
-                if fl & F_FIRST != 0 && (fl & (arrays::F_INDEX | arrays::F_ASSOC | arrays::F_INT | arrays::F_LOWER | arrays::F_UPPER) != 0 || (kind == arrays::D_DECLARE && fl & (arrays::F_READONLY | arrays::F_EXPORT) != 0)) {
+                if fl & F_FIRST != 0 && (fl & (arrays::F_INDEX | arrays::F_ASSOC | arrays::F_INT | arrays::F_LOWER | arrays::F_UPPER | arrays::F_SUB) != 0 || (kind == arrays::D_DECLARE && fl & (arrays::F_READONLY | arrays::F_EXPORT) != 0)) {
                     self.hit_coverage("bash:expansion:word_glob")?;
                 }
                 if fl & F_FIRST != 0 && kind == arrays::D_DECLARE && fl & arrays::F_VAL == 0 {
                     self.hit_coverage("bash:expansion:word_glob")?;
                 }
-                let feat = match kind { arrays::D_READONLY => "bash:builtin:readonly", arrays::D_EXPORT => "bash:builtin:export", arrays::D_LOCAL => "bash:builtin:local", _ => "bash:builtin:declare" };
+                let feat = match kind { arrays::D_READONLY => "bash:builtin:readonly", arrays::D_EXPORT => "bash:builtin:export", arrays::D_LOCAL => "bash:builtin:local", _ if fl & arrays::F_TYPESET != 0 => "bash:builtin:typeset", _ => "bash:builtin:declare" };
                 self.hit_coverage(feat)?;
             }
             return Ok(());

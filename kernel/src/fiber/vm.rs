@@ -217,7 +217,7 @@ pub(super) struct Vm {
     redir_req: Option<(Span, RedirPolicy)>,
     pub(super) opt: opts::OptState,
     /// The parent scopes of the nested commands in flight, restored innermost first (§3.2).
-    nested_state: KVec<ShellState>,
+    pub(super) nested_state: KVec<ShellState>,
     /// Pending nested resolution and the reply for its parked search (§3.1).
     pub(super) nested_resolve: bool,
     pub(super) nested_cache: Option<(KBytes, ResolveOutcome)>,
@@ -2424,7 +2424,7 @@ impl Fiber {
     }
 
     /// Rejects `name[key]+=val` when the joined element would exceed `maxStringLength`.
-    fn append_fits(&self, name: &[u8], key: Result<u64, &[u8]>, val: &[u8], append: bool) -> Result<(), Fail> {
+    pub(super) fn append_fits(&self, name: &[u8], key: Result<u64, &[u8]>, val: &[u8], append: bool) -> Result<(), Fail> {
         let arr = self.arrays.arrays.get(name).filter(|_| append);
         let cur = arr.and_then(|a| match key {
             Ok(idx) => a.get_indexed(idx),
@@ -4089,7 +4089,7 @@ impl Fiber {
         let deadline = self.nested_deadline.take();
         // The `env COMMAND` replacement `Env` stays on its transient until `N_INIT` enters the
         // child scope below: no saved scope exists yet to carry it on `nested_state`.
-        if script != 0 {
+        if script != 0 { #[cfg(feature = "bc2")] if script == 1 && stdin == NestedStdin::Empty { if let Some(src) = self.script.take() { return self.bc_capture_enter(frame, argv, src); } }
             let name = if argv.is_empty() { KBytes::new_in(&self.live) } else { argv.remove(0) };
             let (frame, mode) = if stdin == NestedStdin::Empty {
                 (frame.or_else(|| self.active.take()), NestedTimeout::Capture)
@@ -4270,7 +4270,7 @@ impl Fiber {
     /// the scalar `READONLY` attributes cross the boundary, `$0` is the script name and the VM's
     /// script counters start from zero. Returns the caller's env for the wrapper's restore.
     #[inline(never)]
-    fn enter_nested_script(
+    pub(super) fn enter_nested_script(
         &mut self,
         name: &[u8],
         argv: KVec<KBytes>,
@@ -4350,7 +4350,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn capture_nested_output(&mut self) -> Result<(), Fail> {
+    pub(super) fn capture_nested_output(&mut self) -> Result<(), Fail> {
         let out_idx = self.vm.pipes.len();
         self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
         self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
