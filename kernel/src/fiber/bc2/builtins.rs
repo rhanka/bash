@@ -10,7 +10,7 @@ pub(in crate::fiber) fn is_io_builtin(name: &[u8]) -> bool {
             | b"shopt" | b"cd" | b"shift" | b"wait" | b"dirs" | b"pushd" | b"popd"
             | b"let" | b"getopts" | b"read" | b"mapfile" | b"readarray" | b"type"
             | b"declare" | b"typeset" | b"local" | b"export" | b"readonly" | b"trap"
-            | b"compgen" | b"complete" | b"compopt" | b"history"
+            | b"alias" | b"unalias" | b"compgen" | b"complete" | b"compopt" | b"history"
     )
 }
 
@@ -29,19 +29,30 @@ impl Fiber {
         self.vm.bc.run.ret = (!self.vm.bc.run.calls.is_empty() || self.bc_in_fn_trap()) && dispatch::func::ret_ok(args);
     }
 
+    /// Removes a `bc2`-defined function from the active table (for `unset`/`unset -f`).
+    pub(in crate::fiber) fn bc_unset_fn(&mut self, name: &[u8]) {
+        if let Some(k) = self.vm.bc.fns.iter().position(|&(a, b, _, u)| self.bc_unit_slice(u, a, b) == Some(name)) {
+            let _ = self.vm.bc.fns.swap_remove(k);
+        }
+    }
+
     /// Formats a `bc2`-defined function body for `type <name>`.
     pub(in crate::fiber) fn bc_fn_source(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
-        let Some((body_pc, u, swap)) = self.bc_fn_loc(name) else { return Ok(None); };
+        let Some(((_, _, body_pc, unit), swap)) = self.bc_fn_entry_loc(name) else { return Ok(None); };
         let m = &self.vm.bc;
         let (sp, p) = match swap.and_then(|i| m.traps.get(i)) {
-            Some(tf) if u == tf.unit => (Some(tf.fn_spans.as_slice()), Some(&tf.pool)),
-            Some(tf) => (tf.units.get(u as usize).and_then(|o| o.as_ref().map(|x| x.2.as_slice())), tf.units.get(u as usize).and_then(|o| o.as_ref().map(|x| &x.0))),
-            None => (m.unit_spans(u), m.unit_pool(u)),
+            Some(tf) => (
+                alias_unit::span_in(&tf.fn_spans, tf.cur_unit, &tf.aliases, &tf.kept_units, unit, body_pc),
+                alias_unit::span_in(&tf.fn_spans, tf.cur_unit, &tf.aliases, &tf.kept_units, unit, body_pc)
+                    .and_then(|(s, e)| alias_unit::slice_in(&tf.pool, tf.cur_unit, &tf.aliases, &tf.kept_units, unit, s, e)),
+            ),
+            None => {
+                let se = self.bc_unit_span(unit, body_pc);
+                (se, se.and_then(|(s, e)| self.bc_unit_slice(unit, s, e)))
+            }
         };
-        let Some(&(_, s, e)) = sp.and_then(|sp| sp.iter().find(|&&(pc, _, _)| pc == body_pc)) else {
-            return Ok(None);
-        };
-        let raw = p.and_then(|p| p.slice(s as usize, e as usize)).unwrap_or(b"").trim_ascii();
+        if sp.is_none() { return Ok(None); }
+        let raw = p.unwrap_or(b"").trim_ascii();
         let mut out = KBytes::new_in(&self.live);
         let mut first = true;
         for line in raw.split(|&b| b == b'\n') {

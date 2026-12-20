@@ -64,7 +64,10 @@ impl Fiber {
             self.bc_step(|f| f.charge_work(need))?;
             let in_trap = !self.vm.bc.traps.is_empty();
             let m = &mut self.vm.bc;
-            if m.cur_nested.is_none() { m.front.nounset |= self.opts.nounset; }
+            if m.cur_nested.is_none() {
+                m.front.nounset |= self.opts.nounset;
+                m.front.expand_aliases |= self.shopt.expand_aliases;
+            }
             if let Some(check) = m.checking.as_mut() {
                 if check.step()? {
                     let c = m.checking.take().ok_or(code::Fault::Invalid)?.finish()?;
@@ -95,8 +98,9 @@ impl Fiber {
                             if !self.bc_nested_finish(None)? { return Ok(Some(self.unsupported())); }
                             continue;
                         }
+                        if self.bc_alias_pop() { continue; }
                         if in_trap { if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue; }
-                        if m.cap_nest.is_some() { self.last_exit = 0; m.blank_done = true; return Ok(None); }
+                        if self.vm.bc.cap_nest.is_some() { self.last_exit = 0; self.vm.bc.blank_done = true; return Ok(None); }
                         if self.bc_in_nested() { self.last_exit = 0; self.bc_pop_script(); continue; }
                         if !self.vm.bc.comp_stack.is_empty() { self.bc_comp_finish_child(false)?; return Ok(None); }
                         self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step()));
@@ -136,6 +140,10 @@ impl Fiber {
                             continue;
                         }
                         if m.cur_nested.is_some() { return Ok(Some(self.unsupported())); }
+                        if !matches!(end, End::Unsupported) && !self.vm.bc.aliases.is_empty() {
+                            if self.bc_alias_compile_err(end, false)? { continue; }
+                            return Ok(Some(self.unsupported()));
+                        }
                         if in_trap {
                             match end {
                                 End::Syntax(l, c, msg) => self.bc_trap_diag(l, c, msg)?,
@@ -145,7 +153,7 @@ impl Fiber {
                             if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); }
                             continue;
                         }
-                        if m.cap_nest.is_some() && !matches!(end, End::Unsupported) {
+                        if self.vm.bc.cap_nest.is_some() && !matches!(end, End::Unsupported) {
                             let (line, col) = match end { End::Syntax(l, c, _) | End::Unexpected(l, c, _, _) => (l, c), End::Unsupported => (1, 0) };
                             let mut t = Diagnostic::new();
                             t.push(b"bash: syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": ");
@@ -173,7 +181,19 @@ impl Fiber {
                         if let Some(step) = step { return Ok(Some(step)); }
                         continue;
                     }
-                    if in_trap && m.front.stage == 3 {
+                    if m.front.stage == 3 && (in_trap || (m.trap_pre.is_none() && m.front.trap_acts.is_empty())) {
+                        if m.front.expand_aliases && !m.front.in_alias {
+                            let nounset = self.opts.nounset || m.front.nounset;
+                            let mut bad = false;
+                            for idx in 0..self.env.len() {
+                                if let Some((name, entry)) = self.env.entry(idx) {
+                                    if name.bytes().starts_with(b"BASH_ALIAS_") && !entry.value.is_empty()
+                                        && alias_unit::validate_alias_val(&entry.value, &self.live, &self.shell, &self.cwd, nounset, 0)?.is_none()
+                                    { bad = true; break; }
+                                }
+                            }
+                            if bad { return Ok(Some(self.unsupported())); }
+                        }
                         m.fn_spans = core::mem::replace(&mut m.front.fn_spans, KVec::new_in(&self.live));
                         m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.pool.len())?);
                     }
@@ -183,6 +203,12 @@ impl Fiber {
                         Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
                         Err(lex::LexErr::Unsupported) if in_trap => { if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue; }
                         Err(lex::LexErr::Unsupported) => return Ok(Some(self.unsupported())),
+                        Err(lex::LexErr::Syntax { line, col, msg }) if !m.aliases.is_empty() => {
+                            if m.cur_nested.is_some() { return Ok(Some(self.unsupported())); }
+                            if self.bc_alias_compile_err(End::Syntax(line, col, msg), true)? { continue; }
+                            if let Some(step) = self.bc_syntax(line, col, &[msg])? { return Ok(Some(step)); }
+                            continue;
+                        }
                         Err(lex::LexErr::Syntax { line, col, msg }) if in_trap && m.cur_nested.is_none() => {
                             self.bc_trap_diag(line, col, msg)?;
                             if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue;
@@ -265,24 +291,26 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, trap_st: u8, pub(super) trap_depth: u8, pub(super) trap_acts: KVec<KBytes>, unset_args: bool, wrap_st: u8, nested_st: u8, xargs_repl: bool, shopt_st: u8, comp_st: u8, cwd_chg: bool, has_rel_redir: bool,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, trap_st: u8, pub(super) trap_depth: u8, pub(super) trap_acts: KVec<KBytes>, unset_args: bool, wrap_st: u8, nested_st: u8, xargs_repl: bool, shopt_st: u8, comp_st: u8, pub(super) cwd_chg: bool, pub(super) has_rel_redir: bool,
     pub(super) nested_srcs: KVec<KBytes>,
-    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
+    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, pub(super) err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, eof: bool, pub(super) wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u16)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
     arr: Option<ArrLit>, decl: Option<DeclSt>,
     // Unbound-variable and fatal expansion bookkeeping: see `use_var` and `pexp_ok`.
-    pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
+    pub(super) nounset: bool, pub(super) deep: bool, pvar: bool, pfatal: bool,
     // Definition state, name and body depth; loop jump kind and count, pending jumps, an escaping compound.
-    fdef: u8, fname: (u32, u32), fdepth: u8, fsites: u8, lj: u8, ln: u32, jumps: KVec<(usize, bool, Patch)>, gjmp: bool,
+    fdef: u8, fname: (u32, u32), fdepth: u8, lj: u8, ln: u32, jumps: KVec<(usize, bool, Patch)>, gjmp: bool,
     pub(super) fn_spans: KVec<(u32, u32, u32)>,
     // A closed compound that admits redirects, the pending skip over its redirect entry and that entry.
     cok: bool, cskip: Option<Patch>, cent: u32,
     // Pending EOF-terminated here-doc newline position (`nl - 1` is `\n`), last emitted line, and deferred root `}`/`)`.
     hd_nl: u32, last_line: u32, deferred: Option<End>,
     pub(super) word_only: u8,
+    // Exec-time alias tracking for compile-time validation (SZ-BC2 S7b).
+    pub(super) in_alias: bool, pub(super) expand_aliases: bool, alias_st: bool, pub(super) alias_bad: bool, pub(super) alias_depth: u8, pub(super) dyn_cmd: bool,
 }
 // Normalizer here-docs: source delimiter spans with tab stripping, the head, a body line in progress
 // with its deferred tabs, matched delimiter bytes and mismatch, verbatim operand bytes, a line begun outside quotes.
@@ -462,6 +490,7 @@ impl Front {
             nounset: false, deep: false, pvar: false, pfatal: false,
             fdef: 0, fname: (0, 0), fdepth: 0, fsites: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
             hd_nl: 0, last_line: 0, deferred: None, word_only: 0,
+            in_alias: false, expand_aliases: false, alias_st: false, alias_bad: false, alias_depth: 0, dyn_cmd: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -648,6 +677,7 @@ impl Front {
             }
         }
         if self.word > 0 || self.asg || self.has_redir || decl.is_some() {
+            if self.expand_aliases && self.has_redir && self.word > 0 && !self.in_alias { self.alias_bad = true; }
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt, self.pipe.simple) = (self.count + 1, true, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }
@@ -660,7 +690,7 @@ impl Front {
             }
         }
         if matches!(self.nested_st & !N_FIND_BIT, N_SH_OPT | N_SH_SRC) { return Ok(Some(End::Unsupported)); }
-        (self.word, self.set_st, self.trap_st, self.unset_args, self.wrap_st, self.nested_st, self.xargs_repl, self.shopt_st, self.comp_st, self.asg, self.has_redir) = (0, 0, 0, false, 0, 0, false, 0, 0, false, false); Ok(None)
+        (self.word, self.set_st, self.trap_st, self.unset_args, self.wrap_st, self.nested_st, self.xargs_repl, self.shopt_st, self.comp_st, self.alias_st, self.asg, self.has_redir) = (0, 0, 0, false, 0, 0, false, 0, 0, false, false, false); Ok(None)
     }
     fn end_pipe(&mut self, and_or: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -726,6 +756,11 @@ impl Front {
         self.unset_args = text == b"unset";
         self.shopt_st = u8::from(text == b"shopt");
         self.comp_st = if !custom && text == b"compgen" { 9 } else { u8::from(!custom && text == b"complete") };
+        self.alias_st = !custom && text == b"alias";
+        if !custom && (matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local")
+            || (self.in_alias && matches!(text, b"alias" | b"command" | b"builtin" | b"set" | b"shopt" | b"unset" | b"trap" | b"compgen" | b"complete" | b"compopt" | b"history"))
+            || ((self.wrap_st != 0 || self.nested_st != 0) && text == b"alias"))
+        { self.alias_bad = true; }
         self.wrap_st = if !custom && text == b"command" { 1 } else if !custom && text == b"builtin" { 2 } else { 0 };
         self.nested_st = if custom { 0 } else { match text {
             b"env" => N_ENV,
@@ -854,6 +889,7 @@ impl Front {
             if text == b"nounset" { self.nounset = true; return true; }
             return matches!(text, b"pipefail" | b"errexit");
         }
+        if st & 2 != 0 && text == b"expand_aliases" { self.expand_aliases = true; }
         true
     }
     fn match_paren(s: &[u8]) -> Option<usize> {
@@ -1012,6 +1048,11 @@ impl Front {
         let (start, end, flags) = w;
         if kind == K_CMD { self.cmd_buf.clear(); }
         if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.slice(start as usize, end as usize) == Some(b"[")) {
+            if kind == K_ARG && self.word == 0 && self.decl.is_none() && flags & (W_QUOTED | W_SPECIAL) == 0 {
+                code.emit(MARK, &[code::M_ALIAS])?;
+            } else if kind == K_ARG && self.word == 1 && self.decl.is_none() && flags & (W_QUOTED | W_SPECIAL) == 0 {
+                code.emit(MARK, &[code::M_ALIAS_ARG])?;
+            }
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, shell, code);
         }
@@ -1219,7 +1260,7 @@ impl Front {
         let live = self.frames.budget();
         let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
         (c.capture, c.eof, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, tick, self.nest + 1, 2, body.0, body.1, s.dqe | quoted);
-        (c.fdepth, c.fsites) = (self.fdepth, self.fsites);
+        c.fdepth = self.fdepth;
         (self.child, self.scan) = (Some(c), Some(s));
         Ok(Ok(false))
     }
@@ -1532,7 +1573,8 @@ impl Front {
         if c.lex.at > c.lex.end { return Ok(Some(End::Unsupported)); }
         if c.stage != 3 { return Ok(None); }
         let at = c.lex.at;
-        (self.deep, self.nounset, self.fsites) = (self.deep | c.deep, self.nounset | c.nounset, c.fsites);
+        (self.deep, self.nounset) = (self.deep | c.deep, self.nounset | c.nounset);
+        (self.expand_aliases, self.alias_bad, self.dyn_cmd) = (self.expand_aliases | c.expand_aliases, self.alias_bad | c.alias_bad, self.dyn_cmd | c.dyn_cmd);
         self.cwd_chg |= c.cwd_chg;
         self.has_rel_redir |= c.has_rel_redir;
         self.fn_spans.try_extend_from_slice(&c.fn_spans)?;
@@ -1787,7 +1829,7 @@ impl Front {
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
                 if let Some(d) = self.deferred.take() { return Ok(Some(d)); }
-                if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) { return Ok(Some(End::Unsupported)); }
+                if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) || (!self.in_alias && self.expand_aliases && (self.alias_bad || self.dyn_cmd)) { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
             }
@@ -1934,9 +1976,11 @@ impl Front {
                 if !self.had_cmd { self.begin_stage(code)?; self.emit_line(line, code)?; }
                 self.had_cmd = true;
                 if self.decl.is_some() {
+                    if text.starts_with(b"BASH_ALIAS_") { self.alias_bad = true; }
                     return self.decl_word(tok, (start, end, flags), src, shell, code);
                 }
                 if self.word == 0 && !self.asg && flags & W_QUOTED == 0 && matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local") {
+                    if self.in_alias { self.alias_bad = true; }
                     let kind = match text {
                         b"readonly" => D_READONLY,
                         b"export" => D_EXPORT,
@@ -1962,6 +2006,7 @@ impl Front {
                     // identifier before `=`); a variable in the lhs keeps it a command word.
                     let aw = assign_word(text, start).filter(|_| flags & W_EQ != 0 || flags & W_VAR == 0);
                     if let Some((ns, ne, eq, append)) = aw {
+                        if src.slice(ns as usize, ne as usize).is_some_and(|n| n.starts_with(b"BASH_ALIAS_")) { self.alias_bad = true; }
                         if eq + 1 == end && src.byte(end as usize) == Some(b'(') {
                             // `name=(...)` / `name+=(...)`: an array literal.
                             code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
@@ -1978,6 +2023,7 @@ impl Front {
                 }
                 if self.word == 0 {
                     if self.asg { return Ok(Some(End::Unsupported)); }
+                    if flags & (lex::W_VAR | lex::W_ARITH) != 0 { self.dyn_cmd = true; }
                     if flags & W_SPECIAL != 0 && text != b"[" {
                         return self.word(tok, (start, end, flags), K_CMD, (0, 0), src, shell, code);
                     }
@@ -1992,6 +2038,19 @@ impl Front {
                     if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
                 } else if self.comp_st != 0 {
                     if !self.check_comp_arg(text, flags, shell)? { return Ok(Some(End::Unsupported)); }
+                } else if self.alias_st {
+                    if flags & (lex::W_VAR | lex::W_ARITH | lex::W_GLOB | lex::W_BRACE) != 0 {
+                        self.alias_bad = true;
+                    } else if let Some(lit) = alias_unit::unquote_alias_lit(text, self.frames.budget())? {
+                        if let Some(eq) = lit.iter().position(|&b| b == b'=') {
+                            let val = lit.get(eq + 1..).unwrap_or(b"");
+                            if let Some(m) = alias_unit::validate_alias_val(val, self.frames.budget(), shell, &self.wd, self.nounset, self.alias_depth)? {
+                                (self.expand_aliases, self.nounset, self.deep, self.cwd_chg, self.has_rel_redir) = (
+                                    self.expand_aliases | m.expand_aliases, self.nounset | m.nounset, self.deep | m.deep, self.cwd_chg | m.cwd_chg, self.has_rel_redir | m.has_rel_redir,
+                                );
+                            } else { self.alias_bad = true; }
+                        }
+                    } else { self.alias_bad = true; }
                 } else if self.trap_st != 0 {
                     if self.trap_st != 2 {
                         if flags & W_VAR != 0 { return Ok(Some(End::Unsupported)); }

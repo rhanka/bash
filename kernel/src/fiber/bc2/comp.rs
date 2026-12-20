@@ -19,7 +19,7 @@ impl Fiber {
         let mut names = KVec::new_in(&self.live);
         let m = &self.vm.bc;
         for &(a, b, _, u) in m.fns.iter() {
-            if let Some(n) = m.unit_pool(u).and_then(|p| p.slice(a as usize, b as usize)) { names.try_push(bytes_in(n, &self.live)?)?; }
+            if let Some(n) = self.bc_unit_slice(u, a, b) { names.try_push(bytes_in(n, &self.live)?)?; }
         }
         for n in names.iter() { self.bc_compgen_push(out, n)?; }
         Ok(())
@@ -41,7 +41,7 @@ impl Fiber {
         let Some(req) = self.vm.bc.comp_req.take() else { return Ok(false); };
         match req {
             CompReq::Func { body, name, args, collect } => {
-                let (unit, swap) = self.bc_fn_loc(&name).map_or((self.vm.bc.unit, None), |e| (e.1, e.2));
+                let (unit, swap) = self.bc_fn_entry_loc(&name).map_or((self.vm.bc.cur_unit, None), |e| (e.0.3, e.1));
                 let last = self.vm.bc.run.take_last();
                 if let Err(e) = self.bc_enter(body, unit, swap, &name, args, last) { let _ = self.bc_compgen_restore(&collect); return Err(e); }
                 self.vm.bc.run.set_call_comp(collect);
@@ -66,13 +66,14 @@ impl Fiber {
         let mut run = dispatch::Run::new(live);
         if word_mode { run.set_comp_word_flags(); }
         let m = &mut self.vm.bc;
-        let prev_unit = m.unit;
-        if m.units.is_empty() { m.units.try_push(None)?; }
-        let child_unit = u32::try_from(m.units.len()).map_err(|_| Fail::Arguments)?;
-        m.units.try_push(None)?;
+        let prev_unit = m.cur_unit;
+        let child_unit = m.unit_seq.checked_add(1).ok_or(Fail::Arguments)?;
+        m.unit_seq = child_unit;
         let (prev_pool, prev_chunk, prev_spans) = (core::mem::replace(&mut m.pool, pool), m.chunk.take(), core::mem::replace(&mut m.fn_spans, KVec::new_in(live)));
-        if let (Some(c), Some(slot)) = (prev_chunk, m.units.get_mut(prev_unit as usize)) { *slot = Some((prev_pool, c, prev_spans)); }
-        m.unit = child_unit;
+        if let Some(chunk) = prev_chunk {
+            m.kept_units.try_push(alias_unit::KeptUnit { id: prev_unit, pool: prev_pool, chunk, fn_spans: prev_spans })?;
+        }
+        m.cur_unit = child_unit;
         let saved = CompSaved {
             front: core::mem::replace(&mut m.front, front), checking: m.checking.take(),
             run: core::mem::replace(&mut m.run, run), collect, pipe, prev_unit, child_unit, word_mode, noglob, line,
@@ -91,12 +92,16 @@ impl Fiber {
         let m = &mut self.vm.bc;
         let (child_pool, child_chunk, child_spans) = (core::mem::replace(&mut m.pool, Pool::new(&self.live)), m.chunk.take(), core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)));
         if !word_mode && m.fns.iter().any(|&(_, _, _, u)| u == child_unit) {
-            if let (Some(c), Some(slot)) = (child_chunk, m.units.get_mut(child_unit as usize)) { *slot = Some((child_pool, c, child_spans)); }
+            if let Some(chunk) = child_chunk {
+                let _ = m.kept_units.try_push(alias_unit::KeptUnit { id: child_unit, pool: child_pool, chunk, fn_spans: child_spans });
+            }
         }
-        if let Some(Some((p, c, s))) = m.units.get_mut(prev_unit as usize).map(Option::take) { (m.pool, m.chunk, m.fn_spans) = (p, Some(c), s); }
-        m.unit = prev_unit;
-        while m.units.last().is_some_and(Option::is_none) && m.units.len() > prev_unit as usize + 1 { m.units.pop(); }
-        if m.unit == 0 && m.units.len() == 1 { m.units.clear(); }
+        if let Some(pos) = m.kept_units.iter().position(|u| u.id == prev_unit) {
+            let ku = m.kept_units.swap_remove(pos);
+            (m.cur_unit, m.pool, m.chunk, m.fn_spans) = (ku.id, ku.pool, Some(ku.chunk), ku.fn_spans);
+        } else {
+            m.cur_unit = prev_unit;
+        }
         (m.front, m.checking, m.run) = (front, checking, run);
         (self.opts.noglob, self.current_line) = (noglob, line);
     }

@@ -136,7 +136,7 @@ if (candidate) test("S6b standalone bash/sh, B1 nested targets, B2 custom preced
       "'time' sh -c 'set -x; false'",
     ].map(s => [`echo PRE; ${s}`]),
     ["echo PRE; source /d/s.sh", ["source"]], ["echo PRE; env source /d/s.sh", ["source"]],
-    ["echo PRE; . /d/s.sh", ["."]], ["echo PRE; eval 'echo hi'", ["eval"]], ["echo PRE; alias a=b", ["alias"]],
+    ["echo PRE; . /d/s.sh", ["."]], ["echo PRE; eval 'echo hi'", ["eval"]],
   ];
   for (const [s, customCommands = ["foo"]] of rejectRows) for (const fuel of fuels) {
     const { r } = exec(candidate, s, fuel, { customCommands, files: b2Files });

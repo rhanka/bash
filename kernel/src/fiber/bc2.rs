@@ -2,6 +2,9 @@
 //! host epochs and finalization. No candidate call enters the frame loop.
 use super::*;
 
+mod alias;
+mod alias_err;
+mod alias_unit;
 mod arrays;
 mod brace;
 mod builtins;
@@ -54,8 +57,6 @@ const REQ_FETCH: u8 = 4;
 const REQ_DATA: u8 = 5;
 const REQ_CUSTOM: u8 = 6;
 
-type Unit = (Pool, KRc<Chunk>, KVec<(u32, u32, u32)>);
-
 struct BcCapture {
     parent: KBox<Machine>,
     frame: KBox<dyn CmdFrame>,
@@ -87,8 +88,12 @@ pub(super) struct Saved {
     chunk: Option<KRc<Chunk>>,
     fns: KVec<(u32, u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
-    unit: u32,
-    units: KVec<Option<Unit>>,
+    aliases: KVec<alias_unit::AliasFrame>,
+    kept_units: KVec<alias_unit::KeptUnit>,
+    cur_unit: u32,
+    own_end: u32,
+    unit_seq: u32,
+    alias_seq: u32,
     comp_stack: KVec<comp::CompSaved>,
     traps: KVec<traps::TrapFrame>,
 }
@@ -109,8 +114,12 @@ pub(super) struct Machine {
     fns: KVec<(u32, u32, u32, u32)>,
     cap_nest: Option<KBox<BcCapture>>,
     fn_spans: KVec<(u32, u32, u32)>,
-    unit: u32,
-    units: KVec<Option<Unit>>,
+    aliases: KVec<alias_unit::AliasFrame>,
+    kept_units: KVec<alias_unit::KeptUnit>,
+    cur_unit: u32,
+    own_end: u32,
+    unit_seq: u32,
+    alias_seq: u32,
     comp_req: Option<comp::CompReq>,
     comp_stack: KVec<comp::CompSaved>,
     comp_exit: bool,
@@ -125,19 +134,14 @@ pub(super) struct Machine {
 
 impl Machine {
     pub(in crate::fiber) fn active(&self) -> bool { self.chunk.is_some() }
-    pub(super) fn unit_pool(&self, u: u32) -> Option<&Pool> {
-        if u == self.unit { Some(&self.pool) } else { self.units.get(u as usize)?.as_ref().map(|x| &x.0) }
-    }
-    pub(super) fn unit_spans(&self, u: u32) -> Option<&[(u32, u32, u32)]> {
-        if u == self.unit { Some(&self.fn_spans) } else { self.units.get(u as usize)?.as_ref().map(|x| x.2.as_slice()) }
-    }
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, blank_done: false, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
             cap_nest: None,
-            fn_spans: KVec::new_in(live), unit: 0, units: KVec::new_in(live),
+            fn_spans: KVec::new_in(live), aliases: KVec::new_in(live), kept_units: KVec::new_in(live),
+            cur_unit: 0, own_end: u32::MAX, unit_seq: 0, alias_seq: 0,
             comp_req: None, comp_stack: KVec::new_in(live), comp_exit: false,
             traps: KVec::new_in(live), trap_pre: None,
             saved: KVec::new_in(live),
@@ -344,8 +348,12 @@ impl Fiber {
             chunk: m.chunk.take(),
             fns: core::mem::replace(&mut m.fns, KVec::new_in(&self.live)),
             fn_spans: core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)),
-            unit: core::mem::take(&mut m.unit),
-            units: core::mem::replace(&mut m.units, KVec::new_in(&self.live)),
+            aliases: core::mem::replace(&mut m.aliases, KVec::new_in(&self.live)),
+            kept_units: core::mem::replace(&mut m.kept_units, KVec::new_in(&self.live)),
+            cur_unit: core::mem::take(&mut m.cur_unit),
+            own_end: core::mem::replace(&mut m.own_end, u32::MAX),
+            unit_seq: core::mem::take(&mut m.unit_seq),
+            alias_seq: core::mem::take(&mut m.alias_seq),
             comp_stack: core::mem::replace(&mut m.comp_stack, KVec::new_in(&self.live)),
             traps: core::mem::replace(&mut m.traps, KVec::new_in(&self.live)),
         };
@@ -356,10 +364,15 @@ impl Fiber {
 
     pub(super) fn bc_pop_script(&mut self) -> bool {
         let Some(saved) = self.vm.bc.saved.pop() else { return false; };
-        let Saved { line, pool, front, run, writing, checking, chunk, fns, fn_spans, unit, units, comp_stack, traps, .. } = KBox::into_inner(saved);
+        let Saved {
+            line, pool, front, run, writing, checking, chunk, fns, fn_spans,
+            aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq, comp_stack, traps, ..
+        } = KBox::into_inner(saved);
         let m = &mut self.vm.bc;
-        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans, m.unit, m.units, m.comp_stack, m.traps) =
-            (pool, front, run, writing, checking, chunk, fns, fn_spans, unit, units, comp_stack, traps);
+        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans, m.comp_stack, m.traps) =
+            (pool, front, run, writing, checking, chunk, fns, fn_spans, comp_stack, traps);
+        (m.aliases, m.kept_units, m.cur_unit, m.own_end, m.unit_seq, m.alias_seq) =
+            (aliases, kept_units, cur_unit, own_end, unit_seq, alias_seq);
         self.current_line = line;
         true
     }
@@ -387,8 +400,12 @@ impl Fiber {
             chunk: core::mem::replace(&mut m.chunk, Some(chunk)),
             fns: core::mem::replace(&mut m.fns, KVec::new_in(&self.live)),
             fn_spans: core::mem::replace(&mut m.fn_spans, spans),
-            unit: core::mem::take(&mut m.unit),
-            units: core::mem::replace(&mut m.units, KVec::new_in(&self.live)),
+            aliases: core::mem::replace(&mut m.aliases, KVec::new_in(&self.live)),
+            kept_units: core::mem::replace(&mut m.kept_units, KVec::new_in(&self.live)),
+            cur_unit: core::mem::take(&mut m.cur_unit),
+            own_end: core::mem::replace(&mut m.own_end, u32::MAX),
+            unit_seq: core::mem::take(&mut m.unit_seq),
+            alias_seq: core::mem::take(&mut m.alias_seq),
             comp_stack: core::mem::replace(&mut m.comp_stack, KVec::new_in(&self.live)),
             traps: core::mem::replace(&mut m.traps, KVec::new_in(&self.live)),
         };
@@ -414,6 +431,8 @@ mod s4b3_tests;
 mod s4c_tests;
 #[cfg(test)]
 mod s7a_tests;
+#[cfg(test)]
+mod s7b_tests;
 #[cfg(test)]
 mod s7c_tests;
 #[cfg(test)]

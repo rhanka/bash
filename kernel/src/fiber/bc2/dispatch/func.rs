@@ -4,73 +4,46 @@ use crate::limits::I_CALL_DEPTH;
 
 // A call keeps the caller's stacks, loop/compound-fd counts, positionals, redirections and last argument.
 pub(in crate::fiber::bc2) struct CallFrame {
-    ret: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, cundo: usize, stdin_mode: StdinMode,
+    ret: u32, unit: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, cundo: usize, stdin_mode: StdinMode,
     params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64, out_procs: KVec<(u32, u32, u32)>, cond_depth: u32, trap_swap: Option<usize>,
     pub(super) comp: Option<KBox<vm::CompgenCollect>>,
-    unit: Option<u32>,
 }
 
 impl Fiber {
-    fn bc_swap_unit(&mut self, to: u32) -> Result<u32, Fail> {
-        let m = &mut self.vm.bc;
-        let from = m.unit;
-        if from == to { return Ok(from); }
-        let (p, c, s) = m.units.get_mut(to as usize).and_then(Option::take).ok_or(Invalid)?;
-        let old_c = m.chunk.replace(c).ok_or(Invalid)?;
-        let old_p = core::mem::replace(&mut m.pool, p);
-        let old_s = core::mem::replace(&mut m.fn_spans, s);
-        *m.units.get_mut(from as usize).ok_or(Invalid)? = Some((old_p, old_c, old_s));
-        m.unit = to;
-        Ok(from)
-    }
-
     // A definition replaces an earlier body of the same name. The table holds one entry per name.
     pub(super) fn bc_define(&mut self, i: &Insn) -> Result<(), Fail> {
         self.bc_count("bash:cmd:FunctionDef")?;
-        let m = &mut self.vm.bc;
+        let unit = self.vm.bc.cur_unit;
         let body = i.next.checked_add(5).ok_or(Invalid)?;
-        let cur = m.unit;
-        let name = m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?;
-        let pos = m.fns.iter().position(|&(a, b, _, u)| {
-            let p = if u == cur { Some(&m.pool) } else { m.units.get(u as usize).and_then(|o| o.as_ref().map(|x| &x.0)) };
-            p.and_then(|p| p.slice(a as usize, b as usize)) == Some(name)
-        });
+        let name = self.bc_unit_slice(unit, i.a, i.b).ok_or(Invalid)?;
+        let pos = self.vm.bc.fns.iter().position(|&(a, b, _, u)| self.bc_unit_slice(u, a, b) == Some(name));
+        let m = &mut self.vm.bc;
         match pos {
-            Some(k) => *m.fns.get_mut(k).ok_or(Invalid)? = (i.a, i.b, body, cur),
-            None => m.fns.try_push((i.a, i.b, body, cur))?,
+            Some(k) => *m.fns.get_mut(k).ok_or(Invalid)? = (i.a, i.b, body, unit),
+            None => m.fns.try_push((i.a, i.b, body, unit))?,
         }
         self.last_exit = 0;
         Ok(())
     }
 
-    fn bc_fn_pos(&self, name: &[u8]) -> Option<usize> {
-        let m = &self.vm.bc;
-        m.fns.iter().position(|&(a, b, _, u)| m.unit_pool(u).and_then(|p| p.slice(a as usize, b as usize)) == Some(name))
+    pub(in crate::fiber::bc2) fn bc_fn_entry(&self, name: &[u8]) -> Option<(u32, u32, u32, u32)> {
+        self.vm.bc.fns.iter().copied().find(|&(a, b, _, u)| self.bc_unit_slice(u, a, b) == Some(name))
     }
 
-    pub(in crate::fiber) fn bc_unset_fn(&mut self, name: &[u8]) {
-        if let Some(p) = self.bc_fn_pos(name) { self.vm.bc.fns.remove(p); }
-    }
-
-    pub(in crate::fiber) fn bc_fn(&self, name: &[u8]) -> Option<u32> {
-        self.bc_fn_loc(name).map(|e| e.0)
-    }
-
-    pub(in crate::fiber::bc2) fn bc_fn_loc(&self, name: &[u8]) -> Option<(u32, u32, Option<usize>)> {
-        let m = &self.vm.bc;
-        if let Some(p) = self.bc_fn_pos(name) {
-            let e = m.fns.get(p)?;
-            return Some((e.2, e.3, None));
-        }
-        for (idx, tf) in m.traps.iter().enumerate().rev() {
-            if let Some(e) = tf.fns.iter().find(|&&(a, b, _, u)| {
-                let p = if u == tf.unit { Some(&tf.pool) } else { tf.units.get(u as usize).and_then(|o| o.as_ref().map(|x| &x.0)) };
-                p.and_then(|p| p.slice(a as usize, b as usize)) == Some(name)
+    pub(in crate::fiber::bc2) fn bc_fn_entry_loc(&self, name: &[u8]) -> Option<((u32, u32, u32, u32), Option<usize>)> {
+        if let Some(e) = self.bc_fn_entry(name) { return Some((e, None)); }
+        for (idx, tf) in self.vm.bc.traps.iter().enumerate().rev() {
+            if let Some(e) = tf.fns.iter().copied().find(|&(a, b, _, u)| {
+                alias_unit::slice_in(&tf.pool, tf.cur_unit, &tf.aliases, &tf.kept_units, u, a, b) == Some(name)
             }) {
-                return Some((e.2, e.3, Some(idx)));
+                return Some((e, Some(idx)));
             }
         }
         None
+    }
+
+    pub(in crate::fiber) fn bc_fn(&self, name: &[u8]) -> Option<u32> {
+        self.bc_fn_entry_loc(name).map(|e| e.0.2)
     }
 
     pub(in crate::fiber::bc2) fn bc_enter(&mut self, body: u32, unit: u32, swap: Option<usize>, name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
@@ -78,17 +51,19 @@ impl Fiber {
         self.vm.bc.run.calls.try_reserve(1)?;
         self.hit_coverage("bash:cmd:Group")?;
         if let Some(idx) = swap { self.bc_trap_swap(idx); }
-        let prev_unit = if unit != self.vm.bc.unit { Some(self.bc_swap_unit(unit)?) } else { None };
+        let caller_unit = self.vm.bc.cur_unit;
         let r = &mut self.vm.bc.run;
         let frame = CallFrame {
-            ret: r.pc, values: core::mem::replace(&mut r.values, KVec::new_in(&self.live)), marks: core::mem::replace(&mut r.marks, KVec::new_in(&self.live)),
+            ret: r.pc, unit: caller_unit, values: core::mem::replace(&mut r.values, KVec::new_in(&self.live)), marks: core::mem::replace(&mut r.marks, KVec::new_in(&self.live)),
             loops: r.loops.len(), cundo: r.cundo.len(), stdin_mode: self.fds.input, params: core::mem::replace(&mut self.params, args), undo: r.undo.take(), last, procs: core::mem::take(&mut r.procs), cond_depth: r.cond_depth, trap_swap: swap,
             out_procs: core::mem::replace(&mut r.out_procs, KVec::new_in(&self.live)),
-            comp: None, unit: prev_unit,
+            comp: None,
         };
         r.calls.try_push(frame)?;
         self.vm.call_depth += 1;
         self.fds.input = if self.fds.input == StdinMode::Dup { StdinMode::Local } else { StdinMode::Stream };
+        self.bc_swap_unit(unit)?;
+        let r = &mut self.vm.bc.run;
         (r.pc, r.started, r.fd0, r.fd0_dup) = (body, false, false, false);
         Ok(())
     }
@@ -97,7 +72,7 @@ impl Fiber {
     pub(in crate::fiber::bc2) fn bc_leave(&mut self) -> Result<(), Fail> {
         let f = self.vm.bc.run.calls.pop().ok_or(Invalid)?;
         self.bc_pop_cundo(f.cundo);
-        if let Some(u) = f.unit { self.bc_swap_unit(u)?; }
+        self.bc_swap_unit(f.unit)?;
         let r = &mut self.vm.bc.run;
         r.loops.truncate(f.loops);
         (r.values, r.marks, r.undo, r.last, r.pc, r.phase, r.procs, r.out_procs, r.cond_depth) = (f.values, f.marks, f.undo, f.last, f.ret, Phase::Waiting, f.procs, f.out_procs, f.cond_depth);
@@ -116,8 +91,8 @@ impl Fiber {
         while self.vm.bc.run.calls.len() > calls_to {
             let Some(f) = self.vm.bc.run.calls.pop() else { break };
             self.bc_pop_cundo(f.cundo);
-            if let Some(u) = f.unit { let _ = self.bc_swap_unit(u); }
             if let Some(u) = f.undo { self.fds.restore(u); }
+            let _ = self.bc_swap_unit(f.unit);
             self.vm.bc.run.procs |= f.procs;
             self.vm.bc.run.cond_depth = f.cond_depth;
             self.params = f.params;
