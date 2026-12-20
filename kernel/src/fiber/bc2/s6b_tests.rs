@@ -21,16 +21,12 @@ fn spawn_s6b(script: &[u8], grants: u8, overrides: &[(&str, u64)], files: &[(&[u
     Fiber::spawn(KRc::try_new_in(Shell::create(vfs, &cfg, 1 << 30).map_err(|_| "shell")?, &meta).map_err(|_| "owner")?, None, &Opts { script, ..Opts::default() }).map_err(|_| "fiber")
 }
 
-fn drive(f: &mut Fiber, fuel: u64, custom_exit: i32, custom_out: &[u8], check_delay: bool, cancel_at: usize) -> Result<(ExecResult, usize), &'static str> {
+fn drive(f: &mut Fiber, fuel: u64, custom: impl Fn() -> Outcome<'static>, custom_out: &[u8], check_delay: bool, cancel_at: usize) -> Result<(ExecResult, usize), &'static str> {
     let (mut step, mut calls) = (f.run(fuel), 0usize);
     for _ in 0..20000 {
         match step {
-            Step::Done(r) => {
-                if !f.vm.frames.is_empty() || !f.vm.bc.saved.is_empty() || f.fds.open_count() != 0 || f.vm.io.has_pending_writes() || f.active.is_some() {
-                    return Err("s6b leak");
-                }
-                return Ok((r, calls));
-            }
+            Step::Done(_) if !f.vm.frames.is_empty() || !f.vm.bc.saved.is_empty() || f.fds.open_count() != 0 || f.vm.io.has_pending_writes() || f.active.is_some() => return Err("s6b leak"),
+            Step::Done(r) => return Ok((r, calls)),
             Step::OutOfFuel => step = f.run(fuel),
             Step::Host { epoch, req } => {
                 calls += 1;
@@ -44,7 +40,7 @@ fn drive(f: &mut Fiber, fuel: u64, custom_exit: i32, custom_out: &[u8], check_de
                 step = match req {
                     HostReq::Custom { .. } => {
                         if !custom_out.is_empty() { f.push_call_data(epoch, Chan::Stdout, custom_out).map_err(|_| "push")?; }
-                        f.resume(epoch, Outcome::CommandExit(custom_exit)).map_err(|_| "custom")?
+                        f.resume(epoch, custom()).map_err(|_| "custom")?
                     }
                     HostReq::Sleep(_) => f.resume(epoch, Outcome::Completed).map_err(|_| "sleep")?,
                     _ => return Err("unexpected req"),
@@ -93,7 +89,7 @@ fn s6b_nested_argv_custom_and_timeout_across_fuels() -> Result<(), std::string::
         let mut first = None;
         for fuel in FUELS {
             let mut f = spawn_s6b(script, grants, over, files).map_err(|e| e.to_string())?;
-            let (r, calls) = drive(&mut f, fuel, 0, b"ok\n", true, 0).map_err(|e| format!("{}: {e}", std::string::String::from_utf8_lossy(script)))?;
+            let (r, calls) = drive(&mut f, fuel, || Outcome::CommandExit(0), b"ok\n", true, 0).map_err(|e| format!("{}: {e}", std::string::String::from_utf8_lossy(script)))?;
             let seen = (r.exit, out(&f), calls);
             if seen.0 != exit || seen.1 != want || first.as_ref().is_some_and(|v| *v != seen) {
                 let err = f.stderr_chunk(256);
@@ -109,63 +105,40 @@ fn s6b_nested_argv_custom_and_timeout_across_fuels() -> Result<(), std::string::
 
 #[test]
 fn s6b_cancel_denied_failed_and_long_timeout_pipe() -> Test {
-    for cancel_at in [1, 2] {
-        let mut f = spawn_s6b(b"timeout 1 foo; timeout 1 foo", G_CUSTOM, &[], &[])?;
-        let (r, _) = drive(&mut f, 1, 0, b"ok\n", true, cancel_at)?;
-        if r.status != Status::Aborted || !f.vm.frames.is_empty() || !f.vm.bc.saved.is_empty() { return Err("s6b cancel custom"); }
+    for (script, grants, cancel_at) in [(b"timeout 1 foo; timeout 1 foo".as_slice(), G_CUSTOM, 1), (b"timeout 1 foo; timeout 1 foo", G_CUSTOM, 2), (b"timeout 10 sleep 10", G_REAL_SLEEP, 1)] {
+        let mut f = spawn_s6b(script, grants, &[], &[])?;
+        let (r, _) = drive(&mut f, 1, || Outcome::CommandExit(0), b"ok\n", true, cancel_at)?;
+        if r.status != Status::Aborted || !f.vm.frames.is_empty() || !f.vm.bc.saved.is_empty() { return Err("s6b cancel"); }
     }
-    let mut f = spawn_s6b(b"timeout 10 sleep 10", G_REAL_SLEEP, &[], &[])?;
-    let (r, _) = drive(&mut f, 1, 0, b"", true, 1)?;
-    if r.status != Status::Aborted || !f.vm.frames.is_empty() { return Err("s6b cancel sleep"); }
-
     // Denied and Failed custom outcomes restore enclosing timeout and lease cleanly.
-    for (outcome_kind, want_exit) in [(0u8, 126), (1u8, 1), (2u8, 7)] {
+    for (outcome, want_exit) in [(|| Outcome::Denied, 126), (|| Outcome::Failed(b"boom\n"), 1), (|| Outcome::CommandExit(7), 7)] as [(fn() -> Outcome<'static>, i32); 3] {
         let mut f = spawn_s6b(b"timeout 1 foo; echo rc=$?", G_CUSTOM | G_HOST_FS, &[], &[])?;
-        let mut step = f.run(1);
-        loop {
-            match step {
-                Step::OutOfFuel => step = f.run(1),
-                Step::Host { epoch, req: HostReq::Custom { .. } } => {
-                    let o = match outcome_kind { 0 => Outcome::Denied, 1 => Outcome::Failed(b"boom\n"), _ => Outcome::CommandExit(7) };
-                    step = f.resume(epoch, o).map_err(|_| "resume")?;
-                }
-                Step::Done(r) => {
-                    let want = format!("rc={want_exit}\n");
-                    if r.exit != 0 || out(&f) != want.as_bytes() || !f.vm.frames.is_empty() { return Err("s6b custom outcome"); }
-                    break;
-                }
-                _ => return Err("unexpected step"),
-            }
-        }
+        let (r, _) = drive(&mut f, 1, outcome, b"", false, 0)?;
+        if r.exit != 0 || out(&f) != format!("rc={want_exit}\n").as_bytes() { return Err("s6b custom outcome"); }
     }
-
     // Timeout stdout larger than 16 * 256 B yields cleanly while flushing at fuel 1.
     let mut big = std::vec::Vec::from(&b"timeout 1 echo "[..]);
     big.extend(core::iter::repeat_n(b'z', 10_000));
     let mut f = spawn_s6b(&big, G_CUSTOM, &[], &[])?;
-    let (r, _) = drive(&mut f, 1, 0, b"", false, 0)?;
+    let (r, _) = drive(&mut f, 1, || Outcome::CommandExit(0), b"", false, 0)?;
     if r.exit != 0 || out(&f).len() != 10_001 { return Err("s6b long flush"); }
-
     // B1/B2: dynamic/eval/source/./script nested targets and custom source/. reject pre-effect.
     let pre: &[&str] = &[
-        "env eval 'echo hi'", "timeout 1 eval 'echo hi'", "env source /d/s.sh", "env . /d/s.sh",
-        "echo hi | xargs eval", "find /d -type f -exec eval {} \\;", "timeout 1 /d/s.sh",
-        "source /d/s.sh", ". /d/s.sh", "env sh -c 'set -e; false'", "timeout 1 sh -c 'set -e; false'",
-        "env bash -c 'set -e; false'", "X='set -e; false'; env sh -c \"$X\"", "env sh -c 'eval echo hi'",
-        "env sh -c 'echo inner1; set -e; false'", "env sh -c 'env sh -c \"set -e; false\"'",
+        "env eval 'echo hi'", "timeout 1 eval 'echo hi'", "env source /d/s.sh", "env . /d/s.sh", "echo hi | xargs eval",
+        "find /d -type f -exec eval {} \\;", "timeout 1 /d/s.sh", "source /d/s.sh", ". /d/s.sh", "env sh -c 'set -e; false'",
+        "timeout 1 sh -c 'set -e; false'", "env bash -c 'set -e; false'", "X='set -e; false'; env sh -c \"$X\"",
+        "env sh -c 'eval echo hi'", "env sh -c 'echo inner1; set -e; false'", "env sh -c 'env sh -c \"set -e; false\"'",
         "timeout 1 sh -c 'if'; echo rc=$?", "env sh -c", "env sh", "env sh /d/s.sh",
-        "echo 'set -e; false' | xargs -I {} sh -c '{}'", "find /d -type f -exec sh -c '{}' \\;",
-        "'time' sh -c 'set -e; false'",
+        "echo 'set -e; false' | xargs -I {} sh -c '{}'", "find /d -type f -exec sh -c '{}' \\;", "'time' sh -c 'set -e; false'",
     ];
     let raw: &[&str] = &[
         "CMD=eval; echo PRE; env $CMD 'echo hi'", "echo ONE; echo TWO; env sh -c 'set -e; false'",
         "env A=1 B=2 sh -c 'env B=3 sh -c \"echo $A$B\"'; echo \"outer=[$A][$B]\"",
     ];
-    let rej: std::vec::Vec<_> = pre.iter().map(|s| format!("echo PRE; {s}")).chain(raw.iter().map(|s| (*s).into())).collect();
-    for s in &rej {
+    for s in pre.iter().map(|s| format!("echo PRE; {s}")).chain(raw.iter().map(|s| (*s).into())) {
         for fuel in FUELS {
             let mut f = spawn_s6b(s.as_bytes(), G_CUSTOM, &[], &[(b"/d/s.sh", b"echo s\n")])?;
-            let (r, calls) = drive(&mut f, fuel, 0, b"", false, 0)?;
+            let (r, calls) = drive(&mut f, fuel, || Outcome::CommandExit(0), b"", false, 0)?;
             if r.exit != 2 || r.status != Status::Completed || !out(&f).is_empty() || calls != 0 || f.stderr_chunk(64) != b"sh2: unsupported\n" {
                 return Err("s6b pre-effect reject");
             }
