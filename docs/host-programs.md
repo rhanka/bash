@@ -159,25 +159,59 @@ Notes on the mapping:
 ## Exposing several tools with a small helper
 
 The helper below lives **in your application**, not in the package. It builds one wrapper per
-tool from a declarative table, so each exposure stays a one-line, auditable decision:
+tool from a declarative table, so each exposure stays a one-line, auditable decision. Flags,
+subcommands and positional arguments are checked **positionally**: `allowedFlags` is matched
+against arguments that start with `-`, `allowedSubcommands` against the first positional
+argument, and `allowedArgs` against the exact remaining positional arguments.
 
 ```js
 import { spawn } from "node:child_process";
 import { Bash, defineCommand } from "@sentropic/bash";
 
-// name -> { bin, allowedFlags, hostCwd, maxOutputBytes }
+// name -> { bin, allowedFlags, allowedSubcommands, allowedArgs, hostCwd, maxOutputBytes }
 const TOOLS = {
-  "host-node": { bin: process.execPath, allowedFlags: ["-e"], hostCwd: "/srv/sandbox-work", maxOutputBytes: 1 << 20 },
-  "host-gh":   { bin: "/usr/bin/gh",     allowedFlags: ["auth", "status"], hostCwd: "/srv/sandbox-work", maxOutputBytes: 1 << 16 },
+  "host-node": {
+    bin: process.execPath,
+    allowedFlags: ["-e"],
+    allowedSubcommands: [],
+    allowedArgs: null, // null: any positional args allowed once the flags/subcommands match
+    hostCwd: "/srv/sandbox-work",
+    maxOutputBytes: 1 << 20,
+  },
+  "host-gh": {
+    bin: "/usr/bin/gh",
+    allowedFlags: ["--repo"],
+    allowedSubcommands: ["auth", "status"],
+    allowedArgs: { auth: ["login", "logout", "status"], status: [] },
+    hostCwd: "/srv/sandbox-work",
+    maxOutputBytes: 1 << 16,
+  },
 };
 
 function exposeTools(table) {
   return Object.entries(table).map(([name, t]) =>
     defineCommand(name, async (args, ctx) => {
+      // Positional policy: every argument is checked against its slot before spawn.
+      const positionals = [];
       for (const a of args) {
-        if (a.startsWith("-") && !t.allowedFlags.includes(a)) {
-          return { stdout: "", stderr: `${name}: argument not allowed: ${a}\n`, exitCode: 2 };
+        if (a.startsWith("-")) {
+          if (!t.allowedFlags.includes(a)) {
+            return { stdout: "", stderr: `${name}: flag not allowed: ${a}\n`, exitCode: 2 };
+          }
+        } else {
+          positionals.push(a);
         }
+      }
+      const [sub, ...rest] = positionals;
+      if (sub !== undefined && !t.allowedSubcommands.includes(sub)) {
+        return { stdout: "", stderr: `${name}: subcommand not allowed: ${sub}\n`, exitCode: 2 };
+      }
+      const allowed = t.allowedArgs?.[sub];
+      if (allowed && (rest.length > allowed.length || rest.some((a, i) => a !== allowed[i]))) {
+        return { stdout: "", stderr: `${name}: arguments not allowed: ${rest.join(" ")}\n`, exitCode: 2 };
+      }
+      if (ctx.signal?.aborted) {
+        return { stdout: "", stderr: `${name}: execution aborted\n`, exitCode: 124 };
       }
       const cap = Math.min(t.maxOutputBytes, ctx.limits.maxOutputSize);
       return await new Promise((resolve) => {
@@ -186,18 +220,24 @@ function exposeTools(table) {
           env: { PATH: process.env.PATH ?? "" },
           stdio: ["pipe", "pipe", "pipe"],
           signal: ctx.signal,
+          killSignal: "SIGKILL",
         });
-        let stdout = "", stderr = "", truncated = false;
-        child.stdout.setEncoding("utf8");
-        child.stderr.setEncoding("utf8");
-        child.stdout.on("data", (d) => {
-          if (stdout.length + d.length > cap) { truncated = true; child.kill("SIGKILL"); }
-          else stdout += d;
-        });
-        child.stderr.on("data", (d) => {
-          if (stderr.length + d.length > cap) { truncated = true; child.kill("SIGKILL"); }
-          else stderr += d;
-        });
+        let stdout = "", stderr = "", bytes = 0, truncated = false;
+        const onData = (channel) => (chunk) => {
+          if (truncated) return;
+          bytes += Buffer.byteLength(chunk);
+          if (bytes > cap) {
+            truncated = true;
+            child.kill("SIGKILL");
+            child.stdout.destroy();
+            child.stderr.destroy();
+            return;
+          }
+          if (channel === "stdout") stdout += chunk;
+          else stderr += chunk;
+        };
+        child.stdout.on("data", onData("stdout"));
+        child.stderr.on("data", onData("stderr"));
         child.stdin.on("error", () => {});
         child.on("error", (e) => {
           resolve({ stdout, stderr: stderr + `${name}: ${e.message}\n`, exitCode: 127 });
@@ -206,7 +246,7 @@ function exposeTools(table) {
           if (truncated) stderr += `${name}: output limit exceeded\n`;
           resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
         });
-        child.stdin.end(ctx.stdin);
+        child.stdin.end(ctx.stdin, "latin1");
       });
     }),
   );
@@ -216,7 +256,12 @@ const bash = new Bash({ customCommands: exposeTools(TOOLS) });
 ```
 
 Add or remove a tool by editing the `TOOLS` table; each entry states its binary, its allowed
-flags, the host directory it may touch and its output cap.
+flags, subcommands and positional arguments, the host directory it may touch and its output cap.
+With the table above, `host-gh auth status` and `host-gh status` are allowed, while
+`host-gh repo delete ...`, `host-gh auth token` and `host-gh api ...` are refused before spawn.
+For a tool whose positional arguments cannot be enumerated (like `host-node -e <script>`), set
+`allowedSubcommands: []` and check the exact argument shape in the wrapper, as the `hostNode`
+example above does.
 
 ## What not to do
 
