@@ -603,7 +603,8 @@ impl Front {
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
-        (self.word, self.set_st, self.unset_args, self.wrap_st, self.nested_st, self.shopt_st, self.asg, self.has_redir) = (0, 0, false, 0, 0, 0, false, false); Ok(None)
+        if matches!(self.nested_st & !N_FIND_BIT, N_SH_OPT | N_SH_SRC) { return Ok(Some(End::Unsupported)); }
+        (self.word, self.set_st, self.unset_args, self.wrap_st, self.nested_st, self.xargs_repl, self.shopt_st, self.asg, self.has_redir) = (0, 0, false, 0, 0, false, 0, false, false); Ok(None)
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -661,9 +662,28 @@ impl Front {
     fn check_nested_target(&mut self, text: &[u8], shell: &Shell) -> bool {
         let custom = shell.is_custom(text);
         if text.contains(&b'/') { return false; }
-        if !custom && matches!(text, b"bash" | b"sh") { self.nested_st = 0; return true; }
+        if !custom && matches!(text, b"bash" | b"sh") {
+            if self.xargs_repl { return false; }
+            self.nested_st = N_SH_OPT;
+            return true;
+        }
         if !custom && !builtins::is_admitted(text) && shell.command(text).is_none() { return false; }
         self.check_cmd(text, shell)
+    }
+    fn check_sh_src(&mut self, src: &Pool, w: (u32, u32, u8)) -> Result<bool, Fail> {
+        let (start, end, flags) = w;
+        let in_find = self.nested_st & N_FIND_BIT != 0;
+        let raw = src.slice(start as usize, end as usize).unwrap_or(b"");
+        if in_find && (raw == b"+" || raw == b"\\;" || (flags == lex::W_QUOTED && raw == b";")
+            || (flags == lex::W_QUOTED | lex::W_SPECIAL && matches!(raw, b"';'" | b"\";\""))) {
+            return Ok(false);
+        }
+        let Some(decoded) = decode_lit_arg(raw, flags, self.frames.budget())? else { return Ok(false); };
+        if in_find && decoded.windows(2).any(|w| w == b"{}") { return Ok(false); }
+        if self.nested_srcs.len() >= 64 { return Ok(false); }
+        self.nested_srcs.try_push(decoded)?;
+        self.nested_st = if in_find { N_FIND_ARG | N_FIND_BIT } else { N_SH_ARGS };
+        Ok(true)
     }
     fn check_nested_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> bool {
         let in_find = self.nested_st & N_FIND_BIT != 0;
@@ -675,8 +695,11 @@ impl Front {
             N_XARGS_ARG => { self.nested_st = N_XARGS; true }
             N_TIME_ARG => { self.nested_st = N_TIME; true }
             N_FIND_VAL => { self.nested_st = N_FIND; true }
+            N_SH_ARGS => true,
             N_ENV if flags & lex::W_EQ != 0 => true,
             _ if special && st != N_FIND_ARG => return false,
+            N_SH_OPT if text == b"-c" => { self.nested_st = N_SH_SRC; true }
+            N_SH_OPT => false,
             N_ENV if text == b"-u" => { self.nested_st = N_ENV_ARG; true }
             N_ENV if matches!(text, b"-i" | b"--ignore-environment" | b"-")
                 || text.starts_with(b"-u") || text.starts_with(b"--unset=")
@@ -688,7 +711,7 @@ impl Front {
                 || text.starts_with(b"-s") || text.starts_with(b"-k") => true,
             N_TO_OPT if text.starts_with(b"-") && text.len() > 1 => false,
             N_TO_OPT => { self.nested_st = N_TO_CMD; true }
-            N_XARGS if matches!(text, b"-I" | b"-d" | b"-n" | b"-P") => { self.nested_st = N_XARGS_ARG; true }
+            N_XARGS if matches!(text, b"-I" | b"-d" | b"-n" | b"-P") => { self.xargs_repl |= text == b"-I"; self.nested_st = N_XARGS_ARG; true }
             N_XARGS if matches!(text, b"--null" | b"--verbose" | b"--no-run-if-empty")
                 || (text.len() > 1 && text.first() == Some(&b'-') && text.iter().skip(1).all(|&b| matches!(b, b'0' | b'r' | b't'))) => true,
             N_XARGS if text.starts_with(b"-") && text.len() > 1 => false,
@@ -1263,6 +1286,7 @@ impl Front {
         self.cwd_chg |= c.cwd_chg;
         self.has_rel_redir |= c.has_rel_redir;
         self.fn_spans.try_extend_from_slice(&c.fn_spans)?;
+        while let Some(s) = c.nested_srcs.pop() { self.nested_srcs.try_push(s)?; }
         self.child = None;
         let mut s = self.scan.take().ok_or(code::Fault::Invalid)?;
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
@@ -1693,7 +1717,9 @@ impl Front {
                 } else if self.wrap_st != 0 {
                     if !self.check_wrap_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
                 } else if self.nested_st != 0 {
-                    if !self.check_nested_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
+                    if self.nested_st & !N_FIND_BIT == N_SH_SRC {
+                        if !self.check_sh_src(src, (start, end, flags))? { return Ok(Some(End::Unsupported)); }
+                    } else if !self.check_nested_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
                 } else if self.shopt_st != 0 {
                     if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
                 } else if self.set_st != 0 {
@@ -1731,7 +1757,36 @@ const N_FIND: u8 = 10;
 const N_FIND_CMD: u8 = 11;
 const N_FIND_ARG: u8 = 12;
 const N_FIND_VAL: u8 = 13;
+const N_SH_OPT: u8 = 14;
+const N_SH_SRC: u8 = 15;
+const N_SH_ARGS: u8 = 16;
 const N_FIND_BIT: u8 = 0x80;
+
+// Decodes a literal (expansion-free) word to its runtime byte string for `sh -c`/`bash -c`.
+fn decode_lit_arg(raw: &[u8], flags: u8, live: &Budget) -> Result<Option<KBytes>, Fail> {
+    if flags & lex::W_VAR != 0 { return Ok(None); }
+    if flags & lex::W_SPECIAL == 0 { return Ok(Some(bytes_in(raw, live)?)); }
+    let mut out = KBytes::with_capacity_in(raw.len(), live)?;
+    let (mut i, mut q) = (0usize, 0u8);
+    while let Some(&b) = raw.get(i) {
+        if q == 2 {
+            if b == b'\'' { q = 0; } else { out.try_push(b)?; }
+            i += 1;
+            continue;
+        }
+        match (b, raw.get(i + 1).copied()) {
+            (b'\'', _) if q == 0 => { q = 2; i += 1; }
+            (b'"', _) => { q ^= 1; i += 1; }
+            (b'\\', Some(b'\n')) => i += 2,
+            (b'\\', Some(c)) if q == 0 || matches!(c, b'$' | b'`' | b'"' | b'\\') => { out.try_push(c)?; i += 2; }
+            (b'\\', None) => return Ok(None),
+            (b'$' | b'`', _) => return Ok(None),
+            _ if q == 0 && matches!(b, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') => return Ok(None),
+            _ => { out.try_push(b)?; i += 1; }
+        }
+    }
+    Ok((q == 0).then_some(out))
+}
 
 // `select` is a plain command name for the shipped parser.
 const RESERVED: [&[u8]; 21] = [
