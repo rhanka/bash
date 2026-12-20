@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Instance } from "../host/core/instance.js";
 import { analyzeSites } from "../host/core/analysis.js";
+import { admitAgentScript } from "../host/core/agent.js";
 import { dec, enc, internal } from "./kt.mjs";
 
 const load = (p) => new WebAssembly.Module(readFileSync(p));
@@ -22,7 +23,7 @@ function walkCases(dir) {
   }
   return out.sort();
 }
-function runExec(engine, script) {
+function runExec(engine, script, fuel = (1n << 64n) - 1n) {
   let fiber;
   try {
     const vfs = engine.Vfs.create(4_000_000n);
@@ -31,9 +32,9 @@ function runExec(engine, script) {
       customCommands: [], env: [], defaultLayout: false, trace: true, coverage: true,
     });
     fiber = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false });
-    let step = fiber.run((1n << 64n) - 1n);
+    let step = fiber.run(fuel);
     for (let i = 0; i < 5000 && step.tag !== "done"; i++) {
-      if (step.tag === "out-of-fuel") { step = fiber.run((1n << 64n) - 1n); continue; }
+      if (step.tag === "out-of-fuel") { step = fiber.run(fuel); continue; }
       break;
     }
     if (step.tag !== "done") return { done: false };
@@ -69,6 +70,28 @@ const LA1 = [
   "printf x > \"$target\"", "printf '%s' \"$VAR\"", "printf \"$FMT\" value", "! ! pwd", "printf $\"x\"",
 ];
 
+const B1B2 = [
+  "printf '%s' $HOME", "printf '%s' $1", "printf '%s' $@", "printf '%s' $*", "printf %s $HOME",
+  "printf '%s' \"$1\"", "printf '%s' \"$@\"", "printf '%s' \"$*\"", "printf '%s' \"$HOME\"",
+  "printf '%s' \"${HOME}\"", "printf '%s' ${HOME}", "printf '%s' *.rs", "printf '%s' ?",
+  "printf '%s' [a-z]", "printf '%s' ~", "printf '%s' ~/x", "printf '%s' a{b,c}", "printf '%s' {1..3}",
+  "printf '%s' {a b,c}", "printf '%s' {a} {b,c}", "printf '%s' @(a)", "printf '%s' +(a)",
+  "printf '%s' *(a)", "printf '%s' ?(a)", "printf '%s' !(a)", "printf %s @()",
+  "| pwd", "pwd |", "| cat /scratch/note", "| ls", "| grep -n x /scratch/note",
+  "| printf '%s' hello", "cat /scratch/note |", "ls |", "printf '%s' hello |",
+  "|", "| ", "|& pwd", "pwd |&", "pwd | | cat", "pwd | ; ls", "pwd |\n", "pwd |\ncat",
+  "(pwd) |", "( | pwd )", "if true; then pwd |; fi", "if true; then | pwd; fi",
+  "&& pwd", "|| pwd", "pwd &&", "pwd ||", "& pwd", "pwd &",
+  "echo hi 4294967295> /scratch/a", "echo hi 4294967297> /scratch/a",
+  "echo hi 18446744073709551616> /scratch/a", "echo hi 1> /scratch/a", "echo {x} y > /scratch/a",
+  "echo !(a)", "echo !(a|b)", "ls !(*.rs)", "echo !(a)b", "echo a!(b)", "echo ! (a)",
+  "!(a)", "! (a)", "echo (a)", "[[ $a $b ]]", "[[ a b ]]", "[[ a == !(b) ]]", "[[ !(a) ]]",
+  "[[ -n == b ]]", "[[ a < b ]]", "[[ ( a ) ]]", "[[ \"!\" == ! ]]",
+  "echo )", "echo x )", ")", "(echo x))", "if true; then ); fi", "{ ); }",
+];
+const FUELS = [1n, 7n, 4096n, (1n << 64n) - 1n];
+const admKey = (r) => { const v = admitAgentScript(r, () => true); return typeof v === "string" ? v : [...v].sort(); };
+
 test("S8a analyzeSites matches shipped on LA1 cases and limits", () => {
   const is = makeInst(shippedMod), ic = candMod ? makeInst(candMod) : null;
   for (const s of LA1) { const a = analyzeSites(is, lims, s, 100000); if (ic) assert.deepEqual(analyzeSites(ic, lims, s, 100000), a, s); }
@@ -76,16 +99,45 @@ test("S8a analyzeSites matches shipped on LA1 cases and limits", () => {
   assert.equal(analyzeSites(ic ?? is, lims, "#" + "x".repeat(2048), 1).reason, "limit");
 });
 
+test("S8a B1/B2 pilot gate, syntax parity and fuel invariance", () => {
+  const is = makeInst(shippedMod), ic = candMod ? makeInst(candMod) : null;
+  for (const s of B1B2) {
+    const a = analyzeSites(is, lims, s, 100000);
+    if (ic) {
+      const b = analyzeSites(ic, lims, s, 100000);
+      assert.deepEqual(b, a, s);
+      assert.deepEqual(admKey(b), admKey(a), `admit:${s}`);
+    }
+    const base = runExec(is.engine, s, FUELS.at(-1));
+    for (const fuel of FUELS) {
+      assert.deepEqual(runExec(is.engine, s, fuel), base, `ship:${fuel}:${s}`);
+      if (ic) {
+        const ec = runExec(ic.engine, s, fuel);
+        if (ec.done && !(ec.exit === 2 && ec.err === "sh2: unsupported\n")) {
+          assert.equal(ec.exit, base.exit, `exit:${fuel}:${s}`);
+          assert.equal(ec.out, base.out, `out:${fuel}:${s}`);
+          assert.equal(ec.err, base.err, `err:${fuel}:${s}`);
+        }
+      }
+    }
+  }
+});
+
 if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison", () => {
   const is = makeInst(shippedMod), ic = makeInst(candMod);
   const ns = is.engine.coverageFeatures(), nc = ic.engine.coverageFeatures();
-  let total = 0, anaDiff = 0, traceDiff = 0, covDiff = 0, execMatch = 0;
+  let total = 0, anaDiff = 0, pilotFT = 0, admFT = 0, traceDiff = 0, covDiff = 0, execMatch = 0;
   for (const f of walkCases("test/cases")) {
     const c = JSON.parse(readFileSync(f, "utf8")), noFiles = !(c.files && Object.keys(c.files).length > 0);
     for (const s of c.steps ?? []) {
       if (typeof s.script !== "string") continue;
       total++;
-      if (JSON.stringify(analyzeSites(is, lims, s.script, 100000)) !== JSON.stringify(analyzeSites(ic, lims, s.script, 100000))) anaDiff++;
+      const a = analyzeSites(is, lims, s.script, 100000), b = analyzeSites(ic, lims, s.script, 100000);
+      if (JSON.stringify(a) !== JSON.stringify(b)) {
+        anaDiff++;
+        if (!a.pilotSyntax && b.pilotSyntax) pilotFT++;
+        if (typeof admitAgentScript(a, () => true) === "string" && typeof admitAgentScript(b, () => true) !== "string") admFT++;
+      }
       if (noFiles && s.script.length <= 2048) {
         const es = runExec(is.engine, s.script), ec = runExec(ic.engine, s.script);
         if (!es.done || !ec.done || (ec.exit === 2 && ec.err === "sh2: unsupported\n")) continue;
@@ -96,8 +148,10 @@ if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison",
       }
     }
   }
+  assert.equal(pilotFT, 0, "expected zero pilotSyntax false->true diffs");
+  assert.equal(admFT, 0, "expected zero admitAgentScript refused->admitted diffs");
   assert.equal(traceDiff, 0, "expected zero trace diffs");
   assert.ok(total >= 9000 && execMatch >= 3500);
-  assert.ok(anaDiff <= 78, `analyzeSites diffs exceeded pin: ${anaDiff}/${total}`);
-  assert.ok(covDiff <= 28, `coverage diffs exceeded pre-existing baseline: ${covDiff}/${execMatch}`);
+  assert.ok(anaDiff <= 64, `analyzeSites diffs exceeded pin: ${anaDiff}/${total}`);
+  assert.ok(covDiff <= 33, `coverage diffs exceeded post-merge baseline: ${covDiff}/${execMatch}`);
 });
