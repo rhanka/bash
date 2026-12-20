@@ -8,7 +8,7 @@ impl Fiber {
         if op == M_CASE || op == M_CFOR {
             self.bc_count(if op == M_CASE { "bash:cmd:Case" } else { "bash:cmd:CStyleFor" })?;
             let r = &mut self.vm.bc.run;
-            r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: r.values.len(), cundo: r.cundo.len() })?;
+            r.loops.try_push(Loop { kind: op, status: 0, iter: 0, at: r.values.len(), cundo: r.cundo.len(), cond_depth: r.cond_depth })?;
             // The subject word is no command word.
             if op == M_CASE { (r.started, r.cond) = (true, true); }
             return Ok(());
