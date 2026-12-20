@@ -10,7 +10,7 @@ use crate::fs::{Code, Kind as FsKind, Ok_, Op};
 use crate::util::bytes_in;
 
 mod forms;
-mod func;
+pub(super) mod func;
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
@@ -69,7 +69,7 @@ pub(super) struct Run {
     pub(super) arr: Option<ArrR>, pub(super) elems: Option<KVec<KBytes>>, pub(super) dflags: u16,
     pub(super) stash: Option<KBox<Stash>>, pub(super) dfail: bool,
     // Active calls; a numeric `return` leaves its function once its own invocation completes.
-    calls: KVec<func::CallFrame>, ret: bool,
+    pub(super) calls: KVec<func::CallFrame>, pub(super) ret: bool,
     // Descriptor undo of each running redirected compound.
     cundo: KVec<Option<FdUndo>>,
 }
@@ -135,7 +135,7 @@ impl Fiber {
         self.args.clear();
         if let Some(body) = self.bc_fn(&name) { return self.bc_enter(body, &name, args, last); }
         self.vm.bc.run.ret = name.as_slice() == b"return" && !self.vm.bc.run.calls.is_empty() && func::ret_ok(&args);
-        self.bc_builtin_hit(&name)?;
+        if !is_wrapper(&name) { self.bc_builtin_hit(&name)?; }
         let call = Call { name, args, search: vm::PathSearch::default() };
         let call = KBox::try_new_in(call, &self.live).map_err(|(_, e)| e)?;
         self.vm.bc.run.phase = match &self.fds.std[0] {

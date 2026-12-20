@@ -4834,17 +4834,50 @@ mod l3_vm_tests {
 impl Fiber {
     pub(super) fn bc_lookup(
         &mut self,
-        name: &[u8],
+        name: &mut KBytes,
         args: &mut KVec<KBytes>,
         search: &mut PathSearch,
     ) -> Result<Option<Flow>, Fail> {
-        if matches!(name, b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return") {
-            let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
-            if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
-            return Ok(flow);
-        }
         if let Some(cached) = self.vm.nested_cache.take() {
             search.resolve_cache = Some(cached);
+        }
+        if !search.prepared && bc2::is_wrapper(name) {
+            self.peel_wrappers(name, args, &mut search.mode)?;
+            search.prepared = true;
+        }
+        if search.mode.query != 0 {
+            return self.query_command(args, search);
+        }
+        if search.mode.no_operand {
+            self.last_exit = 0;
+            return Ok(Some(Flow::Next));
+        }
+        if search.mode.skip_functions && !name.is_empty() {
+            self.bc_builtin_hit(name)?;
+            if name.as_slice() == b"return" { self.bc_mark_return(args); }
+        }
+        if name.as_slice() == b"help" {
+            let argv = core::mem::replace(args, KVec::new_in(&self.live));
+            return self.invoke_kernel_cmd(&crate::cmd::cmd_help::BUILTIN, argv).map(Some);
+        }
+        if bc2::is_io_builtin(name) {
+            let flow = self.bc_step(|f| f.run_builtin_io(name, args))?;
+            if matches!(flow, Some(Flow::Exit)) { self.vm.exit_script = true; }
+            if flow.is_some() { return Ok(flow); }
+        }
+        if search.mode.builtin_only {
+            if matches!(name.as_slice(), b"echo" | b"printf" | b"pwd") {
+                if let Some(spec) = self.shell.command(name) {
+                    let argv = core::mem::replace(args, KVec::new_in(&self.live));
+                    return self.invoke_resolved(false, Dispatch::Kernel(spec), name, argv, None).map(Some);
+                }
+            }
+            if builtins::lookup(name).is_none() {
+                self.diag(&[b"builtin: ", name, b": not a shell builtin"], 1)?;
+            } else {
+                self.command_error(name, b"command not found", 127)?;
+            }
+            return Ok(Some(Flow::Next));
         }
         let target = match self.nested_lookup(name, search)? {
             NLook::OutOfFuel => return Ok(None),

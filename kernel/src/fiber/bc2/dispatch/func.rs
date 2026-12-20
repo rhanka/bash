@@ -3,7 +3,7 @@ use super::*;
 use crate::limits::I_CALL_DEPTH;
 
 // A call keeps the caller's stacks, loop count, positionals, redirections and last argument.
-pub(super) struct CallFrame {
+pub(in crate::fiber::bc2) struct CallFrame {
     ret: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>,
 }
 
@@ -22,7 +22,7 @@ impl Fiber {
         Ok(())
     }
 
-    pub(super) fn bc_fn(&self, name: &[u8]) -> Option<u32> {
+    pub(in crate::fiber) fn bc_fn(&self, name: &[u8]) -> Option<u32> {
         let m = &self.vm.bc;
         m.fns.iter().find(|&&(a, b, _)| m.pool.slice(a as usize, b as usize) == Some(name)).map(|e| e.2)
     }
@@ -68,7 +68,7 @@ impl Fiber {
 }
 
 // `return` leaves its function when its first argument, if any, is a number.
-pub(super) fn ret_ok(args: &[KBytes]) -> bool {
+pub(in crate::fiber::bc2) fn ret_ok(args: &[KBytes]) -> bool {
     args.first().is_none_or(|a| {
         let d = a.strip_prefix(b"-").unwrap_or(a);
         !d.is_empty() && d.iter().all(u8::is_ascii_digit)
