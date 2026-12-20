@@ -60,15 +60,20 @@ pub(super) const M_CFOR: u32 = 24;
 pub(super) const M_RENTRY: u32 = 25;
 pub(super) const M_RREST: u32 = 26;
 pub(super) const M_DECL: u32 = 27;
+// A word that globs without splitting, and a brace word evaluated at once.
+pub(super) const M_GLOB: u32 = 28;
+pub(super) const M_BRACE: u32 = 29;
+pub(super) const M_LINE: u32 = 30;
 // A packed declare mark always has this bit above the low M_DECL byte; a bare M_DECL stays invalid.
 const M_DECL_PACK: u32 = 0x100;
 pub(super) fn pack_decl(flags: u16) -> u32 { M_DECL | M_DECL_PACK | (u32::from(flags) << 9) }
 pub(super) fn decl_mark_flags(a: u32) -> Option<u16> {
     if a & 0xFF == M_DECL && a & M_DECL_PACK != 0 { Some((a >> 9) as u16) } else { None }
 }
-// A word that globs without splitting, and a brace word evaluated at once.
-pub(super) const M_GLOB: u32 = 28;
-pub(super) const M_BRACE: u32 = 29;
+pub(super) fn pack_line(line: u32) -> u32 { M_LINE | M_DECL_PACK | (line << 9) }
+pub(super) fn line_mark(a: u32) -> Option<u32> {
+    if a & 0xFF == M_LINE && a & M_DECL_PACK != 0 { Some(a >> 9) } else { None }
+}
 
 // TEST operand: operand count in the low two bits, then the operation. Binary
 // operations index the shared condition table; unary ones take one operand.
@@ -358,7 +363,7 @@ impl Check {
                 self.join(b, (a & 0xFFFF) * 2)?;
                 depth
             }
-            MARK if (a <= M_BRACE && a != M_DECL) || decl_mark_flags(a).is_some() => depth,
+MARK if (a <= M_BRACE && a != M_DECL) || decl_mark_flags(a).is_some() || line_mark(a).is_some() => depth,
             RSAVE => {
                 self.join(a, depth)?;
                 depth

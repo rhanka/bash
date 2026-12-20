@@ -1,0 +1,21 @@
+{
+  "id": "szbc2-s7a/builtins",
+  "title": "Shell builtin dispatch: shopt, cd, shift, wait, dirstack, let, getopts, read/mapfile, type, command, builtin, help",
+  "steps": [
+    { "script": "shopt -p extglob; shopt -s extglob; shopt -p extglob; shopt -u extglob" },
+    { "script": "shopt -s nocasematch; [[ A == a ]]; echo $?; shopt -u nocasematch" },
+    { "script": "set -- a b c; shift 2; echo $1 $#" },
+    { "script": "wait; echo $?" },
+    { "script": "pushd /; dirs -l; popd; echo $?" },
+    { "script": "let 'a=2+3' 'a*=2'; echo $a $?; let 0; echo $?" },
+    { "script": "getopts 'ab:' opt -a -b val rest; echo $opt $OPTIND; getopts 'ab:' opt -a -b val rest; echo $opt $OPTARG $OPTIND" },
+    { "script": "while read line; do echo \"[$line]\"; done <<< $'a\\nb\\nc'" },
+    { "script": "mapfile -t arr <<< $'x\\ny'; echo \"${arr[@]}\" ${#arr[@]}" },
+    { "script": "f() { echo hi; echo bye; }; type f; type -t f" },
+    { "script": "command -v echo; command -V echo; command -v if" },
+    { "script": "builtin echo hi; builtin ls; echo $?; builtin; echo $?" },
+    { "script": "f() { command return 7; echo no; }; f; echo $?" },
+    { "script": "help -s cd" },
+    { "script": "set -o | head -n 3" }
+  ]
+}
