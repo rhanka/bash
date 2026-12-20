@@ -11,14 +11,7 @@ impl Fiber {
 
     /// Attempts exec-time alias expansion on a bare literal command word.
     /// Returns `Ok(true)` if entered (caller continues the dispatch loop).
-    pub(super) fn bc_try_alias(
-        &mut self,
-        name: &KBytes,
-        args: &KVec<KBytes>,
-        alias_arg0: bool,
-        cov_mark: usize,
-        cov_bounds: &[usize],
-    ) -> Result<bool, Fail> {
+    pub(super) fn bc_try_alias(&mut self, name: &KBytes, args: &KVec<KBytes>, alias_arg0: bool, cov_mark: usize, cov_bounds: &[usize]) -> Result<bool, Fail> {
         if !self.shopt.expand_aliases { return Ok(false); }
         let mut eff_value = self.alias_value(name)?;
         if eff_value.is_empty() { return Ok(false); }
@@ -60,16 +53,9 @@ impl Fiber {
             self.vm.bc.alias_seq = self.vm.bc.alias_seq.wrapping_add(1);
             let prog = self.vm.bc.alias_seq as usize;
             let rec = AliasCovRec {
-                args_at,
-                entered_at,
-                dispatch_at: 0,
-                prog,
-                target_key,
+                args_at, entered_at, dispatch_at: 0, prog, target_key,
                 wg_from: if shape.single { shape.argc } else { shape.target_argc },
-                single: shape.single && target_key != u32::MAX,
-                consumed: false,
-                chained: false,
-                finalized: target_key == u32::MAX,
+                single: shape.single && target_key != u32::MAX, consumed: false, chained: false, finalized: target_key == u32::MAX,
             };
             if let Some(parent) = self.vm.bc.aliases.last() {
                 let pprog = parent.cov_prog;
@@ -84,38 +70,20 @@ impl Fiber {
         let fallback_name = bytes_in(name, &self.live)?;
         let mut fallback_args = KVec::with_capacity_in(args.len(), &self.live)?;
         for a in args.iter() { fallback_args.try_push(bytes_in(a, &self.live)?)?; }
-        let m = &mut self.vm.bc;
-        let old_unit = m.cur_unit;
-        let old_own_end = m.own_end;
-        m.unit_seq = m.unit_seq.saturating_add(1);
+        let (cov_prog, m) = (self.vm.bc.alias_seq as usize, &mut self.vm.bc);
+        let (old_unit, old_own_end) = (m.cur_unit, m.own_end);
+        (m.unit_seq, m.own_end) = (m.unit_seq.saturating_add(1), own_end);
         m.cur_unit = m.unit_seq;
-        m.own_end = own_end;
         let mut new_pool = Pool::new(&self.live);
         new_pool.src = text;
-        let old_pool = core::mem::replace(&mut m.pool, new_pool);
-        let old_chunk = m.chunk.take().ok_or(code::Fault::Invalid)?;
-        let old_run = core::mem::replace(&mut m.run, Run::new(&self.live));
-        let old_spans = core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live));
-        m.front = Front::new(&self.live);
+        let (old_pool, old_chunk) = (core::mem::replace(&mut m.pool, new_pool), m.chunk.take().ok_or(code::Fault::Invalid)?);
+        let (old_run, old_spans) = (core::mem::replace(&mut m.run, Run::new(&self.live)), core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)));
+        (m.front, m.writing, m.checking) = (Front::new(&self.live), Some(Emitter::new(&self.live)), None);
         m.front.in_alias = true;
-        m.writing = Some(Emitter::new(&self.live));
-        m.checking = None;
-        let cov_prog = m.alias_seq as usize;
         let frame = AliasFrame {
-            unit: old_unit,
-            own_end: old_own_end,
-            pool: old_pool,
-            chunk: old_chunk,
-            run: old_run,
-            fn_spans: old_spans,
-            line: self.current_line,
-            depth_name,
-            fallback_name,
-            fallback_args,
-            single: shape.single,
-            skip_sc: shape.single && shape.named,
-            disp_done: false,
-            cov_prog,
+            unit: old_unit, own_end: old_own_end, pool: old_pool, chunk: old_chunk, run: old_run,
+            fn_spans: old_spans, line: self.current_line, depth_name, fallback_name, fallback_args,
+            single: shape.single, skip_sc: shape.single && shape.named, disp_done: false, cov_prog,
             target_last: shape.target_named && shape.target_key != u32::MAX,
         };
         m.aliases.try_push(frame)?;

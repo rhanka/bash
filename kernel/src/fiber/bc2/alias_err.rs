@@ -42,11 +42,7 @@ impl Fiber {
             bare.try_push(b'\n')?;
             self.write_out(Chan::Stderr, &bare)?;
             self.last_exit = 1;
-            if in_sub {
-                self.bc_stage_unwind_pub();
-            } else {
-                self.bc_leave_pub()?;
-            }
+            if in_sub { self.bc_stage_unwind_pub(); } else { self.bc_leave_pub()?; }
             return Ok(true);
         }
         Err(Fail::SyntaxFatal(bare))
@@ -82,9 +78,7 @@ impl Fiber {
         m.checking = None;
         self.current_line = frame.line;
         if keep_if_fns && m.fns.iter().any(|e| e.3 == old_unit) {
-            if let Some(chunk) = old_chunk {
-                let _ = m.kept_units.try_push(KeptUnit { id: old_unit, pool: old_pool, chunk, fn_spans: old_spans });
-            }
+            if let Some(chunk) = old_chunk { let _ = m.kept_units.try_push(KeptUnit { id: old_unit, pool: old_pool, chunk, fn_spans: old_spans }); }
         }
     }
 
@@ -95,9 +89,7 @@ impl Fiber {
         self.bc_restore_alias(frame, true);
         self.vm.bc.run.phase = dispatch::Phase::Waiting;
         self.vm.bc.run.last = self.last_arg.clone();
-        if prop_ret && !self.vm.bc.run.calls.is_empty() {
-            self.vm.bc.run.ret = true;
-        }
+        if prop_ret && !self.vm.bc.run.calls.is_empty() { self.vm.bc.run.ret = true; }
         true
     }
 
@@ -109,16 +101,10 @@ impl Fiber {
         }
     }
 
-    /// Called before dispatching a command in `bc2`: suppresses duplicate `SimpleCommand` for
-    /// single-shape alias splices and records `dispatch_at` for coverage reordering.
+    /// Suppresses duplicate `SimpleCommand` for single-shape alias splices.
     pub(super) fn bc_alias_pre_cmd(&mut self) -> bool {
-        if let Some(top) = self.vm.bc.aliases.last_mut() {
-            if top.skip_sc {
-                top.skip_sc = false;
-                return true;
-            }
-        }
-        false
+        let Some(top) = self.vm.bc.aliases.last_mut() else { return false; };
+        core::mem::take(&mut top.skip_sc)
     }
 
     /// Records the coverage dispatch endpoint for pending alias reorder records.

@@ -5,21 +5,10 @@ use super::dispatch::Run;
 pub(super) struct KeptUnit { pub(super) id: u32, pub(super) pool: Pool, pub(super) chunk: Chunk, pub(super) fn_spans: KVec<(u32, u32, u32)> }
 
 pub(super) struct AliasFrame {
-    pub(super) unit: u32,
-    pub(super) own_end: u32,
-    pub(super) pool: Pool,
-    pub(super) chunk: Chunk,
-    pub(super) run: Run,
-    pub(super) fn_spans: KVec<(u32, u32, u32)>,
-    pub(super) line: u32,
-    pub(super) depth_name: KBytes,
-    pub(super) fallback_name: KBytes,
-    pub(super) fallback_args: KVec<KBytes>,
-    pub(super) single: bool,
-    pub(super) skip_sc: bool,
-    pub(super) disp_done: bool,
-    pub(super) cov_prog: usize,
-    pub(super) target_last: bool,
+    pub(super) unit: u32, pub(super) own_end: u32, pub(super) pool: Pool, pub(super) chunk: Chunk,
+    pub(super) run: Run, pub(super) fn_spans: KVec<(u32, u32, u32)>, pub(super) line: u32,
+    pub(super) depth_name: KBytes, pub(super) fallback_name: KBytes, pub(super) fallback_args: KVec<KBytes>,
+    pub(super) single: bool, pub(super) skip_sc: bool, pub(super) disp_done: bool, pub(super) cov_prog: usize, pub(super) target_last: bool,
 }
 
 impl Fiber {
@@ -56,16 +45,13 @@ impl Fiber {
 
     pub(super) fn bc_unit_span(&self, unit: u32, body_pc: u32) -> Option<(u32, u32)> {
         let m = &self.vm.bc;
-        let spans = if unit == m.cur_unit {
-            m.fn_spans.as_slice()
-        } else if let Some(f) = m.aliases.iter().find(|f| f.unit == unit) {
-            f.fn_spans.as_slice()
-        } else {
-            m.kept_units.iter().find(|u| u.id == unit)?.fn_spans.as_slice()
-        };
+        let spans = if unit == m.cur_unit { &m.fn_spans }
+            else if let Some(f) = m.aliases.iter().find(|f| f.unit == unit) { &f.fn_spans }
+            else { &m.kept_units.iter().find(|u| u.id == unit)?.fn_spans };
         spans.iter().find(|&&(pc, _, _)| pc == body_pc).map(|&(_, s, e)| (s, e))
     }
 }
+
 /// Flags propagated from a validated literal alias body back into the enclosing `Front`.
 #[derive(Clone, Copy, Default)]
 pub(super) struct AliasMeta {
