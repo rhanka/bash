@@ -1,0 +1,65 @@
+{
+  "id": "jqb1/01-types-inspect-a",
+  "title": "jq PR 1 type predicates and inspection builtins (a)",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | type]'",
+      "stdin": "[null,true,1,\"a\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | values]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | nulls]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | arrays]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | objects]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | iterables]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | booleans]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | numbers]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | strings]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | scalars]'",
+      "stdin": "[null,false,0,\"\",[],{}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | length]'",
+      "stdin": "[[1,2,3],\"héllo\",\"😀\",{\"a\":1,\"b\":2},null,true,-42]"
+    }
+  ]
+}
