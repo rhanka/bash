@@ -181,3 +181,58 @@ if (candMod) test("S8b declare-family subscript sweep matches shipped strictly",
   }
   assert.ok(checked > 2000 && admitted > 500, `checked=${checked} admitted=${admitted}`);
 });
+
+if (candMod) test("S8b declare-family option, trailing operand and raw-path parity", () => {
+  const is = makeInst(shippedMod), ic = makeInst(candMod);
+  const ns = is.engine.coverageFeatures(), nc = ic.engine.coverageFeatures();
+  const check = (s, fuel = FUELS.at(-1)) => {
+    assert.deepEqual(analyzeSites(ic, lims, s, 100000), analyzeSites(is, lims, s, 100000), `ana:${s}`);
+    const es = runExec(is.engine, s, fuel), ec = runExec(ic.engine, s, fuel);
+    if (!es.done || !ec.done || (ec.exit === 2 && ec.err === "sh2: unsupported\n")) return false;
+    assert.equal(ec.exit, es.exit, `exit:${fuel}:${s}`);
+    assert.equal(ec.out, es.out, `out:${fuel}:${s}`);
+    assert.equal(ec.err, es.err, `err:${fuel}:${s}`);
+    assert.deepEqual(ec.trace, es.trace, `trace:${fuel}:${s}`);
+    assert.deepEqual(ec.cov.map((i) => nc[i]), es.cov.map((i) => ns[i]), `cov:${fuel}:${s}`);
+    return true;
+  };
+  const repros = [
+    "declare a[0] a[1]", "declare a b", "declare a[0] a[1] a[2]", "declare a b c",
+    "declare x=1 y", "declare x=1 a[0]", "declare a[0]=z x", "declare x y",
+    "declare x=1 y z", "declare x y=1 z", "declare -- a b", "declare +a a b",
+    "declare -- a[0]=z a[1]", "declare +a a[0]=z a[1]",
+    "declare -a", "declare -a -a", "declare -A -a", "declare -i -a", "declare -r -a", "declare -x -a", "declare +a -a",
+    "declare -ax", "x=1; declare -a", "declare -a # c",
+    "typeset -a", "typeset -a -a", "readonly -a", "readonly -a -a", "readonly +a -a", "readonly +f -a",
+    "export -a", "export -a -a", "export +a -a", "export +f -a",
+    "declare +f x=1", "declare +f x=1 y=2", "declare +f x=", "declare +f a=1 a[0]=2", "declare +f x=1 a[0]=zero",
+    "declare +F x=1", "declare +F x=1 y=2", "declare +F x=", "declare +F a=1 a[0]=2", "declare +F x=1 a[0]=zero",
+    "declare -p x=1", "declare -p x=1 y=2", "declare -p x=", "declare -p a=1 a[0]=2", "declare -p x=1 a[0]=zero",
+    "typeset -p x=1", "typeset -p x=1 y=2", "typeset -p x=", "typeset -p a=1 a[0]=2", "typeset -p x=1 a[0]=zero",
+    "readonly -p x=1", "readonly -p x=1 y=2", "readonly -p x=", "readonly -p a=1 a[0]=2", "readonly -p x=1 a[0]=zero",
+    "export -p x=1", "export -p x=1 y=2", "export -p x=", "export -p a=1 a[0]=2", "export -p x=1 a[0]=zero",
+    "declare -a -p x=1", "declare -r -p x=1", "declare -a +f x=1", "declare -i +f x=1+2",
+    "declare +g x=1; echo \"g:$x\"", "declare +l x=1; echo \"l:$x\"",
+    "declare +u x=1; echo \"u:$x\"", "declare +A x=1; echo \"A:$x\"",
+    "declare -l x=ABC; declare +l x=DEF; echo \"rl:$x\"",
+    "declare -u x=abc; declare +u x=def; echo \"ru:$x\"",
+    "declare -A a=([k]=v); declare +A a=([k2]=w); echo \"rA:${a[k]} ${a[k2]}\"",
+    "declare -l -u x=AbC; echo \"lu:$x\"", "declare -u -l x=AbC; echo \"ul:$x\"",
+    "declare +a a=(1 2); echo \"pa:${a[0]}\"", "declare -a +a a=(1 2); echo \"apa:${a[0]}\"",
+    "declare -p \"x=1\"", "declare -p 'x=1'", "declare -p x=\"1\"", "declare +f \"x=1\"", "declare +f 'x=1'",
+    "declare -p -- x=1", "declare -p a[0]=1 x=2", "declare -a +g x=1; echo \"$?:$x\"",
+    "declare -f; declare +f +F", "declare -pn ref=a", "declare -p -n ref=a",
+  ];
+  for (const s of repros) for (const fuel of FUELS) check(s, fuel);
+  const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  let checked = 0, admitted = 0;
+  for (const b of ["declare", "typeset", "local", "readonly", "export"]) {
+    for (const sign of ["-", "+"]) for (const c of letters) {
+      for (const op of ["", "x=1", "x=ABC", "x=1+2", "a=(1 2)", "a[0]=z", "a[0] a[1]", "x=1 y", "x y", "-a"]) {
+        checked++;
+        if (check(op ? `${b} ${sign}${c} ${op}` : `${b} ${sign}${c}`)) admitted++;
+      }
+    }
+  }
+  assert.ok(checked === 5200 && admitted > 3000, `checked=${checked} admitted=${admitted}`);
+});
