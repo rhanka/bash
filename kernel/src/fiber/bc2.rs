@@ -9,6 +9,7 @@ pub(super) use builtins::{is_io_builtin, is_wrapper};
 mod code;
 mod compile;
 mod dispatch;
+mod fdsched;
 mod lex;
 mod pexp;
 mod quote;
@@ -161,7 +162,7 @@ impl Fiber {
         r
     }
 
-    fn bc_credit(&self) -> Result<bool, Fail> {
+    pub(super) fn bc_credit(&self) -> Result<bool, Fail> {
         if self.work.get() == u64::MAX { return Err(Fail::Work); }
         Ok(!self.bc_spent())
     }
@@ -169,7 +170,7 @@ impl Fiber {
     pub(super) fn check_reply(&self, pending: Pending, outcome: &Outcome<'_>) -> Result<(), CallError> {
         if matches!(outcome, Outcome::Denied | Outcome::LimitExceeded(_)) { return Ok(()); }
         let ok = match (pending, self.vm.bc.req_kind, outcome) {
-            (Pending::Kernel | Pending::ResolveStat | Pending::Glob, REQ_FS, Outcome::Fs(list))
+            (Pending::Kernel | Pending::ResolveStat | Pending::Glob | Pending::Redirect | Pending::RedirRead, REQ_FS, Outcome::Fs(list))
                 if list.len() == self.vm.bc.fs_ops.len() =>
             {
                 self.vm.bc.fs_ops.iter().enumerate().all(|(idx, &(tag, cap))| match list.at(idx) {
@@ -224,3 +225,9 @@ mod tests;
 mod s4b3_tests;
 #[cfg(test)]
 mod s7a_tests;
+#[cfg(test)]
+mod s6a_tests;
+#[cfg(test)]
+mod s5c_tests;
+#[cfg(test)]
+mod s5c2_tests;

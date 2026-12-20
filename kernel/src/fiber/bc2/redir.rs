@@ -9,8 +9,8 @@ use super::*;
 pub(in crate::fiber) struct BcRedir(KBox<RedirSetup>);
 
 pub(in crate::fiber) enum BcRedirStep {
-    // The command keeps the undo; the flag reports a touched fd 0.
-    Done(FdUndo, bool),
+    // The command keeps the undo and flags reporting a touched fd 0 and dup from fd >= 3.
+    Done(FdUndo, bool, bool),
     Park(BcRedir, Step),
     // The diagnostic is written and the command's descriptors are restored.
     Abort,
@@ -78,10 +78,10 @@ impl Fiber {
             Ok(Some(_)) => {
                 if st.fd0_touched {
                     if st.undo.prior_stdin.is_none() { st.undo.prior_stdin = Some((self.fds.input, None)); }
-                    self.fds.input = StdinMode::Descriptor;
+                    self.fds.input = if st.fd0_dup { StdinMode::Dup } else { StdinMode::Descriptor };
                 }
-                let RedirSetup { undo, fd0_touched, .. } = KBox::into_inner(st);
-                Ok(BcRedirStep::Done(undo, fd0_touched))
+                let RedirSetup { undo, fd0_touched, fd0_dup, .. } = KBox::into_inner(st);
+                Ok(BcRedirStep::Done(undo, fd0_touched, fd0_dup))
             }
             Ok(None) => {
                 let Some(req) = self.vm.host_req.take() else { self.fds.restore(KBox::into_inner(st).undo); return Err(Fail::Unsupported("invalid shell chunk")) };

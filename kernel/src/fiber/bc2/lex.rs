@@ -7,7 +7,7 @@ pub(super) const W_QUOTED: u8 = 1; pub(super) const W_SPECIAL: u8 = 2; pub(super
 // Unquoted glob bytes (`*`, `?`, `[`) and an unquoted `{`.
 pub(super) const W_GLOB: u8 = 64; pub(super) const W_BRACE: u8 = 128;
 pub(super) const OP_SEMI: u8 = 1; pub(super) const OP_REDIR: u8 = 2; pub(super) const OP_BIN: u8 = 3; pub(super) const OP_LP: u8 = 4; pub(super) const OP_RP: u8 = 5; pub(super) const OP_CMP: u8 = 6; pub(super) const OP_CASE: u8 = 7;
-const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1;
+const Q_SQ: u8 = b'\''; const Q_DQ: u8 = b'"'; const Q_PAREN: u8 = b')'; const Q_BRACE: u8 = b'}'; const Q_ANSIC: u8 = 1; const Q_BQ: u8 = b'`';
 
 #[derive(Clone, Copy)]
 pub(super) enum Tok { Eof(u32, u32), Newline(u32, u32), Op { kind: u8, start: u32, end: u32, line: u32, col: u32 }, Word { start: u32, end: u32, flags: u8, line: u32, col: u32 } }
@@ -242,10 +242,14 @@ impl Lex {
                         self.nest.pop(); self.prev_dollar = false; self.adv(pool, &mut rem, true)?;
                         if top == Q_PAREN { self.paren_ws = false; }
                         if top == Q_SQ && self.nest.is_empty() {
+                            if !self.cond && matches!(self.byte(pool, self.at), Some(b'<' | b'>')) && self.byte(pool, self.at + 1) == Some(b'(') { return Err(LexErr::Unsupported); }
                             if self.byte(pool, self.at).is_none_or(is_delim) { return self.end_word(pool); }
                             self.flags |= W_SPECIAL;
                         }
                     }
+                    // A backquoted span skips quotes and escaped bytes up to its closing backquote.
+                    Some(b'\\') if top == Q_BQ && next == Some(b'\n') => return Err(LexErr::Unsupported),
+                    Some(b'`') if matches!(top, Q_DQ | Q_PAREN) => { if top == Q_PAREN { self.paren_ws = false; } self.push(Q_BQ)?; self.adv(pool, &mut rem, true)?; }
                     Some(b'`') if top != Q_SQ && top != Q_ANSIC => return Err(LexErr::Unsupported),
                     Some(b'\\') if top != Q_SQ && top != Q_ANSIC && next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
                     Some(b'\\') if top != Q_SQ && top != Q_ANSIC => { if top == Q_PAREN { self.paren_ws = false; } self.prev_dollar = false; self.adv2(pool, &mut rem, true)?; }
@@ -302,6 +306,11 @@ impl Lex {
                     while self.at < end { self.adv(pool, &mut rem, false)?; }
                     return self.emit(Tok::Word { start, end: end as u32, flags: W_SPECIAL | W_ARITH, line, col });
                 }
+                // A process substitution starts an argument word; the compiler admits only `<(...)`.
+                (0, Some(b'<')) if !self.cond && next == Some(b'(') => {
+                    (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.ident, self.prev_dollar, self.mode) = (self.at, self.at, self.at, self.line, self.col, W_SPECIAL | W_VAR, false, false, 2);
+                    self.push(Q_PAREN)?; self.adv2(pool, &mut rem, true)?;
+                }
                 (0, Some(c)) => if let Some((kind, len)) = op_match(c, next.unwrap_or(0), self.byte(pool, self.at + 2) == Some(b'>'), self.cond)? {
                     let (start, line, col) = (self.at as u32, self.line, self.col);
                     for _ in 0..len { self.adv(pool, &mut rem, false)?; }
@@ -310,6 +319,8 @@ impl Lex {
                 (_, None) => return self.end_word(pool),
                 (_, Some(c)) if is_delim(c) => {
                     if !self.cond && matches!(c, b'<' | b'>') {
+                        // Shipped joins a following `<(` or `>(` to some words and splits others.
+                        if next == Some(b'(') { return Err(LexErr::Unsupported); }
                         let raw = pool.slice(self.tok_s, self.at).unwrap_or(b"");
                         if self.pooled { return Err(LexErr::Unsupported); }
                         if self.flags == 0 && !raw.is_empty() && raw.iter().all(u8::is_ascii_digit) { self.flags |= W_IO; }
@@ -319,7 +330,10 @@ impl Lex {
                     }
                     return self.end_word(pool);
                 }
-                (_, Some(b'`')) => return Err(LexErr::Unsupported),
+                (_, Some(b'`')) => {
+                    (self.flags, self.ident, self.prev_dollar) = (self.flags | W_SPECIAL | W_VAR, false, false);
+                    self.push(Q_BQ)?; self.adv(pool, &mut rem, true)?;
+                }
                 (_, Some(b'\\')) if next == Some(b'\n') => self.skip_cont(pool, &mut rem)?,
                 (_, Some(b'\\')) => { (self.flags, self.ident, self.prev_dollar) = (self.flags | W_QUOTED | W_SPECIAL, false, false); self.adv2(pool, &mut rem, true)?; }
                 // A quote, escape or expansion before `=` makes the word a command name.

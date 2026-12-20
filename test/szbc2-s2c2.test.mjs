@@ -130,8 +130,8 @@ export const rows = [
 test("SZ-BC2 S2c-2 device, host-mount and descriptor redirections match on both cores at each fuel", () => {
   let unsup = 0;
   for (const s of rows) unsup += diff(s, [], true);
-  // Only fd 0 duplications from a descriptor above 2 and dynamic targets.
-  if (candidate) assert.equal(unsup, 6);
+  // Only dynamic targets reject now that S6a admits fd 0 duplications from descriptors above 2.
+  if (candidate) assert.equal(unsup, 3);
 });
 
 test("SZ-BC2 S2c-2 limits trip at the same point on both cores", () => {

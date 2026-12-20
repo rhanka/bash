@@ -1,0 +1,33 @@
+{
+  "id": "szbc2-s5c2/proc",
+  "title": "S5c-2 process substitutions <(...) and the $(< file) shorthand: paths, nesting, statuses, functions, contexts",
+  "steps": [
+    {
+      "script": "cat <(echo hi) <(printf \"a\\n\\nb\\n\"); echo <(true) <(true)"
+    },
+    {
+      "script": "cat <(cat <(echo in)); echo $(cat <(echo n)) \"$(cat <(echo q))\""
+    },
+    {
+      "script": "false; echo <(true) $?; cat <(echo a; exit 3); echo $?"
+    },
+    {
+      "script": "f(){ cat $1; cat $1; return 2; }; f <(echo r); echo $?"
+    },
+    {
+      "script": "for i in 1 2 3; do cat <(echo $i); done; if cat <(echo c); then echo t; fi; cat <(echo p) | cat"
+    },
+    {
+      "script": "x=$(< f); echo \"[$x]\" $?; printf \"hi\\n\\n\" > f; echo $(< f) \"$( <f )\"x $?"
+    },
+    {
+      "script": "echo \"a  b\" > f; echo $(< f) \"$(< f)\"; x=$(< f) y=1; echo $? \"$x\""
+    },
+    {
+      "script": "echo w > f; cat <<E\n$(< f)z\nE\ncase $(< f) in w) echo W;; esac; for i in $(< f) $(< nofile); do echo $i; done"
+    },
+    {
+      "script": "echo <((true)); cat <((echo hi)); echo hi > g; echo $(echo $(< g)) \"[$(< g )]\""
+    }
+  ]
+}
