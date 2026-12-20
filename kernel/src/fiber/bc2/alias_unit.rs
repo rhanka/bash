@@ -66,20 +66,87 @@ impl Fiber {
         spans.iter().find(|&&(pc, _, _)| pc == body_pc).map(|&(_, s, e)| (s, e))
     }
 }
+/// Flags propagated from a validated literal alias body back into the enclosing `Front`.
+#[derive(Clone, Copy, Default)]
+pub(super) struct AliasMeta {
+    pub(super) expand_aliases: bool, pub(super) nounset: bool, pub(super) deep: bool,
+    pub(super) cwd_chg: bool, pub(super) has_rel_redir: bool,
+}
 
-/// Rejects literal alias values naming unmodelled commands when `expand_aliases` is enabled.
-pub(super) fn alias_val_ok(val: &[u8]) -> bool {
-    let mut i = 0;
-    while i < val.len() {
-        while i < val.len() && matches!(val[i], b' ' | b'\t' | b'\n' | b'\r' | b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}' | b'\'' | b'"') { i += 1; }
-        let start = i;
-        while i < val.len() && !matches!(val[i], b' ' | b'\t' | b'\n' | b'\r' | b';' | b'|' | b'&' | b'(' | b')' | b'{' | b'}' | b'\'' | b'"') { i += 1; }
-        if start < i {
-            let word = &val[start..i];
-            if matches!(word, b"eval" | b"source" | b"." | b"exec" | b"trap" | b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time" | b"compgen" | b"complete" | b"history" | b"fc" | b"enable" | b"hash") {
-                return false;
-            }
+/// Decodes a pure shell literal alias value. Returns `None` if it depends on runtime data.
+pub(super) fn unquote_alias_lit(rhs: &[u8], live: &Budget) -> Result<Option<KBytes>, Fail> {
+    let mut out = KBytes::new_in(live);
+    let (mut i, mut q) = (0usize, 0u8);
+    while i < rhs.len() {
+        let b = rhs[i];
+        match (q, b) {
+            (0, b'\'' | b'"') => { q = b; i += 1; }
+            (b'\'', b'\'') | (b'"', b'"') => { q = 0; i += 1; }
+            (b'\'', _) => { out.try_push(b)?; i += 1; }
+            (b'"', b'\\') => match rhs.get(i + 1) {
+                Some(&c @ (b'"' | b'\\' | b'$' | b'`')) => { out.try_push(c)?; i += 2; }
+                Some(b'\n') => i += 2,
+                Some(&c) => { out.try_extend_from_slice(&[b'\\', c])?; i += 2; }
+                None => return Ok(None),
+            },
+            (0, b'\\') => match rhs.get(i + 1) {
+                Some(b'\n') => i += 2,
+                Some(&c) => { out.try_push(c)?; i += 2; }
+                None => return Ok(None),
+            },
+            (0 | b'"', b'$' | b'`') => return Ok(None),
+            _ => { out.try_push(b)?; i += 1; }
         }
     }
-    true
+    Ok((q == 0).then_some(out))
+}
+
+/// Compiles a literal alias value with `Front` so `Unsupported` and here-docs reject before any
+/// side effect. Syntax/lexer errors stay admitted (handled by `bc_alias_compile_err`).
+pub(super) fn validate_alias_val(val: &[u8], live: &Budget, shell: &Shell, cwd: &[u8], nounset: bool, depth: u8) -> Result<Option<AliasMeta>, Fail> {
+    if depth >= 4 || val.len() > 1_000_000 { return Ok(None); }
+    let mut pool = Pool::new(live);
+    pool.src.try_extend_from_slice(val)?;
+    let mut f = compile::Front::new(live);
+    (f.in_alias, f.alias_depth, f.nounset) = (true, depth + 1, nounset);
+    f.wd.try_extend_from_slice(cwd)?;
+    let mut code = code::Emitter::new(live);
+    let meta = |f: &compile::Front| {
+        (!(f.alias_bad || f.dyn_cmd)).then_some(AliasMeta {
+            expand_aliases: f.expand_aliases, nounset: f.nounset, deep: f.deep, cwd_chg: f.cwd_chg, has_rel_redir: f.has_rel_redir,
+        })
+    };
+    while f.stage < 3 {
+        match f.stage {
+            0 => if f.step_scan(&pool.src)? {
+                if f.blank { return Ok(Some(AliasMeta::default())); }
+                let fast = f.ascii && !f.has_nl && pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' '));
+                if !fast { f.begin_norm(); } else if f.units > 1_000_000 { return Ok(None); } else {
+                    pool.src_len = pool.src.len(); f.lex.end = pool.src_len; f.stage = 2;
+                }
+            },
+            1 => if f.step_norm(&pool.src)? {
+                if f.norm_hd || f.units > 1_000_000 { return Ok(None); }
+                pool.src = core::mem::replace(&mut f.norm, KBytes::new_in(live));
+                pool.src_len = pool.src.len(); f.lex.end = pool.src_len; f.stage = 2;
+            },
+            2 => if let Some(tok) = f.pending.take() {
+                let eof = matches!(tok, lex::Tok::Eof(_, _));
+                if let Some(end) = f.step_tok(tok, &mut pool, shell, &mut code)? {
+                    if matches!(end, compile::End::Unsupported) { return Ok(None); }
+                    if !eof { f.err = Some(end); continue; }
+                    return Ok(meta(&f));
+                }
+            } else {
+                match f.lex.step(&mut pool) {
+                    Ok(tok) => f.pending = tok,
+                    Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                    Err(lex::LexErr::Unsupported) => return Ok(None),
+                    Err(lex::LexErr::Syntax { .. }) => return Ok(meta(&f)),
+                }
+            },
+            _ => return Ok(None),
+        }
+    }
+    Ok(meta(&f))
 }

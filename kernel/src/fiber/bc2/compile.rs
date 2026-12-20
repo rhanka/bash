@@ -117,6 +117,18 @@ impl Fiber {
                         }));
                     }
                     if m.front.stage == 3 {
+                        if m.front.expand_aliases && !m.front.in_alias {
+                            let nounset = self.opts.nounset || m.front.nounset;
+                            let mut bad = false;
+                            for idx in 0..self.env.len() {
+                                if let Some((name, entry)) = self.env.entry(idx) {
+                                    if name.bytes().starts_with(b"BASH_ALIAS_") && !entry.value.is_empty()
+                                        && alias_unit::validate_alias_val(&entry.value, &self.live, &self.shell, &self.cwd, nounset, 0)?.is_none()
+                                    { bad = true; break; }
+                                }
+                            }
+                            if bad { return Ok(Some(self.unsupported())); }
+                        }
                         m.fn_spans = core::mem::replace(&mut m.front.fn_spans, KVec::new_in(&self.live));
                         m.checking = Some(Check::begin(m.writing.take().ok_or(code::Fault::Invalid)?, ROOT, m.pool.len())?);
                     }
@@ -149,15 +161,15 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool, wrap_st: u8, shopt_st: u8, cwd_chg: bool, has_rel_redir: bool,
-    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
-    child: Option<KBox<Front>>, capture: bool, eof: bool, wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool, wrap_st: u8, shopt_st: u8, pub(super) cwd_chg: bool, pub(super) has_rel_redir: bool,
+    opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, pub(super) err: Option<End>,
+    child: Option<KBox<Front>>, capture: bool, eof: bool, pub(super) wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u16)>, redir_idx: usize, has_redir: bool,
     depth: u32, count: u32, asg: bool, closed: bool, fst: u8, stmt: bool,
     cop: u32, pneg: bool, cneg: bool, cand: KVec<Patch>, cor: KVec<Patch>, clev: KVec<(usize, usize, bool)>,
     arr: Option<ArrLit>, decl: Option<DeclSt>,
     // Unbound-variable and fatal expansion bookkeeping: see `use_var` and `pexp_ok`.
-    pub(super) nounset: bool, deep: bool, pvar: bool, pfatal: bool,
+    pub(super) nounset: bool, pub(super) deep: bool, pvar: bool, pfatal: bool,
     // Definition state, name and body depth; loop jump kind and count, pending jumps, an escaping compound.
     fdef: u8, fname: (u32, u32), fdepth: u8, lj: u8, ln: u32, jumps: KVec<(usize, bool, Patch)>, gjmp: bool,
     pub(super) fn_spans: KVec<(u32, u32, u32)>,
@@ -166,7 +178,7 @@ pub(super) struct Front {
     // Pending EOF-terminated here-doc newline position (`nl - 1` is `\n`), last emitted line, and deferred root `}`/`)`.
     hd_nl: u32, last_line: u32, deferred: Option<End>,
     // Exec-time alias tracking for compile-time validation (SZ-BC2 S7b).
-    pub(super) in_alias: bool, pub(super) expand_aliases: bool, alias_st: bool, alias_bad: bool,
+    pub(super) in_alias: bool, pub(super) expand_aliases: bool, alias_st: bool, pub(super) alias_bad: bool, pub(super) alias_depth: u8, pub(super) dyn_cmd: bool,
 }
 // Normalizer here-docs: source delimiter spans with tab stripping, the head, a body line in progress
 // with its deferred tabs, matched delimiter bytes and mismatch, verbatim operand bytes, a line begun outside quotes.
@@ -345,7 +357,7 @@ impl Front {
             nounset: false, deep: false, pvar: false, pfatal: false,
             fdef: 0, fname: (0, 0), fdepth: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
             hd_nl: 0, last_line: 0, deferred: None,
-            in_alias: false, expand_aliases: false, alias_st: false, alias_bad: false,
+            in_alias: false, expand_aliases: false, alias_st: false, alias_bad: false, alias_depth: 0, dyn_cmd: false,
         }
     }
     pub(super) fn begin_norm(&mut self) { (self.stage, self.at, self.units) = (1, 0, 0); }
@@ -1131,7 +1143,7 @@ impl Front {
         if c.stage != 3 { return Ok(None); }
         let at = c.lex.at;
         (self.deep, self.nounset) = (self.deep | c.deep, self.nounset | c.nounset);
-        (self.expand_aliases, self.alias_bad) = (self.expand_aliases | c.expand_aliases, self.alias_bad | c.alias_bad);
+        (self.expand_aliases, self.alias_bad, self.dyn_cmd) = (self.expand_aliases | c.expand_aliases, self.alias_bad | c.alias_bad, self.dyn_cmd | c.dyn_cmd);
         self.cwd_chg |= c.cwd_chg;
         self.has_rel_redir |= c.has_rel_redir;
         self.fn_spans.try_extend_from_slice(&c.fn_spans)?;
@@ -1369,7 +1381,7 @@ impl Front {
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
                 if let Some(d) = self.deferred.take() { return Ok(Some(d)); }
-                if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) || (!self.in_alias && self.expand_aliases && self.alias_bad) { return Ok(Some(End::Unsupported)); }
+                if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) || (!self.in_alias && self.expand_aliases && (self.alias_bad || self.dyn_cmd)) { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
             }
@@ -1516,6 +1528,7 @@ impl Front {
                 if !self.had_cmd { self.begin_stage(code)?; self.emit_line(line, code)?; }
                 self.had_cmd = true;
                 if self.decl.is_some() {
+                    if text.starts_with(b"BASH_ALIAS_") { self.alias_bad = true; }
                     return self.decl_word(tok, (start, end, flags), src, shell, code);
                 }
                 if self.word == 0 && !self.asg && flags & W_QUOTED == 0 && matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local") {
@@ -1542,6 +1555,7 @@ impl Front {
                     // identifier before `=`); a variable in the lhs keeps it a command word.
                     let aw = assign_word(text, start).filter(|_| flags & W_EQ != 0 || flags & W_VAR == 0);
                     if let Some((ns, ne, eq, append)) = aw {
+                        if src.slice(ns as usize, ne as usize).is_some_and(|n| n.starts_with(b"BASH_ALIAS_")) { self.alias_bad = true; }
                         if eq + 1 == end && src.byte(end as usize) == Some(b'(') {
                             // `name=(...)` / `name+=(...)`: an array literal.
                             code.emit(if append { ASETA } else { ASET }, &[ns, ne])?;
@@ -1558,6 +1572,7 @@ impl Front {
                 }
                 if self.word == 0 {
                     if self.asg { return Ok(Some(End::Unsupported)); }
+                    if flags & (lex::W_VAR | lex::W_ARITH) != 0 { self.dyn_cmd = true; }
                     if flags & W_SPECIAL != 0 && text != b"[" {
                         return self.word(tok, (start, end, flags), K_CMD, (0, 0), src, shell, code);
                     }
@@ -1567,9 +1582,20 @@ impl Front {
                 } else if self.shopt_st != 0 {
                     if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
                 } else if self.alias_st {
-                    if let Some(eq) = text.iter().position(|&b| b == b'=') {
+                    if flags & (lex::W_VAR | lex::W_ARITH | lex::W_GLOB | lex::W_BRACE) != 0 {
+                        self.alias_bad = true;
+                    } else if let Some(eq) = text.iter().position(|&b| b == b'=') {
                         let rhs = text.get(eq + 1..).unwrap_or(b"");
-                        if !alias_unit::alias_val_ok(rhs) { self.alias_bad = true; }
+                        let live = self.frames.budget();
+                        let meta = match alias_unit::unquote_alias_lit(rhs, live)? {
+                            Some(lit) => alias_unit::validate_alias_val(&lit, live, shell, &self.wd, self.nounset, self.alias_depth)?,
+                            None => None,
+                        };
+                        if let Some(m) = meta {
+                            (self.expand_aliases, self.nounset, self.deep, self.cwd_chg, self.has_rel_redir) = (
+                                self.expand_aliases | m.expand_aliases, self.nounset | m.nounset, self.deep | m.deep, self.cwd_chg | m.cwd_chg, self.has_rel_redir | m.has_rel_redir,
+                            );
+                        } else { self.alias_bad = true; }
                     }
                 } else if self.set_st != 0 {
                     if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
