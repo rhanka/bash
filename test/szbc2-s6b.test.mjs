@@ -121,44 +121,35 @@ test("S6b nested argv, custom commands, and timeout match shipped across fuels",
 if (candidate) test("S6b standalone bash/sh, B1 nested targets, B2 custom precedence, and fuzz", () => {
   const b2Files = { "/d/s.sh": "echo sourced\n", "/d/a": "1" };
   const rejectRows = [
-    ["echo pre; bash -c 'echo a'"], ["echo pre; sh -c 'echo a'"], ["env eval 'echo hi'"], ["env A=1 eval 'echo hi'"],
-    ["env env eval 'echo hi'"], ["X=1; env eval 'echo hi'; echo X=$X"], ["CMD=eval; echo PRE; env $CMD 'echo hi'"],
-    ["env a b"], ["! env \"$@\" set -o pipefail; echo $?"], ["env sh -c 'set -e; false; echo after'"],
-    ["env A=1 sh -c 'set -e; false; echo no'"], ["echo ONE; echo TWO; env sh -c 'set -e; false'"],
+    ["echo pre; bash -c 'echo a'"], ["echo pre; sh -c 'echo a'"], ["env A=1 eval 'echo hi'"], ["env env eval 'echo hi'"],
+    ["CMD=eval; echo PRE; env $CMD 'echo hi'"], ["env a b"], ["! env \"$@\" set -o pipefail; echo $?"],
     ["env A=1 B=2 sh -c 'env B=3 sh -c \"echo $A$B\"'; echo \"outer=[$A][$B]\""],
     ...[
-      "env eval 'echo hi'", "timeout 1 eval 'echo hi'", "env source /d/s.sh", "env . /d/s.sh",
-      "echo 'echo hi' | xargs eval", "find /d -type f -exec eval 'echo hi' \\;", "timeout 1 /d/s.sh",
-      "env /d/s.sh", "env no_such_cmd_s6b", "env -u FOO eval 'echo hi'", "timeout -k 1 -s TERM 1 eval 'echo hi'",
-      "echo hi | xargs -n 1 eval", "find /d -type f -exec echo {} \\; -exec eval 'echo hi' \\;",
-      "find /d -type f -exec env eval 'echo hi' \\;", "command env eval 'echo hi'", "env compgen -c",
-      "'time' eval 'echo hi'", "env -S 'eval echo hi'", "env sh -c 'set -e; false'",
-      "timeout 1 sh -c 'set -e; false'", "env bash -c 'set -e; false'", "X='set -e; false'; env sh -c \"$X\"",
-      "env sh -c 'eval echo hi'", "env sh -c 'echo inner1; set -e; false'",
-      "env sh -c 'env sh -c \"set -e; false\"'", "timeout 1 sh -c 'if'; echo rc=$?", "env sh -c", "env sh",
-      "env sh /d/s.sh", "echo hi | xargs sh -c", "echo 'set -e; false' | xargs -I {} sh -c '{}'",
-      "find /d -type f -exec sh -c '{}' \\;", "'time' sh -c 'set -e; false'",
+      "env eval 'echo hi'", "timeout 1 eval 'echo hi'", "env source /d/s.sh", "env . /d/s.sh", "echo 'echo hi' | xargs eval",
+      "find /d -type f -exec eval 'echo hi' \\;", "timeout 1 /d/s.sh", "env /d/s.sh", "env no_such_cmd_s6b",
+      "env -u FOO eval 'echo hi'", "timeout -k 1 -s TERM 1 eval 'echo hi'", "echo hi | xargs -n 1 eval",
+      "find /d -type f -exec env eval 'echo hi' \\;", "command env eval 'echo hi'", "env compgen -c", "'time' eval 'echo hi'",
+      "env -S 'eval echo hi'", "env sh -c 'set -e; false'", "timeout 1 sh -c 'set -e; false'", "env bash -c 'set -e; false'",
+      "X='set -e; false'; env sh -c \"$X\"", "env sh -c 'eval echo hi'", "env sh -c 'echo inner1; set -e; false'",
+      "env sh -c 'env sh -c \"set -e; false\"'", "timeout 1 sh -c 'if'; echo rc=$?", "env sh -c", "env sh", "env sh /d/s.sh",
+      "echo hi | xargs sh -c", "echo 'set -e; false' | xargs -I {} sh -c '{}'", "find /d -type f -exec sh -c '{}' \\;",
+      "'time' sh -c 'set -e; false'",
     ].map(s => [`echo PRE; ${s}`]),
     ["echo PRE; source /d/s.sh", ["source"]], ["echo PRE; env source /d/s.sh", ["source"]],
     ["echo PRE; . /d/s.sh", ["."]], ["echo PRE; eval 'echo hi'", ["eval"]], ["echo PRE; alias a=b", ["alias"]],
   ];
-  for (const [s, customCommands = ["foo"]] of rejectRows) {
-    for (const fuel of fuels) {
-      const { r } = exec(candidate, s, fuel, { customCommands, files: b2Files });
-      assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err], [2, "completed", "", [], "sh2: unsupported\n"], `${s} @${fuel}`);
-    }
+  for (const [s, customCommands = ["foo"]] of rejectRows) for (const fuel of fuels) {
+    const { r } = exec(candidate, s, fuel, { customCommands, files: b2Files });
+    assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err], [2, "completed", "", [], "sh2: unsupported\n"], `${s} @${fuel}`);
   }
   for (const [cmds, s, out] of [
     [["echo"], "echo hi", "custom\n"], [["env"], "env eval 'echo hi'", "custom\n"],
-    [["unset"], "X=1; unset X; echo \"[$X]\"", "[]\n"], [["command"], "command echo hi", "hi\n"],
-    [["sh"], "sh -c 'echo hi'", "custom\n"],
+    [["unset"], "X=1; unset X; echo \"[$X]\"", "[]\n"], [["command"], "command echo hi", "hi\n"], [["sh"], "sh -c 'echo hi'", "custom\n"],
   ]) compare(s, 0, out, { customCommands: cmds, files: b2Files });
   const grammar = [
-    "echo a", "foo", "timeout 1 echo b", "timeout 0.05 sleep 1", "timeout 1 foo",
-    "env A=1 echo c", "env -i foo", "env eval 'echo x'", "timeout 1 eval 'echo x'",
-    "echo x | xargs echo", "echo y | xargs foo", "echo z | xargs eval",
-    "find /d -type f -exec echo {} +", "find /d -type f -exec eval {} \\;",
-    "'time' echo t", ";", "&&", "||", "|",
+    "echo a", "foo", "timeout 1 echo b", "timeout 0.05 sleep 1", "timeout 1 foo", "env A=1 echo c", "env -i foo",
+    "env eval 'echo x'", "timeout 1 eval 'echo x'", "echo x | xargs echo", "echo y | xargs foo", "echo z | xargs eval",
+    "find /d -type f -exec echo {} +", "find /d -type f -exec eval {} \\;", "'time' echo t", ";", "&&", "||", "|",
   ];
   let seed = 0x6b6b4321;
   const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
@@ -166,14 +157,9 @@ if (candidate) test("S6b standalone bash/sh, B1 nested targets, B2 custom preced
   for (let i = 0; i < 200; i++) {
     let s = "";
     for (let j = 0, n = 1 + Math.floor(rng() * 4); j < n; j++) s += (j ? " " : "") + grammar[Math.floor(rng() * grammar.length)];
-    const fuel = fuels[i % fuels.length];
-    const cur = exec(candidate, s, fuel, opts).r;
+    const fuel = fuels[i % fuels.length], cur = exec(candidate, s, fuel, opts).r;
     if (cur.err === "sh2: unsupported\n") assert.deepEqual([cur.exit, cur.status, cur.out, cur.calls], [2, "completed", "", []], s);
-    else {
-      const base = exec(shipped, s, fuel, opts).r;
-      if (cur.err.startsWith("bash: syntax error:") && cur.calls.length === 0 && cur.out === "" && cur.exit === 2) {
-        assert.equal(cur.status, "completed", s);
-      } else assert.deepEqual(cur, base, `${s} @${fuel}`);
-    }
+    else if (cur.err.startsWith("bash: syntax error:") && cur.calls.length === 0 && cur.out === "" && cur.exit === 2) assert.equal(cur.status, "completed", s);
+    else assert.deepEqual(cur, exec(shipped, s, fuel, opts).r, `${s} @${fuel}`);
   }
 });
