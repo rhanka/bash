@@ -4,6 +4,8 @@ use super::*;
 
 mod arrays;
 mod brace;
+mod builtins;
+pub(super) use builtins::{is_io_builtin, is_wrapper};
 mod code;
 mod compile;
 mod dispatch;
@@ -54,8 +56,9 @@ pub(super) struct Machine {
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<Chunk>,
-    // Defined functions: name span and body start.
+    // Defined functions: name span and body start; compile-time body source spans for `type`.
     fns: KVec<(u32, u32, u32)>,
+    fn_spans: KVec<(u32, u32, u32)>,
 }
 
 impl Machine {
@@ -64,6 +67,7 @@ impl Machine {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
+            fn_spans: KVec::new_in(live),
         }
     }
 }
@@ -219,6 +223,8 @@ mod s5b_tests;
 mod tests;
 #[cfg(test)]
 mod s4b3_tests;
+#[cfg(test)]
+mod s7a_tests;
 #[cfg(test)]
 mod s6a_tests;
 #[cfg(test)]

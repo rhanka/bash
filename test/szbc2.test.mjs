@@ -331,7 +331,7 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     "echo a | xargs echo", "echo \"a b\" | xargs -n 1", "bash -c \"echo a\"", "sh -c \"echo a\"", "echo \"echo a\" | sh",
     "sh -c \"exit 3\"; echo $?", "bash a b", "'time' echo a",
     "set -e; false; echo no", "set -o errexit; true | false; echo no", "set -o pipefail -e; false | true; echo no",
-    "set -u; if true; then echo $nope; fi", "set -x; echo hi | cat", "set -v; echo a", "set -n; echo a", "'set' -e", "set -o",
+    "set -u; if true; then echo $nope; fi", "set -x; echo hi | cat", "set -v; echo a", "set -n; echo a", "'set' -e",
     "false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", "false | true; true; echo \"[$PIPESTATUS]\"",
     "true|true; echo; echo $PIPESTATUS", "false | true; printf '%s\\n' $PIPESTATUS",
     "echo | ;", "echo | ; echo b", "true|;", "x=1||;", "cat|;", "echo a |\n;", "if true; then echo | ; fi",

@@ -376,7 +376,7 @@ fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
         b"bash -c \"echo a\"", b"sh -c \"echo a\"", b"echo \"echo a\" | sh", b"bash a b", b"'time' echo a",
         b"set -e; false; echo no", b"set -o errexit; true | false; echo no",
         b"set -o pipefail -e; false | true; echo no", b"set -u; if true; then echo $nope; fi; echo after",
-        b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"set -o", b"x=-e; set $x",
+        b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"x=-e; set $x",
         b"false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", b"PIPESTATUS=1; set",
         b"echo | ;", b"echo | ; echo b", b"true|;", b"x=1||;", b"cat|;", b"echo a |\n;",
         b"if true; then echo | ; fi", b"if echo | ; then echo; fi", b"! !;", b"! !", b"true && ; echo a",
@@ -700,7 +700,7 @@ fn s5a_arrays_and_attributes_smoke() -> Test {
         if r.exit != 126 || !output(&f).is_empty() { return Err("s5a cap"); }
     }
     // Unmodelled listing and slice forms reject before any effect.
-    for script in [b"declare -p".as_slice(), b"echo \"${a[@]:0:2}\""] {
+    for script in [b"echo \"${a[@]:0:2}\"".as_slice()] {
         for fuel in [1, 4096, u64::MAX] {
             let mut f = spawn(script, &[])?;
             let r = finish(&mut f, fuel)?;
