@@ -121,3 +121,80 @@ fn reduce_expr(ast: &mut Ast, ops: &mut KVec<Op>, vals: &mut KVec<ArithId>, stop
 }
 
 // Returns Ok(Some(true)) when expecting another value, Ok(Some(false)) after a primary, Ok(None) on syntax error node.
+#[inline(never)]
+fn step_val<'a>(ast: &mut Ast, src: &[u8], rest: &'a [u8], at: &mut usize, depth: &mut u32, ops: &mut KVec<Op>, vals: &mut KVec<ArithId>, last_tok: &mut &'a [u8], budget: &Budget) -> Result<Result<bool, ArithId>, Error> {
+    let Some(&b) = rest.first() else { return Ok(Err(syn_err(ast, b"operand expected", last_tok)?)); };
+    match b {
+        b'+' | b'-' | b'!' | b'~' => {
+            let (op, len) = match rest {
+                [b'+', b'+', ..] => (ArithUnaryOp::Inc, 2), [b'-', b'-', ..] => (ArithUnaryOp::Dec, 2),
+                [b'+', ..] => (ArithUnaryOp::Pos, 1), [b'-', ..] => (ArithUnaryOp::Neg, 1),
+                [b'!', ..] => (ArithUnaryOp::LogNot, 1), _ => (ArithUnaryOp::BitNot, 1),
+            };
+            *last_tok = rest.get(..len).unwrap_or(b"");
+            ops.try_push(Op::Unary(op))?; *at += len; return Ok(Ok(true));
+        }
+        b'(' => { check_depth(depth, budget)?; ops.try_push(Op::Paren)?; *at += 1; return Ok(Ok(true)); }
+        b'\'' => {
+            let Some(rel) = rest.get(1..).and_then(|r| r.iter().position(|&c| c == b'\'')) else { return Ok(Err(syn_err(ast, b"unclosed single quote", rest)?)); };
+            let raw = rest.get(1..1 + rel).unwrap_or(b"");
+            let content = ast.push_bytes(raw)?;
+            vals.try_push(ast.push_arith(ArithExpr::SingleQuote { content, value: parse_s10(raw) })?)?;
+            *at += 2 + rel;
+        }
+        b'$' if rest.starts_with(b"$((") || rest.starts_with(b"$[") => {
+            check_depth(depth, budget)?;
+            let close = if rest.starts_with(b"$((") { b')' } else { b']' };
+            ops.try_push(Op::Nested(close))?; *at += if close == b')' { 3 } else { 2 }; return Ok(Ok(true));
+        }
+        b'$' if rest.starts_with(b"${") => {
+            let Some(rel) = rest.get(2..).and_then(|r| r.iter().position(|&c| c == b'}')) else { return Ok(Err(syn_err(ast, b"bad substitution", rest)?)); };
+            let sp = ast.push_bytes(rest.get(2..2 + rel).unwrap_or(b""))?;
+            vals.try_push(ast.push_arith(ArithExpr::BracedExp(sp))?)?; *at += 3 + rel;
+        }
+        b'$' => match rest.get(1).copied() {
+            Some(c) if ident_start(c) => {
+                let mut e = *at + 2;
+                while src.get(e).is_some_and(|&x| ident_byte(x)) { e += 1; }
+                let name = ast.push_bytes(src.get(*at + 1..e).unwrap_or(b""))?;
+                vals.try_push(ast.push_arith(ArithExpr::Var { name, has_dollar: true })?)?; *at = e;
+            }
+            Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
+                let name = ast.push_bytes(rest.get(1..2).unwrap_or(b""))?;
+                vals.try_push(ast.push_arith(ArithExpr::SpecialVar { name })?)?; *at += 2;
+            }
+            _ => return Ok(Err(syn_err(ast, b"operand expected", rest)?)),
+        },
+        c if c.is_ascii_digit() => {
+            let id = parse_num(ast, src, at)?;
+            if matches!(ast.arith_nodes.get(id.0 as usize), Some(ArithExpr::SyntaxError { .. })) { return Ok(Err(id)); }
+            vals.try_push(id)?;
+        }
+        c if ident_start(c) => {
+            let s = *at; *at += 1;
+            while src.get(*at).is_some_and(|&x| ident_byte(x)) { *at += 1; }
+            let name = ast.push_bytes(src.get(s..*at).unwrap_or(b""))?;
+            skip_ws(src, at);
+            if src.get(*at) == Some(&b'[') {
+                let ins = *at + 1;
+                if let Some(&q @ (b'\'' | b'"')) = src.get(ins) {
+                    if let Some(rel) = src.get(ins + 1..).and_then(|r| r.iter().position(|&x| x == q)) {
+                        let mut k = ins + 2 + rel;
+                        skip_ws(src, &mut k);
+                        if src.get(k) == Some(&b']') {
+                            let ks = ast.push_bytes(src.get(ins + 1..ins + 1 + rel).unwrap_or(b""))?;
+                            vals.try_push(ast.push_arith(ArithExpr::ArrayElement { array: name, index: None, string_key: Some(ks) })?)?;
+                            *at = k + 1; return Ok(Ok(false));
+                        }
+                    }
+                }
+                check_depth(depth, budget)?; ops.try_push(Op::Sub(name))?; *at += 1; return Ok(Ok(true));
+            }
+            vals.try_push(ast.push_arith(ArithExpr::Var { name, has_dollar: false })?)?;
+        }
+        b'=' => return Ok(Err(syn_err(ast, b"syntax error in expression", rest)?)),
+        _ => return Ok(Err(syn_err(ast, b"operand expected", rest)?)),
+    }
+    Ok(Ok(false))
+}
+
