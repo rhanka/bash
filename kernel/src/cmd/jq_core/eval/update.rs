@@ -6,10 +6,10 @@ mod paths;
 mod extract;
 
 pub(super) struct Step {
-    key: Option<Value>, // None selects every member.
-    source: Value,
+    pub(super) key: Option<Value>, // None selects every member.
+    pub(super) source: Value,
     output: Value,
-    pos: u64,
+    pub(super) pos: u64,
     end: u64,
     index: u64,
     slot: Option<TextId>,
@@ -18,6 +18,10 @@ pub(super) struct Step {
 impl Step {
     fn new(key: Option<Value>) -> Self {
         Self { key, source: Value::Null, output: Value::Null, pos: 0, end: 0, index: 0, slot: None }
+    }
+
+    pub(super) fn raw(source: Value, key: Option<Value>, pos: u64) -> Self {
+        Self { key, source, output: Value::Null, pos, end: 0, index: 0, slot: None }
     }
 
     fn open(&mut self, source: Value, root: bool, append: Value, values: &mut Values, meter: &Meter)

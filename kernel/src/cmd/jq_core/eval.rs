@@ -8,6 +8,7 @@ use super::value::{scalar, text_cmp, unit_of, Cursor, ArrayId, ObjectId, TextId,
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
+mod builtins;
 mod update;
 
 /// The phase of a frame whose value is complete.
@@ -792,7 +793,10 @@ impl Eval {
                 Some(_) => self.current.i = self.current.i.saturating_add(1),
                 None => self.phase(DONE),
             },
-            _ => return self.user_call(name, args, prog, values, meter),
+            _ => {
+                if self.builtin(name, args, prog, values, meter)? { return Ok(()); }
+                return self.user_call(name, args, prog, values, meter);
+            }
         }
         Ok(())
     }
