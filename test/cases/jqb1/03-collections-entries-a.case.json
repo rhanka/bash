@@ -8,12 +8,7 @@
   "steps": [
     {
       "replaceEnv": true,
-      "script": "jq -c flatten",
-      "stdin": "[1,[2,[3]],4]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c 'flatten(1), flatten(0)'",
+      "script": "jq -c '[flatten,flatten(1),flatten(0)]'",
       "stdin": "[1,[2,[3]],4]"
     },
     {
@@ -23,13 +18,8 @@
     },
     {
       "replaceEnv": true,
-      "script": "jq -c sort",
-      "stdin": "[true,false,null,0,-1,1,\"b\",\"a\"]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c sort",
-      "stdin": "[[2],[1,2],[1],{\"b\":1},{\"a\":1},{\"a\":1,\"b\":2}]"
+      "script": "jq -c '[(.a|sort),(.b|sort)]'",
+      "stdin": "{\"a\":[true,false,null,0,-1,1,\"b\",\"a\"],\"b\":[[2],[1,2],[1],{\"b\":1},{\"a\":1},{\"a\":1,\"b\":2}]}"
     },
     {
       "replaceEnv": true,
@@ -60,6 +50,21 @@
       "replaceEnv": true,
       "script": "jq -c 'min, max'",
       "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[([1,2]|contains([1],[3])),([1,2]|contains(empty)),([1]|inside([1,2],[3])),([1]|inside(empty)),([10,20,30]|nth(1,2)),[nth(1,2;10,20,30)],[nth(empty;10,20)],[limit(1,2;10,20,30)],[limit(empty;10,20)],[range(1,2)],[range(0;2,3)],[range(0;5;2,3)],[range(empty)]]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[([10,20,30]|nth(null,true,1.5,\"1\",\"abc\",[1])),[nth(null,true,1.5,\"1\",\"abc\",[1];10,20)],[limit(null;10,20)],[limit(true;10,20)],[limit(\"2\";10,20,30)],[limit(\"abc\";10,20)],[limit([2];10,20,30)],[limit(1.9;10,20,30)],[range(null)],[range(true)],[range(\"3\")],[range(\"abc\")],[range([3])]]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'nth({})'",
+      "stdin": "[10,20]"
     }
   ]
 }

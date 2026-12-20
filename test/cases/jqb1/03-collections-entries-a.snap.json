@@ -1,6 +1,6 @@
 {
   "case": "jqb1/03-collections-entries-a",
-  "caseHash": "ffa1ecb1922d40c93825ddd61a7c47c26b20808fb577be546385f3f543b7938f",
+  "caseHash": "56b7e9e8abdf9e7f2c66983f51361b479611eb12f91deb90ca50988731482d91",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -14,15 +14,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[1,2,3,4]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[1,2,[3],4]\n[1,[2,[3]],4]\n"
+      "stdout": "[[1,2,3,4],[1,2,[3],4],[1,[2,[3]],4]]\n"
     },
     {
       "env": {
@@ -38,15 +30,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[null,false,true,-1,0,1,\"a\",\"b\"]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[[1],[1,2],[2],{\"a\":1},{\"a\":1,\"b\":2},{\"b\":1}]\n"
+      "stdout": "[[null,false,true,-1,0,1,\"a\",\"b\"],[[1],[1,2],[2],{\"a\":1},{\"a\":1,\"b\":2},{\"b\":1}]]\n"
     },
     {
       "env": {
@@ -95,6 +79,30 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "null\nnull\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[true,false,true,false,20,30,[20,30],[],[10,10,20],[],[0,0,1],[0,1,0,1,2],[0,2,4,0,3],[]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null,null,20,null,20,[null,null,null,20,20],[],[10],[10,20],[],[10,20],[10],[],[0],[0,1,2],[],[0,1,2]]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot convert object to primitive value\n",
+      "stdout": ""
     }
   ]
 }
