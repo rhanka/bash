@@ -69,7 +69,12 @@ impl Fiber {
                     io, empty, depth, cmd_hit, script, N_DISPATCH, timeout,
                 )?;
                 let floor = self.vm.frames.len();
-                self.bc_push_script(src, floor)?;
+                match self.bc_push_precompiled(&src, floor)? {
+                    Some(true) => {}
+                    Some(false) => self.last_exit = 0,
+                    None if empty => self.bc_push_script(src, floor)?,
+                    None => return Err(Fail::Unsupported("nested: script")),
+                }
                 Ok(None)
             }
             Frame::Nested { .. } => self.step_nested(frame),

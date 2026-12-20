@@ -202,7 +202,38 @@ impl Fiber {
 
 impl Fiber {
     #[inline(never)]
+    fn bc_nested_fail(&mut self, fail: Fail) -> Result<(), Fail> {
+        self.bc_end_io();
+        self.bc_unwind_fds(0, 0);
+        match fail {
+            Fail::Nounset(name) => self.write_error(&name, b"unbound variable")?,
+            Fail::ParamExit(msg) => {
+                if !self.out_len_ok((msg.len() + b"bash: \n".len()) as u64) { return Err(Fail::Output); }
+                for part in [b"bash: ".as_slice(), &msg, b"\n"] { self.write_out(Chan::Stderr, part)?; }
+            }
+            other => return Err(other),
+        }
+        self.last_exit = 1;
+        self.update_status()?;
+        self.bc_pop_script();
+        Ok(())
+    }
+
+    #[inline(never)]
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
+        loop {
+            match self.run_vm_inner() {
+                Err(f @ (Fail::Nounset(_) | Fail::ParamExit(_))) if self.bc_in_nested() => {
+                    self.bc_nested_fail(f)?;
+                    continue;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn run_vm_inner(&mut self) -> Result<Option<Step>, Fail> {
         loop {
             while self.bc_saved_above(self.vm.frames.len()) {
                 self.bc_proc_end();
