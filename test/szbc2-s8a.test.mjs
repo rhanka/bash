@@ -83,9 +83,13 @@ const B1B2 = [
   "if true; then > /scratch/a; fi", "time -p; echo a", "((echo a) && (echo b))", "[[ ( a ) == b ]]", "[[ ( a )", "[[ > x", "[[ ; cat ]]", "! | pwd", "time | pwd", "time -p | pwd",
   "while echo a; echo b; done", "while echo a; do done", "until echo a; do done", "for x in a b; echo $x; done", "for x in a b; do done", "for x in a b do pwd; done",
   "for ((i=0; i<2; i++; i++)); do echo $i; done", "for ((i=0;i<2;i++)) { }", "for ((i=0;i<2;i++)) { pwd; }", "select x in a b; echo $x; done", "select x in a b; do done", "for x=1; do pwd; done", "for fi; do pwd; done",
+  "A=1 time pwd", "TIMEFORMAT=x time pwd", "A=1 [[ a == a ]]", "A=1 coproc pwd", "coproc ! pwd", "coproc time pwd", "coproc [[ a == a ]]", "coproc coproc pwd", "coproc > /scratch/a",
+  "pwd || ; pwd", "pwd && ; pwd", "pwd || & pwd", "pwd | & pwd", "for {; do pwd; done", "for [[; do pwd; done", "for ]]; do pwd; done", "[[ a =~ ^(x|y)+$ ]]", "[[ > ]]", "[[ < ]]",
+  "cat <<EOF\n$(echo s)\nb\\\nc\nEOF", "cat <(echo hi)", "pwd >(cat)", "pwd 2&> /scratch/a", "pwd 2&>> /scratch/a", "echo ${ x}", "echo ${%}", "echo ${!a[*]}", "echo $((08))", "echo $((1 + ))", "echo $((1[2]))",
 ];
 const FUELS = [1n, 7n, 4096n, (1n << 64n) - 1n];
 const admKey = (r) => { const v = admitAgentScript(r, () => true); return typeof v === "string" ? v : [...v].sort(); };
+const vEq = (a, b) => a.complete === b.complete && a.reason === b.reason && a.pilotSyntax === b.pilotSyntax && JSON.stringify(admKey(a)) === JSON.stringify(admKey(b));
 
 test("S8a analyzeSites matches shipped on LA1 cases and limits", () => {
   const is = makeInst(shippedMod), ic = candMod ? makeInst(candMod) : null;
@@ -109,7 +113,7 @@ test("S8a B1/B2 pilot gate, syntax parity and fuel invariance", () => {
 
 if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison", () => {
   const is = makeInst(shippedMod), ic = makeInst(candMod), ns = is.engine.coverageFeatures(), nc = ic.engine.coverageFeatures();
-  let total = 0, anaDiff = 0, pilotFT = 0, admFT = 0, compFT = 0, traceDiff = 0, covDiff = 0, execMatch = 0;
+  let total = 0, anaDiff = 0, vDiff = 0, pilotFT = 0, admFT = 0, compFT = 0, traceDiff = 0, covDiff = 0, execMatch = 0;
   for (const f of walkCases("test/cases")) {
     const c = JSON.parse(readFileSync(f, "utf8")), noFiles = !(c.files && Object.keys(c.files).length > 0);
     for (const s of c.steps ?? []) {
@@ -117,7 +121,7 @@ if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison",
       total++;
       const a = analyzeSites(is, lims, s.script, 100000), b = analyzeSites(ic, lims, s.script, 100000);
       if (JSON.stringify(a) !== JSON.stringify(b)) {
-        anaDiff++; if (!a.pilotSyntax && b.pilotSyntax) pilotFT++; if (!a.complete && b.complete) compFT++;
+        anaDiff++; if (!vEq(a, b)) vDiff++; if (!a.pilotSyntax && b.pilotSyntax) pilotFT++; if (!a.complete && b.complete) compFT++;
         if (typeof admitAgentScript(a, () => true) === "string" && typeof admitAgentScript(b, () => true) !== "string") admFT++;
       }
       if (noFiles && s.script.length <= 2048) {
@@ -129,31 +133,25 @@ if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison",
       }
     }
   }
-  assert.equal(pilotFT, 0); assert.equal(admFT, 0); assert.equal(traceDiff, 0);
-  assert.ok(total >= 9000 && execMatch >= 3500);
-  assert.ok(anaDiff <= 52, `anaDiff=${anaDiff}`); assert.ok(compFT <= 7, `compFT=${compFT}`); assert.ok(covDiff <= 34, `covDiff=${covDiff}`);
+  assert.equal(vDiff, 0); assert.equal(pilotFT, 0); assert.equal(admFT, 0); assert.equal(compFT, 0); assert.equal(traceDiff, 0);
+  assert.ok(total >= 9000 && execMatch >= 3500); assert.ok(anaDiff <= 22, `anaDiff=${anaDiff}`); assert.ok(covDiff <= 34, `covDiff=${covDiff}`);
 });
-if (candMod) test("S8a generated redirect, compound, loop, cond and depth sweep", () => {
+if (candMod) test("S8a exhaustive prefix, op, redirect, heredoc, loop, cond and depth sweep", () => {
   const is = makeInst(shippedMod), ic = makeInst(candMod), cases = [];
-  let pilotFT = 0, admFT = 0, compTF = 0, compFT = 0;
-  for (const c of ["pwd", "ls", "cat /scratch/a", "printf '%s' x", "grep -n x /scratch/a", "echo"])
-    for (const o1 of [">", ">>", "<", "1>", "2>", "3>", "0>", "{fd}>", "<<", "<<<", "&>", "&>>"]) {
-      cases.push(`${c} ${o1}`, `${c} ${o1};`, `${c} ${o1} && pwd`, `${c} ${o1} ""`);
-      for (const o2 of [">", ">>", "<", "1>", "||", "&&", "|", ";", "&"]) cases.push(`${c} ${o1} ${o2} x`);
-    }
-  for (const b of ["if true; then pwd; fi", "{ pwd; }", "( pwd )", "while true; do pwd; done", "> /scratch/a", "time -p"]) cases.push(`if true; then ${b}; fi`, `if true; then pwd; else ${b}; fi`);
-  for (const h of ["while true", "until true", "for x", "for x in", "for x in a b", "select x in a b", "for ((i=0;i<2;i++))", "for ((i=0;i<2;i++;i++))", "for ((i=0;i<2;i++;))", "for ((;;;))"])
-    for (const sp of ["; ", "\n", " "]) for (const d of ["do pwd; done", "do done", "do ; done", "pwd; done", "done", "do { }; done", "do A=1; done"]) cases.push(`${h}${sp}${d}`);
-  for (const b of ["{ pwd; }", "{ }", "{ ; }"]) cases.push(`for ((i=0;i<2;i++)) ${b}`, `for ((i=0;i<2;i++)); ${b}`);
-  for (const v of ["x", "x=1", "x=", "fi", "then", "in", "do", "done", "123"]) cases.push(`for ${v}; do pwd; done`, `select ${v}; do pwd; done`);
-  for (const op of ["==", "=", "!=", "=~", "<", ">", "-eq"]) for (const rhs of ["a", "!(a)", "\"!(a)\""]) cases.push(`[[ a ${op} ${rhs} ]]`);
-  for (const d of [63, 64, 65, 66, 67, 68]) cases.push("(".repeat(d) + "pwd" + ")".repeat(d), "( ".repeat(d) + "pwd" + " )".repeat(d), "echo $(( " + "(".repeat(d) + "1" + ")".repeat(d) + " ))", "(( " + "(".repeat(d) + "1" + ")".repeat(d) + " ))", "[[ " + "( ".repeat(d) + "a" + " )".repeat(d) + " ]]");
-  for (const s of cases) {
-    const a = analyzeSites(is, lims, s, 100000), b = analyzeSites(ic, lims, s, 100000);
-    if (!a.pilotSyntax && b.pilotSyntax) pilotFT++;
-    if (typeof admitAgentScript(a, () => true) === "string" && typeof admitAgentScript(b, () => true) !== "string") admFT++;
-    if (a.complete && !b.complete) compTF++;
-    if (!a.complete && b.complete) compFT++;
+  for (const p of ["", "A=1 ", "TIMEFORMAT=x ", "> /scratch/a ", "! ", "time ", "time -p ", "A=1 time ", "A=1 ! ", "coproc ", "coproc J ", "coproc A=1 ", "coproc > /scratch/a "])
+    for (const c of ["pwd", "time", "time pwd", "[[ a == a ]]", "[[", "]]", "coproc pwd", "coproc JOB { pwd; }", "if true; then pwd; fi", "select x in a; do pwd; done", "{ pwd; }", "( pwd )", "(( 1 ))", "}", "in"])
+      cases.push(p + c, `if true; then ${p}${c}; fi`, `( ${p}${c} )`, `case y in b) ${p}${c};; esac`);
+  for (const o of [";", "&", "|", "|&", "||", "&&", "\n"]) for (const t of ["", ";", "; pwd", "&", "& pwd", "| pwd", "|| pwd", "&& pwd", "\npwd", ")", "}", ";;", ";&", ";;&", "fi", "done", "esac", "else", "then", "do"])
+    cases.push(`pwd ${o} ${t}`, `if true; then pwd ${o} ${t}`, `{ pwd ${o} ${t}`);
+  for (const c of ["pwd", "cat /scratch/a", "echo"]) for (const o1 of [">", ">>", "<", "1>", "2>", "2&>", "2&>>", "{fd}>", "<<", "<<-", "<<<", "&>", "&>>"]) {
+    cases.push(`${c} ${o1}`, `${c} ${o1};`, `${c} ${o1} && pwd`, `${c} ${o1} ""`, `${c} ${o1} <(echo hi)`, `${c} ${o1} >(cat)`);
+    for (const o2 of [">", ">>", "<", "||", "&&", "|", ";", "&"]) cases.push(`${c} ${o1} ${o2} x`);
   }
-  assert.equal(pilotFT, 0); assert.equal(admFT, 0); assert.equal(compTF, 0); assert.equal(compFT, 0);
+  for (const h of ["<<EOF", "<<-EOF", "<<'EOF'"]) for (const b of ["$x", "$(echo s)", "`echo s`", "${x}", "$((1))", "b\\\nc", "$(echo s)\nb\\\nc", "${x}\nb\\\nc", "$((1))\nb\\\nc"]) cases.push(`cat ${h}\n${b}\n${h.includes("-") ? "\t" : ""}EOF`);
+  for (const k of ["for", "select"]) for (const v of ["x", "x=1", "fi", "then", "in", "do", "done", "function", "time", "{", "{ ", "{x", "[[", "]]", "123", "$(x)"]) for (const b of ["do pwd; done", "do done", "pwd; done", "done"]) cases.push(`${k} ${v}; ${b}`, `${k} ${v}\n${b}`);
+  for (const b of ["{ pwd; }", "{ }", "{ ; }"]) cases.push(`for ((i=0;i<2;i++)) ${b}`, `for ((i=0;i<2;i++)); ${b}`);
+  for (const op of ["==", "=", "!=", "=~", "<", ">", "-eq"]) for (const rhs of ["a", "!(a)", "\"!(a)\"", "(b)", "^(x|y)+$", "^([a-z]+)=(v.*)$", "<", ">", ""]) cases.push(`[[ a ${op} ${rhs} ]]`, `A=1 [[ a ${op} ${rhs} ]]`, `coproc [[ a ${op} ${rhs} ]]`, `coproc J [[ a ${op} ${rhs} ]]`);
+  for (const d of [62, 63, 64, 65, 66, 67, 68]) cases.push("(".repeat(d) + "pwd" + ")".repeat(d), "( ".repeat(d) + "pwd" + " )".repeat(d), "echo $(( " + "(".repeat(d) + "1" + ")".repeat(d) + " ))", "(( " + "(".repeat(d) + "1" + ")".repeat(d) + " ))", "[[ " + "( ".repeat(d) + "a" + " )".repeat(d) + " ]]");
+  for (const x of ["[[ > ]]", "[[ < ]]", "[[ -n < b ]]", "[[ -n ( ]]", "[[ ; ]] ]]", "echo ${ x}", "echo ${%}", "echo ${!a[*]}", "echo ${!a[0]}", "echo $((08))", "echo $((1 + ))", "echo $((1[2]))", "cat <<EOF <(cat)\nhi\nEOF", "a=b() { pwd; }", "f() ()", "pwd ) ; pwd", "ls []", "[ []"]) cases.push(x);
+  for (const s of cases) { const a = analyzeSites(is, lims, s, 100000), b = analyzeSites(ic, lims, s, 100000); assert.ok(vEq(a, b), `${s}\nS:${JSON.stringify(a)}\nC:${JSON.stringify(b)}`); }
 });
