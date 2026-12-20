@@ -1,0 +1,60 @@
+{
+  "case": "jqb2/02-codepoints-search",
+  "caseHash": "3c7f0daf6a91c5177117a1c5cb121a6aa7c63f1fbbfbffe3cb3175b945fb1ac0",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[97,null,55357,null,[97,233,128512],[],null,\"aé😀\",\"�\",\"�\",\"�\",\"\"]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: implode input must be an array\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: string (\"x\") can't be imploded, unicode codepoint needs to be numeric\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[1,null,0,2,1,1,0,null,null,4,null,6,2,3,3,5,null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[0,2],[0,1,2],[],[2],[0,1],[0,1,2],[0,1,2,3],[]]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Invalid array length\n",
+      "stdout": ""
+    }
+  ]
+}
