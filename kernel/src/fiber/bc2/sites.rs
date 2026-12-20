@@ -254,4 +254,129 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if bad_k { self.opaque_site(Span::new(start, self.pos))?; }
         Ok(())
     }
+    fn scan_param(&mut self, dq: bool, st: &mut Fold, lim: usize) -> Result<(), Error> {
+        let start = self.pos;
+        let has_len = self.peek() == Some(b'#');
+        let (mut brk, mut ne) = (false, start);
+        if matches!(self.peek(), Some(b'#' | b'!')) { self.bump(); }
+        let name_start = self.pos;
+        while self.pos < lim {
+            let b = self.peek().unwrap_or(0);
+            if b == b'}' { self.bump(); ne = self.pos.saturating_sub(1); return self.finish_param(dq, st, start, ne, brk, false); }
+            if b == b'[' {
+                brk = true; self.bump(); let mut bd = 1u32;
+                while self.pos < lim && bd > 0 { match self.peek().unwrap_or(0) { b'[' => { bd += 1; self.bump(); } b']' => { bd -= 1; self.bump(); } _ => self.bump_u() } }
+                continue;
+            }
+            if matches!(b, b':' | b'-' | b'=' | b'?' | b'+' | b'#' | b'%' | b'/' | b'^' | b',' | b'@' | b'~') {
+                if has_len && self.pos > name_start && b == b':' {
+                    self.word_opq = true;
+                } else if has_len && self.pos > name_start && matches!(b, b'-' | b'=' | b'?' | b'+' | b'/' | b'^' | b',' | b'%' | b'~') {
+                    return Err(self.err("bad substitution"));
+                }
+                ne = self.pos; break;
+            }
+            if b == b'!' && self.pos > name_start { return Err(self.err("bad substitution")); }
+            self.bump();
+        }
+        if ne == start { ne = self.pos; }
+        let mut d = 1u32;
+        while self.pos < lim && d > 0 {
+            match self.peek().unwrap_or(0) {
+                b'}' => { self.bump(); d -= 1; } b'{' => { d += 1; self.bump(); }
+                b'\\' => { self.bump(); self.bump(); }
+                b'\'' => { self.bump(); while self.pos < lim { if self.bump() == Some(b'\'') { break; } } }
+                b'"' => { self.bump(); self.scan_dq(st, lim)?; }
+                b'$' | b'`' if self.scan_dollar(dq, st, lim)? => {}
+                b'@' if self.peek_at(1) == Some(b'P') => { self.word_opq = true; self.bump(); self.bump(); }
+                _ => self.bump_u(),
+            }
+        }
+        if d != 0 { return Err(self.err("unexpected EOF while looking for matching `}'")); }
+        self.finish_param(dq, st, start, ne, brk, true)
+    }
+    fn finish_param(&mut self, dq: bool, st: &mut Fold, start: usize, ne: usize, brk: bool, has_op: bool) -> Result<(), Error> {
+        let simple = identifier(sl(self.src, start, ne));
+        self.charge((ne.saturating_sub(start) as u64).div_ceil(32))?;
+        if brk { self.word_opq = true; }
+        st.dyn_ = true;
+        if !(dq && !has_op && simple) { st.pilot = false; self.report.pilot = false; }
+        Ok(())
+    }
+    fn scan_dq(&mut self, st: &mut Fold, lim: usize) -> Result<(), Error> {
+        let mut closed = false;
+        while self.pos < lim {
+            match self.peek().unwrap_or(0) {
+                b'"' => { self.bump(); closed = true; break; }
+                b'\\' => {
+                    self.bump();
+                    match self.peek() {
+                        Some(b'\n') => { self.bump(); }
+                        Some(c) if matches!(c, b'$' | b'`' | b'"' | b'\\') => { let s = self.pos; self.bump_u(); fpush_src(&mut self.fbuf, st, self.src, s, self.pos); }
+                        _ => fpush_bytes(&mut self.fbuf, st, b"\\"),
+                    }
+                    self.charge(1)?;
+                }
+                b'$' | b'`' if self.scan_dollar(true, st, lim)? => {}
+                b'$' if self.peek_at(1).is_some_and(is_var_start) => {
+                    self.bump(); let ns = self.pos;
+                    if ident_start(self.peek().unwrap_or(0)) { while self.peek().is_some_and(is_idb) { self.bump(); } } else { self.bump(); }
+                    let simple = identifier(sl(self.src, ns, self.pos));
+                    self.charge((self.pos.saturating_sub(ns) as u64).div_ceil(32))?;
+                    st.dyn_ = true; st.pilot &= simple;
+                }
+                _ => { let s = self.pos; self.bump_u(); fpush_src(&mut self.fbuf, st, self.src, s, self.pos); self.charge(1)?; }
+            }
+        }
+        if !closed { return Err(self.err("unexpected EOF while looking for matching `\"'")); }
+        Ok(())
+    }
+    fn scan_ansic(&mut self, st: &mut Fold, lim: usize) -> Result<(), Error> {
+        st.pilot = false; self.report.pilot = false;
+        let (mut run, mut closed) = (AnsiRun::default(), false);
+        self.sbuf.clear();
+        let mut end = self.pos;
+        let mut esc = false;
+        while end < lim {
+            let c = *self.src.get(end).unwrap_or(&0);
+            if esc { esc = false; end += 1; continue; }
+            if c == b'\\' { esc = true; end += 1; continue; }
+            if c == b'\'' { break; }
+            end += 1;
+        }
+        let body_end = end;
+        while self.pos < body_end {
+            let used = decode_ansic_step(sl(self.src, self.pos, body_end.min(self.pos + 6)), &mut run, &mut self.sbuf)?;
+            if used == 0 { break; }
+            for _ in 0..used { self.bump(); }
+            self.charge(1)?;
+        }
+        if self.peek() == Some(b'\'') { self.bump(); closed = true; }
+        run.flush(&mut self.sbuf)?;
+        if !closed { return Err(self.err("unexpected EOF while looking for matching `''")); }
+        if core::str::from_utf8(self.sbuf.as_slice()).is_err() { st.opaque = true; }
+        fpush_bytes(&mut self.fbuf, st, self.sbuf.as_slice());
+        Ok(())
+    }
+    fn scan_extglob(&mut self, lim: usize) -> Result<(), Error> {
+        let (mut d, mut dqs, mut bad, mut pi, mut parens) = (0u32, 0u32, false, 0usize, [false; 65]);
+        while self.pos < lim {
+            let b = self.peek().unwrap_or(0); self.charge(1)?;
+            if b == b'"' { self.bump(); if dqs > 0 { self.d_pop(); dqs -= 1; } else { self.d_push()?; dqs += 1; } continue; }
+            if is_ext(b) && self.peek_at(1) == Some(b'(') {
+                self.d_push()?; d += 1; if let Some(s) = parens.get_mut(pi) { *s = true; } pi += 1;
+                self.bump(); self.bump(); continue;
+            }
+            if b == b'(' { if let Some(s) = parens.get_mut(pi) { *s = false; } pi += 1; self.bump(); continue; }
+            if b == b')' && pi > 0 {
+                pi -= 1; if parens.get(pi).copied().unwrap_or(false) { self.d_pop(); d -= 1; }
+                self.bump(); if d == 0 { break; } continue;
+            }
+            if matches!(b, b'$' | b'`' | b'<' | b'>') { bad = true; }
+            self.bump_u();
+        }
+        while dqs > 0 { self.d_pop(); dqs -= 1; }
+        if bad { self.word_opq = true; }
+        Ok(())
+    }
 }
