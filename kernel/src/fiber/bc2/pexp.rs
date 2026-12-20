@@ -1,40 +1,14 @@
-//! Braced and special parameter expansions. The compiler admits one only when the
-//! shared word parser reads it as a single expansion without substitution, within one
-//! scan step. A run evaluates it once through the shared word evaluator.
+//! Braced and special parameter expansions without `Ast::parse_word`.
+//! Parses admitted forms directly into `syntax::Ast` for the shared `param.rs` evaluator.
 use super::*;
 use crate::fiber::param::{LevelMode, Seg, Src};
 use syntax::{Ast, CaseDir, ParamExpand, ParamOp, RemovalSide, ReplaceAnchor, Span, WordId, WordPart};
 
-/// May expand to a list: an unquoted one needs a whole word.
 pub(super) const P_LIST: u8 = 1;
-/// May report an unbound variable.
 pub(super) const P_UNSET: u8 = 2;
-/// May end the script or stage: `?` and `=` operators, arithmetic.
 pub(super) const P_FATAL: u8 = 4;
-/// May fail the command (bad substitution, arithmetic): only an argument or assignment drops it.
 pub(super) const P_ERR: u8 = 8;
 
-// An argument word also reads braces and globs.
-pub(super) fn parse(text: &[u8], arg: bool, live: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<(Ast, WordId)>, Fail> {
-    let mut w = WordId(0);
-    match if arg { Ast::parse_arg_word(text, live, work, &mut w) } else { Ast::parse_word(text, live, work, &mut w) } {
-        Ok(a) => Ok(Some((a, w))),
-        Err(syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
-        Err(syntax::Error::Work) => Err(Fail::Work),
-        Err(_) => Ok(None),
-    }
-}
-
-// The expansion text, double-quoted when it stands inside quotes.
-fn text(span: &[u8], quoted: bool, live: &Budget) -> Result<KBytes, Fail> {
-    let mut t = KBytes::with_capacity_in(span.len() + 2, live)?;
-    if quoted { t.try_push(b'"')?; }
-    t.try_extend_from_slice(span)?;
-    if quoted { t.try_push(b'"')?; }
-    Ok(t)
-}
-
-// The `}` closing a braced expansion: quotes and escapes skip, `${` nests.
 fn close(rest: &[u8]) -> Option<usize> {
     let (mut i, mut depth, mut q) = (1, 1u32, 0u8);
     while i < lex::SCAN_STEP {
@@ -55,59 +29,6 @@ fn close(rest: &[u8]) -> Option<usize> {
     }
     None
 }
-
-/// Bytes after the dollar sign and the class of an admitted expansion.
-pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(usize, u8)>, Fail> {
-    let used = match rest.first() {
-        Some(b'{') => match close(rest) { Some(n) => n, None => return Ok(None) },
-        Some(b'$' | b'!' | b'-' | b'@' | b'*') => 1,
-        _ => return Ok(None),
-    };
-    let mut span = bytes_in(b"$", live)?;
-    span.try_extend_from_slice(rest.get(..used).unwrap_or(b""))?;
-    let Some((ast, w)) = parse(&text(&span, quoted, live)?, false, live, &mut |_| Ok(()))? else { return Ok(None) };
-    let parts = ast.words.get(w.0 as usize).and_then(|w| ast.parts.get(w.parts.range()));
-    let single = match parts {
-        Some([WordPart::ParamExpand(_)]) => !quoted,
-        Some([WordPart::DoubleQuoted(inner)]) => quoted && matches!(ast.parts.get(inner.range()), Some([WordPart::ParamExpand(_)])),
-        _ => false,
-    };
-    if !single || ast.parts.iter().any(|p| matches!(p, WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } | WordPart::BraceExpand(_))) {
-        return Ok(None);
-    }
-    // Arithmetic reads names. Only an assignment can fail on a read-only one.
-    let assigns = span.contains(&b'=') || span.windows(2).any(|w| w == b"++" || w == b"--");
-    let mut class = if ast.arith_nodes.is_empty() { 0 } else if assigns { P_UNSET | P_FATAL | P_ERR } else { P_UNSET | P_ERR };
-    for pe in ast.param_expands.iter() {
-        let name = ast.bytes(pe.parameter);
-        if name.contains(&b'[') || matches!(name, b"FUNCNAME" | b"BASH_LINENO" | b"BASH_SOURCE") { return Ok(None); }
-        if matches!(name, b"@" | b"*") { class |= P_LIST; }
-        class |= match pe.op {
-            Some(ParamOp::DefaultValue { .. } | ParamOp::UseAlternative { .. }) => 0,
-            Some(ParamOp::AssignDefault { .. } | ParamOp::ErrorIfUnset { .. }) => P_FATAL,
-            Some(ParamOp::ArrayKeys { .. }) => return Ok(None), // Unmodelled with S5a arrays.
-            Some(ParamOp::Indirection { .. } | ParamOp::VarNamePrefix { .. }) => P_LIST | P_UNSET | P_ERR,
-            Some(ParamOp::BadSubstitution { .. } | ParamOp::LengthSliceError) => P_ERR,
-            _ if matches!(name, b"?" | b"#" | b"@" | b"*") => 0,
-            _ => P_UNSET,
-        };
-    }
-    Ok(Some((used, class)))
-}
-
-impl Fiber {
-    // One shared evaluation: split fields as segments, any other context a scalar,
-    // in pattern mode for an unquoted pattern operand.
-    pub(super) fn bc_pexp(&mut self, span: &[u8], quoted: bool, split: bool, pat: bool) -> Result<Result<KBytes, KVec<Seg>>, Fail> {
-        let t = text(span, quoted, &self.live)?;
-        let Some((ast, w)) = parse(&t, false, &self.live, &mut |u| self.charge_work(u).map_err(drop))? else { return Err(Fail::Unsupported("invalid shell chunk")) };
-        if split { return Ok(Err(self.eval_fields(&ast, Src::Word(w))?)); }
-        let mut ev = self.start_level_word(&ast, Src::Word(w), false, false, if pat { LevelMode::Pattern } else { LevelMode::Scalar })?;
-        self.run_sync(&ast, &mut ev)?;
-        Ok(Ok(ev.take_scalar(self)))
-    }
-}
-
 fn scan_name(b: &[u8]) -> usize {
     match b.first().copied() {
         Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-') => 1,
@@ -290,4 +211,60 @@ fn parse_braced(ast: &mut Ast, inner: &[u8], depth: u8, live: &Budget) -> Result
         _ => Some(ParamOp::BadSubstitution { text: ast.push_bytes(inner)? }),
     };
     Ok(Some(ast.push_param(ParamExpand { parameter, op })?))
+}
+fn build(span: &[u8], quoted: bool, live: &Budget) -> Result<Option<(Ast, WordId)>, Fail> {
+    let Some(body) = span.strip_prefix(b"$") else { return Ok(None); };
+    let mut ast = Ast::new_in(live);
+    let idx = if let Some(inner) = body.strip_prefix(b"{").and_then(|b| b.strip_suffix(b"}")) {
+        match parse_braced(&mut ast, inner, 0, live)? { Some(i) => i, None => return Ok(None) }
+    } else if body.len() == 1 && b"$!-@*".contains(&body[0]) {
+        let p = ast.push_bytes(body)?;
+        ast.push_param(ParamExpand { parameter: p, op: None })?
+    } else { return Ok(None); };
+    let ps = ast.parts.len();
+    ast.parts.try_push(WordPart::ParamExpand(idx))?;
+    let w = if quoted {
+        let dq = Span::new(ps, ast.parts.len());
+        let ds = ast.parts.len();
+        ast.parts.try_push(WordPart::DoubleQuoted(dq))?;
+        ast.push_word(Span::new(ds, ast.parts.len()))?
+    } else { ast.push_word(Span::new(ps, ast.parts.len()))? };
+    Ok(Some((ast, w)))
+}
+/// Bytes after the dollar sign and the class of an admitted expansion.
+pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(usize, u8)>, Fail> {
+    let used = match rest.first() {
+        Some(b'{') => match close(rest) { Some(n) => n, None => return Ok(None) },
+        Some(b'$' | b'!' | b'-' | b'@' | b'*') => 1,
+        _ => return Ok(None),
+    };
+    let mut span = bytes_in(b"$", live)?;
+    span.try_extend_from_slice(rest.get(..used).unwrap_or(b""))?;
+    let Some((ast, _)) = build(&span, quoted, live)? else { return Ok(None); };
+    let assigns = span.contains(&b'=') || span.windows(2).any(|w| w == b"++" || w == b"--");
+    let mut class = if ast.arith_nodes.is_empty() { 0 } else if assigns { P_UNSET | P_FATAL | P_ERR } else { P_UNSET | P_ERR };
+    for pe in ast.param_expands.iter() {
+        let name = ast.bytes(pe.parameter);
+        if name.contains(&b'[') || matches!(name, b"FUNCNAME" | b"BASH_LINENO" | b"BASH_SOURCE") { return Ok(None); }
+        if matches!(name, b"@" | b"*") { class |= P_LIST; }
+        class |= match pe.op {
+            Some(ParamOp::DefaultValue { .. } | ParamOp::UseAlternative { .. }) => 0,
+            Some(ParamOp::AssignDefault { .. } | ParamOp::ErrorIfUnset { .. }) => P_FATAL,
+            Some(ParamOp::ArrayKeys { .. }) => return Ok(None),
+            Some(ParamOp::Indirection { .. } | ParamOp::VarNamePrefix { .. }) => P_LIST | P_UNSET | P_ERR,
+            Some(ParamOp::BadSubstitution { .. } | ParamOp::LengthSliceError) => P_ERR,
+            _ if matches!(name, b"?" | b"#" | b"@" | b"*") => 0,
+            _ => P_UNSET,
+        };
+    }
+    Ok(Some((used, class)))
+}
+impl Fiber {
+    pub(super) fn bc_pexp(&mut self, span: &[u8], quoted: bool, split: bool, pat: bool) -> Result<Result<KBytes, KVec<Seg>>, Fail> {
+        let Some((ast, w)) = build(span, quoted, &self.live)? else { return Err(Fail::Unsupported("invalid shell chunk")) };
+        if split { return Ok(Err(self.eval_fields(&ast, Src::Word(w))?)); }
+        let mut ev = self.start_level_word(&ast, Src::Word(w), false, false, if pat { LevelMode::Pattern } else { LevelMode::Scalar })?;
+        self.run_sync(&ast, &mut ev)?;
+        Ok(Ok(ev.take_scalar(self)))
+    }
 }
