@@ -4982,6 +4982,8 @@ pub(super) mod bc_redir;
 #[cfg(feature = "bc2")]
 #[path = "bc2/nested.rs"]
 mod bc_nested;
+#[cfg(feature = "bc2")]
+pub(super) use compgen::CompgenCollect;
 
 #[cfg(all(feature = "bc2", feature = "test-commands"))]
 impl Fiber {

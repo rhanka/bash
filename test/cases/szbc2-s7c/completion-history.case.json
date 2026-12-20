@@ -1,0 +1,11 @@
+{
+  "id": "szbc2-s7c/completion-history",
+  "title": "SZ-BC2 S7c completion and history builtins",
+  "cwd": "/w",
+  "files": { "/w/a.txt": "A", "/w/sub/k": "" },
+  "capture": { "coverage": true },
+  "steps": [
+    { "script": "BASH_HISTORY='[\"one\",\"two\"]'; history; history -c; history" },
+    { "script": "complete -W 'a b' -o nospace c1; compopt -o bashdefault +o nospace c1; complete -p c1; complete -r c1; f() { COMPREPLY=(x y); }; compgen -W 'foo bar' -P '[' -S ']' -X '*o*'; compgen -F f; compgen -C 'echo c1; compgen -A function -- f'; compgen -W '$(echo g1)'" }
+  ]
+}

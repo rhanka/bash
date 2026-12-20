@@ -1,0 +1,132 @@
+//! `compgen` hooks for `bc2`: function lookup, `-F` call frames, `-C` child chunks,
+//! and `-W` word expansions with substitutions. Reuses `vm::compgen` services.
+use super::*;
+use crate::fiber::fdtab::FdEntry;
+use crate::util::bytes_in;
+
+pub(super) enum CompReq {
+    Func { body: u32, name: KBytes, args: KVec<KBytes>, collect: KBox<vm::CompgenCollect> },
+    Cmd { cmd: KBytes, collect: KBox<vm::CompgenCollect> },
+    Word { text: KBytes, collect: KBox<vm::CompgenCollect> },
+}
+pub(super) struct CompSaved {
+    front: compile::Front, checking: Option<Check>, run: dispatch::Run,
+    collect: KBox<vm::CompgenCollect>, pipe: Option<(usize, FdEntry)>,
+    prev_unit: u32, child_unit: u32, pub(super) word_mode: bool, noglob: bool, line: u32,
+}
+impl Fiber {
+    pub(in crate::fiber) fn bc_compgen_fns(&mut self, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        let mut names = KVec::new_in(&self.live);
+        let m = &self.vm.bc;
+        for &(a, b, _, u) in m.fns.iter() {
+            if let Some(n) = self.bc_unit_slice(u, a, b) { names.try_push(bytes_in(n, &self.live)?)?; }
+        }
+        for n in names.iter() { self.bc_compgen_push(out, n)?; }
+        Ok(())
+    }
+    pub(in crate::fiber) fn bc_comp_start_f(&mut self, body: u32, name: KBytes, args: KVec<KBytes>, collect: vm::CompgenCollect) -> Result<(), Fail> {
+        self.vm.bc.comp_req = Some(CompReq::Func { body, name, args, collect: KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)? });
+        Ok(())
+    }
+    pub(in crate::fiber) fn bc_comp_start_c(&mut self, cmd: KBytes, collect: vm::CompgenCollect) -> Result<(), Fail> {
+        self.vm.bc.comp_req = Some(CompReq::Cmd { cmd, collect: KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)? });
+        Ok(())
+    }
+    pub(in crate::fiber) fn bc_comp_start_w(&mut self, text: KBytes, collect: vm::CompgenCollect) -> Result<(), Fail> {
+        let _ = self.vm.subst_req.take();
+        self.vm.bc.comp_req = Some(CompReq::Word { text, collect: KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)? });
+        Ok(())
+    }
+    pub(super) fn bc_comp_dispatch(&mut self) -> Result<bool, Fail> {
+        let Some(req) = self.vm.bc.comp_req.take() else { return Ok(false); };
+        match req {
+            CompReq::Func { body, name, args, collect } => {
+                let (unit, swap) = self.bc_fn_entry_loc(&name).map_or((self.vm.bc.cur_unit, None), |e| (e.0.3, e.1));
+                let last = self.vm.bc.run.take_last();
+                if let Err(e) = self.bc_enter(body, unit, swap, &name, args, last) { let _ = self.bc_compgen_restore(&collect); return Err(e); }
+                self.vm.bc.run.set_call_comp(collect);
+            }
+            CompReq::Cmd { cmd, collect } => {
+                let idx = self.vm.pipes.len();
+                self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+                let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
+                self.bc_push_comp_child(cmd, collect, Some((idx, saved_fd1)), false)?;
+            }
+            CompReq::Word { text, collect } => self.bc_push_comp_child(text, collect, None, true)?,
+        }
+        Ok(true)
+    }
+    fn bc_push_comp_child(&mut self, src: KBytes, collect: KBox<vm::CompgenCollect>, pipe: Option<(usize, FdEntry)>, word_mode: bool) -> Result<(), Fail> {
+        let (live, noglob, line) = (&self.live, self.opts.noglob, self.current_line);
+        if word_mode { self.opts.noglob = true; }
+        let mut pool = Pool::new(live);
+        pool.src = src;
+        let mut front = compile::Front::new(live);
+        if word_mode { front.word_only = 1; }
+        let mut run = dispatch::Run::new(live);
+        if word_mode { run.set_comp_word_flags(); }
+        let m = &mut self.vm.bc;
+        let prev_unit = m.cur_unit;
+        let child_unit = m.unit_seq.checked_add(1).ok_or(Fail::Arguments)?;
+        m.unit_seq = child_unit;
+        let (prev_pool, prev_chunk, prev_spans) = (core::mem::replace(&mut m.pool, pool), m.chunk.take(), core::mem::replace(&mut m.fn_spans, KVec::new_in(live)));
+        if let Some(chunk) = prev_chunk {
+            m.kept_units.try_push(alias_unit::KeptUnit { id: prev_unit, pool: prev_pool, chunk, fn_spans: prev_spans })?;
+        }
+        m.cur_unit = child_unit;
+        let saved = CompSaved {
+            front: core::mem::replace(&mut m.front, front), checking: m.checking.take(),
+            run: core::mem::replace(&mut m.run, run), collect, pipe, prev_unit, child_unit, word_mode, noglob, line,
+        };
+        m.writing = Some(Emitter::new(live));
+        m.comp_stack.try_push(saved)?;
+        Ok(())
+    }
+    pub(super) fn bc_comp_resume(&mut self, mut c: KBox<vm::CompgenCollect>) -> Result<(), Fail> {
+        self.bc_compgen_reply(&mut c)?;
+        self.bc_compgen_restore(&c)?;
+        self.bc_compgen_advance(&mut c)
+    }
+    pub(super) fn bc_comp_unwind(&mut self, c: &vm::CompgenCollect) { let _ = self.bc_compgen_restore(c); }
+    fn bc_pop_comp_unit(&mut self, prev_unit: u32, child_unit: u32, word_mode: bool, front: compile::Front, checking: Option<Check>, run: dispatch::Run, noglob: bool, line: u32) {
+        let m = &mut self.vm.bc;
+        let (child_pool, child_chunk, child_spans) = (core::mem::replace(&mut m.pool, Pool::new(&self.live)), m.chunk.take(), core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)));
+        if !word_mode && m.fns.iter().any(|&(_, _, _, u)| u == child_unit) {
+            if let Some(chunk) = child_chunk {
+                let _ = m.kept_units.try_push(alias_unit::KeptUnit { id: child_unit, pool: child_pool, chunk, fn_spans: child_spans });
+            }
+        }
+        if let Some(pos) = m.kept_units.iter().position(|u| u.id == prev_unit) {
+            let ku = m.kept_units.swap_remove(pos);
+            (m.cur_unit, m.pool, m.chunk, m.fn_spans) = (ku.id, ku.pool, Some(ku.chunk), ku.fn_spans);
+        } else {
+            m.cur_unit = prev_unit;
+        }
+        (m.front, m.checking, m.run) = (front, checking, run);
+        (self.opts.noglob, self.current_line) = (noglob, line);
+    }
+    pub(super) fn bc_comp_drop_child(&mut self) -> bool {
+        let Some(CompSaved { front, checking, run, mut collect, pipe, prev_unit, child_unit, word_mode, noglob, line }) = self.vm.bc.comp_stack.pop() else { return false; };
+        self.bc_pop_comp_unit(prev_unit, child_unit, word_mode, front, checking, run, noglob, line);
+        if let Some((idx, saved_fd1)) = pipe {
+            self.vm.bc.comp_exit = true;
+            self.fds.std[1] = saved_fd1;
+            if self.compgen_drain_pipe(&mut collect, idx).is_ok() { let _ = self.bc_compgen_finish(&mut collect, true); }
+        }
+        let _ = self.bc_compgen_restore(&collect);
+        true
+    }
+    pub(super) fn bc_comp_finish_child(&mut self, word_done: bool) -> Result<(), Fail> {
+        let Some(CompSaved { front, checking, run, mut collect, pipe, prev_unit, child_unit, word_mode, noglob, line }) = self.vm.bc.comp_stack.pop() else { return Ok(()); };
+        let child_vals = if word_done && word_mode { self.vm.bc.run.take_values(&self.live) } else { KVec::new_in(&self.live) };
+        self.bc_pop_comp_unit(prev_unit, child_unit, word_mode, front, checking, run, noglob, line);
+        if let Some((idx, saved_fd1)) = pipe {
+            self.fds.std[1] = saved_fd1;
+            self.compgen_drain_pipe(&mut collect, idx)?;
+        } else if word_mode {
+            self.compgen_finish_bc_word(&mut collect, &child_vals)?;
+        }
+        self.bc_compgen_advance(&mut collect)
+    }
+    pub(super) fn bc_comp_in_word(&self) -> bool { self.vm.bc.comp_stack.last().is_some_and(|s| s.word_mode) }
+}

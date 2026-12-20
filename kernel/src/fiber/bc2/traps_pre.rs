@@ -39,6 +39,7 @@ impl Fiber {
     pub(super) fn bc_trap_pre_step(&mut self) -> Result<Option<bool>, Fail> {
         let Some(pre) = self.vm.bc.trap_pre.as_mut() else { return Ok(Some(true)); };
         pre.front.nounset = self.opts.nounset;
+        pre.front.expand_aliases |= self.shopt.expand_aliases;
         let res = {
             let TrapPre { pool, front, em, depth, queue } = &mut **pre;
             let next_act = |pool: &mut Pool, front: &mut compile::Front, em: &mut Emitter, depth: &mut u8, queue: &mut KVec<(KBytes, u8)>| -> Result<Option<bool>, Fail> {
