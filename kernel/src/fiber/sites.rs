@@ -1,17 +1,17 @@
 //! Static command-site analysis over the runtime parser's arenas.
-use super::syntax::{Error, Span}; #[cfg(any(test, not(feature = "bc2")))] use super::syntax::{identifier, ANALYSIS_ARGV, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, BraceItem, ParamOp, RedirOp, RedirTarget, SimpleCmd, WordId, WordPart};
+use super::syntax::{Error, Span, identifier, ANALYSIS_ARGV, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, BraceItem, ParamOp, RedirOp, RedirTarget, SimpleCmd, WordId, WordPart};
 use crate::mem::{Budget, KBytes, KVec};
 
 pub(crate) const SOURCE_CAP: usize = 16_384;
 const FIELD_CAP: usize = 1024;
 
-#[cfg(any(test, not(feature = "bc2")))] pub(super) struct Folded {
+pub(super) struct Folded {
     pub value: Option<KBytes>,
     pub pilot: bool,
     pub opaque: bool,
 }
 
-#[cfg(any(test, not(feature = "bc2")))] struct Fold {
+struct Fold {
     data: [u8; FIELD_CAP],
     len: usize,
     dynamic: bool,
@@ -19,7 +19,7 @@ const FIELD_CAP: usize = 1024;
     opaque: bool,
 }
 
-#[cfg(any(test, not(feature = "bc2")))] impl Fold {
+impl Fold {
     fn parts(
         &mut self,
         ast: &Ast,
@@ -65,7 +65,7 @@ const FIELD_CAP: usize = 1024;
     }
 }
 
-#[cfg(any(test, not(feature = "bc2")))] pub(super) fn fold(
+pub(super) fn fold(
     ast: &Ast,
     word: WordId,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
@@ -93,7 +93,7 @@ const FIELD_CAP: usize = 1024;
     Ok(Folded { value, pilot: state.pilot, opaque: state.opaque })
 }
 
-#[cfg(any(test, not(feature = "bc2")))] const SITE_CAP: usize = 128;
+const SITE_CAP: usize = 128;
 
 pub(super) struct Site {
     pub span: Span,
@@ -109,7 +109,7 @@ pub(super) struct Report {
     pub sites: KVec<Site>,
 }
 
-#[cfg(any(test, not(feature = "bc2")))] enum Edge {
+enum Edge {
     List(Span),
     Command(CmdId, Span),
     Parts(Span, Span),
@@ -118,7 +118,7 @@ pub(super) struct Report {
     Cond(CondId, Span),
 }
 
-#[cfg(any(test, not(feature = "bc2")))] struct Walker<'a, 'w> {
+struct Walker<'a, 'w> {
     pending: KVec<Edge>,
     functions: KVec<Span>,
     ast: &'a Ast,
@@ -134,11 +134,11 @@ impl Report {
         if source.len() > SOURCE_CAP {
             return Err(Error::Work);
         }
-        #[cfg(feature = "bc2")] { return super::bc2::sites::analyze(source, heredoc_limit, budget, work); }
-        #[cfg(not(feature = "bc2"))] { let ast = Ast::parse_analysis(source, heredoc_limit, budget, work)?; Self::walk(&ast, work) }
+        let ast = Ast::parse_analysis(source, heredoc_limit, budget, work)?;
+        Self::walk(&ast, work)
     }
 
-    #[cfg(any(test, not(feature = "bc2")))] pub(super) fn walk(ast: &Ast, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Self, Error> {
+    pub(super) fn walk(ast: &Ast, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Self, Error> {
         let mut walker = Walker {
             pending: KVec::new_in(ast.bytes.budget()),
             functions: KVec::new_in(ast.bytes.budget()),
@@ -178,7 +178,7 @@ impl Report {
     }
 }
 
-#[cfg(any(test, not(feature = "bc2")))] impl Walker<'_, '_> {
+impl Walker<'_, '_> {
     fn charge(&mut self, units: u64) -> Result<(), Error> {
         (self.work)(units).map_err(|()| Error::Work)
     }
