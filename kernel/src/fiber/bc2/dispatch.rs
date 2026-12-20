@@ -246,6 +246,9 @@ impl Fiber {
                     self.bc_nested_fail(f)?;
                     continue;
                 }
+                Ok(None) if self.vm.bc.cap_nest.is_some() => {
+                    if let Some(step) = self.bc_capture_exit()? { return Ok(Some(step)); }
+                }
                 Err(fail) => self.bc_catch_fatal(fail)?,
                 done => return done,
             }
@@ -259,6 +262,7 @@ impl Fiber {
                 self.bc_proc_end();
                 self.bc_pop_script();
             }
+            if self.vm.bc.blank_done { return Ok(None); }
             if let Some(step) = self.bc_flush()? { return Ok(Some(step)); }
             if self.vm.frames.len() > self.bc_nested_floor() {
                 if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
@@ -267,6 +271,7 @@ impl Fiber {
             }
             if self.vm.bc.chunk.is_none() {
                 if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
+                if self.vm.bc.blank_done { return Ok(None); }
                 continue;
             }
             if self.vm.exit_script {
@@ -324,7 +329,13 @@ impl Fiber {
                     else { return Err(Invalid.into()) };
                 // Poll entry consumes no ticks. A host exchange or native yield keeps
                 // this instruction parked. The shared driver resumes active frames.
-                if let Some(step) = self.poll_call(call)? { return Ok(Some(step)); }
+                match self.poll_call(call) {
+                    Ok(Some(step)) => return Ok(Some(step)),
+                    Ok(None) => {}
+                    Err(f @ Fail::Readonly(_)) => { self.bc_cmd_fail(Err(f))?; }
+                    Err(f) => return Err(f),
+                }
+                if self.vm.bc.chunk.is_none() { continue; }
                 continue;
             }
             if self.vm.bc.run.cons_end != 0 {
@@ -357,6 +368,9 @@ impl Fiber {
                 }
                 if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
                     if i.op == STATUS && i.a == code::ASSIGNED && r.redir_err { self.last_arg = None; }
+                    if i.op == code::RSAVE && self.vm.bc.chunk.as_ref().and_then(|c| c.at(i.a).ok()).is_some_and(|t| t.op == MARK && t.a == M_GROUP) {
+                        self.hit_coverage("bash:cmd:Group")?;
+                    }
                     self.bc_restore_fds();
                     if self.bc_proc_drain(1)? { continue; }
                     let r = &mut self.vm.bc.run;
@@ -384,7 +398,11 @@ impl Fiber {
                     let res = self.bc_step(|f| f.bc_assign(&name, value, i.op == APND));
                     if self.bc_cmd_fail(res)? { continue; }
                 }
-                ASET | ASETA => { let res = self.bc_step(|f| f.bc_aset(&i)); if self.bc_cmd_fail(res)? { continue; } }
+                ASET | ASETA => {
+                    if !r.started { r.started = true; self.bc_count("bash:cmd:SimpleCommand")?; }
+                    let res = self.bc_step(|f| f.bc_aset(&i));
+                    if self.bc_cmd_fail(res)? { continue; }
+                }
                 ELEM => { let res = self.bc_step(|f| f.bc_elem(&i)); if self.bc_cmd_fail(res)? { continue; } }
                 AEND => { let res = self.bc_step(|f| f.bc_aend(&i)); if self.bc_cmd_fail(res)? { continue; } }
                 DECL => { let res = self.bc_step(|f| f.bc_decl(&i)); if self.bc_cmd_fail(res)? { continue; } }
@@ -477,7 +495,7 @@ impl Fiber {
                     let st = if i.a == code::ASSIGNED { assigned } else if i.a == code::KEEP { self.last_exit } else { i.a as i32 };
                     if self.bc_proc_drain(st)? { continue; }
                     let r = &mut self.vm.bc.run;
-                    (self.last_exit, r.started, r.subst, r.fd0, r.fd0_dup, r.redir_err) = (st, false, false, false, false, false);
+                    (self.last_exit, r.started, r.subst, r.fd0, r.fd0_dup, r.redir_err, r.dflags) = (st, false, false, false, false, false, 0);
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => { self.last_exit = i32::from(self.last_exit == 0); self.vm.bc.run.err_safe = true; }
@@ -581,8 +599,26 @@ impl Fiber {
         }
         // A declare mark packs its flags behind the sentinel bit above the low M_DECL byte.
         if let Some(fl) = decl_mark_flags(op) {
+            if fl == arrays::F_WG_ONLY {
+                let wg = code::decl_mark_wg(op);
+                if wg > 0 {
+                    for _ in 0..wg { self.hit_coverage("bash:expansion:word_glob")?; }
+                } else {
+                    self.vm.bc.run.dflags = arrays::F_WG_ONLY;
+                }
+                return Ok(());
+            }
             let r = &mut self.vm.bc.run;
             (r.dflags, r.dfail) = (fl, r.dfail && fl & F_FIRST == 0);
+            let kind = ((fl >> arrays::KIND_SHIFT) & 3) as u8;
+            if fl & F_FIRST != 0 || kind == arrays::D_LOCAL {
+                let start = !r.started;
+                r.started = true;
+                if start { self.bc_count("bash:cmd:SimpleCommand")?; }
+                for _ in 0..code::decl_mark_wg(op) { self.hit_coverage("bash:expansion:word_glob")?; }
+                let feat = match kind { arrays::D_READONLY => "bash:builtin:readonly", arrays::D_EXPORT => "bash:builtin:export", arrays::D_LOCAL => "bash:builtin:local", _ if fl & arrays::F_TYPESET != 0 => "bash:builtin:typeset", _ => "bash:builtin:declare" };
+                self.hit_coverage(feat)?;
+            }
             return Ok(());
         }
         if op <= M_FOR {
@@ -771,10 +807,20 @@ impl Fiber {
             if !r.open {
                 (r.open, r.start) = (true, r.values.len());
                 let prev = if i.op == QUOTED && i.a == i.b && i.a > 0 && i.a as usize != self.vm.bc.pool.src_len { self.vm.bc.pool.byte(i.a as usize - 1) } else { None };
-                r.word_kind = match prev { Some(b'=') => 1, Some(b'>' | b'<') => 2, _ => 0 };
+                r.word_kind = match r.arr {
+                    Some(a) if a.plain && !a.assoc => 0,
+                    Some(_) => 1,
+                    None => match prev { Some(b'=') => 1, Some(b'>' | b'<' | b'&' | b'|') => 2, _ => 0 },
+                };
+                let nx = self.vm.bc.chunk.as_ref().and_then(|c| c.at(i.next).ok());
+                let imp_for = i.op == LIT && i.a == i.b && i.a as usize >= self.vm.bc.pool.src_len
+                    && nx.as_ref().is_some_and(|n| n.op == VAR && self.vm.bc.pool.slice(n.a as usize, n.b as usize) == Some(b"@"));
+                let skip_wg = r.dflags == arrays::F_WG_ONLY;
+                if skip_wg { r.dflags = 0; }
+                let decl_stub = skip_wg || (r.dflags != 0 && i.op == QUOTED && i.a == i.b);
                 // A bare assignment status follows only substitutions of its own command.
                 if !r.started { (r.started, r.subst, r.cmd_base) = (true, false, r.start); self.bc_count("bash:cmd:SimpleCommand")?; }
-                else if r.word_kind == 0 && !r.cond { self.hit_coverage("bash:expansion:word_glob")?; }
+                else if r.word_kind == 0 && !r.cond && !imp_for && !decl_stub { self.hit_coverage("bash:expansion:word_glob")?; }
                 if self.vm.bc.run.word_kind == 2 {
                     let r = &self.vm.bc.run;
                     let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
@@ -788,7 +834,12 @@ impl Fiber {
                     // An associative literal word is neither split nor globbed.
                     if self.vm.bc.run.arr.is_some_and(|a| a.assoc) { return Ok(false); }
                     self.vm.bc.run.split = true;
-                    if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
+                    let skip_ws = nx.is_some_and(|nx| {
+                        (nx.op == CHILD && nx.a & 6 != 0)
+                            || (matches!(nx.op, VAR | QVAR) && self.vm.bc.pool.slice(nx.a as usize, nx.b as usize)
+                                .is_some_and(|n| matches!(n, b"@" | b"*" | b"$@" | b"$*") || (n.first() != Some(&b'#') && arr_list(n).is_some())))
+                    });
+                    if !skip_ws && self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
                     return Ok(false);
                 }
             }
@@ -952,7 +1003,10 @@ impl Fiber {
         if let Some(name) = span.strip_prefix(b"<") { return self.bc_shorthand(name.trim_ascii_start()); }
         // `${#name}` is a length; a bare `$#` stays the positional count via `scalar`.
         if let Some(rest) = span.strip_prefix(b"#") {
-            if !rest.is_empty() { return self.bc_step(|f| super::arrays::bc_length(f, rest)); }
+            if !rest.is_empty() {
+                self.hit_coverage("bash:expansion:length")?;
+                return self.bc_step(|f| super::arrays::bc_length(f, rest));
+            }
         }
         let (name, word) = match span.iter().position(|&c| c == b':') {
             Some(p) => (span.get(..p).ok_or(Invalid)?, span.get(p + 2..)),
@@ -1165,9 +1219,11 @@ impl Fiber {
     fn bc_end_word(&mut self) -> Result<bool, Fail> {
         let r = &mut self.vm.bc.run;
         if r.split {
+            let dup_wg = r.arr.is_some_and(|a| a.plain && !a.assoc) && r.segs.iter().any(|s| s.kind == Kind::Quoted) && r.segs.iter().any(|s| s.kind == Kind::Split);
             let segs = core::mem::replace(&mut r.segs, KVec::new_in(&self.live));
             let mut values = core::mem::replace(&mut r.values, KVec::new_in(&self.live));
             let mut asm = r.asm.take();
+            if dup_wg { self.hit_coverage("bash:expansion:word_glob")?; }
             let empty = |s: &Seg| s.bytes.is_empty() && s.kind != Kind::Break;
             if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty())
                 && segs.iter().all(empty)

@@ -43,6 +43,7 @@ impl Fiber {
     pub(super) fn bc_enter(&mut self, body: u32, swap: Option<usize>, name: &[u8], args: KVec<KBytes>, last: Option<KRc<KBytes>>) -> Result<(), Fail> {
         if self.vm.call_depth >= self.shell.lim.vals[I_CALL_DEPTH] { return Err(Fail::CallDepth(bytes_in(name, &self.live)?)); }
         self.vm.bc.run.calls.try_reserve(1)?;
+        self.hit_coverage("bash:cmd:Group")?;
         if let Some(idx) = swap { self.bc_trap_swap(idx); }
         let r = &mut self.vm.bc.run;
         let frame = CallFrame {
@@ -94,19 +95,22 @@ impl Fiber {
     // A loop jump drops the inner values, loop entries and compound redirects, then lands with status 0.
     pub(super) fn bc_jump(&mut self, i: &Insn) -> Result<u32, Fail> {
         self.bc_count("bash:cmd:SimpleCommand")?;
+        if i.a & (1 << 30) != 0 { self.hit_coverage("bash:expansion:word_glob")?; }
+        self.hit_coverage(if i.a >> 31 != 0 { "bash:builtin:continue" } else { "bash:builtin:break" })?;
         let r = &mut self.vm.bc.run;
         let slots = (i.a & 0xFFFF) as usize;
         if let Some(&base) = r.marks.get(slots) { r.values.truncate(base); }
         r.marks.truncate(slots);
         let mut cundo_to = r.cundo.len();
         let mut cond = r.cond_depth;
-        for _ in 0..i.a >> 16 {
+        let pops = (i.a >> 16) & 0x3FFF;
+        for _ in 0..pops {
             let popped = r.loops.pop().ok_or(Invalid)?;
             (cundo_to, cond) = (popped.cundo, popped.cond_depth);
         }
         if let Some(l) = r.loops.last_mut() {
             l.status = 0;
-            if i.a >> 16 == 0 { (cundo_to, cond) = (l.cundo, l.cond_depth); }
+            if pops == 0 { (cundo_to, cond) = (l.cundo, l.cond_depth); }
         }
         (r.started, r.cond, r.cond_depth, self.last_exit) = (false, false, cond, 0);
         self.bc_pop_cundo(cundo_to);
