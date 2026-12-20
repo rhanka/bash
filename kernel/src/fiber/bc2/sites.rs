@@ -129,4 +129,129 @@ impl<'a, 'w> Ctx<'a, 'w> {
         }
         Ok(())
     }
+    fn heredocs(&mut self) -> Result<(), Error> {
+        let hds = core::mem::replace(&mut self.hds, KVec::new_in(self.budget));
+        for hd in hds.iter() {
+            while self.pos < self.src.len() {
+                let ls = self.pos;
+                while let Some(b) = self.peek() { self.bump(); if b == b'\n' { break; } }
+                let raw_len = self.pos - ls;
+                let is_end = {
+                    let l = sl(self.src, ls, self.pos);
+                    let l = l.strip_suffix(b"\n").unwrap_or(l);
+                    let l = if hd.strip { let s = l.iter().position(|&b| b != b'\t').unwrap_or(l.len()); l.get(s..).unwrap_or(b"") } else { l };
+                    l == hd.delim.as_slice()
+                };
+                self.charge(1 + (raw_len as u64).div_ceil(32))?;
+                if is_end { break; }
+                self.hd_used = self.hd_used.saturating_add(raw_len as u64);
+                if self.hd_used > self.hd_lim { return Err(Error::Work); }
+                if !hd.quoted {
+                    let sv = (self.pos, self.line, self.col); self.pos = ls;
+                    let end = ls + raw_len;
+                    while self.pos < end {
+                        match self.peek() {
+                            Some(b'\\') => { self.bump(); if self.pos < end { self.bump(); } self.charge(1)?; }
+                            Some(b'$') | Some(b'`') if !self.scan_dollar(true, &mut Fold { len: 0, dyn_: true, pilot: false, opaque: false }, end)? => { self.bump(); }
+                            Some(b'$') | Some(b'`') => {}
+                            _ => { self.bump(); }
+                        }
+                    }
+                    (self.pos, self.line, self.col) = sv;
+                }
+            }
+        }
+        Ok(())
+    }
+    // Handles `$(`, `$((`, `${`, `` ` ``; returns false when the byte is not a compound expansion.
+    fn scan_dollar(&mut self, dq: bool, st: &mut Fold, lim: usize) -> Result<bool, Error> {
+        match (self.peek(), self.peek_at(1), self.peek_at(2)) {
+            (Some(b'$'), Some(b'('), Some(b'(')) => { st.dyn_ = true; st.pilot = false; self.report.pilot = false; self.bump(); self.bump(); self.bump(); self.scan_arith(lim, true)?; Ok(true) }
+            (Some(b'$'), Some(b'('), _) => { st.dyn_ = true; st.pilot = false; self.report.pilot = false; self.bump(); self.bump(); self.scan_subst(b')', lim)?; Ok(true) }
+            (Some(b'$'), Some(b'{'), _) => { self.bump(); self.bump(); if dq { self.scan_param(true, st, lim)?; } else { st.dyn_ = true; st.pilot = false; let mut p = *st; self.scan_param(false, &mut p, lim)?; st.opaque |= p.opaque; } Ok(true) }
+            (Some(b'`'), _, _) => { st.dyn_ = true; st.pilot = false; self.report.pilot = false; let bs = self.pos; self.bump(); self.scan_bt(bs, lim)?; Ok(true) }
+            _ => Ok(false),
+        }
+    }
+    fn scan_bt(&mut self, bs: usize, lim: usize) -> Result<(), Error> {
+        self.d_push()?;
+        let (mut esc, mut closed) = (false, false);
+        while self.pos < lim {
+            let b = self.bump().unwrap_or(0); self.charge(1)?;
+            if b == b'\\' { esc = true; if self.pos < lim { self.bump(); } continue; }
+            if b == b'`' { closed = true; break; }
+        }
+        if !closed { self.d_pop(); return Err(self.err("unexpected EOF while looking for matching ``'")); }
+        let be = self.pos;
+        if esc { self.d_pop(); return self.opaque_site(Span::new(bs, be)); }
+        let (r, toks, hdu, opq, mut sfns, mut ssites) = {
+            let mut sub = Ctx {
+                src: sl(self.src, 0, be - 1), pos: bs + 1, line: self.line, col: self.col,
+                tokens: self.tokens, depth: self.depth, hd_lim: self.hd_lim, hd_used: self.hd_used,
+                budget: self.budget, work: self.work,
+                report: Report { pilot: false, opaque: false, sites: KVec::new_in(self.budget) },
+                fns: KVec::new_in(self.budget), hds: KVec::new_in(self.budget), frames: KVec::new_in(self.budget),
+                in_cond: false, cond_st: 0, cond_un: false, cond_bin: false, stmt_cmd: false, pipe_len: 0, time_p: false,
+                expect_redir: None, redir_fd: None, redir_fd_var: false, cmd: Cmd::new(self.budget),
+                fbuf: [0; FIELD_CAP], sbuf: KBytes::new_in(self.budget), in_arr: false, pending_opaque: None, word_opq: false,
+            };
+            let r = sub.run(None);
+            (r, sub.tokens, sub.hd_used, sub.report.opaque, sub.fns, sub.report.sites)
+        };
+        (self.tokens, self.hd_used) = (toks, hdu); self.d_pop(); r?;
+        self.report.opaque |= opq; self.report.pilot = false;
+        for f in sfns.iter() { self.fns.try_push(*f)?; }
+        sfns.clear();
+        while let Some(s) = ssites.pop() {
+            if self.report.sites.len() == SITE_CAP { return Err(Error::Work); }
+            self.report.sites.try_push(s)?;
+        }
+        Ok(())
+    }
+    fn scan_subst(&mut self, close: u8, lim: usize) -> Result<(), Error> {
+        self.d_push()?;
+        let orig = self.src; self.src = sl(orig, 0, lim);
+        let sv = (self.in_cond, self.cond_st, self.cond_un, self.cond_bin, self.stmt_cmd, self.in_arr, self.pipe_len, self.time_p, self.expect_redir.take(), self.pending_opaque.take(), self.word_opq);
+        let sc = core::mem::replace(&mut self.cmd, Cmd::new(self.budget));
+        let sf = core::mem::replace(&mut self.frames, KVec::new_in(self.budget));
+        let sh = core::mem::replace(&mut self.hds, KVec::new_in(self.budget));
+        (self.in_cond, self.cond_st, self.cond_un, self.cond_bin, self.stmt_cmd, self.in_arr, self.pipe_len, self.time_p, self.word_opq) = (false, 0, false, false, false, false, 0, false, false);
+        let res = self.run(Some(close));
+        (self.src, self.cmd, self.frames, self.hds) = (orig, sc, sf, sh);
+        (self.in_cond, self.cond_st, self.cond_un, self.cond_bin, self.stmt_cmd, self.in_arr, self.pipe_len, self.time_p, self.expect_redir, self.pending_opaque, self.word_opq) = sv;
+        self.d_pop(); res
+    }
+    fn scan_arith(&mut self, lim: usize, exp: bool) -> Result<(), Error> {
+        let start = self.pos.saturating_sub(if exp { 3 } else { 2 });
+        self.d_push()?;
+        let (mut pd, mut closed, mut bad_k) = (0u32, false, false);
+        let mut dummy = Fold { len: 0, dyn_: true, pilot: false, opaque: false };
+        while self.pos < lim {
+            let b = self.peek().unwrap_or(0); self.charge(1)?;
+            match b {
+                b'(' => { pd += 1; self.bump(); }
+                b')' if pd > 0 => { pd -= 1; self.bump(); }
+                b')' if self.peek_at(1) == Some(b')') => { self.bump(); self.bump(); closed = true; break; }
+                b'[' => {
+                    self.bump();
+                    let (mut bd, mut key_bad, saved) = (1u32, false, self.report.sites.len());
+                    while self.pos < lim && bd > 0 {
+                        match self.peek().unwrap_or(0) {
+                            b'[' => { bd += 1; self.bump(); } b']' => { bd -= 1; self.bump(); }
+                            b'$' | b'`' if self.scan_dollar(false, &mut dummy, lim)? => { key_bad = true; }
+                            b'$' | b'<' | b'>' => { key_bad = true; self.bump(); }
+                            _ => { self.bump(); }
+                        }
+                    }
+                    if key_bad { bad_k = true; self.report.sites.truncate(saved); }
+                }
+                b'$' | b'`' if self.scan_dollar(false, &mut dummy, lim)? => {}
+                _ => self.bump_u(),
+            }
+        }
+        self.d_pop();
+        if !closed { return Err(self.err("Expected `))'")); }
+        if bad_k { self.opaque_site(Span::new(start, self.pos))?; }
+        Ok(())
+    }
 }
