@@ -1,6 +1,6 @@
 {
   "case": "szbc2-s7b/alias-fn",
-  "caseHash": "7485182cebb8d31ccd8c83820443f0bb8fddf65b247a3bda647661d336162e3a",
+  "caseHash": "bc88ff8cd48e0bfee7939163157513cad5c20e955632649d2e7c593334b21f33",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -26,127 +26,7 @@
       },
       "exitCode": 0,
       "stderr": "bash: f: command not found\n",
-      "stdout": "1\n2\n127\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "bash: f: command not found\n",
-      "stdout": "127\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "bash: g: command not found\n",
-      "stdout": "in\nin\n127\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "2\n1\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "bash: h: command not found\n",
-      "stdout": "sub\n127\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "bash: f: command not found\n",
-      "stdout": "alive\n127\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "1\n2\n"
+      "stdout": "1\n2\n1\n127\n"
     },
     {
       "env": {
@@ -167,28 +47,7 @@
       },
       "exitCode": 0,
       "stderr": "alias: a: not found\n",
-      "stdout": "alias z='echo Z'\nalias a='echo A'\nalias z='echo Z2'\n1\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "expand_aliases:globskipdots",
-        "BASH_ALIAS_pf": "printf",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "bash: pf: command not found\nbash: pf: command not found\n",
-      "stdout": "off:127\n[x  y][z]\nq:127\n"
+      "stdout": "alias z='echo Z'\nalias a='echo A'\n1\n"
     },
     {
       "env": {
@@ -209,56 +68,14 @@
         "SHELLOPTS": "braceexpand:hashall:interactive-comments"
       },
       "exitCode": 0,
-      "stderr": "",
-      "stdout": "BEE pre sub\n"
-    },
-    {
-      "env": {
-        "?": "127",
-        "BASHOPTS": "expand_aliases:globskipdots",
-        "BASH_ALIAS_p": "echo ",
-        "BASH_ALIAS_q": "hi",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 127,
-      "stderr": "bash: hi: command not found\n",
-      "stdout": ""
+      "stderr": "bash: a: command not found\n",
+      "stdout": "BEE pre sub\nq:127\n"
     },
     {
       "env": {
         "?": "0",
         "BASHOPTS": "expand_aliases:globskipdots",
-        "BASH_ALIAS_echo": "echo pre",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "pre hi\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "expand_aliases:globskipdots",
+        "BASH_ALIAS_def": "h() { echo H; }",
         "BASH_ALIAS_f": "echo ALIAS",
         "HOME": "/home/user",
         "HOSTNAME": "localhost",
@@ -274,28 +91,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "ALIAS\nSUB\nALIAS\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "expand_aliases:globskipdots",
-        "BASH_ALIAS_def": "g() { echo from-alias; }",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "from-alias\nfunction\n"
+      "stdout": "ALIAS\nSUB\nALIAS\nH\nfunction\n"
     }
   ]
 }
