@@ -715,7 +715,7 @@ impl Fiber {
         // A positional or array list span resumes for its next element.
         let cont = match m.pool.slice(i.a as usize, i.b as usize) {
             Some(b"@" | b"*") => i.op == QVAR,
-            Some(n) => n.first() != Some(&b'#') && arr_list(n).is_some(),
+            Some(n) => matches!(i.op, VAR | QVAR) && n.first() != Some(&b'#') && arr_list(n).is_some(),
             None => false,
         };
         if cont {
