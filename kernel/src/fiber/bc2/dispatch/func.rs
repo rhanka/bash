@@ -43,9 +43,17 @@ impl Fiber {
         Ok(())
     }
 
-    pub(in crate::fiber::bc2) fn bc_fn_entry(&self, name: &[u8]) -> Option<(u32, u32)> {
+    fn bc_fn_pos(&self, name: &[u8]) -> Option<usize> {
         let m = &self.vm.bc;
-        m.fns.iter().find(|&&(a, b, _, u)| m.unit_pool(u).and_then(|p| p.slice(a as usize, b as usize)) == Some(name)).map(|e| (e.2, e.3))
+        m.fns.iter().position(|&(a, b, _, u)| m.unit_pool(u).and_then(|p| p.slice(a as usize, b as usize)) == Some(name))
+    }
+
+    pub(in crate::fiber) fn bc_unset_fn(&mut self, name: &[u8]) {
+        if let Some(p) = self.bc_fn_pos(name) { self.vm.bc.fns.remove(p); }
+    }
+
+    pub(in crate::fiber::bc2) fn bc_fn_entry(&self, name: &[u8]) -> Option<(u32, u32)> {
+        self.vm.bc.fns.get(self.bc_fn_pos(name)?).map(|e| (e.2, e.3))
     }
 
     pub(in crate::fiber) fn bc_fn(&self, name: &[u8]) -> Option<u32> {

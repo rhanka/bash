@@ -654,8 +654,6 @@ impl Front {
             _ => 0,
         }};
         self.cwd_chg |= !custom && matches!(text, b"cd" | b"pushd" | b"popd");
-        // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
-        if text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
         let bad_builtin = Fiber::bc_is_builtin(text)
             && !builtins::is_admitted(text)
             && !(custom && Fiber::bc_is_ext_builtin(text));
@@ -832,6 +830,25 @@ impl Front {
             }
         }
     }
+    fn has_case_kw(s: &[u8]) -> bool {
+        let (mut i, mut q, mut cmd) = (0usize, 0u8, true);
+        while let Some(&b) = s.get(i) {
+            if q == b'\'' { if b == b'\'' { q = 0; } i += 1; continue; }
+            if b == b'\\' { i += 2; continue; }
+            if b == b'"' { q ^= b'"'; cmd = false; i += 1; continue; }
+            if q == 0 && b == b'\'' { q = b'\''; cmd = false; i += 1; continue; }
+            if q != 0 { i += 1; continue; }
+            if b";\n|&(){}".contains(&b) { cmd = true; i += 1; continue; }
+            if b.is_ascii_whitespace() { i += 1; continue; }
+            if b == b'#' { while s.get(i).is_some_and(|&c| c != b'\n') { i += 1; } continue; }
+            let a = i;
+            while s.get(i).is_some_and(|&c| !c.is_ascii_whitespace() && !b";\n|&(){}'\"\\#".contains(&c)) { i += 1; }
+            let w = s.get(a..i).unwrap_or(b"");
+            if cmd && w == b"case" && !matches!(s.get(i), Some(b'\'' | b'"' | b'\\')) { return true; }
+            cmd = matches!(w, b"then" | b"do" | b"else" | b"elif" | b"if" | b"while" | b"until" | b"!");
+        }
+        false
+    }
     fn comp_word_admits(&self, s: &[u8], shell: &Shell) -> Result<bool, Fail> {
         let mut i = 0;
         while let Some(&b) = s.get(i) {
@@ -846,7 +863,7 @@ impl Front {
                 let rest = s.get(i + 2..).unwrap_or(b"");
                 let Some(end) = Self::match_paren(rest) else { return Ok(false); };
                 let body = rest.get(..end).unwrap_or(b"");
-                if body.windows(4).any(|w| w == b"case") { return Ok(false); }
+                if Self::has_case_kw(body) { return Ok(false); }
                 if !self.front_admits(body, shell, false)? { return Ok(false); }
                 i += 3 + end;
                 continue;
@@ -864,20 +881,21 @@ impl Front {
         Ok(true)
     }
     fn check_comp_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> Result<bool, Fail> {
-        let (is_gen, st, special) = (self.comp_st & 8 != 0, self.comp_st & 7, flags & lex::W_SPECIAL != 0);
+        let (is_gen, st) = (self.comp_st & 8 != 0, self.comp_st & 7);
+        if st == 6 { return Ok(decode_lit_arg(text, flags, self.frames.budget())?.is_some()); }
         if st == 1 {
-            if special { return Ok(false); }
-            let next = match text { b"-C" => 2, b"-W" => 4, b"-F" => 5, b"-A" | b"-G" | b"-X" | b"-P" | b"-S" | b"-o" => 3, _ => 1 };
+            if flags & lex::W_SPECIAL != 0 { return Ok(false); }
+            let next = match text { b"-C" => 2, b"-W" => 4, b"-F" => 5, b"-A" | b"-G" | b"-X" | b"-P" | b"-S" | b"-o" => 3, b"--" => 6, _ => 1 };
             self.comp_st = next | (self.comp_st & 8);
             return Ok(true);
         }
         self.comp_st = 1 | (self.comp_st & 8);
-        if matches!(st, 2 | 4 | 5) && special { return Ok(false); }
+        if !matches!(st, 2 | 4 | 5) { return Ok(true); }
+        let Some(inner) = decode_lit_arg(text, flags, self.frames.budget())? else { return Ok(false); };
         if !is_gen { return Ok(true); }
-        let inner = text.strip_prefix(b"'").and_then(|s| s.strip_suffix(b"'")).unwrap_or(text);
         match st {
-            2 => self.front_admits(inner, shell, true),
-            4 => self.comp_word_admits(inner, shell),
+            2 => self.front_admits(&inner, shell, true),
+            4 => self.comp_word_admits(&inner, shell),
             _ => Ok(true),
         }
     }
