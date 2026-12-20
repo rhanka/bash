@@ -63,20 +63,29 @@ impl Fiber {
             } else { 1 };
             self.bc_step(|f| f.charge_work(need))?;
             let m = &mut self.vm.bc;
-            m.front.nounset |= self.opts.nounset;
+            if m.cur_nested.is_none() { m.front.nounset |= self.opts.nounset; }
             if let Some(check) = m.checking.as_mut() {
-                if check.step()? { m.chunk = Some(m.checking.take().ok_or(code::Fault::Invalid)?.finish()?); }
+                if check.step()? {
+                    let c = m.checking.take().ok_or(code::Fault::Invalid)?.finish()?;
+                    let chunk = KRc::try_new_in(c, &self.live).map_err(|(_, e)| e)?;
+                    if !self.bc_nested_finish(Some(chunk))? { return Ok(Some(self.unsupported())); }
+                }
                 continue;
             }
             match m.front.stage {
                 0 => if m.front.step_scan(&m.pool.src)? {
                     if m.front.blank {
+                        if m.cur_nested.is_some() {
+                            if !self.bc_nested_finish(None)? { return Ok(Some(self.unsupported())); }
+                            continue;
+                        }
                         if self.bc_in_nested() { self.last_exit = 0; self.bc_pop_script(); continue; }
                         self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step()));
                     }
-                    let fast = self.raw_script || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
+                    let fast = (self.raw_script && m.cur_nested.is_none()) || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
                     let units = m.front.units;
                     if !fast { m.front.begin_norm(); } else if units > 1_000_000 {
+                        if m.cur_nested.is_some() { return Ok(Some(self.unsupported())); }
                         if self.bc_in_nested() { self.bc_syntax(1, 1, &[b"Input too large"])?; continue; }
                         return Ok(Some(self.finish_prepare_err(1, units, None)));
                     } else {
@@ -90,6 +99,7 @@ impl Fiber {
                     m.pool.src = core::mem::replace(&mut m.front.norm, KBytes::new_in(&self.live));
                     let units = m.front.units;
                     if units > 1_000_000 {
+                        if m.cur_nested.is_some() { return Ok(Some(self.unsupported())); }
                         if self.bc_in_nested() { self.bc_syntax(1, 1, &[b"Input too large"])?; continue; }
                         return Ok(Some(self.finish_prepare_err(1, units, None)));
                     }
@@ -106,6 +116,7 @@ impl Fiber {
                             m.front.err = Some(end);
                             continue;
                         }
+                        if m.cur_nested.is_some() { return Ok(Some(self.unsupported())); }
                         let step = match end {
                             End::Unsupported => Some(self.unsupported()),
                             End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg])?,
@@ -129,6 +140,7 @@ impl Fiber {
                         Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
                         Err(lex::LexErr::Unsupported) => return Ok(Some(self.unsupported())),
                         Err(lex::LexErr::Syntax { line, col, msg }) => {
+                            if m.cur_nested.is_some() { return Ok(Some(self.unsupported())); }
                             if let Some(step) = self.bc_syntax(line, col, &[msg])? { return Ok(Some(step)); }
                             continue;
                         }
@@ -138,6 +150,61 @@ impl Fiber {
             }
         }
         Ok(None)
+    }
+
+    fn bc_nested_enqueue(&mut self, depth: u8) -> Result<bool, Fail> {
+        let m = &mut self.vm.bc;
+        let mut srcs = core::mem::replace(&mut m.front.nested_srcs, KVec::new_in(&self.live));
+        if srcs.is_empty() { return Ok(true); }
+        if depth > 4 { return Ok(false); }
+        while let Some(s) = srcs.pop() {
+            if m.cur_nested.as_ref().is_some_and(|(c, _)| c.as_slice() == s.as_slice())
+                || m.nested_chunks.iter().any(|p| p.src.as_slice() == s.as_slice())
+                || m.nested_queue.iter().any(|(q, _)| q.as_slice() == s.as_slice())
+            { continue; }
+            if m.nested_chunks.len() + m.nested_queue.len() >= 64 { return Ok(false); }
+            m.nested_queue.try_push((s, depth))?;
+        }
+        Ok(true)
+    }
+
+    fn bc_nested_start_next(&mut self) -> Result<(), Fail> {
+        let m = &mut self.vm.bc;
+        let Some((src, depth)) = m.nested_queue.pop() else {
+            if let Some(saved) = m.outer_saved.take() {
+                let PreSaved { pool, front, chunk, fn_spans } = KBox::into_inner(saved);
+                (m.pool, m.front, m.chunk, m.fn_spans) = (pool, front, Some(chunk), fn_spans);
+                (m.writing, m.checking, m.cur_nested) = (None, None, None);
+            }
+            return Ok(());
+        };
+        let mut pool = Pool::new(&self.live);
+        pool.src = bytes_in(&src, &self.live)?;
+        (m.pool, m.front, m.writing, m.checking, m.chunk) = (pool, Front::new(&self.live), Some(Emitter::new(&self.live)), None, None);
+        (m.fn_spans, m.cur_nested) = (KVec::new_in(&self.live), Some((src, depth)));
+        Ok(())
+    }
+
+    fn bc_nested_finish(&mut self, chunk: Option<KRc<Chunk>>) -> Result<bool, Fail> {
+        if let Some(depth) = self.vm.bc.cur_nested.as_ref().map(|c| c.1) {
+            if chunk.is_some() && !self.bc_nested_enqueue(depth.saturating_add(1))? { return Ok(false); }
+            let Some((src, _)) = self.vm.bc.cur_nested.take() else { return Ok(false); };
+            let m = &mut self.vm.bc;
+            let compiled = chunk.map(|c| (core::mem::replace(&mut m.pool, Pool::new(&self.live)), c, core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live))));
+            m.nested_chunks.try_push(PreChunk { src, compiled })?;
+            return self.bc_nested_start_next().map(|()| true);
+        }
+        if !self.bc_nested_enqueue(1)? { return Ok(false); }
+        let Some(chunk) = chunk else { return Ok(true); };
+        if self.vm.bc.nested_queue.is_empty() { self.vm.bc.chunk = Some(chunk); return Ok(true); }
+        let m = &mut self.vm.bc;
+        let saved = PreSaved {
+            pool: core::mem::replace(&mut m.pool, Pool::new(&self.live)),
+            front: core::mem::replace(&mut m.front, Front::new(&self.live)),
+            chunk, fn_spans: core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)),
+        };
+        m.outer_saved = Some(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?);
+        self.bc_nested_start_next().map(|()| true)
     }
 }
 
@@ -150,7 +217,8 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool, wrap_st: u8, nested_st: u8, shopt_st: u8, cwd_chg: bool, has_rel_redir: bool,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool, wrap_st: u8, nested_st: u8, xargs_repl: bool, shopt_st: u8, cwd_chg: bool, has_rel_redir: bool,
+    nested_srcs: KVec<KBytes>,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, eof: bool, wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u16)>, redir_idx: usize, has_redir: bool,
@@ -334,7 +402,8 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false, wrap_st: 0, nested_st: 0, shopt_st: 0, cwd_chg: false, has_rel_redir: false,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false, wrap_st: 0, nested_st: 0, xargs_repl: false, shopt_st: 0, cwd_chg: false, has_rel_redir: false,
+            nested_srcs: KVec::new_in(live),
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, eof: false, wd: KBytes::new_in(live), nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
