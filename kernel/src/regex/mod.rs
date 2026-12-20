@@ -258,6 +258,10 @@ impl CompiledRegex {
         self.groups as usize
     }
 
+    pub(crate) fn group_names(&self) -> &[(KBytes, u32)] {
+        self.names.as_slice()
+    }
+
     pub fn group_index(&self, name: &[u8]) -> Option<usize> {
         self.names
             .as_slice()
