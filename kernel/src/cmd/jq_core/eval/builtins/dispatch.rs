@@ -1,0 +1,145 @@
+//! Builtin dispatcher routing zero-arg, single-arg, HOF, and walk builtins (JQB PR 1).
+use super::super::super::query::{Args, Program};
+use super::super::super::value::{Value, Values};
+use super::super::{count_units, Eval, Meter, QueryFail, DONE};
+use super::simple::{ascii_map, pred_match, type_name};
+use super::{arg_at, has_key, Builtin};
+use crate::mem::KBytes;
+
+impl Eval {
+    pub(super) fn dispatch(&mut self, b: Builtin, args: Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
+    {
+        use Builtin::*;
+        let input = self.current.input;
+        match b {
+            Type => {
+                let s = type_name(input);
+                let id = values.try_text(s, s.len() as u32)?;
+                self.emit(Value::Text(id))?;
+            }
+            Values | Nulls | Arrays | Objects | Iterables | Booleans | Numbers | Strings | Scalars => {
+                if pred_match(b, input) { self.emit(input)?; } else { self.phase(DONE); }
+            }
+            Length => self.emit(self.length_val(values, input))?,
+            Utf8ByteLen => match input {
+                Value::Text(id) => self.emit(Value::Num(values.text(id).len() as f64))?,
+                _ => return Err(self.err_val(values, input, b" only strings have UTF-8 byte length", meter)),
+            },
+            Keys | KeysUnsorted => match input {
+                Value::Object(id) => { let o = self.key_array(values, id, b == Keys, meter)?; self.emit(o)?; }
+                Value::Array(id) => { let o = self.index_array(values, values.array(id).len(), meter)?; self.emit(o)?; }
+                _ => self.emit(Value::Null)?,
+            },
+            ToString => {
+                let id = self.coerce_text(values, input, meter)?;
+                self.emit(Value::Text(id))?;
+            }
+            ToJson => {
+                let bytes = self.compact(values, input, meter)?;
+                let units = count_units(bytes.as_slice()) as u32;
+                let id = values.try_text(bytes.as_slice(), units)?;
+                self.emit(Value::Text(id))?;
+            }
+            ToNumber => { let v = self.tonumber(values, input, meter)?; self.emit(v)?; }
+            FromJson => { let v = self.fromjson(values, input, meter)?; self.emit(v)?; }
+            Reverse => { let v = self.reverse_val(values, input, meter)?; self.emit(v)?; }
+            Downcase | Upcase => { let v = ascii_map(values, input, b == Upcase, meter)?; self.emit(v)?; }
+            Add => { let v = self.add_arr(values, input, meter)?; self.emit(v)?; }
+            ToEntries => { let v = self.to_entries(values, input, meter)?; self.emit(v)?; }
+            FromEntries => { let v = self.from_entries(values, input, meter)?; self.emit(v)?; }
+            Sort | Unique | Min | Max => match input {
+            Value::Array(id) => {
+                let mut ks = crate::mem::KVec::new_in(values.budget());
+                ks.try_extend_from_slice(values.array(id))?;
+                let v = self.finish_by(b, id, ks.as_slice(), values, meter)?;
+                self.emit(v)?;
+            },
+                _ => self.emit(Value::Null)?,
+            },
+            Flatten if args.len == 0 => {
+                let v = self.flatten_arr(values, input, usize::MAX, meter)?;
+                self.emit(v)?;
+            }
+            Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
+            | Contains | Inside | Flatten => self.arg_op(b, args, prog, values, meter)?,
+            Map | MapValues | WithEntries => self.map_op(b, args, prog, values, meter)?,
+            Any | All => self.any_all(b, args, prog, values, meter)?,
+            First | Last => self.first_last(b, args, prog, values, meter)?,
+            Nth | Limit => self.nth_limit(b, args, prog, values, meter)?,
+            Range => self.range_op(args, prog, values, meter)?,
+            SortBy | GroupBy | UniqueBy | MinBy | MaxBy => self.by_op(b, args, prog, values, meter)?,
+            Recurse if args.len == 0 => self.recurse(input, values, meter)?,
+            Recurse => self.recurse_op(args, prog, values, meter)?,
+            Paths | LeafPaths => self.paths_op(b, args, prog, values, meter)?,
+        }
+        Ok(())
+    }
+
+    pub(super) fn str_arg_op(&mut self, b: Builtin, arg: Value, values: &mut Values, meter: &mut Meter)
+        -> Result<Value, QueryFail>
+    {
+        let input = self.current.input;
+        match b {
+            Builtin::Has => Ok(Value::Bool(has_key(values, input, arg))),
+            Builtin::In => Ok(Value::Bool(has_key(values, arg, input))),
+            Builtin::StartsWith | Builtin::EndsWith => match (input, arg) {
+                (Value::Text(a), Value::Text(b_id)) => {
+                    let (hay, nd) = (values.text(a), values.text(b_id));
+                    meter.charge(nd.len() as u64)?;
+                    Ok(Value::Bool(if b == Builtin::StartsWith { hay.starts_with(nd) } else { hay.ends_with(nd) }))
+                }
+                _ => Ok(Value::Bool(false)),
+            },
+            Builtin::LTrimStr | Builtin::RTrimStr => match (input, arg) {
+                (Value::Text(a), Value::Text(b_id)) => {
+                    let (hay, nd) = (values.text(a), values.text(b_id));
+                    meter.charge(nd.len() as u64)?;
+                    let Some(s) = (if b == Builtin::LTrimStr { hay.strip_prefix(nd) } else { hay.strip_suffix(nd) })
+                        else { return Ok(input) };
+                    let mut tmp = KBytes::new_in(values.budget());
+                    tmp.try_extend_from_slice(s)?;
+                    let units = count_units(tmp.as_slice()) as u32;
+                    Ok(Value::Text(values.try_text(tmp.as_slice(), units)?))
+                }
+                _ => Ok(input),
+            },
+            Builtin::Split => {
+                let Value::Text(src) = input else { return Ok(Value::Null) };
+                let sep = self.coerce_text(values, arg, meter)?;
+                self.split(values, src, sep, meter)
+            }
+            Builtin::Join => self.join_arr(values, input, arg, meter),
+            Builtin::Contains => Ok(Value::Bool(self.contains_val(values, input, arg, meter)?)),
+            Builtin::Inside => Ok(Value::Bool(self.contains_val(values, arg, input, meter)?)),
+            _ => {
+                let depth = match arg {
+                    Value::Num(n) if n < 0.0 => return Err(super::super::super::json::message(
+                        values.budget(), &[b"flatten depth must not be negative"])),
+                    Value::Num(n) if n.is_finite() => crate::num::f64_trunc(n) as usize,
+                    Value::Num(_) => usize::MAX,
+                    _ => usize::MAX,
+                };
+                self.flatten_arr(values, input, depth, meter)
+            }
+        }
+    }
+
+    fn arg_op(&mut self, b: Builtin, args: Args, prog: &Program, values: &mut Values, meter: &mut Meter)
+        -> Result<(), QueryFail>
+    {
+        if self.current.phase == 0 {
+            let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
+            return self.spawn(node, self.current.input);
+        }
+        for i in 0..self.last_len() {
+            if let Some(arg) = self.last(i) {
+                let v = self.str_arg_op(b, arg, values, meter)?;
+                self.check_slot(self.current.acc.len(), meter)?;
+                self.acc(v)?;
+            }
+        }
+        self.phase(DONE);
+        Ok(())
+    }
+}
