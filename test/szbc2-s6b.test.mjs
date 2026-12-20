@@ -1,0 +1,165 @@
+// SZ-BC2 S6b differential tests: nested argv (env, xargs, find -exec, time),
+// custom commands (outcomes, grants, delays, cancel), and timeout (deadline, nesting,
+// long pipe flush, dynamic sh -c), shipped vs candidate at fuels 1/7/4096/max.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Bash, INTERNAL, dec, enc, internal } from "./kt.mjs";
+
+const load = p => new WebAssembly.Module(readFileSync(p));
+const shipped = load(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url));
+const candidate = process.env.SZBC2_CORE && load(process.env.SZBC2_CORE);
+const fuels = [1n, 7n, 4096n, (1n << 64n) - 1n];
+
+function exec(mod, script, fuel, opts = {}) {
+  const { overrides = [], grants = { customCommands: true, hostFs: true, realSleep: true }, customCommands = ["foo"], customExit = 0, customOut = "custom\n", customOutcome = "exit", files = {}, cancelAt = 0, checkDelay = false } = opts;
+  let engine;
+  const hooks = internal({ onEngine: e => { engine = e; } });
+  hooks.kernel.module = mod; new Bash({ [INTERNAL]: hooks });
+  const vfs = engine.Vfs.create(1000000n);
+  for (const [p, data] of Object.entries(files)) {
+    const dir = p.slice(0, p.lastIndexOf("/"));
+    if (dir) vfs.op({ tag: "mkdir", val: { path: enc(dir), recursive: true, mode: undefined } });
+    vfs.op({ tag: "write-file", val: { path: enc(p), data: data instanceof Uint8Array ? data : enc(data), offset: undefined, truncate: true, mode: undefined, mtimeMs: undefined } });
+  }
+  const shell = engine.Shell.create(vfs, { limits: { profile: "contain", overrides }, grants, customCommands, env: [], defaultLayout: false, trace: false, coverage: false });
+  const fiber = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false });
+  const calls = [];
+  let step = fiber.run(fuel), yields = 0;
+  for (let i = 0; i < 40000 && step.tag !== "done"; i++) {
+    if (step.tag === "out-of-fuel") { yields++; step = fiber.run(fuel); continue; }
+    assert.equal(step.tag, "host-call");
+    const { epoch, req } = step.val;
+    calls.push(req.tag === "custom-command" ? `custom:${req.val.name}:${req.val.args.map(dec).join(",")}` : req.tag);
+    if (checkDelay) {
+      assert.equal(fiber.run(fuel).tag, "out-of-fuel");
+      assert.throws(() => fiber.resume(epoch - 1n, { tag: "completed" }), { code: "stale-epoch" });
+      if (mod === candidate) assert.throws(() => fiber.resume(epoch, req.tag === "custom-command" ? { tag: "completed" } : { tag: "command-exit", val: 0 }), { code: "bad-state" });
+    }
+    if (cancelAt === calls.length) { step = { tag: "done", val: fiber.cancel("aborted") }; break; }
+    if (req.tag === "custom-command") {
+      if (customOutcome === "denied") step = fiber.resume(epoch, { tag: "denied" });
+      else if (customOutcome === "failed") step = fiber.resume(epoch, { tag: "failed", val: enc("boom\n") });
+      else {
+        const data = req.val.inputLen > 0n ? fiber.readCallInput(epoch, 0, 65536) : enc(customOut);
+        if (data.length > 0) fiber.pushCallData(epoch, "stdout", data);
+        step = fiber.resume(epoch, { tag: "command-exit", val: customExit });
+      }
+    } else if (req.tag === "sleep") step = fiber.resume(epoch, { tag: "completed" });
+    else assert.fail(`unexpected host req: ${req.tag}`);
+    if (checkDelay) assert.throws(() => fiber.resume(epoch, { tag: "completed" }), { code: step.tag === "done" ? "bad-state" : "stale-epoch" });
+  }
+  assert.equal(step.tag, "done", script);
+  const r = { exit: step.val.exitCode, status: step.val.status, calls, env: step.val.env.map(v => `${dec(v.name)}=${dec(v.value)}`), out: dec(fiber.takeStdout(65536)), err: dec(fiber.takeStderr(65536)) };
+  fiber[Symbol.dispose]?.(); vfs[Symbol.dispose]?.();
+  return { r, yields };
+}
+
+function compare(script, exit, stdout, opts = {}) {
+  const want = exec(shipped, script, fuels.at(-1), opts).r;
+  assert.equal(want.exit, exit, script);
+  if (stdout !== undefined) assert.equal(want.out, stdout, script);
+  for (const fuel of fuels) {
+    assert.deepEqual(exec(shipped, script, fuel, opts).r, want, `shipped ${script} @${fuel}`);
+    if (candidate) assert.deepEqual(exec(candidate, script, fuel, opts).r, want, `candidate ${script} @${fuel}`);
+  }
+}
+
+test("S6b nested argv, custom commands, and timeout match shipped across fuels", () => {
+  const opts = { files: { "/d/a": "1", "/d/b": "2" }, checkDelay: true };
+  for (const [s, out] of [
+    ["timeout 1 echo a", "a\n"], ["echo a | timeout 1 cat", "a\n"], ["timeout 1 foo", "custom\n"],
+    ["timeout 0.05 sleep 2; echo rc=$?", "rc=124\n"], ["timeout 1 sleep 0.05; echo rc=$?", "rc=0\n"],
+    ["timeout 0.05 timeout 0.2 sleep 1; echo rc=$?", "rc=124\n"], ["timeout -s TERM -k 1 1 echo a", "a\n"],
+    ["env A=1 echo a", "a\n"], ["env -u X echo a", "a\n"], ["X=1; env -i foo; echo $X", "custom\n1\n"],
+    ["echo a | xargs echo", "a\n"], ["echo \"a b\" | xargs -n 1", "a\nb\n"], ["echo \"x y\" | xargs -n 1 foo", "custom\ncustom\n"],
+    ["echo a | xargs -d '\\n' echo", "a\n"], ["find /d -type f -exec echo {} \\; | sort", "/d/a\n/d/b\n"],
+    ["find /d -type f -exec env echo {} \\; | sort", "/d/a\n/d/b\n"], ["find /d -type f -exec foo {} +", "custom\n"],
+    ["'time' echo a", "a\n"], ["timeout 1 sh -c 'echo inner; sleep 2; echo no'; echo rc=$?", "rc=124\n"],
+    ["timeout 1 sh -c 'exit 3'; echo rc=$?", "rc=3\n"], ["timeout 1 sh -c 'echo ok'; echo rc=$?", "ok\nrc=0\n"],
+    ["timeout 1 sh -c 'echo before; exit 5; echo after'; echo rc=$?", "before\nrc=5\n"],
+    ["env bash -c 'echo before; exit 5; echo after'; echo rc=$?", "before\nrc=5\n"],
+    ["env sh -c 'echo hi > /d/out.txt; exit 5; echo after'; echo rc=$?; cat /d/out.txt", "rc=5\nhi\n"],
+    ["env sh -c \"env sh -c 'echo deep; exit 5; echo deepafter'\"; echo rc=$?", "deep\nrc=5\n"],
+    ["(env sh -c 'exit 5; echo no'; echo rc=$?); echo outer=$?", "rc=5\nouter=0\n"],
+    ["timeout 1 sh -c 'set -u; echo $UNSET; echo after'; echo rc=$?", "rc=1\n"],
+    ["for i in 1 2 3; do env sh -c 'echo loop'; done", "loop\nloop\nloop\n"],
+    ["find /d -type f -exec sh -c 'echo \"$1\"' _ {} \\; | sort", "/d/a\n/d/b\n"],
+    ["env A=1 sh -c 'echo $A'; echo \"outer=[$A]\"", "1\nouter=[]\n"], ["env sh -c 'A=99'; echo \"outer=[$A]\"", "outer=[]\n"],
+    ["X=1; env -i sh -c 'echo \"[$X]\"'; echo outer=$X", "[]\nouter=1\n"],
+    ["env A=1 timeout 1 sh -c 'echo $A'; echo \"outer=[$A]\"", "1\nouter=[]\n"],
+    ["env A=1 B=2 sh -c 'env B=3 sh -c '\\''echo $A$B'\\'''; echo \"outer=[$A][$B]\"", "13\nouter=[][]\n"],
+    ["export A=0; env A=1 sh -c 'echo $A; A=9'; echo \"outer=$A\"", "1\nouter=0\n"],
+    ["export A=0; env -u A sh -c 'echo \"[$A]\"'; echo \"outer=$A\"", "[]\nouter=0\n"],
+    ["export A=0 B=9; env -i B=2 sh -c 'echo \"[$A][$B]\"'; echo \"outer=$A/$B\"", "[][2]\nouter=0/9\n"],
+    ["export A=0; env A=1 sh -c 'echo $A; exit 5; echo no'; echo \"rc=$? A=$A\"", "1\nrc=5 A=0\n"],
+  ]) compare(s, 0, out, opts);
+  for (const [body, out] of [
+    ["if true; then exit 7; fi; echo after", "rc=7\n"], ["for i in 1 2; do exit 4; done; echo after", "rc=4\n"],
+    ["{ exit 6; }; echo after", "rc=6\n"], ["while true; do exit 9; done; echo after", "rc=9\n"],
+    ["exit abc; echo after", "rc=2\n"], ["false; exit; echo after", "rc=1\n"], ["command exit 5; echo after", "rc=5\n"],
+    ["builtin exit 5; echo after", "rc=5\n"], ["(exit 6); echo after", "after\nrc=0\n"], ["echo $(exit 6); echo after", "\nafter\nrc=0\n"],
+    ["exit 5 | cat; echo after", "after\nrc=0\n"], ["return 5; echo after", "after\nrc=0\n"], ["return", "rc=1\n"],
+    ["set -u; echo $UNSET; echo after", "rc=1\n"], ["echo a; echo ${UNSET?boom}; echo b", "a\nrc=1\n"], ["", "rc=0\n"],
+  ]) compare(`env sh -c '${body}'; echo rc=$?`, 0, out, opts);
+  for (const [s, ex, out, o] of [
+    ["timeout 1 foo; echo rc=$?", 0, "rc=126\n", { grants: { customCommands: false, hostFs: true, realSleep: true } }],
+    ["timeout 1 foo; echo rc=$?", 0, "custom\nrc=7\n", { customExit: 7 }],
+    ["timeout 1 foo; echo rc=$?", 0, "rc=126\n", { customOutcome: "denied" }],
+    ["timeout 1 foo; echo rc=$?", 0, "rc=1\n", { customOutcome: "failed" }],
+    ["timeout 1 echo a", 126, "", { overrides: [{ name: "maxExecDepth", value: 0n }] }],
+    ["timeout 1 echo a", 126, "", { overrides: [{ name: "maxCommandCount", value: 1n }] }],
+    ["timeout 1 foo; timeout 1 foo", 124, "", { cancelAt: 1 }],
+    ["timeout 1 foo; timeout 1 foo", 124, "custom\n", { cancelAt: 2 }],
+    ["timeout 10 sleep 10", 124, "", { cancelAt: 1 }],
+  ]) compare(s, ex, out, { ...opts, ...o });
+  const longScript = `timeout 1 echo ${"z".repeat(10000)}`;
+  compare(longScript, 0, `${"z".repeat(10000)}\n`, { checkDelay: false });
+  if (candidate) assert.ok(exec(candidate, longScript, 1n).yields > 10);
+});
+
+if (candidate) test("S6b standalone bash/sh, B1 nested targets, B2 custom precedence, and fuzz", () => {
+  const b2Files = { "/d/s.sh": "echo sourced\n", "/d/a": "1" };
+  const rejectRows = [
+    ["echo pre; bash -c 'echo a'"], ["echo pre; sh -c 'echo a'"], ["env A=1 eval 'echo hi'"], ["env env eval 'echo hi'"],
+    ["CMD=eval; echo PRE; env $CMD 'echo hi'"], ["env a b"], ["! env \"$@\" set -o pipefail; echo $?"],
+    ["env A=1 B=2 sh -c 'env B=3 sh -c \"echo $A$B\"'; echo \"outer=[$A][$B]\""],
+    ...[
+      "env eval 'echo hi'", "timeout 1 eval 'echo hi'", "env source /d/s.sh", "env . /d/s.sh", "echo 'echo hi' | xargs eval",
+      "find /d -type f -exec eval 'echo hi' \\;", "timeout 1 /d/s.sh", "env /d/s.sh", "env no_such_cmd_s6b",
+      "env -u FOO eval 'echo hi'", "timeout -k 1 -s TERM 1 eval 'echo hi'", "echo hi | xargs -n 1 eval",
+      "find /d -type f -exec env eval 'echo hi' \\;", "command env eval 'echo hi'", "env compgen -c", "'time' eval 'echo hi'",
+      "env -S 'eval echo hi'", "env sh -c 'set -e; false'", "timeout 1 sh -c 'set -e; false'", "env bash -c 'set -e; false'",
+      "X='set -e; false'; env sh -c \"$X\"", "env sh -c 'eval echo hi'", "env sh -c 'echo inner1; set -e; false'",
+      "env sh -c 'env sh -c \"set -e; false\"'", "timeout 1 sh -c 'if'; echo rc=$?", "env sh -c", "env sh", "env sh /d/s.sh",
+      "echo hi | xargs sh -c", "echo 'set -e; false' | xargs -I {} sh -c '{}'", "find /d -type f -exec sh -c '{}' \\;",
+      "'time' sh -c 'set -e; false'",
+    ].map(s => [`echo PRE; ${s}`]),
+    ["echo PRE; source /d/s.sh", ["source"]], ["echo PRE; env source /d/s.sh", ["source"]],
+    ["echo PRE; . /d/s.sh", ["."]], ["echo PRE; eval 'echo hi'", ["eval"]], ["echo PRE; alias a=b", ["alias"]],
+  ];
+  for (const [s, customCommands = ["foo"]] of rejectRows) for (const fuel of fuels) {
+    const { r } = exec(candidate, s, fuel, { customCommands, files: b2Files });
+    assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err], [2, "completed", "", [], "sh2: unsupported\n"], `${s} @${fuel}`);
+  }
+  for (const [cmds, s, out] of [
+    [["echo"], "echo hi", "custom\n"], [["env"], "env eval 'echo hi'", "custom\n"],
+    [["unset"], "X=1; unset X; echo \"[$X]\"", "[]\n"], [["command"], "command echo hi", "hi\n"], [["sh"], "sh -c 'echo hi'", "custom\n"],
+  ]) compare(s, 0, out, { customCommands: cmds, files: b2Files });
+  const grammar = [
+    "echo a", "foo", "timeout 1 echo b", "timeout 0.05 sleep 1", "timeout 1 foo", "env A=1 echo c", "env -i foo",
+    "env eval 'echo x'", "timeout 1 eval 'echo x'", "echo x | xargs echo", "echo y | xargs foo", "echo z | xargs eval",
+    "find /d -type f -exec echo {} +", "find /d -type f -exec eval {} \\;", "'time' echo t", ";", "&&", "||", "|",
+  ];
+  let seed = 0x6b6b4321;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const opts = { files: { "/d/a": "1" }, customOut: "F\n" };
+  for (let i = 0; i < 200; i++) {
+    let s = "";
+    for (let j = 0, n = 1 + Math.floor(rng() * 4); j < n; j++) s += (j ? " " : "") + grammar[Math.floor(rng() * grammar.length)];
+    const fuel = fuels[i % fuels.length], cur = exec(candidate, s, fuel, opts).r;
+    if (cur.err === "sh2: unsupported\n") assert.deepEqual([cur.exit, cur.status, cur.out, cur.calls], [2, "completed", "", []], s);
+    else if (cur.err.startsWith("bash: syntax error:") && cur.calls.length === 0 && cur.out === "" && cur.exit === 2) assert.equal(cur.status, "completed", s);
+    else assert.deepEqual(cur, exec(shipped, s, fuel, opts).r, `${s} @${fuel}`);
+  }
+});
