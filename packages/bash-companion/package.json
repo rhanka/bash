@@ -16,6 +16,10 @@
     "./prefixes": {
       "types": "./types/index.d.ts",
       "default": "./src/prefixes.js"
+    },
+    "./utils": {
+      "types": "./types/index.d.ts",
+      "default": "./src/utils/index.js"
     }
   },
   "files": [
