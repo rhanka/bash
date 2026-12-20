@@ -4970,3 +4970,6 @@ impl Fiber {
 #[cfg(feature = "bc2")]
 #[path = "bc2/redir.rs"]
 pub(super) mod bc_redir;
+#[cfg(feature = "bc2")]
+#[path = "bc2/nested.rs"]
+mod bc_nested;
