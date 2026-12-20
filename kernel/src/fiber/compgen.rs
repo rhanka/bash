@@ -15,7 +15,7 @@ const MODE_F: u8 = 1;
 const MODE_C: u8 = 2;
 const MODE_W: u8 = 3;
 
-enum Advance {
+pub(in crate::fiber) enum Advance {
     Pushed,
     Yielded,
     Finished(i32),
@@ -23,7 +23,7 @@ enum Advance {
 
 /// Continuation payload for `-F`, `-C` and suspended `-W` word jobs (spec 3.2 rule 8).
 /// The `sv_*` fields hold the saved `COMP_*`/`COMPREPLY` slots for `-F` (inlined for size).
-pub(super) struct CompgenCollect {
+pub(in crate::fiber) struct CompgenCollect {
     pub(super) discard: bool,
     mode: u8,
     word: Option<KBytes>,
@@ -141,7 +141,7 @@ impl Fiber {
 
     /// Charges `bytes` prospectively, then copies it into `out`.
     #[inline(never)]
-    fn compgen_push_charged(&self, out: &mut KVec<KBytes>, bytes: &[u8]) -> Result<(), Fail> {
+    pub(in crate::fiber) fn compgen_push_charged(&self, out: &mut KVec<KBytes>, bytes: &[u8]) -> Result<(), Fail> {
         self.charge_work(1 + (bytes.len() / BYTE_CHUNK) as u64)?;
         out.try_push(bytes_in(bytes, &self.live)?)?;
         Ok(())
@@ -303,7 +303,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_finish(&mut self, st: &mut CompgenCollect, preserve: bool) -> Result<i32, Fail> {
+    pub(in crate::fiber) fn compgen_finish(&mut self, st: &mut CompgenCollect, preserve: bool) -> Result<i32, Fail> {
         let cands = core::mem::replace(&mut st.candidates, KVec::new_in(&self.live));
         let extglob = self.shopt.extglob;
         let mut printed = 0i64;
@@ -420,7 +420,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_advance(&mut self, st: &mut CompgenCollect) -> Result<Advance, Fail> {
+    pub(in crate::fiber) fn compgen_advance(&mut self, st: &mut CompgenCollect) -> Result<Advance, Fail> {
         if st.pieces_on {
             loop {
                 let Some(raw) = st.pieces.get(st.piece_idx).map(|p| p.as_slice()) else { break };
@@ -476,6 +476,12 @@ impl Fiber {
                     st.piece_idx += 1;
                     continue;
                 }
+                #[cfg(feature = "bc2")]
+                if self.vm.bc.active() {
+                    let collect = self.compgen_swap(st)?;
+                    self.bc_comp_start_w(text, collect)?;
+                    return Ok(Advance::Pushed);
+                }
                 let mut collect = self.compgen_swap(st)?;
                 collect.mode = MODE_W;
                 collect.prog = prog;
@@ -503,6 +509,24 @@ impl Fiber {
         let Some(fname) = st.func.as_ref().map(|f| bytes_in(f, &self.live)).transpose()? else {
             return Ok(false);
         };
+        #[cfg(feature = "bc2")]
+        if self.vm.bc.active() {
+            let Some(body) = self.bc_fn(&fname) else { return Ok(false); };
+            let word2 = match st.word.as_ref() {
+                Some(w) => bytes_in(w, &self.live)?,
+                None => bytes_in(b"", &self.live)?,
+            };
+            let mut collect = self.compgen_swap(st)?;
+            collect.mode = MODE_F;
+            self.compgen_fill_saved(&mut collect)?;
+            self.compgen_setup_comp()?;
+            let mut fargs = KVec::new_in(&self.live);
+            self.compgen_push_copy(&mut fargs, b"compgen")?;
+            fargs.try_push(word2)?;
+            self.compgen_push_copy(&mut fargs, b"")?;
+            self.bc_comp_start_f(body, fname, fargs, collect)?;
+            return Ok(true);
+        }
         if self.vm.functions.get(&fname).is_none() {
             return Ok(false);
         }
@@ -540,6 +564,12 @@ impl Fiber {
         };
         match self.compgen_ast_parse(&cmd) {
             Ok(_) => {
+                #[cfg(feature = "bc2")]
+                if self.vm.bc.active() {
+                    let collect = self.compgen_swap(st)?;
+                    self.bc_comp_start_c(cmd, collect)?;
+                    return Ok(true);
+                }
                 let idx = self.vm.pipes.len();
                 self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
                 let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
@@ -653,6 +683,10 @@ impl Fiber {
                 Ok(())
             }
             b"function" => {
+                #[cfg(feature = "bc2")]
+                if self.vm.bc.active() {
+                    return self.bc_compgen_fns(out);
+                }
                 for name in self.vm.functions.keys() {
                     self.compgen_push_charged(out, name)?;
                 }
@@ -1028,7 +1062,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_restore_comp(&mut self, c: &CompgenCollect) -> Result<(), Fail> {
+    pub(in crate::fiber) fn compgen_restore_comp(&mut self, c: &CompgenCollect) -> Result<(), Fail> {
         for (name, saved) in [
             (b"COMP_CWORD".as_slice(), &c.sv_cword),
             (b"COMP_POINT".as_slice(), &c.sv_point),
@@ -1075,7 +1109,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_collect_reply(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
+    pub(in crate::fiber) fn compgen_collect_reply(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let mut vals: Option<KVec<KBytes>> = None;
         if let Some(arr) = self.arrays.arrays.get(b"COMPREPLY".as_slice()) {
             match arr {
@@ -1121,6 +1155,39 @@ impl Fiber {
         }
     }
 
+    #[cfg(feature = "bc2")]
+    pub(in crate::fiber) fn compgen_finish_bc_word(&mut self, st: &mut CompgenCollect, fields: &[KBytes]) -> Result<(), Fail> {
+        for f in fields.iter() {
+            if st.word.as_ref().is_none_or(|w| f.starts_with(w)) {
+                self.compgen_push_cand(st, f)?;
+            }
+        }
+        st.piece_idx += 1;
+        Ok(())
+    }
+
+    pub(in crate::fiber) fn compgen_drain_pipe(&mut self, c: &mut CompgenCollect, idx: usize) -> Result<(), Fail> {
+        let pipe = if idx < self.vm.pipes.len() { self.vm.pipes.remove(idx) } else { KChunks::new_in(&self.live) };
+        let mut data = KBytes::new_in(&self.live);
+        for chunk in pipe.chunks() {
+            self.charge_work(1 + (chunk.len() / BYTE_CHUNK) as u64)?;
+            data.try_extend_from_slice(chunk)?;
+        }
+        let mut start = 0usize;
+        for i in 0..data.len() {
+            if data[i] == b'\n' {
+                let line = bytes_in(&data[start..i], &self.live)?;
+                self.compgen_push_cand(c, &line)?;
+                start = i + 1;
+            }
+        }
+        if start < data.len() {
+            let line = bytes_in(&data[start..], &self.live)?;
+            self.compgen_push_cand(c, &line)?;
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     pub(super) fn compgen_continue(&mut self, c: KBox<CompgenCollect>) -> Result<Option<Step>, Fail> {
         let mut c = KBox::into_inner(c);
@@ -1158,28 +1225,8 @@ impl Fiber {
                 if c.has_fd1 {
                     self.fds.std[1] = core::mem::replace(&mut c.saved_fd1, FdEntry::Stdout);
                 }
-                let pipe = if c.pipe < self.vm.pipes.len() {
-                    self.vm.pipes.remove(c.pipe)
-                } else {
-                    KChunks::new_in(&self.live)
-                };
-                let mut data = KBytes::new_in(&self.live);
-                for chunk in pipe.chunks() {
-                    self.charge_work(1 + (chunk.len() / BYTE_CHUNK) as u64)?;
-                    data.try_extend_from_slice(chunk)?;
-                }
-                let mut start = 0usize;
-                for i in 0..data.len() {
-                    if data[i] == b'\n' {
-                        let line = bytes_in(&data[start..i], &self.live)?;
-                        self.compgen_push_cand(&mut c, &line)?;
-                        start = i + 1;
-                    }
-                }
-                if start < data.len() {
-                    let line = bytes_in(&data[start..], &self.live)?;
-                    self.compgen_push_cand(&mut c, &line)?;
-                }
+                let pipe = c.pipe;
+                self.compgen_drain_pipe(&mut c, pipe)?;
                 if c.discard {
                     self.compgen_finish(&mut c, true)?;
                     return Ok(None);
