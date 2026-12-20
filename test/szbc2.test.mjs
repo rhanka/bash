@@ -566,10 +566,10 @@ if (candidate) test("SZ-BC2 S2a-3 stage A hand, rejection and 2,000 generated se
   }
   const unsupA = loadSet(new URL("../proto/bc/corpus/hand/unsupported.jsonl", import.meta.url)).filter(c => c.stage === "A");
   assert.equal(unsupA.length, 16);
-  // Stage B and S6a constructs admitted by the candidate must match the shipped engine.
+  // Stage B, S5c and S6a constructs admitted by the candidate must match the shipped engine.
   const admitted = new Set(["a/unsupported-until", "a/unsupported-echo-n", "a/unsupported-arith", "a/unsupported-dbracket",
     "a/unsupported-heredoc", "a/unsupported-group", "a/unsupported-subshell", "a/unsupported-case", "a/unsupported-param-default",
-    "a/unsupported-function",
+    "a/unsupported-function", "a/unsupported-cmdsub",
     // S2c-2 / S6a: literal host-mount and descriptor redirections.
     "a/unsupported-redirect-out", "a/unsupported-append", "a/unsupported-redirect-in", "a/unsupported-fd"]);
   for (const c of unsupA) {
@@ -623,7 +623,7 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
     compare("[[ a == a ]] && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
   }
   for (const script of ["[[ a == ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
-    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$((echo a) )\"", "echo ${u:-$(echo x)}", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\""]) {
+    "echo \"$(echo #)\"", "echo \"$((echo a) )\"", "echo ${u:-$(echo x)}", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\""]) {
     if (!candidate) break;
     const r = run(candidate, "foo; " + script, 1n);
     assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);

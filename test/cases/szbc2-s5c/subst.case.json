@@ -1,0 +1,36 @@
+{
+  "id": "szbc2-s5c/subst",
+  "title": "S5c command substitutions and backquotes: split and glob, nesting, escapes, here-docs, statuses, redirects in bodies",
+  "steps": [
+    {
+      "script": "echo $(echo a  b) x$(printf \"a\\n\\nb\\n\\n\")y; echo a $(true) b; echo \"a$(echo)b\" a$(echo)b; echo $(echo -n \"\")x"
+    },
+    {
+      "script": "touch a1 a2; echo $(echo \"a*\") \"$(echo \"a*\")\" `echo \"a?\"`; for i in $(echo 1 2) `echo 3`; do echo $i; done"
+    },
+    {
+      "script": "echo `echo a` \"`echo b`\"`echo c`; x=`echo a  b`; echo \"$x\" `echo \"a  b\"` \"`echo \"a  b\"`\""
+    },
+    {
+      "script": "x=1; echo `echo \\$x` `echo \\`echo n\\`` \"`echo \\\"q\\\"`\" `echo \\\\\\\\` `printf \"a\\tb\"`"
+    },
+    {
+      "script": "echo `echo $(echo m)` $(echo `echo n`) \"$(echo \"$(echo \"$(echo i)\")\")\""
+    },
+    {
+      "script": "[[ `echo a` == a ]] && echo y; case $(echo b) in b) echo B;; esac; x=1; echo $(x=2; echo $x) $x\ncat <<E\na `echo b` $(echo c)\nE"
+    },
+    {
+      "script": "echo $(exit 3) $?; x=`exit 4`; echo $?; echo $(false) $?; x=$(false) y=$(true); echo $?; x=$(true) y=$(false); echo $?"
+    },
+    {
+      "script": "IFS=x; echo $(echo axbxc) \"$(echo axb)\"; IFS=\" \"; set -- $(echo p q); echo $# $2"
+    },
+    {
+      "script": "echo x > f; echo $(cat < f) \"`cat <f`\"; echo $(echo a > o) \"$(echo b >> o)\"; cat o; x=$(cat < /nofile); echo $? \"$x\""
+    },
+    {
+      "script": "f(){ echo fn$1; }; echo $(f 1) `f 2`; echo $(echo abc | cat | cat); echo $(for i in 1 2; do echo $i; done)"
+    }
+  ]
+}

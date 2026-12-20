@@ -2,7 +2,7 @@
 use super::*;
 use super::arrays::{arr_list, ArrR, Stash, F_FIRST};
 use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
-use crate::fiber::array::I_LOOP_ITER;
+use crate::fiber::array::{I_LOOP_ITER, I_SUBST_DEPTH};
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
 use crate::fiber::param::{push_escaped, Kind, Seg};
@@ -11,6 +11,7 @@ use crate::util::bytes_in;
 
 mod forms;
 mod func;
+mod proc;
 
 const COVER: [&str; 4] = ["bash:cmd:If", "bash:cmd:While", "bash:cmd:Until", "bash:cmd:For"];
 
@@ -63,7 +64,9 @@ pub(super) struct Run {
     // A condition keeps primary results private until its end publishes the last.
     truth: i32, cmp: usize,
     // A substitution's run holds its parent; the parent receives the capture.
-    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool, pub(super) abort: bool, loops: KVec<Loop>,
+    parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool,
+    // A process capture keeps its descriptor and the prior status; a command owns the descriptors it took.
+    proc: Option<(u32, i32)>, procs: u64, pub(super) abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
     pub(super) undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, pub(super) fd0: bool, pub(super) fd0_dup: bool, redir_err: bool,
     // A shared redirection setup parked on a host exchange.
@@ -83,7 +86,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
+            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, proc: None, procs: 0, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, fd0_dup: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
             calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None, brace: None }
@@ -253,6 +256,7 @@ impl Fiber {
                 if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
                     if i.op == STATUS && i.a == code::ASSIGNED && r.redir_err { self.last_arg = None; }
                     self.bc_restore_fds();
+                    self.bc_proc_end();
                     let r = &mut self.vm.bc.run;
                     (r.abort, r.started, r.subst, r.fd0, r.fd0_dup, r.redir_err, self.last_exit) = (false, false, false, false, false, false, 1);
                 }
@@ -371,12 +375,16 @@ impl Fiber {
                     (r.started, r.fd0, r.fd0_dup, r.redir_err, next) = (false, false, false, false, i.a);
                 }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
+                    let pc = r.pc;
+                    let is_proc = i.a & 2 != 0;
+                    self.bc_subst_depth(is_proc)?;
+                    let proc = if is_proc { Some((self.bc_proc_open()?, self.last_exit)) } else { None };
                     self.bc_enter_subst()?;
                     let r = &mut self.vm.bc.run;
-                    let pc = r.pc;
+                    if let Some((fd, _)) = proc { r.procs |= 1u64 << fd; }
                     let parent = core::mem::replace(r, Run::new(&self.live));
                     let r = &mut self.vm.bc.run;
-                    (r.parent, r.pc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc);
+                    (r.parent, r.pc, r.proc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc, proc);
                     r.pipes.try_push(Pipe { input: None, stage: None })?;
                     continue;
                 }
@@ -389,15 +397,24 @@ impl Fiber {
                     res?;
                     if !buf.is_empty() { continue; }
                     let mut out = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
-                    out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+                    let proc = r.proc;
+                    if proc.is_none() {
+                        out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+                        // The captured text obeys the string limit like shipped, in UTF-16 units.
+                        let lim = self.shell.lim.vals[I_STRING_LENGTH];
+                        if out.len() as u64 > lim.saturating_mul(3) || (out.len() as u64 > lim && syntax::utf16_len(&out) > lim) { return Err(Fail::StringLength); }
+                    }
                     self.bc_leave_subst();
-                    let lim = self.shell.lim.vals[I_STRING_LENGTH];
-                    if out.len() as u64 > lim && syntax::utf16_len(&out) > lim { return Err(Fail::StringLength); }
                     let r = &mut self.vm.bc.run;
                     *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
                     let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(r.pc)?;
                     if c.op != CHILD { return Err(Invalid.into()); }
-                    (r.pc, r.cap, r.subst) = (c.b.checked_add(10).ok_or(Invalid)?, Some(out), true);
+                    let pc = c.b.checked_add(10).ok_or(Invalid)?;
+                    // A process capture hands back its path and keeps the prior status.
+                    if let Some((fd, st)) = proc {
+                        let path = self.bc_proc_fill(fd, &out)?;
+                        (self.vm.bc.run.pc, self.vm.bc.run.cap, self.last_exit) = (pc, Some(path), st);
+                    } else { (r.pc, r.cap, r.subst) = (pc, Some(out), true); }
                     continue;
                 }
                 _ => return Err(Invalid.into()),
@@ -776,7 +793,8 @@ impl Fiber {
         if let Some(e) = span.strip_prefix(b"((").and_then(|e| e.strip_suffix(b"))")) {
             return self.bc_step(|f| f.eval_arith_text(e));
         }
-        if span.first() == Some(&b'(') { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
+        if matches!(span.first(), Some(b'(' | b'`')) { return Ok(self.vm.bc.run.cap.take().ok_or(Invalid)?); }
+        if let Some(name) = span.strip_prefix(b"<") { return self.bc_shorthand(name.trim_ascii_start()); }
         // `${#name}` is a length; a bare `$#` stays the positional count via `scalar`.
         if let Some(rest) = span.strip_prefix(b"#") {
             if !rest.is_empty() { return self.bc_step(|f| super::arrays::bc_length(f, rest)); }
@@ -841,6 +859,7 @@ impl Fiber {
             (self.stdin, self.fds.std[0]) = (prior, fd0);
         }
         self.bc_restore_fds();
+        self.bc_proc_end();
     }
 
     pub(super) fn bc_restore_fds(&mut self) {
