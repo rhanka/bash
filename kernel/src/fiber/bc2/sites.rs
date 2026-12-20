@@ -704,3 +704,50 @@ pub(in super::super) fn analyze(
     Ok(c.report)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::super::super::sites::Report;
+    use crate::mem::{Budget, LimitId};
+
+    #[test]
+    fn bc2_sites_pilot_and_b1_b2_shapes() -> Result<(), &'static str> {
+        let budget = Budget::root(LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
+        for (src, pilot) in [
+            ("printf x > '../scratch//a/../note'", true), ("printf x > /scratch/dir/file", false),
+            ("printf x > /scratch-sibling/dir/file", true), ("printf x > 'source note'", true),
+            ("printf x 2> /scratch/a", false), ("printf x >> /scratch/a", false),
+            ("printf x > /scratch/a > /scratch/b", false), ("printf x > \"$target\"", false),
+            ("printf '%s' \"$VAR\"", true), ("printf '%s' \"${VAR}\"", true),
+            ("printf \"$FMT\" value", false), ("! ! pwd", false), ("printf $\"x\"", false),
+            ("printf '%s' $HOME", false), ("printf '%s' $1", false), ("printf '%s' $@", false),
+            ("printf '%s' $*", false), ("printf %s $HOME", false), ("printf '%s' \"$1\"", false),
+            ("printf '%s' \"$@\"", false), ("printf '%s' \"$*\"", false), ("printf '%s' *.rs", false),
+            ("printf '%s' ?", false), ("printf '%s' [a-z]", false), ("printf '%s' ~", false),
+            ("printf '%s' ~/x", false), ("printf '%s' a{b,c}", false), ("printf '%s' {1..3}", false),
+            ("printf '%s' @(a)", false), ("printf '%s' +(a)", false), ("printf '%s' *(a)", false),
+            ("printf '%s' ?(a)", false), ("pwd |", false), ("pwd |&", false), ("pwd | ; ls", false),
+            ("echo hi 1> /scratch/a", true), ("echo hi 4294967295> /scratch/a", false),
+            ("echo hi 4294967297> /scratch/a", false), ("echo hi 18446744073709551616> /scratch/a", false),
+            ("echo {x} y > /scratch/a", true), ("echo a!(b)", false), ("[[ a == !(b) ]]", false),
+            ("[[ !(a) ]]", false), ("[[ -n == b ]]", false), ("[[ a < b ]]", false),
+            ("[[ ( a ) ]]", false), ("[[ \"!\" == ! ]]", false), ("pwd |\ncat", true),
+            ("pwd |\n", false), ("if true; then pwd |; fi", false),
+        ] {
+            let r = Report::analyze(src.as_bytes(), 1 << 20, &budget, &mut |_| Ok(())).map_err(|_| src)?;
+            if r.pilot != pilot { return Err(src); }
+        }
+        for bad in [
+            "| pwd", "|", "| ", "|& pwd", "pwd | | cat", "( | pwd )", "if true; then | pwd; fi",
+            "&& pwd", "|| pwd", "& pwd", "echo !(a)", "echo !(a|b)", "ls !(*.rs)", "echo !(a)b",
+            "printf '%s' !(a)", "echo ! (a)", "echo (a)", "[[ $a $b ]]", "[[ a b ]]",
+            "if true; then ); fi", "{ ); }",
+        ] {
+            if Report::analyze(bad.as_bytes(), 1 << 20, &budget, &mut |_| Ok(())).is_ok() { return Err(bad); }
+        }
+        for opq in ["echo )", "echo x )", ")", "(echo x))", "!(a)", "! (a)"] {
+            let r = Report::analyze(opq.as_bytes(), 1 << 20, &budget, &mut |_| Ok(())).map_err(|_| opq)?;
+            if !r.opaque || r.pilot { return Err(opq); }
+        }
+        Ok(())
+    }
+}
