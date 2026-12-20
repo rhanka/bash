@@ -1,16 +1,20 @@
 //! Static command-site analysis over the runtime parser's arenas.
-use super::syntax::{identifier, ANALYSIS_ARGV, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, Error, BraceItem, ParamOp, RedirOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
+#[cfg(any(test, not(feature = "bc2")))]
+use super::syntax::{identifier, ANALYSIS_ARGV, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, BraceItem, ParamOp, RedirOp, RedirTarget, SimpleCmd, WordId, WordPart};
+use super::syntax::{Error, Span};
 use crate::mem::{Budget, KBytes, KVec};
 
 pub(crate) const SOURCE_CAP: usize = 16_384;
 const FIELD_CAP: usize = 1024;
 
+#[cfg(any(test, not(feature = "bc2")))]
 pub(super) struct Folded {
     pub value: Option<KBytes>,
     pub pilot: bool,
     pub opaque: bool,
 }
 
+#[cfg(any(test, not(feature = "bc2")))]
 struct Fold {
     data: [u8; FIELD_CAP],
     len: usize,
@@ -19,6 +23,7 @@ struct Fold {
     opaque: bool,
 }
 
+#[cfg(any(test, not(feature = "bc2")))]
 impl Fold {
     fn parts(
         &mut self,
@@ -65,6 +70,7 @@ impl Fold {
     }
 }
 
+#[cfg(any(test, not(feature = "bc2")))]
 pub(super) fn fold(
     ast: &Ast,
     word: WordId,
@@ -93,6 +99,7 @@ pub(super) fn fold(
     Ok(Folded { value, pilot: state.pilot, opaque: state.opaque })
 }
 
+#[cfg(any(test, not(feature = "bc2")))]
 const SITE_CAP: usize = 128;
 
 pub(super) struct Site {
@@ -109,6 +116,7 @@ pub(super) struct Report {
     pub sites: KVec<Site>,
 }
 
+#[cfg(any(test, not(feature = "bc2")))]
 enum Edge {
     List(Span),
     Command(CmdId, Span),
@@ -118,6 +126,7 @@ enum Edge {
     Cond(CondId, Span),
 }
 
+#[cfg(any(test, not(feature = "bc2")))]
 struct Walker<'a, 'w> {
     pending: KVec<Edge>,
     functions: KVec<Span>,
@@ -138,6 +147,7 @@ impl Report {
         #[cfg(not(feature = "bc2"))] { let ast = Ast::parse_analysis(source, heredoc_limit, budget, work)?; Self::walk(&ast, work) }
     }
 
+    #[cfg(any(test, not(feature = "bc2")))]
     pub(super) fn walk(ast: &Ast, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Self, Error> {
         let mut walker = Walker {
             pending: KVec::new_in(ast.bytes.budget()),
@@ -178,6 +188,7 @@ impl Report {
     }
 }
 
+#[cfg(any(test, not(feature = "bc2")))]
 impl Walker<'_, '_> {
     fn charge(&mut self, units: u64) -> Result<(), Error> {
         (self.work)(units).map_err(|()| Error::Work)
