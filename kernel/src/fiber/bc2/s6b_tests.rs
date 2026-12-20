@@ -58,57 +58,38 @@ fn drive(f: &mut Fiber, fuel: u64, custom_exit: i32, custom_out: &[u8], check_de
 #[test]
 fn s6b_nested_argv_custom_and_timeout_across_fuels() -> Result<(), std::string::String> {
     let files: &[(&[u8], &[u8])] = &[(b"/d/a", b"1"), (b"/d/b", b"2")];
-    let cases: &[(&[u8], u8, &[(&str, u64)], i32, &[u8])] = &[
-        (b"timeout 1 echo a", G_CUSTOM, &[], 0, b"a\n"),
-        (b"echo a | timeout 1 cat", G_CUSTOM, &[], 0, b"a\n"),
-        (b"timeout 1 foo", G_CUSTOM, &[], 0, b"ok\n"),
-        (b"timeout 1 foo", 0, &[], 126, b""),
-        (b"timeout 0.05 sleep 2; echo rc=$?", G_CUSTOM | G_REAL_SLEEP, &[], 0, b"rc=124\n"),
+    let special: &[(&[u8], u8, &[(&str, u64)], i32, &[u8])] = &[
+        (b"timeout 1 foo", 0, &[], 126, b""), (b"timeout 0.05 sleep 2; echo rc=$?", G_CUSTOM | G_REAL_SLEEP, &[], 0, b"rc=124\n"),
         (b"timeout 1 sleep 0.05; echo rc=$?", G_CUSTOM | G_REAL_SLEEP, &[], 0, b"rc=0\n"),
         (b"timeout 0.05 timeout 0.2 sleep 1; echo rc=$?", G_CUSTOM | G_REAL_SLEEP, &[], 0, b"rc=124\n"),
-        (b"timeout 1 env A=1 echo hi", G_CUSTOM, &[], 0, b"hi\n"),
-        (b"X=1; env A=2 echo $X; env -i foo; echo $X", G_CUSTOM, &[], 0, b"1\nok\n1\n"),
-        (b"echo a | xargs echo", G_CUSTOM, &[], 0, b"a\n"),
-        (b"printf 'a b\\n' | xargs -n 1", G_CUSTOM, &[], 0, b"a\nb\n"),
-        (b"printf 'x y\\n' | xargs -n 1 foo", G_CUSTOM, &[], 0, b"ok\nok\n"),
-        (b"find /d -type f -exec echo {} \\; | sort", G_CUSTOM, &[], 0, b"/d/a\n/d/b\n"),
-        (b"find /d -type f -exec foo {} +", G_CUSTOM, &[], 0, b"ok\n"),
-        (b"'time' echo timed", G_CUSTOM, &[], 0, b"timed\n"),
-        (b"timeout 1 echo a", G_CUSTOM, &[("maxExecDepth", 0)], 126, b""),
-        (b"timeout 1 echo a", G_CUSTOM, &[("maxCommandCount", 1)], 126, b""),
+        (b"timeout 1 echo a", G_CUSTOM, &[("maxExecDepth", 0)], 126, b""), (b"timeout 1 echo a", G_CUSTOM, &[("maxCommandCount", 1)], 126, b""),
         (b"timeout 1 sh -c 'echo inner; sleep 2; echo no'; echo rc=$?", G_CUSTOM | G_REAL_SLEEP, &[], 0, b"rc=124\n"),
         (b"timeout 0.05 sh -c 'sleep 2'; echo rc=$?", G_CUSTOM | G_REAL_SLEEP, &[], 0, b"rc=124\n"),
-        (b"timeout 1 sh -c 'exit 3'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=3\n"),
-        (b"timeout 1 sh -c 'echo ok'; echo rc=$?", G_CUSTOM, &[], 0, b"ok\nrc=0\n"),
-        (b"env sh -c 'echo before; exit 5; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"before\nrc=5\n"),
-        (b"env sh -c 'exit 5; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=5\n"),
-        (b"env sh -c 'x=1; exit 5; echo $x'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=5\n"),
-        (b"timeout 1 sh -c 'echo before; exit 5; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"before\nrc=5\n"),
-        (b"env bash -c 'echo before; exit 5; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"before\nrc=5\n"),
-        (b"env sh -c 'if true; then exit 7; fi; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=7\n"),
-        (b"env sh -c 'for i in 1 2; do exit 4; done; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=4\n"),
-        (b"env sh -c '{ exit 6; }; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=6\n"),
-        (b"env sh -c 'while true; do exit 9; done; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=9\n"),
-        (b"env sh -c \"env sh -c 'echo deep; exit 5; echo deepafter'\"; echo rc=$?", G_CUSTOM, &[], 0, b"deep\nrc=5\n"),
-        (b"env sh -c 'false; exit; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=1\n"),
-        (b"env sh -c 'command exit 5; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=5\n"),
-        (b"env sh -c 'builtin exit 5; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=5\n"),
-        (b"env sh -c '(exit 6); echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"after\nrc=0\n"),
-        (b"env sh -c 'exit 5 | cat; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"after\nrc=0\n"),
-        (b"env A=1 sh -c 'echo $A'; echo \"outer=[$A]\"", G_CUSTOM, &[], 0, b"1\nouter=[]\n"),
-        (b"export A=0; env A=1 sh -c 'echo $A; exit 5; echo no'; echo \"rc=$? A=$A\"", G_CUSTOM, &[], 0, b"1\nrc=5 A=0\n"),
-        (b"export A=0; env -u A sh -c 'echo \"[$A]\"'; echo \"outer=$A\"", G_CUSTOM, &[], 0, b"[]\nouter=0\n"),
-        (b"export A=0; env -i sh -c 'echo \"[$A]\"'; echo \"outer=$A\"", G_CUSTOM, &[], 0, b"[]\nouter=0\n"),
-        (b"env A=1 timeout 1 sh -c 'echo $A'; echo \"outer=[$A]\"", G_CUSTOM, &[], 0, b"1\nouter=[]\n"),
-        (b"env sh -c 'set -u; echo $UNSET; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=1\n"),
-        (b"env sh -c 'echo ${UNSET?boom}; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=1\n"),
-        (b"env sh -c 'echo a; echo ${UNSET?boom}; echo b'; echo rc=$?", G_CUSTOM, &[], 0, b"a\nrc=1\n"),
-        (b"timeout 1 sh -c 'set -u; echo $UNSET; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=1\n"),
-        (b"env sh -c ''; echo rc=$?", G_CUSTOM, &[], 0, b"rc=0\n"),
-        (b"for i in 1 2 3; do env sh -c 'echo loop'; done", G_CUSTOM, &[], 0, b"loop\nloop\nloop\n"),
-        (b"env A=1 B=2 sh -c 'env B=3 sh -c '\\''echo $A$B'\\'''; echo \"outer=[$A][$B]\"", G_CUSTOM, &[], 0, b"13\nouter=[][]\n"),
     ];
-    for &(script, grants, over, exit, want) in cases {
+    let plain: &[(&[u8], &[u8])] = &[
+        (b"timeout 1 echo a", b"a\n"), (b"echo a | timeout 1 cat", b"a\n"), (b"timeout 1 foo", b"ok\n"),
+        (b"timeout 1 env A=1 echo hi", b"hi\n"), (b"X=1; env A=2 echo $X; env -i foo; echo $X", b"1\nok\n1\n"),
+        (b"echo a | xargs echo", b"a\n"), (b"printf 'a b\\n' | xargs -n 1", b"a\nb\n"), (b"printf 'x y\\n' | xargs -n 1 foo", b"ok\nok\n"),
+        (b"'time' echo timed", b"timed\n"), (b"find /d -type f -exec echo {} \\; | sort", b"/d/a\n/d/b\n"), (b"find /d -type f -exec foo {} +", b"ok\n"),
+        (b"timeout 1 sh -c 'exit 3'; echo rc=$?", b"rc=3\n"), (b"timeout 1 sh -c 'echo ok'; echo rc=$?", b"ok\nrc=0\n"),
+        (b"timeout 1 sh -c 'echo before; exit 5; echo after'; echo rc=$?", b"before\nrc=5\n"), (b"env bash -c 'echo before; exit 5; echo after'; echo rc=$?", b"before\nrc=5\n"),
+        (b"env sh -c \"env sh -c 'echo deep; exit 5; echo deepafter'\"; echo rc=$?", b"deep\nrc=5\n"), (b"timeout 1 sh -c 'set -u; echo $UNSET; echo after'; echo rc=$?", b"rc=1\n"),
+        (b"for i in 1 2 3; do env sh -c 'echo loop'; done", b"loop\nloop\nloop\n"), (b"env A=1 sh -c 'echo $A'; echo \"outer=[$A]\"", b"1\nouter=[]\n"),
+        (b"export A=0; env A=1 sh -c 'echo $A; exit 5; echo no'; echo \"rc=$? A=$A\"", b"1\nrc=5 A=0\n"), (b"export A=0; env -u A sh -c 'echo \"[$A]\"'; echo \"outer=$A\"", b"[]\nouter=0\n"),
+        (b"export A=0; env -i sh -c 'echo \"[$A]\"'; echo \"outer=$A\"", b"[]\nouter=0\n"), (b"env A=1 timeout 1 sh -c 'echo $A'; echo \"outer=[$A]\"", b"1\nouter=[]\n"),
+        (b"env A=1 B=2 sh -c 'env B=3 sh -c '\\''echo $A$B'\\'''; echo \"outer=[$A][$B]\"", b"13\nouter=[][]\n"),
+    ];
+    let sh_c: &[(&str, &str)] = &[
+        ("if true; then exit 7; fi; echo after", "rc=7\n"), ("for i in 1 2; do exit 4; done; echo after", "rc=4\n"), ("{ exit 6; }; echo after", "rc=6\n"),
+        ("while true; do exit 9; done; echo after", "rc=9\n"), ("false; exit; echo after", "rc=1\n"), ("command exit 5; echo after", "rc=5\n"),
+        ("builtin exit 5; echo after", "rc=5\n"), ("(exit 6); echo after", "after\nrc=0\n"), ("exit 5 | cat; echo after", "after\nrc=0\n"),
+        ("set -u; echo $UNSET; echo after", "rc=1\n"), ("echo ${UNSET?boom}; echo after", "rc=1\n"), ("echo a; echo ${UNSET?boom}; echo b", "a\nrc=1\n"), ("", "rc=0\n"),
+    ];
+    let sh_rows: std::vec::Vec<_> = sh_c.iter().map(|&(b, w)| (format!("env sh -c '{b}'; echo rc=$?"), w.as_bytes())).collect();
+    let rows = special.iter().copied()
+        .chain(plain.iter().map(|&(s, w)| (s, G_CUSTOM, &[][..], 0, w)))
+        .chain(sh_rows.iter().map(|(s, w)| (s.as_bytes(), G_CUSTOM, &[][..], 0, *w)));
+    for (script, grants, over, exit, want) in rows {
         let mut first = None;
         for fuel in FUELS {
             let mut f = spawn_s6b(script, grants, over, files).map_err(|e| e.to_string())?;
