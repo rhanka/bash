@@ -52,51 +52,27 @@ function compare(script, status, stdout, opts) {
   }
 }
 
-test("S7b function lifetime, unset, nesting, subshells, declaration output and limits", () => {
+test("S7b function, alias lifetime and coverage order", () => {
+  const maxD = { overrides: [{ name: "maxCallDepth", value: 4n }] }, maxS = { overrides: [{ name: "maxStringLength", value: 16n }] }, sa = "shopt -s expand_aliases; ";
   for (const [s, st, out, opts] of [
-    ["f() { echo 1; }; f; f() { echo 2; }; f; unset -f f; f; echo $?", 0, "1\n2\n127\n"],
-    ["f() { echo a; }; unset f; f; echo $?", 0, "127\n"],
-    ["unset f; f() { echo a; }; f", 0, "a\n"],
-    ["f() { g() { echo in; }; g; }; f; g; unset -f g; g; echo $?", 0, "in\nin\n127\n"],
-    ["f() { echo 1; }; ( f() { echo 2; }; f ); f", 0, "2\n1\n"],
-    ["( h() { echo sub; }; h ); h; echo $?", 0, "sub\n127\n"],
-    ["f() { unset -f f; echo alive; }; f; f; echo $?", 0, "alive\n127\n"],
-    ["f() { f() { echo 2; }; echo 1; }; f; f", 0, "1\n2\n"],
-    ["f() { echo hi; }; type f; f() { echo bye; }; type f; unset -f f; type -t f; echo $?", 0, undefined],
-    ["f() { echo -n .; f; }; f", 126, "....", { overrides: [{ name: "maxCallDepth", value: 4n }] }],
-    ["a() { echo -n a; b; }; b() { echo -n b; a; }; a", 126, "abab", { overrides: [{ name: "maxCallDepth", value: 4n }] }],
-    ["declare -f; echo $?; declare -F; echo $?", 0, "2\n2\n"],
-  ]) compare(s, st, out, opts);
-});
-
-test("S7b alias lifetime, expansion order, chaining, scoping and limits", () => {
-  for (const [s, st, out, opts] of [
+    ["f() { echo 1; }; f; f() { echo 2; }; f; unset -f f; f; echo $?", 0, "1\n2\n127\n"], ["f() { echo a; }; unset f; f; echo $?", 0, "127\n"], ["unset f; f() { echo a; }; f", 0, "a\n"],
+    ["f() { g() { echo in; }; g; }; f; g; unset -f g; g; echo $?", 0, "in\nin\n127\n"], ["f() { echo 1; }; ( f() { echo 2; }; f ); f", 0, "2\n1\n"], ["( h() { echo sub; }; h ); h; echo $?", 0, "sub\n127\n"],
+    ["f() { unset -f f; echo alive; }; f; f; echo $?", 0, "alive\n127\n"], ["f() { f() { echo 2; }; echo 1; }; f; f", 0, "1\n2\n"],
+    ["f() { echo hi; }; type f; f() { echo bye; }; type f; unset -f f; type -t f; echo $?", 0, undefined], ["declare -f; echo $?; declare -F; echo $?", 0, "2\n2\n"],
+    ["f() { echo -n .; f; }; f", 126, "....", maxD], ["a() { echo -n a; b; }; b() { echo -n b; a; }; a", 126, "abab", maxD],
     ["alias z='echo Z' a='echo A'; alias; alias z='echo Z2'; alias z; unalias a; alias a; echo $?", 0, "alias z='echo Z'\nalias a='echo A'\nalias z='echo Z2'\n1\n"],
-    ["alias ev=; alias; alias ev; echo $?", 0, "alias ev=''\n1\n"],
-    ["alias a='echo A'; unalias -a nosuch; echo $?; alias", 0, "0\n"],
-    ["alias pf='printf'; pf '[%s]' hi; echo off:$?; shopt -s expand_aliases; pf '[%s]' 'x  y' z; echo; 'pf' '[%s]' hi; echo q:$?", 0, "off:127\n[x  y][z]\nq:127\n"],
-    ["shopt -s expand_aliases; alias a='b pre'; alias b='echo BEE'; a sub", 0, "BEE pre sub\n"],
-    ["shopt -s expand_aliases; alias p='echo '; alias q='hi'; p q", 127, ""],
-    ["shopt -s expand_aliases; alias p='echo '; alias q='echo hi'; p q", 0, "hi\n"],
-    ["shopt -s expand_aliases; alias echo='echo pre'; echo hi", 0, "pre hi\n"],
-    ["shopt -s expand_aliases; alias a='echo 1; echo 2'; a x", 0, "1\n2 x\n"],
-    ["shopt -s expand_aliases; f() { echo FN; }; alias f='echo ALIAS'; f; (alias f='echo SUB'; f); f", 0, "ALIAS\nSUB\nALIAS\n"],
-    ["shopt -s expand_aliases; alias def='g() { echo from-alias; }'; def; g; type -t g", 0, "from-alias\nfunction\n"],
-    ["shopt -s expand_aliases; alias bad='if'; (bad; echo no); echo rc:$?", 0, "rc:1\n"],
-    ["shopt -s expand_aliases; alias big='echo AAAAAAAAAA'; big xxxxxxxxxx", 126, "", { overrides: [{ name: "maxStringLength", value: 16n }] }],
-    ["shopt -s expand_aliases; alias e='echo PIPE'; e | cat; v=$(e); echo \"v:$v\"", 0, "PIPE\nv:PIPE\n"],
+    ["alias ev=; alias; alias ev; echo $?", 0, "alias ev=''\n1\n"], ["alias a='echo A'; unalias -a nosuch; echo $?; alias", 0, "0\n"],
+    [`alias pf='printf'; pf '[%s]' hi; echo off:$?; ${sa}pf '[%s]' 'x  y' z; echo; 'pf' '[%s]' hi; echo q:$?`, 0, "off:127\n[x  y][z]\nq:127\n"],
+    [`${sa}alias a='b pre'; alias b='echo BEE'; a sub`, 0, "BEE pre sub\n"], [`${sa}alias p='echo '; alias q='hi'; p q`, 127, ""], [`${sa}alias p='echo '; alias q='echo hi'; p q`, 0, "hi\n"],
+    [`${sa}alias echo='echo pre'; echo hi`, 0, "pre hi\n"], [`${sa}alias a='echo 1; echo 2'; a x`, 0, "1\n2 x\n"], [`${sa}alias bad='if'; (bad; echo no); echo rc:$?`, 0, "rc:1\n"],
+    [`${sa}f() { echo FN; }; alias f='echo ALIAS'; f; (alias f='echo SUB'; f); f`, 0, "ALIAS\nSUB\nALIAS\n"], [`${sa}alias def='g() { echo from-alias; }'; def; g; type -t g`, 0, "from-alias\nfunction\n"],
+    [`${sa}alias big='echo AAAAAAAAAA'; big xxxxxxxxxx`, 126, "", maxS], [`${sa}alias e='echo PIPE'; e | cat; v=$(e); echo "v:$v"`, 0, "PIPE\nv:PIPE\n"],
   ]) compare(s, st, out, opts);
-});
-
-test("S7b alias coverage order matches shipped", () => {
   if (!candidate) return;
   for (const s of [
-    "alias e='echo hi'; alias e; unalias e; shopt -s expand_aliases; alias e='echo hi'; e",
-    "shopt -s expand_aliases; alias ea='echo pre'; ea $(echo sub); echo rc:$?",
-    "shopt -s expand_aliases; alias eb='echo $(echo inner) post'; eb $(echo sub); echo rc:$?",
-    "shopt -s expand_aliases; alias a='b pre'; alias b='echo BEE'; a $(echo sub)",
-    "shopt -s expand_aliases; alias m='echo one; echo two'; m $(echo sub)",
-    "f() { echo hi; }; f; unset -f f",
+    "alias e='echo hi'; alias e; unalias e; shopt -s expand_aliases; alias e='echo hi'; e", `${sa}alias ea='echo pre'; ea $(echo sub); echo rc:$?`,
+    `${sa}alias eb='echo $(echo inner) post'; eb $(echo sub); echo rc:$?`, `${sa}alias a='b pre'; alias b='echo BEE'; a $(echo sub)`,
+    `${sa}alias m='echo one; echo two'; m $(echo sub)`, "f() { echo hi; }; f; unset -f f",
   ]) assert.deepEqual(exec(candidate, s, 4096n, { coverage: true }).cov, exec(shipped, s, 4096n, { coverage: true }).cov, s);
 });
 
