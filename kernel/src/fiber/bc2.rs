@@ -46,6 +46,19 @@ const REQ_FETCH: u8 = 4;
 const REQ_DATA: u8 = 5;
 const REQ_CUSTOM: u8 = 6;
 
+pub(super) struct Saved {
+    floor: usize,
+    line: u32,
+    pool: Pool,
+    front: compile::Front,
+    run: dispatch::Run,
+    writing: Option<Emitter>,
+    checking: Option<Check>,
+    chunk: Option<Chunk>,
+    fns: KVec<(u32, u32, u32)>,
+    fn_spans: KVec<(u32, u32, u32)>,
+}
+
 pub(super) struct Machine {
     pool: Pool,
     front: compile::Front,
@@ -60,6 +73,7 @@ pub(super) struct Machine {
     // Defined functions: name span and body start; compile-time body source spans for `type`.
     fns: KVec<(u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
+    saved: KVec<KBox<Saved>>,
 }
 
 impl Machine {
@@ -68,7 +82,7 @@ impl Machine {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
-            fn_spans: KVec::new_in(live),
+            fn_spans: KVec::new_in(live), saved: KVec::new_in(live),
         }
     }
 }
@@ -200,15 +214,58 @@ impl Fiber {
         self.finish_msg(2, Status::Completed, None, true, &[b"sh2: unsupported\n"]);
         self.done_step()
     }
-    pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Step {
+    pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Result<Option<Step>, Fail> {
         let mut t = Diagnostic::new();
         t.push(b"bash: ");
         if col == u32::MAX { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
         else { t.push(b"syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": "); }
         for p in parts { t.push(p); }
         t.push(b"\n");
+        if self.bc_in_nested() {
+            self.write_out(Chan::Stderr, t.bytes())?;
+            self.last_exit = 2;
+            self.bc_pop_script();
+            return Ok(None);
+        }
         self.finish_msg(2, Status::Completed, None, true, &[t.bytes()]);
-        self.done_step()
+        Ok(Some(self.done_step()))
+    }
+
+    pub(super) fn bc_in_nested(&self) -> bool { !self.vm.bc.saved.is_empty() }
+    pub(super) fn bc_nested_floor(&self) -> usize { self.vm.bc.saved.last().map_or(0, |s| s.floor) }
+    pub(super) fn bc_saved_above(&self, len: usize) -> bool {
+        self.vm.bc.saved.last().is_some_and(|s| len < s.floor)
+    }
+
+    pub(in crate::fiber) fn bc_push_script(&mut self, src: KBytes, floor: usize) -> Result<(), Fail> {
+        let mut pool = Pool::new(&self.live);
+        pool.src = src;
+        let m = &mut self.vm.bc;
+        let saved = Saved {
+            floor,
+            line: self.current_line,
+            pool: core::mem::replace(&mut m.pool, pool),
+            front: core::mem::replace(&mut m.front, compile::Front::new(&self.live)),
+            run: core::mem::replace(&mut m.run, dispatch::Run::new(&self.live)),
+            writing: m.writing.replace(Emitter::new(&self.live)),
+            checking: m.checking.take(),
+            chunk: m.chunk.take(),
+            fns: core::mem::replace(&mut m.fns, KVec::new_in(&self.live)),
+            fn_spans: core::mem::replace(&mut m.fn_spans, KVec::new_in(&self.live)),
+        };
+        m.saved.try_push(KBox::try_new_in(saved, &self.live).map_err(|(_, e)| e)?)?;
+        self.current_line = 1;
+        Ok(())
+    }
+
+    pub(super) fn bc_pop_script(&mut self) -> bool {
+        let Some(saved) = self.vm.bc.saved.pop() else { return false; };
+        let Saved { line, pool, front, run, writing, checking, chunk, fns, fn_spans, .. } = KBox::into_inner(saved);
+        let m = &mut self.vm.bc;
+        (m.pool, m.front, m.run, m.writing, m.checking, m.chunk, m.fns, m.fn_spans) =
+            (pool, front, run, writing, checking, chunk, fns, fn_spans);
+        self.current_line = line;
+        true
     }
 }
 
@@ -234,3 +291,5 @@ mod s6a_tests;
 mod s5c_tests;
 #[cfg(test)]
 mod s5c2_tests;
+#[cfg(test)]
+mod s6b_tests;
