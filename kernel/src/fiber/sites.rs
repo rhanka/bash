@@ -134,8 +134,8 @@ impl Report {
         if source.len() > SOURCE_CAP {
             return Err(Error::Work);
         }
-        let ast = Ast::parse_analysis(source, heredoc_limit, budget, work)?;
-        Self::walk(&ast, work)
+        #[cfg(feature = "bc2")] { return super::bc2::sites::analyze(source, heredoc_limit, budget, work); }
+        #[cfg(not(feature = "bc2"))] { let ast = Ast::parse_analysis(source, heredoc_limit, budget, work)?; Self::walk(&ast, work) }
     }
 
     pub(super) fn walk(ast: &Ast, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Self, Error> {

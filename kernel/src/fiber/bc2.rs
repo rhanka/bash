@@ -17,6 +17,7 @@ mod fdsched;
 mod lex;
 mod pexp;
 mod quote;
+pub(super) mod sites;
 use code::{Check, Chunk, Emitter, END_WORD, EXIT, INVOKE, LIT, RETURN, ROOT};
 
 /// Combined immutable source (`0..src_len`) and appended decoded/continuation bytes (`src_len..`).
@@ -246,3 +247,5 @@ mod s6a_tests;
 mod s5c_tests;
 #[cfg(test)]
 mod s5c2_tests;
+#[cfg(test)]
+mod s5c3_tests;
