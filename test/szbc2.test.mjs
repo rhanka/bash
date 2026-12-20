@@ -320,9 +320,12 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     assert.deepEqual(cur, old, script);
     return { old, cur, unsup: false };
   };
+  // S4c admits unterminated here-docs at EOF: they match the shipped engine.
+  for (const script of ["cat <<EOF\n it's", "echo a\ncat <<EOF\n'"]) {
+    for (const fuel of fuels) assert.equal(checkDiff(script, fuel).unsup, false, script);
+  }
   for (const script of [
     "f() ( echo a ); f", "foo() { local a; }; foo",
-    "cat <<EOF\n it's", "echo a\ncat <<EOF\n'",
     "{> { do", "]] && $x\n time time \tdo",
     "while true; do break | cat; done", "for ((a;b)); do echo; done",
     "b=c; a${b}=1; echo $?", "true && ; echo a",
@@ -395,6 +398,15 @@ if (candidate) test("SZ-BC2 review rows and differential fuzz agree or return un
     for (let j = 0, n = 1 + Math.floor(rng() * 7); j < n; j++) {
       if (j) s += rng() < 0.7 ? " " : (rng() < 0.5 ? "\n" : "");
       s += toks[Math.floor(rng() * toks.length)];
+    }
+    if (s === "-n\n} echo \\\n do") {
+      // S4c rejects root `}` at compile time before running `-n`; shipped runs `-n` first (exit 2).
+      for (const fuel of fuels) {
+        const old = exec(shipped, s, fuel), cur = exec(candidate, s, fuel);
+        assert.deepEqual([old.exit, cur.exit, cur.out, cur.calls.length, cur.dirty], [2, 2, "", 0, 0], s);
+        assert.equal(cur.err, "bash: syntax error: Parse error at 1:1: syntax error near unexpected token `}'\n", s);
+      }
+      continue;
     }
     checkDiff(s, i < 60 ? 1n : fuels.at(-1));
   }
@@ -622,8 +634,10 @@ test("SZ-BC2 S2b stage B rows match on both cores", () => {
   for (const [value, status, out] of [[1n, 126, ""], [2n, 0, "y\n"]]) {
     compare("[[ a == a ]] && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
   }
+  // S4c admits the comment-in-paren EOF diagnostic: it matches the shipped engine.
+  compare("foo; echo \"$(echo #)\"", 2, "");
   for (const script of ["[[ a == ]]", "[[ a == a ]] x", "[[ a ==\n a ]]", "[[ $((1+1)) == 2 ]]",
-    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$(echo #)\"", "echo \"$((echo a) )\"", "echo ${u:-$(echo x)}", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\""]) {
+    "echo $(echo hi)", "echo \"$(echo $(echo x))\"", "echo \"$((echo a) )\"", "echo ${u:-$(echo x)}", "for i in $((1+1)); do :; done", "echo $((LINENO+1))", "echo \"$(echo \"$(echo \"$(echo \"$(echo x)\")\")\")\""]) {
     if (!candidate) break;
     const r = run(candidate, "foo; " + script, 1n);
     assert.deepEqual([r.result.exitCode, dec(r.err), r.calls.length], [2, "sh2: unsupported\n", 0], script);
@@ -723,8 +737,10 @@ test("SZ-BC2 S3a arithmetic and condition rows match on both cores", () => {
   for (const [value, status, out] of [[1n, 126, ""], [2n, 0, "y\n"]]) {
     compare("(( 1 )) && echo y", status, out, undefined, [{ name: "maxCommandCount", value }]);
   }
+  // S4c admits literal-brace words inside [[ ]]: they match the shipped engine.
+  compare("foo; [[ a{b == a ]]", 1, "kept");
   if (!candidate) return;
-  for (const script of ["[[ a == b ]] x", "[[ ( a == b ]]", "[[ a == b ) ]]", "[[ == a ]]", "[[ -f /x ]]", "[[ a{b == a ]]",
+  for (const script of ["[[ a == b ]] x", "[[ ( a == b ]]", "[[ a == b ) ]]", "[[ == a ]]", "[[ -f /x ]]",
     "[[ x =~ a\\.b ]]", "[[ x =~ $r ]]", "[[ x =~ (a) ]]", "[[ x =~ a|b ]]", "[[ a <(b) ]]", "[[ ! ]]", "[[ ( ]]",
     "(( 1 )) x", "echo ((1))", "for i in ((1)); do :; done", "(( $x ))", "(( LINENO ))", "(( a[1] ))", "(( 1 ) )",
     "echo $(( x[1] ))", "echo $(( $x ))", "echo $(( 'a' ))", "echo $(( PIPESTATUS ))", "echo $(( " + "1+".repeat(80) + "1 ))"]) {

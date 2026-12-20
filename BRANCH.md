@@ -42,6 +42,8 @@ oracle adapter at fuels 1/7/4096/max.
   - `DIVERGENCES.md`
 - **Exception process**:
   - Record BRxx-EXn with reason, impact and rollback before extending scope.
+- **Recorded exceptions**:
+  - `BR-S4C-EX1` (review-349 round 1 B1 & note 8): update newly-admitted rows in `test/szbc2.test.mjs`, `test/szbc2-s4b.test.mjs`, `test/szbc2-s4b2.test.mjs`, and `kernel/src/fiber/bc2/tests.rs` where S4c now matches shipped/oracle output instead of returning `sh2: unsupported`. Impact: test assertions only (stale rejection assertions converted to differential checks at fuels 1/7/4096/max). Rollback: revert the test-row commits.
 
 ## Feedback Loop
 Slice S4c of SZ-BC2 §6. Parallel slices S2c-2, S5b, S5c-1/2, S6a touch the same bc2 files; edits stay local

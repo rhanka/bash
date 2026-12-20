@@ -83,6 +83,7 @@ const CASES = [
   ["late-paren-eof", "echo before; touch /f; foo; echo $(x"],
   ["late-arr-eof", "echo before; touch /f; foo; a=(1 2"],
   ["late-syntax-then-quote", "echo a; }\necho 'unterminated"],
+  ["op-case-in-if", "if ;; do\na"], ["op-case-in-while", "while ;; do\na"],
 ];
 
 test("SZ-BC2 S4c diagnostics, here-doc EOF, NUL/surrogates and LINENO match across fuels", () => {
@@ -112,10 +113,16 @@ test("SZ-BC2 S4c pre-effect rejections leave no writes or host calls", () => {
       assert.deepEqual([cur.exit, cur.stdout, cur.stderr, cur.calls, cur.dirty], [2, "", wantErr, 0, 0], `${name} fuel ${fuel}`);
     }
   }
+  // S5b (merged from main) admits brace expansion: these now match the shipped engine.
+  for (const script of ["echo before; touch /f; foo; echo {a,b}", "echo before; touch /f; foo; echo {{a,b}}"]) {
+    const base = exec(shipped, script, fuels.at(-1));
+    for (const fuel of fuels) {
+      assert.deepEqual(exec(shipped, script, fuel), base, `shipped fuel ${fuel}: ${script}`);
+      assert.deepEqual(exec(candidate, script, fuel), base, `cand fuel ${fuel}: ${script}`);
+    }
+  }
   for (const script of [
     "echo before; touch /f; foo; echo $LINENO",
-    "echo before; touch /f; foo; echo {a,b}",
-    "echo before; touch /f; foo; echo {{a,b}}",
     "echo before; touch /f; foo; echo `unterminated",
   ]) {
     for (const fuel of fuels) {
