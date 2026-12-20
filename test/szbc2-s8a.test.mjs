@@ -46,48 +46,36 @@ function runExec(engine, script, fuel = (1n << 64n) - 1n) {
 }
 
 const LA1 = [
-  "# é\n  printf '%s' \"a b\" '' | grep -n a", "pwd '", "é".repeat(8193), "",
-  "if pwd; then cat 'a b'; else \"$C\" x; fi", "printf '%s' \"$(mcp_read 'x')\"",
-  "(( $(pwd) + 1 ))", "[[ a =~ \"$(cat)\" ]]", "printf @($(pwd)|a)",
-  "#" + "é".repeat(8191) + "x", "#" + "é".repeat(8192), "#" + "x".repeat(2048),
-  "pwd > \"$(cat)\"", "p'rint'f \"%s\" '$(pwd); *'; pwd", "pwd() { cat; }; pwd", "eval pwd",
-  "{ ".repeat(64) + "pwd;" + " };".repeat(64), "{ ".repeat(65) + "pwd;" + " };".repeat(65),
-  "pwd;".repeat(128), "pwd;".repeat(129), "cat" + " x".repeat(63), "cat" + " x".repeat(64),
-  `cat '${"é".repeat(512)}'`, `cat '${"é".repeat(512)}x'`, `pwd > '${"x".repeat(1024)}'`, `pwd > '${"x".repeat(1025)}'`,
-  "(( a[\"$($C)\"] ))", "(( a[\"$($C)\"]=1 ))", "(( a[\"key\"] ))",
-  "{ ".repeat(63) + "printf @(a); " + "}; ".repeat(63), "{ ".repeat(64) + "printf @(a); " + "}; ".repeat(64),
+  "# é\n  printf '%s' \"a b\" '' | grep -n a", "pwd '", "é".repeat(8193), "", "if pwd; then cat 'a b'; else \"$C\" x; fi", "printf '%s' \"$(mcp_read 'x')\"",
+  "(( $(pwd) + 1 ))", "[[ a =~ \"$(cat)\" ]]", "printf @($(pwd)|a)", "#" + "é".repeat(8191) + "x", "#" + "é".repeat(8192), "#" + "x".repeat(2048),
+  "pwd > \"$(cat)\"", "p'rint'f \"%s\" '$(pwd); *'; pwd", "pwd() { cat; }; pwd", "eval pwd", "{ ".repeat(64) + "pwd;" + " };".repeat(64),
+  "{ ".repeat(65) + "pwd;" + " };".repeat(65), "pwd;".repeat(128), "pwd;".repeat(129), "cat" + " x".repeat(63), "cat" + " x".repeat(64),
+  `cat '${"é".repeat(512)}'`, `cat '${"é".repeat(512)}x'`, `pwd > '${"x".repeat(1024)}'`, `pwd > '${"x".repeat(1025)}'`, "(( a[\"$($C)\"] ))",
+  "(( a[\"$($C)\"]=1 ))", "(( a[\"key\"] ))", "{ ".repeat(63) + "printf @(a); " + "}; ".repeat(63), "{ ".repeat(64) + "printf @(a); " + "}; ".repeat(64),
   "{ ".repeat(62) + "printf @(@(a)); " + "}; ".repeat(62), "{ ".repeat(63) + "printf @(@(a)); " + "}; ".repeat(63),
   "{ ".repeat(61) + "printf @(@(\"a\")); " + "}; ".repeat(61), "{ ".repeat(62) + "printf @(@(\"a\")); " + "}; ".repeat(62),
   "{ ".repeat(62) + "printf $(printf @(a)); " + "}; ".repeat(62), "{ ".repeat(63) + "printf $(printf @(a)); " + "}; ".repeat(63),
-  "python3.12 -c pass", "timeout 1 pwd", "./script", "pwd; pwd() { echo x; }",
-  "printf \"%s\" \"${x:-$(pwd)}\"", "cat <<< \"$(pwd)\"", "case x in \"$(pwd)\") pwd;; esac",
-  "for x in \"$(pwd)\"; do pwd; done", "select x in \"$(pwd)\"; do pwd; done", "select x in \"$(pwd)\"; do pwd; done > out",
-  "coproc cat <<< \"$(pwd)\"", "coproc JOB { cat <<< \"$(pwd)\"; }", "coproc JOB (cat <<< \"$(pwd)\")",
-  "coproc JOB if true; then pwd; fi > out", "coproc JOB select x in \"$(pwd)\"; do pwd; done > out", "coproc JOB (( 1 + $(pwd) ))",
-  "printf \"`pwd`\" \"`cat \\$X`\"", "A=($(pwd)); printf '%s' \"$(mcp_read 'x')\" '$(ignored)' \"${A:-$(ls)}\" > >(cat)",
-  "printf x > '../scratch//a/../note'", "printf x > /scratch/dir/file", "printf x > /scratch-sibling/dir/file",
-  "printf x 2> /scratch/a", "printf x >> /scratch/a", "printf x > /scratch/a > /scratch/b",
+  "python3.12 -c pass", "timeout 1 pwd", "./script", "pwd; pwd() { echo x; }", "printf \"%s\" \"${x:-$(pwd)}\"", "cat <<< \"$(pwd)\"",
+  "case x in \"$(pwd)\") pwd;; esac", "for x in \"$(pwd)\"; do pwd; done", "select x in \"$(pwd)\"; do pwd; done", "select x in \"$(pwd)\"; do pwd; done > out",
+  "coproc cat <<< \"$(pwd)\"", "coproc JOB { cat <<< \"$(pwd)\"; }", "coproc JOB (cat <<< \"$(pwd)\")", "coproc JOB if true; then pwd; fi > out",
+  "coproc JOB select x in \"$(pwd)\"; do pwd; done > out", "coproc JOB (( 1 + $(pwd) ))", "printf \"`pwd`\" \"`cat \\$X`\"",
+  "A=($(pwd)); printf '%s' \"$(mcp_read 'x')\" '$(ignored)' \"${A:-$(ls)}\" > >(cat)", "printf x > '../scratch//a/../note'", "printf x > /scratch/dir/file",
+  "printf x > /scratch-sibling/dir/file", "printf x 2> /scratch/a", "printf x >> /scratch/a", "printf x > /scratch/a > /scratch/b",
   "printf x > \"$target\"", "printf '%s' \"$VAR\"", "printf \"$FMT\" value", "! ! pwd", "printf $\"x\"",
 ];
 
 const B1B2 = [
-  "printf '%s' $HOME", "printf '%s' $1", "printf '%s' $@", "printf '%s' $*", "printf %s $HOME",
-  "printf '%s' \"$1\"", "printf '%s' \"$@\"", "printf '%s' \"$*\"", "printf '%s' \"$HOME\"",
-  "printf '%s' \"${HOME}\"", "printf '%s' ${HOME}", "printf '%s' *.rs", "printf '%s' ?",
-  "printf '%s' [a-z]", "printf '%s' ~", "printf '%s' ~/x", "printf '%s' a{b,c}", "printf '%s' {1..3}",
-  "printf '%s' {a b,c}", "printf '%s' {a} {b,c}", "printf '%s' @(a)", "printf '%s' +(a)",
-  "printf '%s' *(a)", "printf '%s' ?(a)", "printf '%s' !(a)", "printf %s @()",
-  "| pwd", "pwd |", "| cat /scratch/note", "| ls", "| grep -n x /scratch/note",
-  "| printf '%s' hello", "cat /scratch/note |", "ls |", "printf '%s' hello |",
-  "|", "| ", "|& pwd", "pwd |&", "pwd | | cat", "pwd | ; ls", "pwd |\n", "pwd |\ncat",
-  "(pwd) |", "( | pwd )", "if true; then pwd |; fi", "if true; then | pwd; fi",
-  "&& pwd", "|| pwd", "pwd &&", "pwd ||", "& pwd", "pwd &",
-  "echo hi 4294967295> /scratch/a", "echo hi 4294967297> /scratch/a",
-  "echo hi 18446744073709551616> /scratch/a", "echo hi 1> /scratch/a", "echo {x} y > /scratch/a",
-  "echo !(a)", "echo !(a|b)", "ls !(*.rs)", "echo !(a)b", "echo a!(b)", "echo ! (a)",
-  "!(a)", "! (a)", "echo (a)", "[[ $a $b ]]", "[[ a b ]]", "[[ a == !(b) ]]", "[[ !(a) ]]",
-  "[[ -n == b ]]", "[[ a < b ]]", "[[ ( a ) ]]", "[[ \"!\" == ! ]]",
-  "echo )", "echo x )", ")", "(echo x))", "if true; then ); fi", "{ ); }",
+  "printf '%s' $HOME", "printf '%s' $1", "printf '%s' $@", "printf '%s' $*", "printf %s $HOME", "printf '%s' \"$1\"", "printf '%s' \"$@\"", "printf '%s' \"$*\"",
+  "printf '%s' \"$HOME\"", "printf '%s' \"${HOME}\"", "printf '%s' ${HOME}", "printf '%s' *.rs", "printf '%s' ?", "printf '%s' [a-z]", "printf '%s' ~", "printf '%s' ~/x",
+  "printf '%s' a{b,c}", "printf '%s' {1..3}", "printf '%s' {a b,c}", "printf '%s' {a} {b,c}", "printf '%s' @(a)", "printf '%s' +(a)", "printf '%s' *(a)", "printf '%s' ?(a)",
+  "printf '%s' !(a)", "printf %s @()", "| pwd", "pwd |", "| cat /scratch/note", "| ls", "| grep -n x /scratch/note", "| printf '%s' hello", "cat /scratch/note |", "ls |",
+  "printf '%s' hello |", "|", "| ", "|& pwd", "pwd |&", "pwd | | cat", "pwd | ; ls", "pwd |\n", "pwd |\ncat", "(pwd) |", "( | pwd )", "if true; then pwd |; fi",
+  "if true; then | pwd; fi", "&& pwd", "|| pwd", "pwd &&", "pwd ||", "& pwd", "pwd &", "echo hi 4294967295> /scratch/a", "echo hi 4294967297> /scratch/a",
+  "echo hi 18446744073709551616> /scratch/a", "echo hi 1> /scratch/a", "echo {x} y > /scratch/a", "echo !(a)", "echo !(a|b)", "ls !(*.rs)", "echo !(a)b", "echo a!(b)",
+  "echo ! (a)", "!(a)", "! (a)", "echo (a)", "[[ $a $b ]]", "[[ a b ]]", "[[ a == !(b) ]]", "[[ !(a) ]]", "[[ -n == b ]]", "[[ a < b ]]", "[[ ( a ) ]]", "[[ \"!\" == ! ]]",
+  "echo )", "echo x )", ")", "(echo x))", "if true; then ); fi", "{ ); }", "pwd > > x", "pwd 1> > /scratch/a", "echo > > x", "cat < < x", "echo 1> || pwd", "echo 1> ; pwd",
+  "pwd &> /scratch/a", "if true; then if true; then pwd; fi; fi", "if true; then { pwd; }; fi", "if true; then ( pwd ); fi", "if true; then > /scratch/a; fi",
+  "time -p; echo a", "((echo a) && (echo b))", "[[ ( a ) == b ]]", "[[ ( a )", "[[ > x", "[[ ; cat ]]", "! | pwd", "time | pwd", "time -p | pwd",
 ];
 const FUELS = [1n, 7n, 4096n, (1n << 64n) - 1n];
 const admKey = (r) => { const v = admitAgentScript(r, () => true); return typeof v === "string" ? v : [...v].sort(); };
@@ -152,6 +140,22 @@ if (candMod) test("S8a full corpus analyzeSites, trace and coverage comparison",
   assert.equal(admFT, 0, "expected zero admitAgentScript refused->admitted diffs");
   assert.equal(traceDiff, 0, "expected zero trace diffs");
   assert.ok(total >= 9000 && execMatch >= 3500);
-  assert.ok(anaDiff <= 64, `analyzeSites diffs exceeded pin: ${anaDiff}/${total}`);
+  assert.ok(anaDiff <= 59, `analyzeSites diffs exceeded pin: ${anaDiff}/${total}`);
   assert.ok(covDiff <= 33, `coverage diffs exceeded post-merge baseline: ${covDiff}/${execMatch}`);
+});
+if (candMod) test("S8a generated redirect-adjacency and compound sweep", () => {
+  const is = makeInst(shippedMod), ic = makeInst(candMod), cases = [];
+  let pilotFT = 0, admFT = 0, compTF = 0;
+  for (const c of ["pwd", "ls", "cat /scratch/a", "printf '%s' x", "grep -n x /scratch/a", "echo"])
+    for (const o1 of [">", ">>", "<", "1>", "2>", "3>", "0>", "{fd}>", "<<", "<<<", "&>", "&>>"])
+      for (const o2 of [">", ">>", "<", "1>", "||", "&&", "|", ";", "&"]) cases.push(`${c} ${o1} ${o2} x`);
+  for (const b of ["if true; then pwd; fi", "{ pwd; }", "( pwd )", "while true; do pwd; done", "> /scratch/a", "time -p"])
+    cases.push(`if true; then ${b}; fi`, `if true; then pwd; else ${b}; fi`);
+  for (const s of cases) {
+    const a = analyzeSites(is, lims, s, 100000), b = analyzeSites(ic, lims, s, 100000);
+    if (!a.pilotSyntax && b.pilotSyntax) pilotFT++;
+    if (typeof admitAgentScript(a, () => true) === "string" && typeof admitAgentScript(b, () => true) !== "string") admFT++;
+    if (a.complete && !b.complete) compTF++;
+  }
+  assert.equal(pilotFT, 0); assert.equal(admFT, 0); assert.equal(compTF, 0);
 });
