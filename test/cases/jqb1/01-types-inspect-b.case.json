@@ -1,0 +1,65 @@
+{
+  "id": "jqb1/01-types-inspect-b",
+  "title": "jq PR 1 type predicates and inspection builtins (b)",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c utf8bytelength",
+      "stdin": "\"héllo\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c utf8bytelength",
+      "stdin": "123"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c keys",
+      "stdin": "{\"b\":1,\"10\":2,\"2\":3,\"a\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c keys",
+      "stdin": "[10,20,30]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c keys",
+      "stdin": "42"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c keys_unsorted",
+      "stdin": "{\"b\":1,\"10\":2,\"2\":3,\"a\":4}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'has(\"a\"), has(\"c\")'",
+      "stdin": "{\"a\":null}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'has(1), has(-1), has(\"0\")'",
+      "stdin": "[10,20]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'in({\"a\":1})'",
+      "stdin": "\"a\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'in([10,20])'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'in([10,20])'",
+      "stdin": "5"
+    }
+  ]
+}
