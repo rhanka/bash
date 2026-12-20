@@ -19,24 +19,27 @@ function relativePath(base, target) {
 }
 
 const ELOOP = { error: "Too many levels of symbolic links" };
+const fmtPath = (p) => (p === "" ? "''" : p);
+const isUnder = (base, path) => base === "/" || path === base || path.startsWith(base + "/");
 const statOf = (ctx, path, fn = "stat") => ctx.fs[fn](path).then((v) => v ?? { ok: true }, (e) => ({ error: e }));
 
 /**
  * Resolves one operand. mode: "e" (all exist), "m" (none needed), "E" (all but last).
  * strip: lexical only. Returns the absolute resolved path or { error }.
  */
-async function resolveOne(ctx, operand, mode, strip, depth = 0) {
-  if (depth > 40) return { ...ELOOP, op: operand };
+async function resolveOne(ctx, operand, mode, strip, depth = 0, top = null) {
+  if (operand === "") return { error: "No such file or directory", op: operand };
   const norm = normalizePath(ctx.cwd, operand);
+  const topNorm = top ?? norm;
+  if (depth > 40) return mode === "m" ? topNorm : { ...ELOOP, op: operand };
   if (strip) {
-    if (mode !== "m") {
-      const st = await statOf(ctx, mode === "e" ? norm : dirname(norm));
+    if (mode === "e") {
+      const st = await statOf(ctx, norm);
       if (st?.error) return { error: errnoText(st.error), op: operand };
     }
     return norm;
   }
   if (mode === "m") {
-    // Resolve the deepest existing ancestor, then append the lexical remainder.
     let cur = norm;
     const tail = [];
     for (let i = 0; i <= 40; i++) {
@@ -44,9 +47,9 @@ async function resolveOne(ctx, operand, mode, strip, depth = 0) {
       if (!st?.error) {
         if (st.isSymbolicLink) {
           const target = await ctx.fs.readlink(cur).then((v) => v ?? "", () => null);
-          if (target === null) return { ...ELOOP, op: operand };
-          const rest = [target, ...tail].join("/");
-          return resolveOne(ctx, rest.startsWith("/") ? rest : `${dirname(cur)}/${rest}`, mode, strip, depth + 1);
+          if (target === null) return topNorm;
+          const rest = tail.length ? [target, ...tail].join("/") : target;
+          return resolveOne(ctx, rest.startsWith("/") ? rest : `${dirname(cur)}/${rest}`, mode, strip, depth + 1, topNorm);
         }
         const base = await ctx.fs.realpath(cur).then((v) => v ?? "", (e) => ({ error: e }));
         if (base?.error) return { error: errnoText(base.error), op: operand };
@@ -56,14 +59,22 @@ async function resolveOne(ctx, operand, mode, strip, depth = 0) {
       tail.unshift(basename(cur));
       cur = dirname(cur);
     }
-    return { ...ELOOP, op: operand };
+    return topNorm;
+  }
+  // Default -E follows final symlinks (including dangling ones) so their targets are printed.
+  if (mode === "E") {
+    const lst = await statOf(ctx, norm, "lstat");
+    if (!lst?.error && lst.isSymbolicLink) {
+      const target = await ctx.fs.readlink(norm).then((v) => v ?? "", () => null);
+      if (target === null) return { ...ELOOP, op: operand };
+      return resolveOne(ctx, target.startsWith("/") ? target : `${dirname(norm)}/${target}`, mode, strip, depth + 1, topNorm);
+    }
   }
   // mode "e" or "E": the VFS realpath resolves every symlink and requires existence.
   const st = await statOf(ctx, mode === "e" ? norm : dirname(norm));
   if (st?.error) return { error: errnoText(st.error), op: operand };
   const resolved = await ctx.fs.realpath(norm).then((v) => v ?? "", (e) => ({ error: e }));
   if (resolved?.error) {
-    // Default -E tolerates a missing final component inside an existing directory.
     if (mode === "E" && resolved.error.code === "ENOENT") {
       const dir = await ctx.fs.realpath(dirname(norm)).then((v) => v ?? "", (e) => ({ error: e }));
       if (!dir?.error) return `${dir === "/" ? "" : dir}/${basename(norm)}`;
@@ -101,13 +112,18 @@ export async function execRealpath(args, ctx) {
     // -L/-P: the sandbox VFS resolves '..' lexically before symlinks in both modes.
   }
   if (parsed.operands.length === 0) return err("realpath", "missing operand", 1, true);
-  let baseDir = null;
+  let baseBase = null;
+  if (relativeBase !== null) {
+    const r = await resolveOne(ctx, relativeBase, mode, strip);
+    if (r?.error) return quiet ? out("", "", 1) : err("realpath", `${fmtPath(relativeBase)}: ${r.error}`, 1);
+    baseBase = r;
+  }
+  let baseDir = baseBase;
   if (relativeTo !== null) {
-    const r = await resolveOne(ctx, relativeTo, "m", false);
-    if (r?.error) return quiet ? out("", "", 1) : err("realpath", `${relativeTo}: ${r.error}`, 1);
+    const r = await resolveOne(ctx, relativeTo, mode, strip);
+    if (r?.error) return quiet ? out("", "", 1) : err("realpath", `${fmtPath(relativeTo)}: ${r.error}`, 1);
     baseDir = r;
   }
-  const baseBase = relativeBase !== null ? normalizePath(ctx.cwd, relativeBase) : null;
   const sep = zero ? "\0" : "\n";
   const lines = [];
   let failed = false;
@@ -115,17 +131,11 @@ export async function execRealpath(args, ctx) {
     const r = await resolveOne(ctx, op, mode, strip);
     if (r?.error) {
       failed = true;
-      if (!quiet) lines.push({ err: `realpath: ${op}: ${r.error}\n` });
+      if (!quiet) lines.push({ err: `realpath: ${fmtPath(op)}: ${r.error}\n` });
       continue;
     }
-    let text = r;
-    if (baseDir !== null) {
-      text = relativePath(baseDir, r);
-      if (baseBase !== null && !r.startsWith(baseBase === "/" ? "/" : baseBase + "/") && r !== baseBase) {
-        text = r;
-      }
-    }
-    lines.push({ out: text + sep });
+    const rel = baseDir !== null && (baseBase === null || (isUnder(baseBase, baseDir) && isUnder(baseBase, r)));
+    lines.push({ out: (rel ? relativePath(baseDir, r) : r) + sep });
   }
   const stdout = lines.filter((l) => l.out).map((l) => l.out).join("");
   const stderr = lines.filter((l) => l.err).map((l) => l.err).join("");
