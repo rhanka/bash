@@ -1,7 +1,7 @@
 //! An invocation keeps its PC until the command and any host exchange finish.
 use super::*;
 use super::arrays::{arr_list, ArrR, Stash, F_FIRST};
-use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use super::code::{decl_mark_flags, Fault::Invalid, Insn, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JUMP, JNZ, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 use crate::fiber::array::I_LOOP_ITER;
 use crate::fiber::expand::{Delimiters, Expander, Fields, Piece};
 use crate::fiber::fdtab::{FdEntry, FdUndo, OpenFile, StdinMode};
@@ -67,6 +67,8 @@ pub(super) struct Run {
     undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
     // A shared redirection setup parked on a host exchange.
     rs: Option<vm::bc_redir::BcRedir>,
+    // A brace word waiting on a host-mount listing.
+    brace: Option<(KVec<KBytes>, KVec<KBytes>)>,
     // An open array literal (ASET..AEND), its cached element list and declare flags.
     pub(super) arr: Option<ArrR>, pub(super) elems: Option<KVec<KBytes>>, pub(super) dflags: u16,
     pub(super) stash: Option<KBox<Stash>>, pub(super) dfail: bool,
@@ -83,7 +85,7 @@ impl Run {
             present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
-            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None }
+            calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None, brace: None }
     }
 }
 
@@ -161,7 +163,7 @@ impl Fiber {
         r.loops.truncate(loops);
         r.segs.clear();
         r.field.clear();
-        (r.phase, r.last, r.asm, r.rd, r.arr, r.stash, r.elems, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, 0, pc);
+        (r.phase, r.last, r.asm, r.rd, r.arr, r.stash, r.elems, r.brace, r.dflags, r.pc) = (Phase::Ready, None, None, None, None, None, None, None, 0, pc);
         (r.off, r.param, r.split, r.present, r.open, r.meta, r.started, r.fd0, r.redir_err, r.subst) = (0, 0, false, false, false, false, false, false, false, false);
         true
     }
@@ -240,7 +242,7 @@ impl Fiber {
                         r.marks.truncate(i.a as usize);
                     }
                     LIT | QUOTED | VAR | QVAR | END_WORD | SET | STATUS | REDIRECT | code::RSAVE | ASET | ASETA | ELEM | APND | DECL => {}
-                    MARK if i.a == code::M_RENTRY || decl_mark_flags(i.a).is_some() => {}
+                    MARK if i.a == code::M_RENTRY || i.a == M_GLOB || i.a == M_BRACE || decl_mark_flags(i.a).is_some() => {}
                     _ => return Err(Invalid.into()),
                 }
                 if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
@@ -253,7 +255,10 @@ impl Fiber {
                 continue;
             }
             match i.op {
-                LIT | QUOTED | VAR | QVAR => if self.bc_piece(&i)? { continue; },
+                LIT | QUOTED | VAR | QVAR => if self.bc_piece(&i)? {
+                    if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
+                    continue;
+                },
                 END_WORD => if !self.bc_end_word()? {
                     if let Some(req) = self.vm.host_req.take() { return Ok(Some(self.host(Pending::Glob, req))); }
                     continue;
@@ -413,6 +418,9 @@ impl Fiber {
         }
         // Only a completed top-level statement publishes its status variable.
         if op == M_STMT { return self.update_status(); }
+        let r = &mut self.vm.bc.run;
+        if op == M_GLOB { r.split = true; return Ok(()); }
+        if op == M_BRACE { r.esc = op; return Ok(()); }
         if op >= code::M_RENTRY { return self.bc_cred_mark(op); }
         if op >= code::M_CASE { return self.bc_form_mark(op); }
         if op == M_SUB || op == M_GROUP {
@@ -598,6 +606,24 @@ impl Fiber {
                     return Ok(false);
                 }
             }
+            if self.vm.bc.run.esc == M_BRACE {
+                let mut slot = self.vm.bc.run.brace.take();
+                let mut out = KVec::new_in(&self.live);
+                let pool = core::mem::replace(&mut self.vm.bc.pool, Pool::new(&self.live));
+                let res = pool.slice(i.a as usize, i.b as usize).ok_or(Invalid.into()).and_then(|w| self.bc_step(|f| f.bc_brace(w, &mut slot, &mut out)));
+                self.vm.bc.pool = pool;
+                match res {
+                    Err(f @ Fail::BraceSeq(_)) => return self.bc_abort(f),
+                    Ok(false) => { self.vm.bc.run.brace = slot; return Ok(true); }
+                    Ok(true) => {
+                        self.vm.glob_cache.clear();
+                        let r = &mut self.vm.bc.run;
+                        for f in out.as_mut_slice() { r.values.try_push(core::mem::replace(f, KBytes::new_in(&self.live)))?; }
+                        return Ok(false);
+                    }
+                    Err(e) => { self.vm.glob_cache.clear(); return Err(e); }
+                }
+            }
             let m = &mut self.vm.bc;
             let name = m.pool.slice(i.a as usize, i.b as usize).ok_or(Invalid)?;
             // `$@`/`$*` (quoted) and `name[@]`/`name[*]` expand element-wise; a `*` or a
@@ -764,13 +790,16 @@ impl Fiber {
         match fail {
             Fail::BadSubstitution(t) => self.write_error(&t, b"bad substitution")?,
             Fail::Arith(m) => self.bc_arith_error(&m, false)?,
+            Fail::BraceSeq(t) => self.write_error(&t, b"invalid sequence")?,
             f => return Err(f),
         }
         let r = &mut self.vm.bc.run;
         r.values.truncate(r.start);
         r.segs.clear();
         r.field.clear();
-        (r.held, r.asm, r.rd, r.abort, r.arr, r.elems) = (None, None, None, true, None, None);
+        // Every per-word register restarts: the skipped END_WORD never clears them.
+        (r.held, r.asm, r.rd, r.abort, r.arr, r.elems, r.brace) = (None, None, None, true, None, None, None);
+        (r.esc, r.extra) = (0, 0);
         (r.off, r.param, r.split, r.present, r.open, r.meta, r.fd0, r.redir_err, r.dflags) = (0, 0, false, false, false, false, false, false, 0);
         Ok(false)
     }
@@ -941,7 +970,13 @@ impl Fiber {
             let segs = core::mem::replace(&mut r.segs, KVec::new_in(&self.live));
             let mut values = core::mem::replace(&mut r.values, KVec::new_in(&self.live));
             let mut asm = r.asm.take();
-            if r.meta && !self.opts.noglob {
+            let empty = |s: &Seg| s.bytes.is_empty() && s.kind != Kind::Break;
+            if self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty())
+                && segs.iter().all(empty)
+                && segs.iter().any(|s| matches!(s.kind, Kind::Split | Kind::Field))
+            {
+                self.vm.bc.run.values = values;
+            } else if self.vm.bc.run.meta && !self.opts.noglob {
                 let (mark, len) = (self.vm.glob_ops, values.len());
                 match self.bc_step(|f| f.finish_fields(&Ast::new_in(&f.live), &segs, &mut values, false)) {
                     Err(Fail::GlobHost) => {

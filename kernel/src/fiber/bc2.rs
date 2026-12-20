@@ -3,6 +3,7 @@
 use super::*;
 
 mod arrays;
+mod brace;
 mod builtins;
 pub(super) use builtins::{is_io_builtin, is_wrapper};
 mod code;
@@ -215,6 +216,8 @@ mod s4a_tests;
 mod s4b_tests;
 #[cfg(test)]
 mod s4b2_tests;
+#[cfg(test)]
+mod s5b_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

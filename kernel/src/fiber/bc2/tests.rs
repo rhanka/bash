@@ -177,7 +177,7 @@ fn late_errors_and_exact_work_limits_precede_effects() -> Test {
     let mut late_q = std::vec::Vec::from(&b"foo; echo '"[..]);
     late_q.extend(core::iter::repeat_n(b'x', 4096));
     let mut late_unsup = late_syn.clone();
-    late_syn.extend_from_slice(b"; ("); late_unsup.extend_from_slice(b"; echo *");
+    late_syn.extend_from_slice(b"; ("); late_unsup.extend_from_slice(b"; echo ~");
     for script in [late_syn.as_slice(), late_q.as_slice(), late_unsup.as_slice(), b"foo; echo a b c d e f g h; ;"] {
         let mut first = None;
         for fuel in FUELS {
