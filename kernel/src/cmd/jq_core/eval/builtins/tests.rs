@@ -52,6 +52,18 @@ fn fuel_invariance_and_limits() -> T {
         (b"[limit(2; range(10))] | last", b"null", b"1\n"),
         (b"nth(2; range(10))", b"null", b"2\n"),
         (b"reverse", b"\"a\xf0\x9f\x98\x80b\"", b"\"b\\ude00\\ud83da\"\n"),
+        (b"@base64 | @base64d", b"\"h\xc3\xa9llo\"", b"\"h\xc3\xa9llo\"\n"),
+        (b"@uri", b"\"a b/c\"", b"\"a%20b%2Fc\"\n"),
+        (b"@csv", b"[1,\"a,b\",null]", b"\"1,\\\"a,b\\\",\"\n"),
+        (b"@tsv", b"[\"a\\tb\",null]", b"\"a\\\\tb\\t\"\n"),
+        (b"@sh", b"\"a'b\"", b"\"'a'\\\\''b'\"\n"),
+        (b"@html", b"\"<b>\"", b"\"&lt;b&gt;\"\n"),
+        (b"explode | implode", b"\"a\xc3\xa9\xf0\x9f\x98\x80\"", b"\"a\xc3\xa9\xf0\x9f\x98\x80\"\n"),
+        (b"[index(\"b\"), rindex(\"b\"), indices(\"aa\")]", b"\"aaaa\"", b"[null,null,[0,1,2]]\n"),
+        (b"[test(\"ab\";\"i\"), (match(\"A(B)\").string), (capture(\"(?<k>[a-z]+)\").k)]", b"\"xAB\"", b"[true,\"AB\",\"x\"]\n"),
+        (b"[(\"a1b2\"|scan(\"[0-9]+\")),(\"a,b\"|splits(\",\"))]", b"null", b"[\"1\",\"2\",\"a\",\"b\"]\n"),
+        (b"gsub(\"([a-z]+)\"; \"[$1]\")", b"\"hi there\"", b"\"[hi] [there]\"\n"),
+        (b"sub(\"a\"; \"X\")", b"\"aba\"", b"\"Xba\"\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
@@ -68,6 +80,14 @@ fn fuel_invariance_and_limits() -> T {
     let sort_lim = render_all(b"sort", b"[1,2,3,4,5,6,7,8]", 0, &[("maxWorkUnits", 5)]);
     if !matches!(sort_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) {
         return Err("expected maxWorkUnits limit on sort".into());
+    }
+    let re_lim = render_all(b"gsub(\"a\"; \"bbbb\")", b"\"aaaaaaaaaaaa\"", 0, &[("maxStringLength", 16)]);
+    if !matches!(re_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxStringLength", .. }))) {
+        return Err("expected maxStringLength limit on gsub".into());
+    }
+    let b64_lim = render_all(b"@base64", b"\"aaaaaaaaaaaaaaaa\"", 0, &[("maxStringLength", 10)]);
+    if !matches!(b64_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxStringLength", .. }))) {
+        return Err("expected maxStringLength limit on @base64".into());
     }
     Ok(())
 }
