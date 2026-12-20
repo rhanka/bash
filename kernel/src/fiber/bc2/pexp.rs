@@ -153,3 +153,141 @@ fn arith(ast: &mut Ast, src: &[u8], live: &Budget) -> Result<Option<syntax::Arit
         Err(_) => Ok(None),
     }
 }
+fn parse_word(ast: &mut Ast, raw: &[u8], depth: u8, live: &Budget) -> Result<Option<WordId>, Fail> {
+    if depth > 16 { return Ok(None); }
+    struct Fr<'a> { b: &'a [u8], i: usize, run: usize, dq: bool, parts: KVec<WordPart>, kind: u8 }
+    let mut stack: KVec<Fr<'_>> = KVec::new_in(live);
+    let mut f = Fr { b: raw, i: 0, run: 0, dq: false, parts: KVec::new_in(live), kind: 0 };
+    loop {
+        if f.i >= f.b.len() {
+            push_lit(ast, &mut f.parts, f.b.get(f.run..f.b.len()).unwrap_or(b""))?;
+            if stack.pop().is_some() { return Ok(None); }
+            return Ok(Some(finish_word(ast, &f.parts)?));
+        }
+        let c = f.b[f.i];
+        if f.kind == 1 && c == b'"' {
+            push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
+            let Some(mut p) = stack.pop() else { return Ok(None); };
+            let ps = ast.parts.len();
+            ast.parts.try_extend_from_slice(&f.parts)?;
+            p.parts.try_push(WordPart::DoubleQuoted(Span::new(ps, ast.parts.len())))?;
+            p.i += f.i + 2; p.run = p.i; f = p; continue;
+        }
+        match c {
+            b'\\' if f.i + 1 < f.b.len() => {
+                let n = f.b[f.i + 1];
+                if !f.dq || matches!(n, b'$' | b'`' | b'"' | b'\\' | b'}') {
+                    push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
+                    let s = ast.push_bytes(&[n])?;
+                    f.parts.try_push(WordPart::Escaped(s))?;
+                    f.i += 2; f.run = f.i; continue;
+                }
+                f.i += 2;
+            }
+            b'\'' if !f.dq => {
+                push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
+                let Some(rel) = f.b.get(f.i + 1..).and_then(|r| r.iter().position(|&x| x == b'\'')) else { return Ok(None); };
+                let s = ast.push_bytes(f.b.get(f.i + 1..f.i + 1 + rel).unwrap_or(b""))?;
+                f.parts.try_push(WordPart::SingleQuoted(s))?;
+                f.i += 2 + rel; f.run = f.i;
+            }
+            b'"' if !f.dq => {
+                push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
+                let rest = f.b.get(f.i + 1..).unwrap_or(b"");
+                stack.try_push(f)?;
+                f = Fr { b: rest, i: 0, run: 0, dq: true, parts: KVec::new_in(live), kind: 1 };
+            }
+            b'`' => return Ok(None),
+            b'$' => {
+                let r = f.b.get(f.i + 1..).unwrap_or(b"");
+                if r.starts_with(b"((") {
+                    let Some(end) = lex::arith_end(r.get(2..).unwrap_or(b""), false) else { return Ok(None); };
+                    push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
+                    let inner = r.get(2..2 + end).unwrap_or(b"");
+                    let Some(expr) = arith(ast, inner, live)? else { return Ok(None); };
+                    let raw = ast.push_bytes(inner)?;
+                    f.parts.try_push(WordPart::ArithExpand { expr, raw })?;
+                    f.i += 5 + end; f.run = f.i;
+                } else if r.starts_with(b"(") || r.starts_with(b"'") || r.starts_with(b"\"") {
+                    return Ok(None);
+                } else if r.starts_with(b"{") {
+                    let Some(used) = close(r) else { return Ok(None); };
+                    push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
+                    let Some(idx) = parse_braced(ast, r.get(1..used - 1).unwrap_or(b""), depth + 1, live)? else { return Ok(None); };
+                    f.parts.try_push(WordPart::ParamExpand(idx))?;
+                    f.i += 1 + used; f.run = f.i;
+                } else {
+                    let n = scan_name(r);
+                    if n == 0 { f.i += 1; continue; }
+                    push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
+                    let parameter = ast.push_bytes(r.get(..n).unwrap_or(b""))?;
+                    f.parts.try_push(WordPart::ParamExpand(ast.push_param(ParamExpand { parameter, op: None })?))?;
+                    f.i += 1 + n; f.run = f.i;
+                }
+            }
+            _ => f.i += 1,
+        }
+    }
+}
+fn parse_braced(ast: &mut Ast, inner: &[u8], depth: u8, live: &Budget) -> Result<Option<u32>, Fail> {
+    if depth > 16 { return Ok(None); }
+    if inner.is_empty() { return bad(ast, inner); }
+    if let Some(rest) = inner.strip_prefix(b"#") {
+        if rest.is_empty() { let p = ast.push_bytes(b"#")?; return Ok(Some(ast.push_param(ParamExpand { parameter: p, op: None })?)); }
+        let n = scan_name(rest);
+        if n == 0 || rest.get(n) == Some(&b'[') { return bad(ast, inner); }
+        let parameter = ast.push_bytes(rest.get(..n).unwrap_or(b""))?;
+        let op = if n == rest.len() { ParamOp::Length } else if rest.get(n) == Some(&b':') { ParamOp::LengthSliceError } else { return Ok(None); };
+        return Ok(Some(ast.push_param(ParamExpand { parameter, op: Some(op) })?));
+    }
+    if let Some(rest) = inner.strip_prefix(b"!") {
+        if rest.is_empty() { let p = ast.push_bytes(b"!")?; return Ok(Some(ast.push_param(ParamExpand { parameter: p, op: None })?)); }
+        if rest.contains(&b'[') { return Ok(None); }
+        if let Some((&last, pfx)) = rest.split_last().filter(|(c, p)| matches!(c, b'*' | b'@') && !p.is_empty() && syntax::identifier(p)) {
+            let prefix = ast.push_bytes(pfx)?;
+            return Ok(Some(ast.push_param(ParamExpand { parameter: prefix, op: Some(ParamOp::VarNamePrefix { prefix, star: last == b'*' }) })?));
+        }
+        let n = scan_name(rest);
+        if n == 0 || n != rest.len() { return Ok(None); }
+        let parameter = ast.push_bytes(rest)?;
+        return Ok(Some(ast.push_param(ParamExpand { parameter, op: Some(ParamOp::Indirection { inner_op: None }) })?));
+    }
+    let n = scan_name(inner);
+    if n == 0 { return bad(ast, inner); }
+    if inner.get(n) == Some(&b'[') { return Ok(None); }
+    let parameter = ast.push_bytes(inner.get(..n).unwrap_or(b""))?;
+    let tail = inner.get(n..).unwrap_or(b"");
+    let pw = |ast: &mut Ast, b: &[u8]| parse_word(ast, b, depth + 1, live);
+    let op = match tail {
+        b"" => None,
+        [b':', b'-', r @ ..] | [b'-', r @ ..] => Some(ParamOp::DefaultValue { word: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
+        [b':', b'=', r @ ..] | [b'=', r @ ..] => Some(ParamOp::AssignDefault { word: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
+        [b':', b'+', r @ ..] | [b'+', r @ ..] => Some(ParamOp::UseAlternative { word: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
+        [b':', b'?', r @ ..] | [b'?', r @ ..] => Some(ParamOp::ErrorIfUnset { word: if r.is_empty() { None } else { Some(match pw(ast, r)? { Some(w) => w, None => return Ok(None) }) }, check_empty: tail.first() == Some(&b':') }),
+        [b'#', b'#', r @ ..] | [b'#', r @ ..] => Some(ParamOp::PatternRemoval { pattern: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, side: RemovalSide::Prefix, greedy: tail.starts_with(b"##") }),
+        [b'%', b'%', r @ ..] | [b'%', r @ ..] => Some(ParamOp::PatternRemoval { pattern: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, side: RemovalSide::Suffix, greedy: tail.starts_with(b"%%") }),
+        [b':', r @ ..] => {
+            let (oe, ls) = split_top(r, b':');
+            let offset = match arith(ast, r.get(..oe).unwrap_or(b""), live)? { Some(x) => x, None => return Ok(None) };
+            let length = match ls { Some(s) => Some(match arith(ast, r.get(s..).unwrap_or(b""), live)? { Some(x) => x, None => return Ok(None) }), None => None };
+            Some(ParamOp::Substring { offset, length })
+        }
+        [b'/', r @ ..] => {
+            let (all, anchor, body) = match r { [b'/', x @ ..] => (true, None, x), [b'#', x @ ..] => (false, Some(ReplaceAnchor::Start), x), [b'%', x @ ..] => (false, Some(ReplaceAnchor::End), x), x => (false, None, x) };
+            let (pe, rs) = split_top(body, b'/');
+            let pattern = match pw(ast, body.get(..pe).unwrap_or(b""))? { Some(w) => w, None => return Ok(None) };
+            let replacement = match rs { Some(s) => Some(match pw(ast, body.get(s..).unwrap_or(b""))? { Some(w) => w, None => return Ok(None) }), None => None };
+            Some(ParamOp::PatternReplacement { pattern, replacement, all, anchor })
+        }
+        [c @ (b'^' | b',' | b'~'), ..] => {
+            let all = tail.get(1) == Some(c);
+            let direction = match c { b'^' => CaseDir::Upper, b',' => CaseDir::Lower, _ => CaseDir::Toggle };
+            let r = tail.get(1 + usize::from(all)..).unwrap_or(b"");
+            let pattern = if r.is_empty() { None } else { Some(match pw(ast, r)? { Some(w) => w, None => return Ok(None) }) };
+            Some(ParamOp::CaseModification { direction, all, pattern })
+        }
+        [b'@', op @ (b'Q' | b'E' | b'P' | b'A' | b'K' | b'a' | b'k' | b'u' | b'U' | b'L')] => Some(ParamOp::Transform { operator: *op }),
+        _ => Some(ParamOp::BadSubstitution { text: ast.push_bytes(inner)? }),
+    };
+    Ok(Some(ast.push_param(ParamExpand { parameter, op })?))
+}
