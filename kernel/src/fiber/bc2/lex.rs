@@ -327,8 +327,8 @@ impl Lex {
                     while self.at < end { self.adv(pool, &mut rem, false)?; }
                     return self.emit(Tok::Word { start, end: end as u32, flags: W_SPECIAL | W_ARITH, line, col });
                 }
-                // A process substitution starts an argument word; the compiler admits only `<(...)`.
-                (0, Some(b'<')) if !self.cond && next == Some(b'(') => {
+                // A process substitution starts an argument or redirect target word (`<(...)` or `>(...)`).
+                (0, Some(b'<' | b'>')) if !self.cond && next == Some(b'(') => {
                     (self.tok_s, self.seg_s, self.seg_e, self.tok_l, self.tok_c, self.flags, self.ident, self.prev_dollar, self.mode) = (self.at, self.at, self.at, self.line, self.col, W_SPECIAL | W_VAR, false, false, 2);
                     self.push(Q_PAREN)?; self.adv2(pool, &mut rem, true)?;
                 }

@@ -220,10 +220,10 @@ const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-
 // Rejects non-literal redirect targets before any command executes. A literal target
 // reaches the shared device, host-mount and descriptor services at run time.
 // Returns (bad, is_relative).
-fn static_redir_bad(src: &Pool, w: (u32, u32, u16)) -> Result<(bool, bool), Fail> {
+fn static_redir_bad(src: &Pool, w: (u32, u32, u16), proc_out: bool) -> Result<(bool, bool), Fail> {
     let (start, end, flags) = w;
-    if flags & u16::from(lex::W_VAR) != 0 { return Ok((true, false)); }
     let raw = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
+    if flags & u16::from(lex::W_VAR) != 0 { return Ok((!(proc_out && raw.starts_with(b">(")), false)); }
     let mut first = None;
     if flags & u16::from(lex::W_SPECIAL) != 0 {
         if raw.len() > 2048 { return Ok((true, false)); }
@@ -692,7 +692,7 @@ impl Front {
             if s.q >= 5 {
                 let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
                 match (b, src.byte(s.at + 1).filter(|_| s.at + 1 < s.end)) {
-                    (b'`', _) => { s.q -= 5; return self.open_child(s, (s.ansic_end + src.src_len, src.len()), true, false, code); }
+                    (b'`', _) => { s.q -= 5; return self.open_child(s, (s.ansic_end + src.src_len, src.len()), true, 0, code); }
                     (b'\\', _) if s.kind == K_BODY => return Ok(Err(End::Unsupported)),
                     (b'\\', Some(c)) if matches!(c, b'$' | b'`' | b'\\') || (c == b'"' && s.q == 6) => { src.extra.try_push(c)?; s.at += 2; }
                     _ => { src.extra.try_push(b)?; s.at += 1; }
@@ -700,10 +700,12 @@ impl Front {
                 continue;
             }
             let b = src.byte(s.at).ok_or(code::Fault::Invalid)?;
-            // A process substitution, lexed as a whole unquoted argument word, becomes a `/dev/fd` path.
-            if b == b'<' && s.q == 0 {
-                if s.kind != K_ARG || self.nest >= 3 { return Ok(Err(End::Unsupported)); }
-                return self.open_child(s, (s.at + 2, s.end), false, true, code);
+            // A process substitution, lexed as a whole unquoted word, becomes a `/dev/fd` path.
+            // Output `>(...)` is admitted in arguments and simple-command output redirects.
+            if matches!(b, b'<' | b'>') && s.q == 0 {
+                let ok = if b == b'>' { s.kind == K_ARG || (s.kind == K_REDIR && s.at == s.beg) } else { s.kind == K_ARG };
+                if !ok || self.nest >= 3 { return Ok(Err(End::Unsupported)); }
+                return self.open_child(s, (s.at + 2, s.end), false, 2 + 2 * u8::from(b == b'>'), code);
             }
             let quoted = s.q == 1;
             let split = !quoted && (s.kind == K_ARG || s.kind == K_LIST || (s.kind == K_ELEM && !keyed));
@@ -770,7 +772,7 @@ impl Front {
                                     emit(code, if split { VAR } else { QVAR }, s.at + 1 + lt, s.at + 1 + e)?;
                                     (s.dqe, len) = (s.dqe | quoted, 2 + close);
                                 }
-                                None => return self.open_child(s, (s.at + 2, s.end), false, false, code),
+                                None => return self.open_child(s, (s.at + 2, s.end), false, 0, code),
                             },
                             _ => return Ok(Err(End::Unsupported)),
                         }
@@ -826,11 +828,11 @@ impl Front {
     fn subst_ok(&self, kind: u8, quoted: bool) -> bool {
         self.nest < 3 && kind != K_REDIR && (quoted || matches!(kind, K_ARG | K_ASG | K_LIST | K_COND | K_HERE))
     }
-    fn open_child(&mut self, mut s: Scan, body: (usize, usize), tick: bool, proc: bool, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
+    fn open_child(&mut self, mut s: Scan, body: (usize, usize), tick: bool, proc: u8, code: &mut Emitter) -> Result<Result<bool, End>, Fail> {
         let quoted = s.q == 1;
         // A split word is already open: an empty quote would keep an empty capture as a field.
         if quoted || !matches!(s.kind, K_ARG | K_LIST) { code.emit(QUOTED, &[s.at as u32, s.at as u32])?; }
-        self.csite = Some(code.branch(CHILD, if proc { 2 } else { 0 })?);
+        self.csite = Some(code.branch(CHILD, u32::from(proc))?);
         let live = self.frames.budget();
         let mut c = KBox::try_new_in(Front::new(live), live).map_err(|(_, e)| e)?;
         (c.capture, c.eof, c.nest, c.stage, c.lex.at, c.lex.end, s.dqe) = (true, tick, self.nest + 1, 2, body.0, body.1, s.dqe | quoted);
@@ -1116,7 +1118,8 @@ impl Front {
         code.patch(self.csite.take().ok_or(code::Fault::Invalid)?, code.pc()?.checked_sub(10).ok_or(code::Fault::Invalid)?)?;
         // A backquote span keeps its quotes and skips the closing one; a split capture is a variable piece.
         // A process capture span is its parenthesis alone, never an arithmetic `((...))`.
-        let p = src.byte(s.at) == Some(b'<');
+        let p = matches!(src.byte(s.at), Some(b'<' | b'>'));
+        if s.kind == K_REDIR && (!p || at != s.end) { return Ok(Some(End::Unsupported)); }
         let (a, at) = if src.byte(s.at) == Some(b'`') { (s.run, s.at + 1) } else { (s.at + 1, at) };
         code.emit(if s.q == 0 && matches!(s.kind, K_ARG | K_LIST) && !p { VAR } else { QVAR }, &[a as u32, if p { a + 1 } else { at } as u32])?;
         (s.at, s.run) = (at, at);
@@ -1293,8 +1296,9 @@ impl Front {
                         let eof_nl = if self.lex.body_nl { lex::W_EOF_NL } else { 0 };
                         (s, e, (if flags & W_QUOTED != 0 { u16::from(W_QUOTED) } else { u16::from(W_SPECIAL) }) | eof_nl)
                     };
+                    let proc_out = matches!(mode, 0 | 1 | 6 | 7 | 8) && !self.closed && self.cskip.is_none();
                     if mode < 3 || mode > 5 {
-                        let (bad, rel) = static_redir_bad(src, (start, end, flags))?;
+                        let (bad, rel) = static_redir_bad(src, (start, end, flags), proc_out)?;
                         if bad { return Ok(Some(End::Unsupported)); }
                         if mode <= 9 { self.has_rel_redir |= rel; }
                     }
