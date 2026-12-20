@@ -38,14 +38,16 @@ fn scan_name(b: &[u8]) -> usize {
     }
 }
 fn split_top(b: &[u8], sep: u8) -> (usize, Option<usize>) {
-    let (mut i, mut pd, mut bd, mut q) = (0usize, 0u32, 0u32, 0u8);
+    let (mut i, mut pd, mut bd, mut brd, mut q) = (0usize, 0u32, 0u32, 0u32, 0u8);
     while let Some(&c) = b.get(i) {
         match (q, c) {
             (b'\'', b'\'') | (b'"', b'"') => q = 0, (b'\'', _) => {}
-            (_, b'\\') => { i += 2; continue; } (0, b'\'' | b'"') => q = c,
-            (0, b'(') => pd += 1, (0, b')') => pd = pd.saturating_sub(1),
+            (_, b'\\') => { i += 2; continue; }
+            (0, b'\'' | b'"') if sep == b'/' => q = c,
+            (0, b'(') if sep == b':' => pd += 1, (0, b')') if sep == b':' => pd = pd.saturating_sub(1),
+            (0, b'{') => brd += 1, (0, b'}') => brd = brd.saturating_sub(1),
             (0, b'[') => bd += 1, (0, b']') => bd = bd.saturating_sub(1),
-            (0, x) if x == sep && pd == 0 && bd == 0 => return (i, Some(i + 1)),
+            (0, x) if x == sep && pd == 0 && bd == 0 && brd == 0 => return (i, Some(i + 1)),
             _ => {}
         }
         i += 1;
@@ -65,16 +67,18 @@ fn bad(ast: &mut Ast, inner: &[u8]) -> Result<Option<u32>, Fail> {
     let text = ast.push_bytes(inner)?;
     Ok(Some(ast.push_param(ParamExpand { parameter: text, op: Some(ParamOp::BadSubstitution { text }) })?))
 }
-fn arith(ast: &mut Ast, src: &[u8], live: &Budget) -> Result<Option<syntax::ArithId>, Fail> {
-    let mut dummy = |_: u64| Ok(());
-    match arith_parse::parse_into(ast, src, live, &mut dummy) {
+fn step(work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<(), Fail> {
+    work(1).map_err(|()| Fail::Work)
+}
+fn arith(ast: &mut Ast, src: &[u8], live: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<syntax::ArithId>, Fail> {
+    match arith_parse::parse_into(ast, src, live, work) {
         Ok(id) => Ok(Some(id)),
         Err(syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
         Err(syntax::Error::Work) => Err(Fail::Work),
         Err(_) => Ok(None),
     }
 }
-fn parse_word(ast: &mut Ast, raw: &[u8], depth: u8, live: &Budget) -> Result<Option<WordId>, Fail> {
+fn parse_word(ast: &mut Ast, raw: &[u8], depth: u8, live: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<WordId>, Fail> {
     if depth > 16 { return Ok(None); }
     struct Fr<'a> { b: &'a [u8], i: usize, run: usize, dq: bool, parts: KVec<WordPart>, kind: u8 }
     let mut stack: KVec<Fr<'_>> = KVec::new_in(live);
@@ -113,19 +117,27 @@ fn parse_word(ast: &mut Ast, raw: &[u8], depth: u8, live: &Budget) -> Result<Opt
                 f.i += 2 + rel; f.run = f.i;
             }
             b'"' if !f.dq => {
+                step(work)?;
                 push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
                 let rest = f.b.get(f.i + 1..).unwrap_or(b"");
                 stack.try_push(f)?;
                 f = Fr { b: rest, i: 0, run: 0, dq: true, parts: KVec::new_in(live), kind: 1 };
             }
             b'`' => return Ok(None),
+            b'*' | b'?' if !f.dq => {
+                push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
+                let pattern = ast.push_bytes(&[c])?;
+                f.parts.try_push(WordPart::Glob { pattern })?;
+                f.i += 1; f.run = f.i;
+            }
             b'$' => {
+                step(work)?;
                 let r = f.b.get(f.i + 1..).unwrap_or(b"");
                 if r.starts_with(b"((") {
                     let Some(end) = lex::arith_end(r.get(2..).unwrap_or(b""), false) else { return Ok(None); };
                     push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
                     let inner = r.get(2..2 + end).unwrap_or(b"");
-                    let Some(expr) = arith(ast, inner, live)? else { return Ok(None); };
+                    let Some(expr) = arith(ast, inner, live, work)? else { return Ok(None); };
                     let raw = ast.push_bytes(inner)?;
                     f.parts.try_push(WordPart::ArithExpand { expr, raw })?;
                     f.i += 5 + end; f.run = f.i;
@@ -134,7 +146,7 @@ fn parse_word(ast: &mut Ast, raw: &[u8], depth: u8, live: &Budget) -> Result<Opt
                 } else if r.starts_with(b"{") {
                     let Some(used) = close(r) else { return Ok(None); };
                     push_lit(ast, &mut f.parts, f.b.get(f.run..f.i).unwrap_or(b""))?;
-                    let Some(idx) = parse_braced(ast, r.get(1..used - 1).unwrap_or(b""), depth + 1, live)? else { return Ok(None); };
+                    let Some(idx) = parse_braced(ast, r.get(1..used - 1).unwrap_or(b""), depth + 1, live, work)? else { return Ok(None); };
                     f.parts.try_push(WordPart::ParamExpand(idx))?;
                     f.i += 1 + used; f.run = f.i;
                 } else {
@@ -150,9 +162,10 @@ fn parse_word(ast: &mut Ast, raw: &[u8], depth: u8, live: &Budget) -> Result<Opt
         }
     }
 }
-fn parse_braced(ast: &mut Ast, inner: &[u8], depth: u8, live: &Budget) -> Result<Option<u32>, Fail> {
+fn parse_braced(ast: &mut Ast, inner: &[u8], depth: u8, live: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<u32>, Fail> {
     if depth > 16 { return Ok(None); }
-    if inner.is_empty() { return bad(ast, inner); }
+    step(work)?;
+    if inner.is_empty() { let p = ast.push_bytes(b"")?; return Ok(Some(ast.push_param(ParamExpand { parameter: p, op: None })?)); }
     if let Some(rest) = inner.strip_prefix(b"#") {
         if rest.is_empty() { let p = ast.push_bytes(b"#")?; return Ok(Some(ast.push_param(ParamExpand { parameter: p, op: None })?)); }
         let n = scan_name(rest);
@@ -163,48 +176,52 @@ fn parse_braced(ast: &mut Ast, inner: &[u8], depth: u8, live: &Budget) -> Result
     }
     if let Some(rest) = inner.strip_prefix(b"!") {
         if rest.is_empty() { let p = ast.push_bytes(b"!")?; return Ok(Some(ast.push_param(ParamExpand { parameter: p, op: None })?)); }
-        if rest.contains(&b'[') { return Ok(None); }
+        if let Some(lb) = rest.iter().position(|&b| b == b'[') {
+            let (arr, after) = (rest.get(..lb).unwrap_or(b""), rest.get(lb..).unwrap_or(b""));
+            if syntax::identifier(arr) && matches!(after, b"[@]" | b"[*]") { return Ok(None); }
+        }
         if let Some((&last, pfx)) = rest.split_last().filter(|(c, p)| matches!(c, b'*' | b'@') && !p.is_empty() && syntax::identifier(p)) {
             let prefix = ast.push_bytes(pfx)?;
             return Ok(Some(ast.push_param(ParamExpand { parameter: prefix, op: Some(ParamOp::VarNamePrefix { prefix, star: last == b'*' }) })?));
         }
         let n = scan_name(rest);
-        if n == 0 || n != rest.len() { return Ok(None); }
-        let parameter = ast.push_bytes(rest)?;
-        return Ok(Some(ast.push_param(ParamExpand { parameter, op: Some(ParamOp::Indirection { inner_op: None }) })?));
+        if n == 0 { return bad(ast, inner); }
+        if rest.get(n) == Some(&b'[') { return Ok(None); }
+        let parameter = ast.push_bytes(rest.get(..n).unwrap_or(b""))?;
+        let inner_op = if n == rest.len() { None } else { Some(match parse_braced(ast, rest, depth + 1, live, work)? { Some(i) => i, None => return Ok(None) }) };
+        return Ok(Some(ast.push_param(ParamExpand { parameter, op: Some(ParamOp::Indirection { inner_op }) })?));
     }
     let n = scan_name(inner);
     if n == 0 { return bad(ast, inner); }
-    if inner.get(n) == Some(&b'[') { return Ok(None); }
+    if matches!(inner.get(n), Some(b'[' | b'!')) { return Ok(None); }
     let parameter = ast.push_bytes(inner.get(..n).unwrap_or(b""))?;
     let tail = inner.get(n..).unwrap_or(b"");
-    let pw = |ast: &mut Ast, b: &[u8]| parse_word(ast, b, depth + 1, live);
     let op = match tail {
         b"" => None,
-        [b':', b'-', r @ ..] | [b'-', r @ ..] => Some(ParamOp::DefaultValue { word: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
-        [b':', b'=', r @ ..] | [b'=', r @ ..] => Some(ParamOp::AssignDefault { word: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
-        [b':', b'+', r @ ..] | [b'+', r @ ..] => Some(ParamOp::UseAlternative { word: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
-        [b':', b'?', r @ ..] | [b'?', r @ ..] => Some(ParamOp::ErrorIfUnset { word: if r.is_empty() { None } else { Some(match pw(ast, r)? { Some(w) => w, None => return Ok(None) }) }, check_empty: tail.first() == Some(&b':') }),
-        [b'#', b'#', r @ ..] | [b'#', r @ ..] => Some(ParamOp::PatternRemoval { pattern: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, side: RemovalSide::Prefix, greedy: tail.starts_with(b"##") }),
-        [b'%', b'%', r @ ..] | [b'%', r @ ..] => Some(ParamOp::PatternRemoval { pattern: match pw(ast, r)? { Some(w) => w, None => return Ok(None) }, side: RemovalSide::Suffix, greedy: tail.starts_with(b"%%") }),
+        [b':', b'-', r @ ..] | [b'-', r @ ..] => Some(ParamOp::DefaultValue { word: match parse_word(ast, r, depth + 1, live, work)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
+        [b':', b'=', r @ ..] | [b'=', r @ ..] => Some(ParamOp::AssignDefault { word: match parse_word(ast, r, depth + 1, live, work)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
+        [b':', b'+', r @ ..] | [b'+', r @ ..] => Some(ParamOp::UseAlternative { word: match parse_word(ast, r, depth + 1, live, work)? { Some(w) => w, None => return Ok(None) }, check_empty: tail.first() == Some(&b':') }),
+        [b':', b'?', r @ ..] | [b'?', r @ ..] => Some(ParamOp::ErrorIfUnset { word: if r.is_empty() { None } else { Some(match parse_word(ast, r, depth + 1, live, work)? { Some(w) => w, None => return Ok(None) }) }, check_empty: tail.first() == Some(&b':') }),
+        [b'#', b'#', r @ ..] | [b'#', r @ ..] => Some(ParamOp::PatternRemoval { pattern: match parse_word(ast, r, depth + 1, live, work)? { Some(w) => w, None => return Ok(None) }, side: RemovalSide::Prefix, greedy: tail.starts_with(b"##") }),
+        [b'%', b'%', r @ ..] | [b'%', r @ ..] => Some(ParamOp::PatternRemoval { pattern: match parse_word(ast, r, depth + 1, live, work)? { Some(w) => w, None => return Ok(None) }, side: RemovalSide::Suffix, greedy: tail.starts_with(b"%%") }),
         [b':', r @ ..] => {
             let (oe, ls) = split_top(r, b':');
-            let offset = match arith(ast, r.get(..oe).unwrap_or(b""), live)? { Some(x) => x, None => return Ok(None) };
-            let length = match ls { Some(s) => Some(match arith(ast, r.get(s..).unwrap_or(b""), live)? { Some(x) => x, None => return Ok(None) }), None => None };
+            let offset = match arith(ast, r.get(..oe).unwrap_or(b""), live, work)? { Some(x) => x, None => return Ok(None) };
+            let length = match ls { Some(s) => Some(match arith(ast, r.get(s..).unwrap_or(b""), live, work)? { Some(x) => x, None => return Ok(None) }), None => None };
             Some(ParamOp::Substring { offset, length })
         }
         [b'/', r @ ..] => {
             let (all, anchor, body) = match r { [b'/', x @ ..] => (true, None, x), [b'#', x @ ..] => (false, Some(ReplaceAnchor::Start), x), [b'%', x @ ..] => (false, Some(ReplaceAnchor::End), x), x => (false, None, x) };
             let (pe, rs) = split_top(body, b'/');
-            let pattern = match pw(ast, body.get(..pe).unwrap_or(b""))? { Some(w) => w, None => return Ok(None) };
-            let replacement = match rs { Some(s) => Some(match pw(ast, body.get(s..).unwrap_or(b""))? { Some(w) => w, None => return Ok(None) }), None => None };
+            let pattern = match parse_word(ast, body.get(..pe).unwrap_or(b""), depth + 1, live, work)? { Some(w) => w, None => return Ok(None) };
+            let replacement = match rs { Some(s) => Some(match parse_word(ast, body.get(s..).unwrap_or(b""), depth + 1, live, work)? { Some(w) => w, None => return Ok(None) }), None => None };
             Some(ParamOp::PatternReplacement { pattern, replacement, all, anchor })
         }
         [c @ (b'^' | b',' | b'~'), ..] => {
             let all = tail.get(1) == Some(c);
             let direction = match c { b'^' => CaseDir::Upper, b',' => CaseDir::Lower, _ => CaseDir::Toggle };
             let r = tail.get(1 + usize::from(all)..).unwrap_or(b"");
-            let pattern = if r.is_empty() { None } else { Some(match pw(ast, r)? { Some(w) => w, None => return Ok(None) }) };
+            let pattern = if r.is_empty() { None } else { Some(match parse_word(ast, r, depth + 1, live, work)? { Some(w) => w, None => return Ok(None) }) };
             Some(ParamOp::CaseModification { direction, all, pattern })
         }
         [b'@', op @ (b'Q' | b'E' | b'P' | b'A' | b'K' | b'a' | b'k' | b'u' | b'U' | b'L')] => Some(ParamOp::Transform { operator: *op }),
@@ -212,11 +229,13 @@ fn parse_braced(ast: &mut Ast, inner: &[u8], depth: u8, live: &Budget) -> Result
     };
     Ok(Some(ast.push_param(ParamExpand { parameter, op })?))
 }
-fn build(span: &[u8], quoted: bool, live: &Budget) -> Result<Option<(Ast, WordId)>, Fail> {
+fn build(span: &[u8], quoted: bool, live: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<(Ast, WordId)>, Fail> {
     let Some(body) = span.strip_prefix(b"$") else { return Ok(None); };
     let mut ast = Ast::new_in(live);
+    if quoted { step(work)?; }
     let idx = if let Some(inner) = body.strip_prefix(b"{").and_then(|b| b.strip_suffix(b"}")) {
-        match parse_braced(&mut ast, inner, 0, live)? { Some(i) => i, None => return Ok(None) }
+        step(work)?;
+        match parse_braced(&mut ast, inner, 0, live, work)? { Some(i) => i, None => return Ok(None) }
     } else if body.len() == 1 && b"$!-@*".contains(&body[0]) {
         let p = ast.push_bytes(body)?;
         ast.push_param(ParamExpand { parameter: p, op: None })?
@@ -240,7 +259,7 @@ pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(
     };
     let mut span = bytes_in(b"$", live)?;
     span.try_extend_from_slice(rest.get(..used).unwrap_or(b""))?;
-    let Some((ast, _)) = build(&span, quoted, live)? else { return Ok(None); };
+    let Some((ast, _)) = build(&span, quoted, live, &mut |_| Ok(()))? else { return Ok(None); };
     let assigns = span.contains(&b'=') || span.windows(2).any(|w| w == b"++" || w == b"--");
     let mut class = if ast.arith_nodes.is_empty() { 0 } else if assigns { P_UNSET | P_FATAL | P_ERR } else { P_UNSET | P_ERR };
     for pe in ast.param_expands.iter() {
@@ -261,7 +280,7 @@ pub(super) fn admit(rest: &[u8], quoted: bool, live: &Budget) -> Result<Option<(
 }
 impl Fiber {
     pub(super) fn bc_pexp(&mut self, span: &[u8], quoted: bool, split: bool, pat: bool) -> Result<Result<KBytes, KVec<Seg>>, Fail> {
-        let Some((ast, w)) = build(span, quoted, &self.live)? else { return Err(Fail::Unsupported("invalid shell chunk")) };
+        let Some((ast, w)) = build(span, quoted, &self.live, &mut |u| self.charge_work(u).map_err(drop))? else { return Err(Fail::Unsupported("invalid shell chunk")) };
         if split { return Ok(Err(self.eval_fields(&ast, Src::Word(w))?)); }
         let mut ev = self.start_level_word(&ast, Src::Word(w), false, false, if pat { LevelMode::Pattern } else { LevelMode::Scalar })?;
         self.run_sync(&ast, &mut ev)?;
