@@ -35,7 +35,9 @@ impl Fiber {
             End::Unsupported => return Ok(false),
         }
         let frame = self.vm.bc.aliases.pop().ok_or(code::Fault::Invalid)?;
+        let cov_pre = frame.cov_pre;
         self.bc_restore_alias(frame, false);
+        if self.shell.coverage { self.coverage.truncate(cov_pre.min(self.coverage.len())); }
         let in_sub = self.vm.bc.run.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.shell);
         let in_fn = !self.vm.bc.run.calls.is_empty();
         if in_sub || in_fn {

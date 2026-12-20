@@ -38,6 +38,7 @@ impl Fiber {
         }
         let text = bytes_in(&text, &self.live)?;
         self.alias_depth_check(&depth_name)?;
+        let cov_pre = self.coverage.len();
         if self.shell.coverage {
             let multi_cov = if !shape.single {
                 self.alias_multi_cov(cov_mark, cov_bounds, shape.target_named && shape.target_key != u32::MAX)?
@@ -83,7 +84,7 @@ impl Fiber {
         let frame = AliasFrame {
             unit: old_unit, own_end: old_own_end, pool: old_pool, chunk: old_chunk, run: old_run,
             fn_spans: old_spans, line: self.current_line, depth_name, fallback_name, fallback_args,
-            single: shape.single, skip_sc: shape.single && shape.named, disp_done: false, cov_prog,
+            single: shape.single, skip_sc: shape.single && shape.named, disp_done: false, cov_prog, cov_pre,
             target_last: shape.target_named && shape.target_key != u32::MAX,
         };
         m.aliases.try_push(frame)?;

@@ -8,7 +8,7 @@ pub(super) struct AliasFrame {
     pub(super) unit: u32, pub(super) own_end: u32, pub(super) pool: Pool, pub(super) chunk: KRc<Chunk>,
     pub(super) run: Run, pub(super) fn_spans: KVec<(u32, u32, u32)>, pub(super) line: u32,
     pub(super) depth_name: KBytes, pub(super) fallback_name: KBytes, pub(super) fallback_args: KVec<KBytes>,
-    pub(super) single: bool, pub(super) skip_sc: bool, pub(super) disp_done: bool, pub(super) cov_prog: usize, pub(super) target_last: bool,
+    pub(super) single: bool, pub(super) skip_sc: bool, pub(super) disp_done: bool, pub(super) cov_prog: usize, pub(super) cov_pre: usize, pub(super) target_last: bool,
 }
 
 impl Fiber {

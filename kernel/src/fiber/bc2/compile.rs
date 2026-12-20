@@ -675,6 +675,7 @@ impl Front {
             }
         }
         if self.word > 0 || self.asg || self.has_redir || decl.is_some() {
+            if self.expand_aliases && self.has_redir && self.word > 0 && !self.in_alias { self.alias_bad = true; }
             if self.count >= syntax::TOP_STMT_CAP as u32 { return Ok(Some(End::Unsupported)); }
             (self.count, self.stmt, self.pipe.simple) = (self.count + 1, true, true);
             if self.word > 0 { code.emit(INVOKE, &[self.depth, u32::try_from(self.word).map_err(|_| Fail::Arguments)?])?; }

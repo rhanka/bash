@@ -345,6 +345,9 @@ impl Fiber {
             if flags & F_READONLY != 0 { self.arrays.set_attr(base, VarAttrs::READONLY, &self.live)?; }
         } else {
             self.decl_flags_apply(base, flags)?;
+            if kind == D_DECLARE && flags & (F_EXPORT | F_INDEX | F_ASSOC) == 0 && self.env.get(base).is_none() {
+                self.arrays.set_attr(base, VarAttrs::DECLARED, &self.live)?;
+            }
             if kind == D_EXPORT {
                 // `export name` marks an existing scalar exported and creates a missing
                 // one as an empty exported variable; arrays are skipped.
