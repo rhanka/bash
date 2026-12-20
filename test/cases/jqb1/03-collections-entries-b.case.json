@@ -1,0 +1,60 @@
+{
+  "id": "jqb1/03-collections-entries-b",
+  "title": "jq PR 1 collections, ordering, and entries builtins (b)",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'min_by(.a), max_by(.a)'",
+      "stdin": "[{\"a\":2},{\"a\":1}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'contains(\"b\")'",
+      "stdin": "\"abc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'contains([2]), contains([4])'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'contains([[3,5]])'",
+      "stdin": "[[1,2],[3,4]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'contains({\"a\":{\"x\":1}})'",
+      "stdin": "{\"a\":{\"x\":1,\"y\":2}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'inside([1,2,3]), inside(\"abc\")'",
+      "stdin": "[2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c to_entries",
+      "stdin": "{\"b\":1,\"2\":2,\"10\":3}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c to_entries",
+      "stdin": "[10,20]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c from_entries",
+      "stdin": "[{\"key\":\"a\",\"value\":1},{\"name\":\"b\"},{\"k\":1,\"v\":2},{\"value\":3}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'with_entries(.value += 1)'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    }
+  ]
+}
