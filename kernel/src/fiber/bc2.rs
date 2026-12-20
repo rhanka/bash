@@ -48,6 +48,8 @@ const REQ_FETCH: u8 = 4;
 const REQ_DATA: u8 = 5;
 const REQ_CUSTOM: u8 = 6;
 
+type Unit = (Pool, Chunk, KVec<(u32, u32, u32)>);
+
 pub(super) struct Machine {
     pool: Pool,
     front: compile::Front,
@@ -59,9 +61,11 @@ pub(super) struct Machine {
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<Chunk>,
-    // Defined functions: name span and body start; compile-time body source spans for `type`.
-    fns: KVec<(u32, u32, u32)>,
+    // Defined functions: (name start, name end, body pc, unit id); body spans for `type`.
+    fns: KVec<(u32, u32, u32, u32)>,
     fn_spans: KVec<(u32, u32, u32)>,
+    unit: u32,
+    units: KVec<Option<Unit>>,
     comp_req: Option<comp::CompReq>,
     comp_stack: KVec<comp::CompSaved>,
     comp_exit: bool,
@@ -69,12 +73,19 @@ pub(super) struct Machine {
 
 impl Machine {
     pub(in crate::fiber) fn active(&self) -> bool { self.chunk.is_some() }
+    pub(super) fn unit_pool(&self, u: u32) -> Option<&Pool> {
+        if u == self.unit { Some(&self.pool) } else { self.units.get(u as usize)?.as_ref().map(|x| &x.0) }
+    }
+    pub(super) fn unit_spans(&self, u: u32) -> Option<&[(u32, u32, u32)]> {
+        if u == self.unit { Some(&self.fn_spans) } else { self.units.get(u as usize)?.as_ref().map(|x| x.2.as_slice()) }
+    }
     pub(super) fn new(live: &Budget) -> Self {
         Self {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
-            fn_spans: KVec::new_in(live), comp_req: None, comp_stack: KVec::new_in(live), comp_exit: false,
+            fn_spans: KVec::new_in(live), unit: 0, units: KVec::new_in(live),
+            comp_req: None, comp_stack: KVec::new_in(live), comp_exit: false,
         }
     }
 }

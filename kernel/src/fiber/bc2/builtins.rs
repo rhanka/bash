@@ -31,11 +31,12 @@ impl Fiber {
 
     /// Formats a `bc2`-defined function body for `type <name>`.
     pub(in crate::fiber) fn bc_fn_source(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
-        let Some(body_pc) = self.bc_fn(name) else { return Ok(None); };
-        let Some(&(_, s, e)) = self.vm.bc.fn_spans.iter().find(|&&(pc, _, _)| pc == body_pc) else {
+        let Some((body_pc, u)) = self.bc_fn_entry(name) else { return Ok(None); };
+        let m = &self.vm.bc;
+        let Some(&(_, s, e)) = m.unit_spans(u).and_then(|sp| sp.iter().find(|&&(pc, _, _)| pc == body_pc)) else {
             return Ok(None);
         };
-        let raw = self.vm.bc.pool.slice(s as usize, e as usize).unwrap_or(b"").trim_ascii();
+        let raw = m.unit_pool(u).and_then(|p| p.slice(s as usize, e as usize)).unwrap_or(b"").trim_ascii();
         let mut out = KBytes::new_in(&self.live);
         let mut first = true;
         for line in raw.split(|&b| b == b'\n') {

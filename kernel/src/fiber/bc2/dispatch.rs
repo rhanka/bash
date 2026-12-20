@@ -24,7 +24,7 @@ struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 // Saved parent scope for one active isolated pipeline stage.
 struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
-    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32)>,
+    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32, u32)>,
     comps: Option<(KVec<KBytes>, KBytes)>,
 }
 
@@ -154,7 +154,7 @@ impl Fiber {
             args.try_push(core::mem::replace(value, KBytes::new_in(&self.live)))?;
         }
         self.args.clear();
-        if let Some(body) = self.bc_fn(&name) { return self.bc_enter(body, &name, args, last); }
+        if let Some((body, unit)) = self.bc_fn_entry(&name) { return self.bc_enter(body, unit, &name, args, last); }
         self.vm.bc.run.ret = name.as_slice() == b"return" && !self.vm.bc.run.calls.is_empty() && func::ret_ok(&args);
         if !is_wrapper(&name) { self.bc_builtin_hit(&name)?; }
         let call = Call { name, args, search: vm::PathSearch::default() };
