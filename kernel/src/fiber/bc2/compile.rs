@@ -1,6 +1,6 @@
 //! Incremental preflight, syntax verification and command, list and loop lowering.
 use super::*;
-use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
+use code::{pack_decl, Patch, AEND, APND, ASET, ASETA, CAPTURE, CHILD, DECL, ELEM, ITER, JNZ, JUMP, JZ, MARK, M_COND, M_FOR, M_IF, M_PIPE, M_PIPE_END, M_PIPE_ONE, M_POP, M_SAVE, M_STAGE_END, M_STMT, M_TOP, M_ARITH, M_GROUP, M_GLOB, M_BRACE, M_SUB, M_CEND, M_PAT, M_RELIT, T_ARITH, T_N, T_Z, NOT, QUOTED, QVAR, REDIRECT, SET, STAGE, STATUS, TEST, VAR};
 
 // Whether `text` holds `name` as a whole identifier.
 fn has_ident(text: &[u8], name: &[u8]) -> bool {
@@ -90,7 +90,7 @@ impl Fiber {
                 2 => if let Some(tok) = m.front.pending.take() {
                     let code = m.writing.as_mut().ok_or(code::Fault::Invalid)?;
                     let eof = matches!(tok, lex::Tok::Eof(_, _));
-                    if let Some(end) = m.front.step_tok(tok, &mut m.pool, &self.shell, &self.cwd, self.opts.noclobber, code)? {
+                    if let Some(end) = m.front.step_tok(tok, &mut m.pool, &self.shell, code)? {
                         if !eof && !matches!(end, End::Unsupported) {
                             m.front.err = Some(end);
                             continue;
@@ -131,7 +131,7 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, unset_args: bool,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
     redir_fd: Option<u32>, expect_redir: Option<(u32, u32)>, redirs: KVec<(u32, u32, u32, u32, u8)>, redir_idx: usize, has_redir: bool,
@@ -209,35 +209,29 @@ const K_HERE: u8 = 12;
 // Binary condition operators in shared table order; a single `=` compares as `==`.
 const COPS: [&[u8]; 12] = [b"==", b"!=", b"<", b">", b"-eq", b"-ne", b"-lt", b"-le", b"-gt", b"-ge", b"=~", b"="];
 
-// Rejects non-literal, /dev/* and non-descriptor dup redirect targets before any command executes.
-fn static_redir_bad(src: &Pool, w: (u32, u32, u8), mode: u32, shell: &Shell, cwd: &[u8], live: &Budget) -> Result<bool, Fail> {
+// Rejects non-literal redirect targets before any command executes. A literal target
+// reaches the shared device, host-mount and descriptor services at run time.
+fn static_redir_bad(src: &Pool, w: (u32, u32, u8)) -> Result<bool, Fail> {
     let (start, end, flags) = w;
     if flags & lex::W_VAR != 0 { return Ok(true); }
     let raw = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
-    let mut unq = KBytes::new_in(live);
-    let target = if flags & lex::W_SPECIAL == 0 { raw } else {
+    if flags & lex::W_SPECIAL != 0 {
         if raw.len() > 2048 { return Ok(true); }
         let (mut i, mut q) = (0, 0u8);
         while let Some(&b) = raw.get(i) {
-            if q == 2 { if b == b'\'' { q = 0; } else { unq.try_push(b)?; } i += 1; continue; }
+            if q == 2 { if b == b'\'' { q = 0; } i += 1; continue; }
             match (b, raw.get(i + 1).copied()) {
                 (b'\'', _) if q == 0 => { q = 2; i += 1; }
                 (b'"', _) => { q ^= 1; i += 1; }
                 (b'\\', Some(b'\n')) => i += 2,
-                (b'\\', Some(c)) if q == 0 || matches!(c, b'$' | b'`' | b'"' | b'\\') => { unq.try_push(c)?; i += 2; }
+                (b'\\', Some(c)) if q == 0 || matches!(c, b'$' | b'`' | b'"' | b'\\') => { i += 2; }
                 (b'$' | b'`', _) => return Ok(true),
                 _ if q == 0 && matches!(b, b'*' | b'?' | b'[' | b'~' | b'{' | b'}') => return Ok(true),
-                _ => { unq.try_push(b)?; i += 1; }
+                _ => { i += 1; }
             }
         }
-        unq.as_slice()
-    };
-    if mode >= 6 {
-        let d = target.strip_suffix(b"-").unwrap_or(target);
-        return Ok(!(target == b"-" || (!d.is_empty() && d.iter().all(u8::is_ascii_digit))));
     }
-    if target.len() > 1024 || target.contains(&0) { return Ok(false); }
-    Ok(shell.root.resolve(cwd, target).is_ok_and(|p| p.starts_with(b"/dev/")))
+    Ok(false)
 }
 
 // Line and pipeline status variables are not maintained by this engine yet.
@@ -314,7 +308,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, unset_args: false,
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
             redir_fd: None, expect_redir: None, redirs: KVec::new_in(live), redir_idx: 0, has_redir: false,
@@ -501,7 +495,7 @@ impl Front {
                 code.emit(STATUS, &[code::KEEP])?;
             }
         }
-        (self.word, self.set_st, self.asg, self.has_redir) = (0, 0, false, false); Ok(None)
+        (self.word, self.set_st, self.unset_args, self.asg, self.has_redir) = (0, 0, false, false, false); Ok(None)
     }
     fn end_pipe(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -536,6 +530,7 @@ impl Front {
     fn check_cmd(&mut self, text: &[u8], shell: &Shell) -> bool {
         let custom = shell.is_custom(text);
         self.set_st = u8::from(text == b"set");
+        self.unset_args = !custom && text == b"unset";
         // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
         if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
         let bad_builtin = !custom && Fiber::bc_is_builtin(text)
@@ -565,14 +560,29 @@ impl Front {
     }
     // Plain and single-quoted words emit one span. Others scan one block per poll.
     fn word(&mut self, tok: lex::Tok, w: (u32, u32, u8), kind: u8, name: (u32, u32), src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
-        use lex::{W_QUOTED, W_SPECIAL, W_VAR};
+        use lex::{W_BRACE, W_GLOB, W_QUOTED, W_SPECIAL, W_VAR};
         let (start, end, flags) = w;
         if kind == K_CMD { self.cmd_buf.clear(); }
         if flags & W_SPECIAL == 0 || (flags & W_QUOTED == 0 && src.slice(start as usize, end as usize) == Some(b"[")) {
             if start < end || kind != K_ASG { code.emit(if flags & W_QUOTED != 0 { QUOTED } else { LIT }, &[start, end])?; }
             return self.fin(kind, name, shell, code);
         }
-        if flags & W_VAR != 0 && (kind == K_ARG || kind == K_LIST || (kind == K_ELEM && name.0 == u32::MAX)) { code.emit(LIT, &[start, start])?; }
+        let split = kind == K_ARG || kind == K_LIST;
+        // An `unset` operand such as `a[0]` names an element: not modelled.
+        if split && flags & (W_GLOB | W_BRACE) != 0 && self.unset_args { return Ok(Some(End::Unsupported)); }
+        if split && flags & W_BRACE != 0 {
+            match brace::admit(src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?, kind == K_LIST, self.frames.budget())? {
+                Some(0) => {}
+                Some(n) => {
+                    if n & 2 != 0 { self.use_var(); }
+                    code.emit(MARK, &[M_BRACE])?; code.emit(VAR, &[start, end])?;
+                    return self.fin(kind, name, shell, code);
+                }
+                None => return Ok(Some(End::Unsupported)),
+            }
+        }
+        if flags & W_VAR != 0 && (split || (kind == K_ELEM && name.0 == u32::MAX)) { code.emit(LIT, &[start, start])?; }
+        else if split && flags & W_GLOB != 0 { code.emit(MARK, &[M_GLOB])?; }
         self.scan = Some(Scan { beg: start as usize, at: start as usize, end: end as usize, run: start as usize, ansic_end: 0, q: u8::from(kind == K_BODY), dqe: false, kind, name, ansi: quote::AnsiRun::default() });
         match self.scan_word(src, shell, code)? {
             Ok(false) => { self.pending = Some(tok); Ok(None) }
@@ -623,7 +633,9 @@ impl Front {
                 continue;
             }
             // A pattern or regex keeps its unquoted operators and a final dollar sign.
-            let lit = s.kind >= K_PAT && !quoted && (matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end));
+            // An argument or list word globs its own bytes; braces left by the compiler and assignment bytes are literal.
+            let lit = !quoted && (if s.kind >= K_PAT { matches!(b, b'*' | b'?' | b'[' | b'{' | b'}') || (b == b'$' && s.at + 1 == s.end) }
+                else { s.kind <= K_LIST && (matches!(b, b'*' | b'?' | b'[') || (matches!(b, b'{' | b'}') && (s.kind == K_ASG || s.end - s.beg <= lex::SCAN_STEP))) });
             if lit || !(matches!(b, b'\\' | b'$' | b'`') || (b == b'"' && s.kind != K_BODY)) && (quoted || !matches!(b, b'\'' | b'*' | b'?' | b'[' | b'~' | b'{' | b'}')) {
                 if s.kind == K_CMD { self.cmd_buf.try_push(b)?; }
                 s.at += 1;
@@ -930,11 +942,11 @@ impl Front {
     }
     // One poll of a substitution body lexes or compiles one token, as at top level.
     // Any end inside the body, even a diagnostic, leaves the script unsupported.
-    fn step_child(&mut self, src: &mut Pool, shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn step_child(&mut self, src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         let end = self.scan.as_ref().ok_or(code::Fault::Invalid)?.end;
         let c = self.child.as_mut().ok_or(code::Fault::Invalid)?;
         if let Some(tok) = c.pending.take() {
-            if c.step_tok(tok, src, shell, cwd, noclobber, code)?.is_some() { return Ok(Some(End::Unsupported)); }
+            if c.step_tok(tok, src, shell, code)?.is_some() { return Ok(Some(End::Unsupported)); }
         } else {
             match c.lex.step(src) {
                 Ok(t) => c.pending = t,
@@ -1038,7 +1050,7 @@ impl Front {
         self.cond = 1;
         Ok(None)
     }
-    pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &mut Pool, shell: &Shell, cwd: &[u8], noclobber: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    pub(super) fn step_tok(&mut self, tok: lex::Tok, src: &mut Pool, shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         use lex::{Tok, OP_BIN, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_EQ, W_IO, W_QUOTED, W_SPECIAL, W_VAR};
         if self.err.is_some() {
             return Ok(matches!(tok, Tok::Eof(_, _)).then(|| self.err.take()).flatten());
@@ -1055,7 +1067,7 @@ impl Front {
             t => t,
         };
         if self.child.is_some() {
-            let e = self.step_child(src, shell, cwd, noclobber, code)?;
+            let e = self.step_child(src, shell, code)?;
             self.pending = Some(orig);
             return Ok(e);
         }
@@ -1111,9 +1123,9 @@ impl Front {
                         if u64::from(e - s) > cap { return Ok(Some(End::Unsupported)); }
                         (s, e, if flags & W_QUOTED != 0 { W_QUOTED } else { W_SPECIAL })
                     };
-                    if (noclobber && mode == 0)
-                        || ((mode < 3 || mode >= 6) && static_redir_bad(src, (start, end, flags), mode, shell, cwd, self.frames.budget())?)
-                    { return Ok(Some(End::Unsupported)); }
+                    if (mode < 3 || mode > 5) && static_redir_bad(src, (start, end, flags))? {
+                        return Ok(Some(End::Unsupported));
+                    }
                     self.redirs.try_push((mode_fd, op_end, start, end, flags))?; self.has_redir = true; Ok(None)
                 }
                 Tok::Eof(l, c) | Tok::Newline(l, c) | Tok::Op { line: l, col: c, .. } => Ok(Some(End::Syntax(l, c,
@@ -1175,7 +1187,9 @@ impl Front {
                     let (mode, def) = match op {
                         Some(b">") => (0, 1), Some(b">>") => (1, 1), Some(b"<") => (2, 0),
                         Some(b"<<<") => (3, 0), Some(b"<<") => (4, 0), Some(b"<<-") => (5, 0),
-                        Some(b">&") => (6, 1), Some(b"<&") => (7, 0),
+                        Some(b">|") => (6, 1), Some(b"&>") => (7, 1), Some(b"&>>") => (8, 1), Some(b"<>") => (9, 0),
+                        // A `>&` without a descriptor writes a file target to both streams.
+                        Some(b">&") => (if self.redir_fd.is_some() { 10 } else { 12 }, 1), Some(b"<&") => (11, 0),
                         _ => return Err(code::Fault::Invalid.into()),
                     };
                     // The empty piece opening a target follows a `<` or `>`, marking it a redirect word.
@@ -1343,6 +1357,9 @@ impl Front {
                         1 if text == b"--" => 0,
                         1 | 2 if matches!(text, b"-u" | b"+u" | b"nounset") => { self.nounset = true; 1 }
                         1 if matches!(text, b"-o" | b"+o") => 2,
+                        // The shared redirection services read noclobber when each target opens.
+                        1 if matches!(text, b"-C" | b"+C") => 1,
+                        2 if text == b"noclobber" => 1,
                         1 if matches!(text.first(), Some(b'-' | b'+')) => return Ok(Some(End::Unsupported)),
                         1 => 0,
                         _ if text == b"pipefail" => 1,

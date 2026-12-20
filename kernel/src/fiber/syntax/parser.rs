@@ -1158,6 +1158,18 @@ pub(super) fn parse_word(
     Ok(ctx.ast)
 }
 
+/// An argument word as a command reads it: braces and globs included.
+#[cfg(feature = "bc2")]
+pub(super) fn parse_arg_word(source: &[u8], budget: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>, word: &mut WordId) -> Result<Ast, Error> {
+    let mut ctx = root_ctx(budget, work);
+    ctx.word_eof_strict = true;
+    let raw = ctx.push_temp_raw(crate::util::bytes_in(source, budget)?).map_err(|()| ctx.take_err())?;
+    ctx.start_word(raw, Pos { line: 1, col: 1 }, OriginInfo::NONE, true, true, true, true).map_err(|()| ctx.take_err())?;
+    ctx.run_parse_loop(source)?;
+    *word = ctx.ret_word();
+    Ok(ctx.ast)
+}
+
 // ============================================================================
 // Parser frame types (all Copy, zero heap Drop)
 // ============================================================================

@@ -1,0 +1,162 @@
+{
+  "case": "szbc2-s2c2/s2c2",
+  "caseHash": "227fa5468b0d7f37d32ce3dfb82f1699aaa4c4e41857585260fd9e4761bb8b20",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/a": {
+      "content": {
+        "base64": "YQo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/b": {
+      "content": {
+        "base64": "Ygo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/e": {
+      "content": {
+        "base64": "YmFzaDogbm9zdWNoOiBjb21tYW5kIG5vdCBmb3VuZAphCmIK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/f": {
+      "content": {
+        "base64": "aGkK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/g": {
+      "content": {
+        "base64": "eXkK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/n": {
+      "content": {
+        "base64": "aAo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/new": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "b\nbash: /dev/full: No space left on device\n",
+      "stdout": "a\n1\nhi\ny\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "a\nb\nc\nbash: 3: Bad file descriptor\n",
+      "stdout": "bash: nosuch: command not found\n1\nbash: echo: write error: Bad file descriptor\n1\nh\n0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "bash: x: ambiguous redirect\n",
+      "stdout": "x\nz\n0\n1\na\nbash: nosuch: command not found\nb\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bash: nosuch: command not found\nbash: nosuch: command not found\na\nb\nhi\n0\nx\nyy\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "bash: /n: cannot overwrite existing file\nbash: /n: cannot overwrite existing file\n",
+      "stdout": "1\nc\n1\nc\ne\nh\n"
+    }
+  ]
+}

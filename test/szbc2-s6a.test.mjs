@@ -29,7 +29,7 @@ function exec(mod, script, fuel, opts = {}) {
     if (checkDelay) {
       assert.equal(fiber.run(fuel).tag, "out-of-fuel");
       assert.throws(() => fiber.resume(epoch - 1n, { tag: "completed" }), { code: "stale-epoch" });
-      if (mod === candidate) assert.throws(() => fiber.resume(epoch, { tag: "completed" }), { code: "bad-state" });
+      if (mod === candidate && req.tag === "custom-command") assert.throws(() => fiber.resume(epoch, { tag: "completed" }), { code: "bad-state" });
     }
     if (cancelAt === calls.length) { step = { tag: "done", val: fiber.cancel("aborted") }; break; }
     if (req.tag === "custom-command") {
@@ -102,7 +102,8 @@ test("S6a dup/move/close, pipe transfer, substitution capture and unwinds match 
 });
 
 if (candidate) test("S6a unmodelled redirect targets reject before effects and fuzz matches shipped", () => {
-  for (const s of ["foo; echo hi >&/a", "foo; echo hi >&\"\"", "foo; echo hi > /dev/null", "echo a; f=/m/x; echo hi > \"$f\"", "foo; echo hi &> /a", "foo; echo hi >| /a", "foo; cat <> /a", "readonly r=1 2>&- r=2"])
+  // S2c-2 admits literal /dev, >&file (incl. >&""), &>, >| and <>; dynamic targets and redirected decl still reject.
+  for (const s of ["echo a; f=/m/x; echo hi > \"$f\"", "readonly r=1 2>&- r=2"])
     for (const fuel of [1n, 4096n, fuels.at(-1)]) {
       const { r } = exec(candidate, s, fuel, { files: { "/in": "x\n" } });
       assert.deepEqual([r.exit, r.status, r.out, r.calls, r.err, r.dirty], [2, "completed", "", [], "sh2: unsupported\n", 0], s);

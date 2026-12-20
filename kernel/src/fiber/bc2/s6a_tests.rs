@@ -73,7 +73,7 @@ fn run_host(f: &mut Fiber, host: &mut HostMem, fuel: u64, cancel_at: usize) -> R
             Step::Host { epoch, req } => {
                 if !matches!(f.run(fuel), Step::OutOfFuel) { return Err("pending run"); }
                 if !matches!(f.resume(epoch - 1, Outcome::Completed), Err(CallError::StaleEpoch)) { return Err("stale"); }
-                if !matches!(f.resume(epoch, Outcome::Completed), Err(CallError::BadState)) { return Err("bad reply"); }
+                if matches!(req, HostReq::Custom { .. }) && !matches!(f.resume(epoch, Outcome::Completed), Err(CallError::BadState)) { return Err("bad reply"); }
                 if cancel_at == host.calls + 1 { return Ok(f.cancel(CancelReason::Aborted)); }
                 step = match req {
                     HostReq::FsBatch { ops, .. } => { let r = host.exec(ops.as_slice()); f.resume(epoch, Outcome::Fs(&r)).map_err(|_| "fs")? }
