@@ -561,7 +561,7 @@ impl Front {
         self.set_st = u8::from(text == b"set");
         self.unset_args = !custom && text == b"unset";
         self.shopt_st = u8::from(text == b"shopt");
-        self.comp_st = u8::from(!custom && text == b"compgen");
+        self.comp_st = if !custom && text == b"compgen" { 9 } else { u8::from(!custom && text == b"complete") };
         self.wrap_st = if !custom && text == b"command" { 1 } else if !custom && text == b"builtin" { 2 } else { 0 };
         self.cwd_chg |= !custom && matches!(text, b"cd" | b"pushd" | b"popd");
         // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
@@ -604,33 +604,110 @@ impl Front {
         }
         true
     }
-    fn check_comp_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> bool {
-        let ok_tok = |t: &[u8]| !matches!(t, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time")
-            && !(Fiber::bc_is_builtin(t) && !builtins::is_admitted(t));
-        match self.comp_st {
-            1 => {
-                self.comp_st = match text {
-                    b"-C" => 2,
-                    b"-W" => 4,
-                    b"-F" | b"-A" | b"-G" | b"-X" | b"-P" | b"-S" | b"-o" => 3,
-                    _ => 1,
-                };
-                true
+    fn match_paren(s: &[u8]) -> Option<usize> {
+        let (mut d, mut q, mut i) = (1u32, 0u8, 0usize);
+        while let Some(&b) = s.get(i) {
+            if q == b'\'' { if b == b'\'' { q = 0; } i += 1; continue; }
+            if b == b'\\' { i += 2; continue; }
+            if b == b'"' { q ^= b'"'; }
+            else if b == b'\'' && q == 0 { q = b'\''; }
+            else if q == 0 {
+                if b == b'(' { d += 1; }
+                else if b == b')' { d -= 1; if d == 0 { return Some(i); } }
             }
-            2 => {
-                self.comp_st = 1;
-                if flags & lex::W_SPECIAL != 0 { return false; }
-                let inner = text.strip_prefix(b"'").and_then(|s| s.strip_suffix(b"'")).unwrap_or(text);
-                inner.split(|&b| matches!(b, b' ' | b'\t' | b'\n' | b';' | b'|' | b'&' | b'(' | b')'))
-                    .filter(|t| !t.is_empty()).all(|t| shell.is_custom(t) || ok_tok(t))
+            i += 1;
+        }
+        None
+    }
+    fn front_admits(&self, src: &[u8], shell: &Shell, is_c: bool) -> Result<bool, Fail> {
+        if self.nest >= 3 { return Ok(false); }
+        let live = self.frames.budget();
+        if is_c {
+            let max_hd = crate::limits::index_of("maxHeredocSize").and_then(|i| shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
+            match Ast::parse(src, max_hd, live, &mut |_| Ok(())) {
+                Ok(_) => {}
+                Err(syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
+                Err(syntax::Error::Work) => return Err(Fail::Work),
+                Err(_) => return Ok(true),
             }
-            4 => {
-                self.comp_st = 1;
-                if !(text.windows(2).any(|w| matches!(w, b"$(" | b"<(")) || text.contains(&b'`')) { return true; }
-                text.split(|&b| matches!(b, b' ' | b'\t' | b'\n' | b';' | b'|' | b'&' | b'(' | b')' | b'\'' | b'"' | b'$' | b'`'))
-                    .filter(|t| !t.is_empty()).all(|t| shell.is_custom(t) || ok_tok(t))
+        }
+        let mut pool = Pool::new(live);
+        pool.src = bytes_in(src, live)?;
+        let (mut f, mut em) = (Front::new(live), Emitter::new(live));
+        (f.nest, f.nounset, f.cwd_chg) = (self.nest + 1, self.nounset, self.cwd_chg);
+        loop {
+            match f.stage {
+                0 => if f.step_scan(&pool.src)? { if f.blank { return Ok(true); } f.begin_norm(); },
+                1 => if f.step_norm(&pool.src)? {
+                    if f.norm_hd { return Ok(false); }
+                    pool.src = core::mem::replace(&mut f.norm, KBytes::new_in(live));
+                    pool.src_len = pool.src.len();
+                    (f.lex.end, f.stage) = (pool.src_len, 2);
+                },
+                2 => if let Some(tok) = f.pending.take() {
+                    if let Some(end) = f.step_tok(tok, &mut pool, shell, &mut em)? {
+                        return Ok(!matches!(end, End::Unsupported));
+                    }
+                    if f.stage == 3 { return Ok(true); }
+                } else {
+                    match f.lex.step(&mut pool) {
+                        Ok(tok) => f.pending = tok,
+                        Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                        Err(lex::LexErr::Unsupported) => return Ok(false),
+                        Err(lex::LexErr::Syntax { .. }) => return Ok(true),
+                    }
+                },
+                _ => return Ok(true),
             }
-            _ => { self.comp_st = 1; true }
+        }
+    }
+    fn comp_word_admits(&self, s: &[u8], shell: &Shell) -> Result<bool, Fail> {
+        let mut i = 0;
+        while let Some(&b) = s.get(i) {
+            if matches!(b, b'$' | b'<' | b'>') && s.get(i + 1) == Some(&b'(') {
+                if b == b'$' && s.get(i + 2) == Some(&b'(') {
+                    let Some(used) = arith(s.get(i + 1..).unwrap_or(b"")) else { return Ok(false); };
+                    let body = s.get(i + 2..i + 1 + used).unwrap_or(b"");
+                    if body.windows(2).any(|w| w == b"$(") || body.contains(&b'`') { return Ok(false); }
+                    i += 1 + used;
+                    continue;
+                }
+                let rest = s.get(i + 2..).unwrap_or(b"");
+                let Some(end) = Self::match_paren(rest) else { return Ok(false); };
+                let body = rest.get(..end).unwrap_or(b"");
+                if body.windows(4).any(|w| w == b"case") { return Ok(false); }
+                if !self.front_admits(body, shell, false)? { return Ok(false); }
+                i += 3 + end;
+                continue;
+            }
+            if b == b'`' {
+                let rest = s.get(i + 1..).unwrap_or(b"");
+                let Some(rel) = rest.iter().position(|&c| c == b'`') else { return Ok(false); };
+                let body = rest.get(..rel).unwrap_or(b"");
+                if body.contains(&b'\\') || !self.front_admits(body, shell, false)? { return Ok(false); }
+                i += 2 + rel;
+                continue;
+            }
+            i += 1;
+        }
+        Ok(true)
+    }
+    fn check_comp_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> Result<bool, Fail> {
+        let (is_gen, st, special) = (self.comp_st & 8 != 0, self.comp_st & 7, flags & lex::W_SPECIAL != 0);
+        if st == 1 {
+            if special { return Ok(false); }
+            let next = match text { b"-C" => 2, b"-W" => 4, b"-F" => 5, b"-A" | b"-G" | b"-X" | b"-P" | b"-S" | b"-o" => 3, _ => 1 };
+            self.comp_st = next | (self.comp_st & 8);
+            return Ok(true);
+        }
+        self.comp_st = 1 | (self.comp_st & 8);
+        if matches!(st, 2 | 4 | 5) && special { return Ok(false); }
+        if !is_gen { return Ok(true); }
+        let inner = text.strip_prefix(b"'").and_then(|s| s.strip_suffix(b"'")).unwrap_or(text);
+        match st {
+            2 => self.front_admits(inner, shell, true),
+            4 => self.comp_word_admits(inner, shell),
+            _ => Ok(true),
         }
     }
     fn fin(&mut self, kind: u8, name: (u32, u32), shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
@@ -1594,7 +1671,7 @@ impl Front {
                 } else if self.shopt_st != 0 {
                     if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
                 } else if self.comp_st != 0 {
-                    if !self.check_comp_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
+                    if !self.check_comp_arg(text, flags, shell)? { return Ok(Some(End::Unsupported)); }
                 } else if self.set_st != 0 {
                     if flags & W_SPECIAL != 0 { return Ok(Some(End::Unsupported)); }
                     self.set_st = match self.set_st {
