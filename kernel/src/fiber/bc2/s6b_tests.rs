@@ -80,7 +80,6 @@ fn s6b_nested_argv_custom_and_timeout_across_fuels() -> Result<(), std::string::
         (b"timeout 0.05 sh -c 'sleep 2'; echo rc=$?", G_CUSTOM | G_REAL_SLEEP, &[], 0, b"rc=124\n"),
         (b"timeout 1 sh -c 'exit 3'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=3\n"),
         (b"timeout 1 sh -c 'echo ok'; echo rc=$?", G_CUSTOM, &[], 0, b"ok\nrc=0\n"),
-        (b"timeout 1 sh -c 'if'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=2\n"),
         (b"env sh -c 'echo before; exit 5; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"before\nrc=5\n"),
         (b"env sh -c 'exit 5; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=5\n"),
         (b"env sh -c 'x=1; exit 5; echo $x'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=5\n"),
@@ -101,6 +100,13 @@ fn s6b_nested_argv_custom_and_timeout_across_fuels() -> Result<(), std::string::
         (b"export A=0; env -u A sh -c 'echo \"[$A]\"'; echo \"outer=$A\"", G_CUSTOM, &[], 0, b"[]\nouter=0\n"),
         (b"export A=0; env -i sh -c 'echo \"[$A]\"'; echo \"outer=$A\"", G_CUSTOM, &[], 0, b"[]\nouter=0\n"),
         (b"env A=1 timeout 1 sh -c 'echo $A'; echo \"outer=[$A]\"", G_CUSTOM, &[], 0, b"1\nouter=[]\n"),
+        (b"env sh -c 'set -u; echo $UNSET; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=1\n"),
+        (b"env sh -c 'echo ${UNSET?boom}; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=1\n"),
+        (b"env sh -c 'echo a; echo ${UNSET?boom}; echo b'; echo rc=$?", G_CUSTOM, &[], 0, b"a\nrc=1\n"),
+        (b"timeout 1 sh -c 'set -u; echo $UNSET; echo after'; echo rc=$?", G_CUSTOM, &[], 0, b"rc=1\n"),
+        (b"env sh -c ''; echo rc=$?", G_CUSTOM, &[], 0, b"rc=0\n"),
+        (b"for i in 1 2 3; do env sh -c 'echo loop'; done", G_CUSTOM, &[], 0, b"loop\nloop\nloop\n"),
+        (b"env A=1 B=2 sh -c 'env B=3 sh -c '\\''echo $A$B'\\'''; echo \"outer=[$A][$B]\"", G_CUSTOM, &[], 0, b"13\nouter=[][]\n"),
     ];
     for &(script, grants, over, exit, want) in cases {
         let mut first = None;
@@ -171,6 +177,24 @@ fn s6b_cancel_denied_failed_and_long_timeout_pipe() -> Test {
         b"CMD=eval; echo PRE; env $CMD 'echo hi'",
         b"echo PRE; source /d/s.sh",
         b"echo PRE; . /d/s.sh",
+        b"echo PRE; env sh -c 'set -e; false'",
+        b"echo PRE; env sh -c 'set -e; false; echo after'",
+        b"echo PRE; timeout 1 sh -c 'set -e; false'",
+        b"echo PRE; env bash -c 'set -e; false'",
+        b"echo ONE; echo TWO; env sh -c 'set -e; false'",
+        b"echo PRE; X='set -e; false'; env sh -c \"$X\"",
+        b"echo PRE; env sh -c 'eval echo hi'",
+        b"echo PRE; env sh -c 'eval \"echo hi\"'",
+        b"echo PRE; env sh -c 'echo inner1; set -e; false'",
+        b"echo PRE; env sh -c 'env sh -c \"set -e; false\"'",
+        b"echo PRE; timeout 1 sh -c 'if'; echo rc=$?",
+        b"echo PRE; env sh -c",
+        b"echo PRE; env sh",
+        b"echo PRE; env sh /d/s.sh",
+        b"echo PRE; echo 'set -e; false' | xargs -I {} sh -c '{}'",
+        b"echo PRE; find /d -type f -exec sh -c '{}' \\;",
+        b"echo PRE; 'time' sh -c 'set -e; false'",
+        b"env A=1 B=2 sh -c 'env B=3 sh -c \"echo $A$B\"'; echo \"outer=[$A][$B]\"",
     ] {
         for fuel in FUELS {
             let mut f = spawn_s6b(s, G_CUSTOM, &[], &[(b"/d/s.sh", b"echo s\n")])?;
