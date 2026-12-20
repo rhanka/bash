@@ -475,13 +475,7 @@ impl Fiber {
                     }
                     st.piece_idx += 1;
                     continue;
-                }
-                #[cfg(feature = "bc2")]
-                if self.vm.bc.active() {
-                    let collect = self.compgen_swap(st)?;
-                    self.bc_comp_start_w(text, collect)?;
-                    return Ok(Advance::Pushed);
-                }
+                } #[cfg(feature = "bc2")] if self.vm.bc.active() { let collect = self.compgen_swap(st)?; self.bc_comp_start_w(text, collect)?; return Ok(Advance::Pushed); }
                 let mut collect = self.compgen_swap(st)?;
                 collect.mode = MODE_W;
                 collect.prog = prog;
@@ -508,25 +502,7 @@ impl Fiber {
         st.f_done = true;
         let Some(fname) = st.func.as_ref().map(|f| bytes_in(f, &self.live)).transpose()? else {
             return Ok(false);
-        };
-        #[cfg(feature = "bc2")]
-        if self.vm.bc.active() {
-            let Some(body) = self.bc_fn(&fname) else { return Ok(false); };
-            let word2 = match st.word.as_ref() {
-                Some(w) => bytes_in(w, &self.live)?,
-                None => bytes_in(b"", &self.live)?,
-            };
-            let mut collect = self.compgen_swap(st)?;
-            collect.mode = MODE_F;
-            self.compgen_fill_saved(&mut collect)?;
-            self.compgen_setup_comp()?;
-            let mut fargs = KVec::new_in(&self.live);
-            self.compgen_push_copy(&mut fargs, b"compgen")?;
-            fargs.try_push(word2)?;
-            self.compgen_push_copy(&mut fargs, b"")?;
-            self.bc_comp_start_f(body, fname, fargs, collect)?;
-            return Ok(true);
-        }
+        }; #[cfg(feature = "bc2")] if self.vm.bc.active() { return self.bc_compgen_f(st, fname); }
         if self.vm.functions.get(&fname).is_none() {
             return Ok(false);
         }
@@ -563,13 +539,7 @@ impl Fiber {
             return Ok(false);
         };
         match self.compgen_ast_parse(&cmd) {
-            Ok(_) => {
-                #[cfg(feature = "bc2")]
-                if self.vm.bc.active() {
-                    let collect = self.compgen_swap(st)?;
-                    self.bc_comp_start_c(cmd, collect)?;
-                    return Ok(true);
-                }
+            Ok(_) => { #[cfg(feature = "bc2")] if self.vm.bc.active() { let collect = self.compgen_swap(st)?; self.bc_comp_start_c(cmd, collect)?; return Ok(true); }
                 let idx = self.vm.pipes.len();
                 self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
                 let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
@@ -682,11 +652,7 @@ impl Fiber {
                 }
                 Ok(())
             }
-            b"function" => {
-                #[cfg(feature = "bc2")]
-                if self.vm.bc.active() {
-                    return self.bc_compgen_fns(out);
-                }
+            b"function" => { #[cfg(feature = "bc2")] if self.vm.bc.active() { return self.bc_compgen_fns(out); }
                 for name in self.vm.functions.keys() {
                     self.compgen_push_charged(out, name)?;
                 }
@@ -1155,51 +1121,6 @@ impl Fiber {
         }
     }
 
-    #[cfg(feature = "bc2")]
-    pub(in crate::fiber) fn bc_compgen_push(&self, out: &mut KVec<KBytes>, bytes: &[u8]) -> Result<(), Fail> { self.compgen_push_charged(out, bytes) }
-    #[cfg(feature = "bc2")]
-    pub(in crate::fiber) fn bc_compgen_finish(&mut self, st: &mut CompgenCollect, preserve: bool) -> Result<i32, Fail> { self.compgen_finish(st, preserve) }
-    #[cfg(feature = "bc2")]
-    pub(in crate::fiber) fn bc_compgen_advance(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> { self.compgen_advance(st).map(drop) }
-    #[cfg(feature = "bc2")]
-    pub(in crate::fiber) fn bc_compgen_restore(&mut self, c: &CompgenCollect) -> Result<(), Fail> { self.compgen_restore_comp(c) }
-    #[cfg(feature = "bc2")]
-    pub(in crate::fiber) fn bc_compgen_reply(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> { self.compgen_collect_reply(st) }
-
-    #[cfg(feature = "bc2")]
-    pub(in crate::fiber) fn compgen_finish_bc_word(&mut self, st: &mut CompgenCollect, fields: &[KBytes]) -> Result<(), Fail> {
-        for f in fields.iter() {
-            if st.word.as_ref().is_none_or(|w| f.starts_with(w)) {
-                self.compgen_push_cand(st, f)?;
-            }
-        }
-        st.piece_idx += 1;
-        Ok(())
-    }
-
-    #[cfg(feature = "bc2")]
-    pub(in crate::fiber) fn compgen_drain_pipe(&mut self, c: &mut CompgenCollect, idx: usize) -> Result<(), Fail> {
-        let pipe = if idx < self.vm.pipes.len() { self.vm.pipes.remove(idx) } else { KChunks::new_in(&self.live) };
-        let mut data = KBytes::new_in(&self.live);
-        for chunk in pipe.chunks() {
-            self.charge_work(1 + (chunk.len() / BYTE_CHUNK) as u64)?;
-            data.try_extend_from_slice(chunk)?;
-        }
-        let mut start = 0usize;
-        for i in 0..data.len() {
-            if data[i] == b'\n' {
-                let line = bytes_in(&data[start..i], &self.live)?;
-                self.compgen_push_cand(c, &line)?;
-                start = i + 1;
-            }
-        }
-        if start < data.len() {
-            let line = bytes_in(&data[start..], &self.live)?;
-            self.compgen_push_cand(c, &line)?;
-        }
-        Ok(())
-    }
-
     #[inline(never)]
     pub(super) fn compgen_continue(&mut self, c: KBox<CompgenCollect>) -> Result<Option<Step>, Fail> {
         let mut c = KBox::into_inner(c);
@@ -1350,3 +1271,58 @@ impl CmdFrame for CompgenCollect {
 #[cfg(test)]
 #[path = "compgen_tests.rs"]
 mod tests;
+
+// Declared last so that no shipped source line moves.
+#[cfg(feature = "bc2")]
+impl Fiber {
+    fn bc_compgen_f(&mut self, st: &mut CompgenCollect, fname: KBytes) -> Result<bool, Fail> {
+        let Some(body) = self.bc_fn(&fname) else { return Ok(false); };
+        let word2 = match st.word.as_ref() {
+            Some(w) => bytes_in(w, &self.live)?,
+            None => bytes_in(b"", &self.live)?,
+        };
+        let mut collect = self.compgen_swap(st)?;
+        collect.mode = MODE_F;
+        self.compgen_fill_saved(&mut collect)?;
+        self.compgen_setup_comp()?;
+        let mut fargs = KVec::new_in(&self.live);
+        self.compgen_push_copy(&mut fargs, b"compgen")?;
+        fargs.try_push(word2)?;
+        self.compgen_push_copy(&mut fargs, b"")?;
+        self.bc_comp_start_f(body, fname, fargs, collect)?;
+        Ok(true)
+    }
+    pub(in crate::fiber) fn bc_compgen_push(&self, out: &mut KVec<KBytes>, bytes: &[u8]) -> Result<(), Fail> { self.compgen_push_charged(out, bytes) }
+    pub(in crate::fiber) fn bc_compgen_finish(&mut self, st: &mut CompgenCollect, preserve: bool) -> Result<i32, Fail> { self.compgen_finish(st, preserve) }
+    pub(in crate::fiber) fn bc_compgen_advance(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> { self.compgen_advance(st).map(drop) }
+    pub(in crate::fiber) fn bc_compgen_restore(&mut self, c: &CompgenCollect) -> Result<(), Fail> { self.compgen_restore_comp(c) }
+    pub(in crate::fiber) fn bc_compgen_reply(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> { self.compgen_collect_reply(st) }
+    pub(in crate::fiber) fn compgen_finish_bc_word(&mut self, st: &mut CompgenCollect, fields: &[KBytes]) -> Result<(), Fail> {
+        for f in fields.iter() {
+            if st.word.as_ref().is_none_or(|w| f.starts_with(w)) { self.compgen_push_cand(st, f)?; }
+        }
+        st.piece_idx += 1;
+        Ok(())
+    }
+    pub(in crate::fiber) fn compgen_drain_pipe(&mut self, c: &mut CompgenCollect, idx: usize) -> Result<(), Fail> {
+        let pipe = if idx < self.vm.pipes.len() { self.vm.pipes.remove(idx) } else { KChunks::new_in(&self.live) };
+        let mut data = KBytes::new_in(&self.live);
+        for chunk in pipe.chunks() {
+            self.charge_work(1 + (chunk.len() / BYTE_CHUNK) as u64)?;
+            data.try_extend_from_slice(chunk)?;
+        }
+        let mut start = 0usize;
+        for i in 0..data.len() {
+            if data[i] == b'\n' {
+                let line = bytes_in(&data[start..i], &self.live)?;
+                self.compgen_push_cand(c, &line)?;
+                start = i + 1;
+            }
+        }
+        if start < data.len() {
+            let line = bytes_in(&data[start..], &self.live)?;
+            self.compgen_push_cand(c, &line)?;
+        }
+        Ok(())
+    }
+}
