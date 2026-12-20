@@ -24,8 +24,6 @@ use crate::util::OrderedNames;
 mod subst;
 #[path = "compgen.rs"]
 mod compgen;
-#[cfg(feature = "bc2")]
-pub(super) use compgen::CompgenCollect;
 #[path = "host_read.rs"]
 mod host_read;
 #[path = "redir.rs"]
@@ -4984,3 +4982,5 @@ pub(super) mod bc_redir;
 #[cfg(feature = "bc2")]
 #[path = "bc2/nested.rs"]
 mod bc_nested;
+#[cfg(feature = "bc2")]
+pub(super) use compgen::CompgenCollect;
