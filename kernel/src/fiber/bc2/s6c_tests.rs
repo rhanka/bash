@@ -125,3 +125,26 @@ fn s6c_trap_syntax_error_and_pre_effect_rejections() -> Result<(), &'static str>
     }
     Ok(())
 }
+
+#[test]
+fn s6c_nested_trap_actions_prevalidated_from_child_fronts() -> Result<(), &'static str> {
+    // A trap set inside a substitution child front must reach the parent's
+    // compile-time pre-validation: valid actions still agree with the
+    // reference behaviour, unparsable ones reject before any effect.
+    agree(b"x=`trap 'echo ok' EXIT; echo cap`; echo \"[$x]:$?\"", &[], 0, b"[cap\nok]:0\n")?;
+    agree(b"x=$(echo outer $(trap 'echo ok' EXIT; echo inner)); echo \"[$x]:$?\"", &[], 0, b"[outer inner ok]:0\n")?;
+    agree(b"cap=$(trap 'echo cap' EXIT; echo body); echo \"cap:$cap\"", &[], 0, b"cap:body\ncap\n")?;
+    for script in [
+        b"x=$(trap 'echo hi; echo )' EXIT; echo cap); echo \"[$x]:$?\"".as_slice(),
+        b"x=`trap 'echo hi; echo )' EXIT; echo cap`; echo \"[$x]:$?\"",
+        b"cat <(trap 'echo hi; echo )' EXIT; echo cap)",
+        b"x=$(cat <(trap 'echo hi; echo )' EXIT; echo cap)); echo \"[$x]:$?\"",
+        b"echo pre; x=$(foo; trap 'echo )' EXIT; echo cap); echo \"[$x]:$?\"",
+        b"x=$(trap 'echo hi; echo )' INT; echo cap); echo \"[$x]:$?\"",
+        b"x=$(trap 'trap \"echo inner; echo )\" EXIT; echo outer' EXIT; echo cap); echo \"[$x]:$?\"",
+        b"x=$(trap 'echo hi > /f; echo )' EXIT; echo cap); echo \"[$x]:$?\"",
+    ] {
+        reject_pre_effect(script)?;
+    }
+    Ok(())
+}

@@ -118,8 +118,10 @@ if (candidate) test("S6c unparsable trap diagnostics with prior effects match sh
     "echo pre; (foo; trap 'echo \"unterm' EXIT; echo sub); echo after:$?",
     "echo pre; x=$(foo; trap 'echo \"unterm' EXIT; echo cap); echo \"[$x]:$?\"",
     "echo pre; { foo; trap 'echo \"unterm' EXIT; echo pipe; } | cat; echo after:$?",
-    "echo pre; x=$(foo; trap 'echo )' EXIT; echo cap); echo \"[$x]:$?\"",
     "echo pre; x=$(foo; trap 'fi' EXIT; echo cap); echo \"[$x]:$?\"",
+    "x=`trap 'echo ok' EXIT; echo cap`; echo \"[$x]:$?\"",
+    "cat <(trap 'echo ok' EXIT; echo cap)",
+    "x=$(echo outer $(trap 'echo ok' EXIT; echo inner)); echo \"[$x]:$?\"",
   ]) {
     const want = exec(shipped, s, fuels.at(-1)).r;
     for (const fuel of fuels) {
@@ -136,6 +138,14 @@ if (candidate) test("S6c unparsable trap diagnostics with prior effects match sh
     "echo pre; foo; trap -- 'echo )' EXIT; echo top",
     "echo pre; foo; trap \"echo )\" EXIT; echo top",
     "echo pre; foo; trap 'trap \"echo )\" EXIT' EXIT; echo top",
+    "echo pre; x=$(foo; trap 'echo )' EXIT; echo cap); echo \"[$x]:$?\"",
+    "x=$(trap 'echo hi; echo )' EXIT; echo cap); echo \"[$x]:$?\"",
+    "x=`trap 'echo hi; echo )' EXIT; echo cap`; echo \"[$x]:$?\"",
+    "cat <(trap 'echo hi; echo )' EXIT; echo cap)",
+    "x=$(cat <(trap 'echo hi; echo )' EXIT; echo cap)); echo \"[$x]:$?\"",
+    "x=$(trap 'echo hi; echo )' INT; echo cap); echo \"[$x]:$?\"",
+    "x=$(trap 'trap \"echo inner; echo )\" EXIT; echo outer' EXIT; echo cap); echo \"[$x]:$?\"",
+    "x=$(trap 'echo hi > /m/f; echo )' EXIT; echo cap); echo \"[$x]:$?\"",
   ]) {
     for (const fuel of fuels) {
       const { r } = exec(candidate, s, fuel);
