@@ -37,6 +37,19 @@ fn scan_name(b: &[u8]) -> usize {
         _ => 0,
     }
 }
+fn has_sub(b: &[u8], n: usize) -> bool {
+    if !b.first().is_some_and(|&c| syntax::ident_start(c)) || b.get(n) != Some(&b'[') { return false; }
+    let (mut i, mut d) = (n + 1, 1u32);
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'\\' if i + 1 < b.len() => i += 2,
+            b'[' => { d += 1; i += 1; }
+            b']' => { d -= 1; if d == 0 { return true; } i += 1; }
+            _ => i += 1,
+        }
+    }
+    false
+}
 fn split_top(b: &[u8], sep: u8) -> (usize, Option<usize>) {
     let (mut i, mut pd, mut bd, mut brd, mut q) = (0usize, 0u32, 0u32, 0u32, 0u8);
     while let Some(&c) = b.get(i) {
@@ -169,7 +182,8 @@ fn parse_braced(ast: &mut Ast, inner: &[u8], depth: u8, live: &Budget, work: &mu
     if let Some(rest) = inner.strip_prefix(b"#") {
         if rest.is_empty() { let p = ast.push_bytes(b"#")?; return Ok(Some(ast.push_param(ParamExpand { parameter: p, op: None })?)); }
         let n = scan_name(rest);
-        if n == 0 || rest.get(n) == Some(&b'[') { return bad(ast, inner); }
+        if n == 0 { return bad(ast, inner); }
+        if has_sub(rest, n) { return Ok(None); }
         let parameter = ast.push_bytes(rest.get(..n).unwrap_or(b""))?;
         let op = if n == rest.len() { ParamOp::Length } else if rest.get(n) == Some(&b':') { ParamOp::LengthSliceError } else { return Ok(None); };
         return Ok(Some(ast.push_param(ParamExpand { parameter, op: Some(op) })?));
@@ -186,14 +200,14 @@ fn parse_braced(ast: &mut Ast, inner: &[u8], depth: u8, live: &Budget, work: &mu
         }
         let n = scan_name(rest);
         if n == 0 { return bad(ast, inner); }
-        if rest.get(n) == Some(&b'[') { return Ok(None); }
+        if has_sub(rest, n) { return Ok(None); }
         let parameter = ast.push_bytes(rest.get(..n).unwrap_or(b""))?;
         let inner_op = if n == rest.len() { None } else { Some(match parse_braced(ast, rest, depth + 1, live, work)? { Some(i) => i, None => return Ok(None) }) };
         return Ok(Some(ast.push_param(ParamExpand { parameter, op: Some(ParamOp::Indirection { inner_op }) })?));
     }
     let n = scan_name(inner);
     if n == 0 { return bad(ast, inner); }
-    if matches!(inner.get(n), Some(b'[' | b'!')) { return Ok(None); }
+    if has_sub(inner, n) || inner.get(n) == Some(&b'!') { return Ok(None); }
     let parameter = ast.push_bytes(inner.get(..n).unwrap_or(b""))?;
     let tail = inner.get(n..).unwrap_or(b"");
     let op = match tail {
