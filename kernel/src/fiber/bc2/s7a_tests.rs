@@ -50,7 +50,7 @@ fn s7a_builtins_agree_across_fuels() -> Result<(), &'static str> {
 }
 
 #[test]
-fn s7a_rejects_unmodelled_wrappers_and_unsafe_combos_pre_effect() -> Result<(), &'static str> {
+fn s7a_rejects_unmodelled_wrappers_and_combos_pre_effect() -> Result<(), &'static str> {
     for script in [
         b"echo pre; command eval 'echo x'".as_slice(),
         b"echo pre; builtin eval 'echo x'",
@@ -58,6 +58,28 @@ fn s7a_rejects_unmodelled_wrappers_and_unsafe_combos_pre_effect() -> Result<(), 
         b"echo pre; builtin 'echo' hi",
         b"echo pre; shopt -s -o noclobber",
         b"echo pre; cd /dev; echo x > null",
+        b"a=1; declare -n ref=a; echo $ref",
+        b"a=1; declare -n ref=a; ref=2; echo $a",
+        b"declare -n ref=missing; echo $ref",
+        b"a=1; declare -n r1=a; declare -n r2=r1; echo $r2",
+        b"arr=(1 2 3); declare -n ref=arr; echo $ref",
+        b"a=1; export -n ref=a; echo $ref",
+        b"a=1; readonly -n ref=a; echo $ref",
+        b"a=1; declare -nx ref=a; echo $ref",
+        b"a=1; declare -nr ref=a; echo $ref; ref=2; echo $?",
+        b"a=1; declare -p -n ref=a",
+        b"a=1; declare -pn ref=a",
+        b"a=1; declare -np ref=a",
+        b"a=1; export -p -n ref=a",
+        b"a=1; readonly -p -n ref=a",
+        b"a=1; export -p '-n' ref=a",
+        b"a=1; declare +n ref=a",
+        b"a=1; export +n ref=a",
+        b"a=1; readonly +n ref=a",
+        b"a=1; export -z ref=a",
+        b"a=1; export -i -p ref=a",
+        b"a=1; readonly -r -p ref=a",
+        b"a=1; declare -n",
     ] {
         reject_pre_effect(script)?;
     }

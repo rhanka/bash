@@ -785,6 +785,17 @@ impl Front {
         let text = src.slice(start as usize, end as usize).ok_or(code::Fault::Invalid)?;
         let mut d = self.decl.ok_or(code::Fault::Invalid)?;
         if d.raw {
+            if !d.opts {
+                if flags & (lex::W_QUOTED | lex::W_SPECIAL | W_VAR) != 0 { return Ok(Some(End::Unsupported)); }
+                if text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
+                    if text == b"--" { d.opts = true; }
+                    else if text.contains(&b'n') || (d.kind != D_DECLARE && (text.first() == Some(&b'+') || text.iter().skip(1).any(|&b| b != b'p'))) {
+                        return Ok(Some(End::Unsupported));
+                    }
+                } else {
+                    d.opts = true;
+                }
+            }
             self.decl = Some(d);
             return self.word(tok, (start, end, flags), K_ARG, (0, 0), src, shell, code);
         }
@@ -792,18 +803,27 @@ impl Front {
         // an (invalid) identifier operand, which the compiler rejects as unsupported.
         if d.args == 0 && !d.opts && text.len() > 1 && matches!(text.first(), Some(b'-' | b'+')) && !text.contains(&b'=') {
             if text == b"--" { d.opts = true; self.decl = Some(d); return Ok(None); }
-            if text.first() == Some(&b'+') { self.decl = Some(d); return Ok(None); }
+            if text.first() == Some(&b'+') {
+                if text.contains(&b'n') { return Ok(Some(End::Unsupported)); }
+                self.decl = Some(d);
+                return Ok(None);
+            }
             let mut bad = false;
             for &f in &text[1..] {
                 let bit = match f {
                     b'a' => F_INDEX, b'A' => F_ASSOC, b'i' => F_INT, b'l' => F_LOWER, b'u' => F_UPPER,
                     b'r' => F_READONLY, b'x' => F_EXPORT, b'g' => 0,
+                    b'n' => return Ok(Some(End::Unsupported)),
                     _ => { bad = true; 0 }
                 };
                 d.flags |= bit;
             }
             if bad {
-                if d.kind == D_LOCAL { return Ok(Some(End::Unsupported)); }
+                if d.kind == D_LOCAL
+                    || (d.kind != D_DECLARE && (d.flags != 0 || text.iter().skip(1).any(|&b| b != b'p')))
+                {
+                    return Ok(Some(End::Unsupported));
+                }
                 code.emit(LIT, &[d.ns, d.ne])?;
                 code.emit(END_WORD, &[])?;
                 code.emit(LIT, &[start, end])?;
