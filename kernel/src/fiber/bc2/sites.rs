@@ -379,4 +379,137 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if bad { self.word_opq = true; }
         Ok(())
     }
+    fn scan_word(&mut self, lim: usize) -> Result<(Span, Option<KBytes>, bool, bool, bool), Error> {
+        let (start, mut quoted) = (self.pos, false);
+        let mut st = Fold { len: 0, dyn_: false, pilot: true, opaque: false };
+        self.word_opq = false;
+        while self.pos < lim {
+            let Some(b) = self.peek() else { break };
+            if is_delim(b) { break; }
+            self.charge(1)?;
+            match b {
+                b'\'' => {
+                    quoted = true; self.bump(); let (s, mut ok) = (self.pos, false);
+                    while self.pos < lim { if self.peek() == Some(b'\'') { self.bump(); ok = true; break; } self.bump_u(); if (self.pos - s) % 32 == 0 { self.charge(1)?; } }
+                    if !ok { return Err(self.err("unexpected EOF while looking for matching `''")); }
+                    fpush_src(&mut self.fbuf, &mut st, self.src, s, self.pos - 1);
+                }
+                b'"' => { quoted = true; self.bump(); self.scan_dq(&mut st, lim)?; }
+                b'\\' => {
+                    self.bump();
+                    match self.peek() {
+                        Some(b'\n') => { self.bump(); }
+                        Some(_) => { quoted = true; let s = self.pos; self.bump_u(); fpush_src(&mut self.fbuf, &mut st, self.src, s, self.pos); }
+                        None => fpush_bytes(&mut self.fbuf, &mut st, b"\\"),
+                    }
+                }
+                b'$' if self.peek_at(1) == Some(b'\'') => { quoted = true; self.bump(); self.bump(); self.scan_ansic(&mut st, lim)?; }
+                b'$' if self.peek_at(1) == Some(b'"') => { quoted = true; st.pilot = false; self.report.pilot = false; self.bump(); self.bump(); self.scan_dq(&mut st, lim)?; }
+                b'$' | b'`' if self.scan_dollar(false, &mut st, lim)? => {}
+                b'$' if self.peek_at(1).is_some_and(is_var_start) => {
+                    st.dyn_ = true; st.pilot = false; self.bump();
+                    if ident_start(self.peek().unwrap_or(0)) { while self.peek().is_some_and(is_idb) { self.bump(); } } else { self.bump(); }
+                }
+                c if is_ext(c) && self.peek_at(1) == Some(b'(') => { st.dyn_ = true; st.pilot = false; self.scan_extglob(lim)?; }
+                b'{' if is_brace_expand(sl(self.src, self.pos, lim)) => { st.dyn_ = true; st.pilot = false; self.bump(); }
+                b'*' | b'?' | b'[' | b'~' => { st.dyn_ = true; st.pilot = false; self.bump(); }
+                _ => { let s = self.pos; self.bump_u(); fpush_src(&mut self.fbuf, &mut st, self.src, s, self.pos); }
+            }
+        }
+        let span = Span::new(start, self.pos);
+        if core::mem::take(&mut self.word_opq) { self.opaque_site(span)?; }
+        let (val, pilot, opaque) = self.ffin(st)?;
+        Ok((span, val, pilot, opaque, quoted))
+    }
+    fn run_op(&mut self, b: u8, lim: usize) -> Result<bool, Error> {
+        match b {
+            b'\n' => {
+                if self.expect_redir.is_some() { return Err(self.err("Expected redirection target")); }
+                let end = self.pos; self.bump(); self.flush_cmd()?;
+                if !self.hds.is_empty() { self.heredocs()?; }
+                self.flush_pending_opaque(end)?; self.close_coproc(end)?;
+                if let Some(f) = self.frames.last_mut().filter(|f| matches!(f.kind, F_LOOP | F_SEL) && f.phase == 2) { f.phase = 3; }
+                (self.pipe_len, self.stmt_cmd, self.time_p) = (0, false, false); Ok(true)
+            }
+            b';' => {
+                let end = self.pos; self.bump();
+                let dbl = matches!(self.peek(), Some(b';' | b'&'));
+                if dbl { self.bump(); if self.peek() == Some(b'&') { self.bump(); } }
+                if !dbl && !self.stmt_cmd && !self.cmd.has_word && !self.cmd.has_assign && !self.cmd.has_redir
+                    && !self.frames.last().is_some_and(|f| matches!(f.kind, F_LOOP | F_SEL) && matches!(f.phase, 1 | 2))
+                { return Err(self.err("syntax error near unexpected token `;'")); }
+                if dbl {
+                    if !self.frames.last().is_some_and(|f| f.kind == F_CASE && f.phase == 4) { return Err(self.err("syntax error near unexpected token `;;'")); }
+                    self.flush_cmd()?; if let Some(f) = self.frames.last_mut() { f.phase = 2; }
+                } else {
+                    self.flush_cmd()?;
+                    if let Some(f) = self.frames.last_mut().filter(|f| matches!(f.kind, F_LOOP | F_SEL) && f.phase == 2) { f.phase = 3; }
+                    self.flush_pending_opaque(end)?; self.close_coproc(end)?;
+                }
+                (self.pipe_len, self.stmt_cmd, self.time_p) = (0, false, false); Ok(true)
+            }
+            b'&' | b'|' => {
+                let n = self.peek_at(1);
+                if b == b'|' && n != Some(b'|') {
+                    if self.frames.last().is_some_and(|f| f.kind == F_CASE && f.phase == 3) { self.bump(); return Ok(true); }
+                    self.bump(); if n == Some(b'&') { self.bump(); self.report.pilot = false; }
+                    self.flush_cmd()?; self.pipe_len += 1; if self.pipe_len >= 2 { self.report.pilot = false; }
+                } else {
+                    self.bump(); if matches!((b, n), (b'&', Some(b'&')) | (b'|', Some(b'|'))) { self.bump(); }
+                    if self.in_cond {
+                        if self.cond_st == 0 || self.cond_un || self.cond_bin { return Err(self.err("expected expression in [[ ]]")); }
+                        (self.cond_st, self.cond_un, self.cond_bin) = (0, false, false); return Ok(true);
+                    }
+                    self.report.pilot = false; self.flush_cmd()?; self.pipe_len = 0;
+                }
+                Ok(true)
+            }
+            b'(' if !self.in_cond => {
+                if self.peek_at(1) == Some(b'(') && !self.in_arr {
+                    self.bump(); self.bump(); self.report.pilot = false; self.stmt_cmd = true;
+                    self.scan_arith(lim, false)?;
+                    if let Some(f) = self.frames.last_mut() { if f.kind == F_COPR { f.phase = 2; } if f.kind == F_LOOP && f.phase == 0 { f.phase = 3; } }
+                    return Ok(true);
+                }
+                if self.in_arr { self.bump(); return Ok(true); }
+                if self.frames.last().is_some_and(|f| f.kind == F_CASE && f.phase == 2) { self.bump(); if let Some(f) = self.frames.last_mut() { f.phase = 3; } return Ok(true); }
+                if self.frames.last().is_some_and(|f| f.kind == F_FUNC && f.phase == 0) {
+                    if self.peek_at(1) == Some(b')') { self.bump(); self.bump(); return Ok(true); }
+                    if let Some(f) = self.frames.last_mut() { f.phase = 2; }
+                }
+                let s = self.pos; self.bump(); self.report.pilot = false; self.stmt_cmd = true; self.d_push()?;
+                if let Some(f) = self.frames.last_mut().filter(|f| f.kind == F_COPR && f.phase < 2) { f.phase = 1; }
+                self.frames.try_push(Frame { kind: F_SUB, start: s, phase: 0, has_name: false })?; Ok(true)
+            }
+            b')' if !self.in_cond => {
+                if self.in_arr { self.bump(); self.in_arr = false; return Ok(true); }
+                if self.frames.last().is_some_and(|f| f.kind == F_CASE && matches!(f.phase, 2 | 3)) { self.bump(); if let Some(f) = self.frames.last_mut() { f.phase = 4; } return Ok(true); }
+                self.flush_cmd()?;
+                if self.frames.last().is_some_and(|f| f.kind == F_SUB) {
+                    self.frames.pop(); self.d_pop(); self.bump();
+                    if self.frames.last().is_some_and(|f| f.kind == F_FUNC && f.phase == 2) { self.frames.pop(); self.d_pop(); }
+                    if let Some(pf) = self.frames.last_mut().filter(|f| f.kind == F_COPR) { pf.phase = 2; }
+                    return Ok(true);
+                }
+                Err(self.err("syntax error near unexpected token `)'"))
+            }
+            b'<' | b'>' if !self.in_cond => {
+                if self.peek_at(1) == Some(b'(') {
+                    self.expect_redir = None; self.cmd.has_redir = true; self.cmd.redirs += 1; self.cmd.redir_ok = false;
+                    self.report.pilot = false; self.bump(); self.bump(); self.scan_subst(b')', lim)?; return Ok(true);
+                }
+                let mode = match (b, self.peek_at(1), self.peek_at(2)) {
+                    (b'<', Some(b'<'), Some(b'<')) => { self.bump(); self.bump(); self.bump(); 3 }
+                    (b'<', Some(b'<'), Some(b'-')) => { self.bump(); self.bump(); self.bump(); 5 }
+                    (b'<', Some(b'<'), _) => { self.bump(); self.bump(); 4 }
+                    (b'>', Some(b'>'), _) => { self.bump(); self.bump(); 1 }
+                    (b'>', Some(b'|' | b'&'), _) | (b'<', Some(b'&' | b'>'), _) => { self.bump(); self.bump(); 6 }
+                    (b'>', _, _) => { self.bump(); 0 } _ => { self.bump(); 2 }
+                };
+                let fd = self.redir_fd.take().unwrap_or(if mode <= 1 { 1 } else { 0 });
+                self.expect_redir = Some((mode, fd)); Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
 }
