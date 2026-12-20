@@ -240,30 +240,37 @@ function exposeTools(table) {
           signal: ctx.signal,
           killSignal: "SIGKILL",
         });
-        let stdout = "", stderr = "", bytes = 0, truncated = false;
+        // Raw Buffer chunks per stream, concatenated once at the end (see hostNode above).
+        const chunks = { stdout: [], stderr: [] };
+        let bytes = 0, truncated = false;
+        const notice = `${name}: output limit exceeded\n`;
+        // Shared byte counter; the notice bytes are reserved so the total stays under the cap.
+        const dataCap = Math.max(0, cap - Buffer.byteLength(notice));
         const onData = (channel) => (chunk) => {
           if (truncated) return;
-          bytes += Buffer.byteLength(chunk);
-          if (bytes > cap) {
+          bytes += chunk.length;
+          if (bytes > dataCap) {
             truncated = true;
             child.kill("SIGKILL");
             child.stdout.destroy();
             child.stderr.destroy();
             return;
           }
-          if (channel === "stdout") stdout += chunk;
-          else stderr += chunk;
+          chunks[channel].push(chunk);
         };
         child.stdout.on("data", onData("stdout"));
         child.stderr.on("data", onData("stderr"));
         child.stdin.on("error", () => {});
-        child.on("error", (e) => {
-          resolve({ stdout, stderr: stderr + `${name}: ${e.message}\n`, exitCode: 127 });
-        });
-        child.on("close", (code) => {
-          if (truncated) stderr += `${name}: output limit exceeded\n`;
+        const finish = (code) => {
+          const stdout = Buffer.concat(chunks.stdout).toString("utf8");
+          let stderr = Buffer.concat(chunks.stderr).toString("utf8");
+          if (truncated) stderr += notice;
           resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
+        };
+        child.on("error", (e) => {
+          resolve({ stdout: "", stderr: `${name}: ${e.message}\n`, exitCode: 127 });
         });
+        child.on("close", (code) => finish(code));
         child.stdin.end(ctx.stdin, "latin1");
       });
     }),
@@ -302,7 +309,7 @@ itself, as the `hostNode` example above does.
   would see your secrets and your terminal. Pass a minimal `env` and explicit pipes.
 - **No unbounded output.** A child that prints without limit can exhaust the host memory before
   the kernel's `maxOutputSize` applies. Cap stdout and stderr yourself, from `ctx.limits`, with
-  one shared UTF-8 byte counter.
+  one shared byte counter, and keep the total (including any notice you append) under the cap.
 - **No ignoring `ctx.signal`.** Without it, an aborted or timed-out execution leaves the host
   process running. Pass the signal with `killSignal: "SIGKILL"` so the child cannot survive the
   abort by ignoring `SIGTERM`.

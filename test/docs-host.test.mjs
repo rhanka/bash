@@ -137,30 +137,37 @@ function exposeTools(table) {
           signal: ctx.signal,
           killSignal: "SIGKILL",
         });
-        let stdout = "", stderr = "", bytes = 0, truncated = false;
+        // Raw Buffer chunks per stream, concatenated once at the end (see hostNode above).
+        const chunks = { stdout: [], stderr: [] };
+        let bytes = 0, truncated = false;
+        const notice = `${name}: output limit exceeded\n`;
+        // Shared byte counter; the notice bytes are reserved so the total stays under the cap.
+        const dataCap = Math.max(0, cap - Buffer.byteLength(notice));
         const onData = (channel) => (chunk) => {
           if (truncated) return;
-          bytes += Buffer.byteLength(chunk);
-          if (bytes > cap) {
+          bytes += chunk.length;
+          if (bytes > dataCap) {
             truncated = true;
             child.kill("SIGKILL");
             child.stdout.destroy();
             child.stderr.destroy();
             return;
           }
-          if (channel === "stdout") stdout += chunk;
-          else stderr += chunk;
+          chunks[channel].push(chunk);
         };
         child.stdout.on("data", onData("stdout"));
         child.stderr.on("data", onData("stderr"));
         child.stdin.on("error", () => {});
-        child.on("error", (e) => {
-          resolve({ stdout, stderr: stderr + `${name}: ${e.message}\n`, exitCode: 127 });
-        });
-        child.on("close", (code) => {
-          if (truncated) stderr += `${name}: output limit exceeded\n`;
+        const finish = (code) => {
+          const stdout = Buffer.concat(chunks.stdout).toString("utf8");
+          let stderr = Buffer.concat(chunks.stderr).toString("utf8");
+          if (truncated) stderr += notice;
           resolve({ stdout, stderr, exitCode: truncated ? 126 : code ?? 1 });
+        };
+        child.on("error", (e) => {
+          resolve({ stdout: "", stderr: `${name}: ${e.message}\n`, exitCode: 127 });
         });
+        child.on("close", (code) => finish(code));
         child.stdin.end(ctx.stdin, "latin1");
       });
     }),
@@ -368,6 +375,22 @@ test("the shared output byte cap counts UTF-8 bytes across stdout and stderr", a
   const small = await b.exec("host-node -e \"console.log('x'.repeat(100))\"");
   assert.equal(small.exitCode, 0);
   assert.equal(small.stdout, "x".repeat(100) + "\n");
+});
+
+test("the truncation notice stays inside the maxOutputSize budget", async () => {
+  const b = newShell({ executionLimits: { maxOutputSize: 512 } });
+  // 500 bytes on stdout then 100 on stderr: without reserving the notice bytes, 500 bytes
+  // would be accumulated before the cap trips and the appended notice would push the
+  // returned total to 533 — over 512 — so the kernel would replace stderr with its own
+  // "total output size exceeded" message and the real error output would be lost.
+  const r = await b.exec(
+    "host-node -e \"process.stdout.write('x'.repeat(500)); process.stderr.write('y'.repeat(100))\"",
+  );
+  assert.equal(r.exitCode, 126);
+  assert.match(r.stderr, /host-node: output limit exceeded/);
+  assert.ok(!r.stderr.includes("total output size exceeded"), "the kernel replaced stderr");
+  const total = Buffer.byteLength(r.stdout) + Buffer.byteLength(r.stderr);
+  assert.ok(total <= 512, `returned ${total} bytes, over the 512-byte cap`);
 });
 
 test("aborting the execution kills the host child with SIGKILL", async () => {
