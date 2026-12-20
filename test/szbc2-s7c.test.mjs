@@ -141,10 +141,8 @@ test("S7c coverage IDs and order match shipped across completion and history", (
     "complete -W x c; complete -p c; compopt -o nospace c; complete -r c",
     "compgen -W 'a b'; compgen -W '$(echo g1 g2)'",
     "myfn() { :; }; compgen -A function -- my; compgen -A builtin -- hi",
+    "f() { echo hi; }; compgen -F f; compgen -C 'echo y'",
   ]) assert.deepEqual(exec(candidate, s, 4096n, { coverage: true }).cov, exec(shipped, s, 4096n, { coverage: true }).cov, s);
-  // Pre-existing S4b-3 bc2 diff: function bodies do not emit bash:cmd:Group (8).
-  const fc = "f() { echo hi; }; compgen -F f; compgen -C 'echo y'";
-  assert.deepEqual(exec(candidate, fc, 4096n, { coverage: true }).cov, exec(shipped, fc, 4096n, { coverage: true }).cov.filter(x => x !== 8));
 });
 test("S7c long completion and history runs complete beyond 255 ticks across fuels", () => {
   const hist = JSON.stringify(Array.from({ length: 120 }, (_, i) => `cmd-${i}`));
