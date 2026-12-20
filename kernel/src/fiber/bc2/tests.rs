@@ -296,8 +296,8 @@ fn control_flow_errors_and_rejections_precede_effects() -> Test {
 fn out_of_stage_and_unmodeled_errors_return_unsupported_without_effects() -> Test {
     let cases: &[&[u8]] = &[
         b"f() ( echo a ); f", b"foo() { local a; }; foo", b"cat <<EOF; echo\n it's\nEOF",
-        b"echo a\ncat <<EOF\n'", b"echo `x", b"echo $(echo", b"echo $((1",
-        b"echo <(x", b"echo ${abc", b"foo ( )", b"<<<\"`` `", b"{> { do",
+        b"echo `x",
+        b"foo ( )", b"<<<\"`` `", b"{> { do",
         b"]] && $x\n time time \tdo", b"f() { declare x=1; }; f", b"f() { :; }; unset -f f; f", b"unset f; f() { echo a; }; f",
         b"for i in a; echo hi; do echo $i; done", b"while true; do break | cat; done",
         b"echo $LINENO", b"echo $PIPESTATUS",
@@ -376,7 +376,7 @@ fn review_329_rows_reject_or_match_with_bounded_slices() -> Test {
         b"bash -c \"echo a\"", b"sh -c \"echo a\"", b"echo \"echo a\" | sh", b"bash a b", b"'time' echo a",
         b"set -e; false; echo no", b"set -o errexit; true | false; echo no",
         b"set -o pipefail -e; false | true; echo no", b"set -u; if true; then echo $nope; fi; echo after",
-        b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"set -o", b"x=-e; set $x",
+        b"set -x; echo hi | cat", b"set -v; echo a", b"set -n; echo a", b"'set' -e", b"x=-e; set $x",
         b"false | true; echo \"[$PIPESTATUS]\"; echo \"[$PIPESTATUS]\"", b"PIPESTATUS=1; set",
         b"echo | ;", b"echo | ; echo b", b"true|;", b"x=1||;", b"cat|;", b"echo a |\n;",
         b"if true; then echo | ; fi", b"if echo | ; then echo; fi", b"! !;", b"! !", b"true && ; echo a",
@@ -617,10 +617,10 @@ fn vfs_redirections_bound_slices_and_unwind_fds() -> Test {
     let _ = f.shell.root.op(Op::WriteFile { path: b"/big", data: &[b'q'; 8192], offset: None, truncate: true, mode: None, mtime_ms: None });
     for _ in 0..8 { if !matches!(f.run(1), Step::OutOfFuel) { return Err("cancel yield"); } }
     if f.cancel(CancelReason::Aborted).status != Status::Aborted || f.active.is_some() || f.vm.bc.chunk.is_some() { return Err("s2c1 cancel"); }
-    // S2c-2 admits literal device, host-mount and descriptor targets; dynamic targets still reject.
+    // S2c-2 admits literal device, host-mount and descriptor targets; S6a adds `0<&3`; dynamic targets still reject.
     for script in [b"echo a; f=/m/f; echo hi > \"$f\"".as_slice(), b"echo a; f=/dev/null; echo hi > \"$f\"",
         b"echo a > /o; f=/dev/null; echo hi > \"$f\"", b"f=/dev/null; echo hi > /o > \"$f\"", b"echo a; echo hi > \"$(echo /o)\"",
-        b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi 0<&3", b"foo; echo hi >&$x",
+        b"echo a; echo hi > \"${u:-/o}\"", b"[ -f /d ] 1> \"$x\"", b"foo; echo hi >&$x",
         b"foo; echo hi {fd}>/a", b"foo; echo hi 16>/a", b"foo; if true; then echo a; fi > /a | cat", b"foo; f() { echo a; } > /a; f"] {
         for fuel in [1, u64::MAX] {
             let mut f = spawn(script, &[])?; f.shell.root.mount_host(b"/m", 7).map_err(|_| "mount")?;
@@ -700,7 +700,7 @@ fn s5a_arrays_and_attributes_smoke() -> Test {
         if r.exit != 126 || !output(&f).is_empty() { return Err("s5a cap"); }
     }
     // Unmodelled listing and slice forms reject before any effect.
-    for script in [b"declare -p".as_slice(), b"echo \"${a[@]:0:2}\""] {
+    for script in [b"echo \"${a[@]:0:2}\"".as_slice()] {
         for fuel in [1, 4096, u64::MAX] {
             let mut f = spawn(script, &[])?;
             let r = finish(&mut f, fuel)?;

@@ -98,8 +98,8 @@ test("SZ-BC2 S4b-2 case, loop forms and select match on both cores at each fuel"
   let unsup = 0;
   for (const s of exact) unsup += diff(s, [], true);
   // Only the stated rejections: diagnostics outside EOF, case in a substitution, extglob groups, C-style headers
-  // without exactly two `;`, and two shipped parser quirks.
-  if (candidate) assert.equal(unsup, 12);
+  // without exactly two `;`, and two shipped parser quirks (root `;;` and `case esac)` now match in S4c).
+  if (candidate) assert.equal(unsup, 10);
 });
 
 test("SZ-BC2 S4b-2 limits trip at the same point on both cores", () => {

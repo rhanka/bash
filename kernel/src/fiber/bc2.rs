@@ -4,9 +4,13 @@ use super::*;
 
 mod arrays;
 mod brace;
+mod builtins;
+pub(super) use builtins::{is_io_builtin, is_wrapper};
 mod code;
 mod compile;
+mod diag;
 mod dispatch;
+mod fdsched;
 mod lex;
 mod pexp;
 mod quote;
@@ -54,8 +58,9 @@ pub(super) struct Machine {
     writing: Option<Emitter>,
     checking: Option<Check>,
     chunk: Option<Chunk>,
-    // Defined functions: name span and body start.
+    // Defined functions: name span and body start; compile-time body source spans for `type`.
     fns: KVec<(u32, u32, u32)>,
+    fn_spans: KVec<(u32, u32, u32)>,
 }
 
 impl Machine {
@@ -64,6 +69,7 @@ impl Machine {
             pool: Pool::new(live), front: compile::Front::new(live),
             run: dispatch::Run::new(live), end: 0, s_last: 0, req_kind: 0, fs_ops: KVec::new_in(live),
             writing: Some(Emitter::new(live)), checking: None, chunk: None, fns: KVec::new_in(live),
+            fn_spans: KVec::new_in(live),
         }
     }
 }
@@ -158,7 +164,7 @@ impl Fiber {
         r
     }
 
-    fn bc_credit(&self) -> Result<bool, Fail> {
+    pub(super) fn bc_credit(&self) -> Result<bool, Fail> {
         if self.work.get() == u64::MAX { return Err(Fail::Work); }
         Ok(!self.bc_spent())
     }
@@ -166,7 +172,7 @@ impl Fiber {
     pub(super) fn check_reply(&self, pending: Pending, outcome: &Outcome<'_>) -> Result<(), CallError> {
         if matches!(outcome, Outcome::Denied | Outcome::LimitExceeded(_)) { return Ok(()); }
         let ok = match (pending, self.vm.bc.req_kind, outcome) {
-            (Pending::Kernel | Pending::ResolveStat | Pending::Glob, REQ_FS, Outcome::Fs(list))
+            (Pending::Kernel | Pending::ResolveStat | Pending::Glob | Pending::Redirect | Pending::RedirRead, REQ_FS, Outcome::Fs(list))
                 if list.len() == self.vm.bc.fs_ops.len() =>
             {
                 self.vm.bc.fs_ops.iter().enumerate().all(|(idx, &(tag, cap))| match list.at(idx) {
@@ -198,7 +204,7 @@ impl Fiber {
     pub(super) fn bc_syntax(&mut self, line: u32, col: u32, parts: &[&[u8]]) -> Step {
         let mut t = Diagnostic::new();
         t.push(b"bash: ");
-        if col == 0 { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
+        if col == u32::MAX { t.push(b"line "); t.push_u64(u64::from(line)); t.push(b": "); }
         else { t.push(b"syntax error: Parse error at "); t.push_u64(u64::from(line)); t.push(b":"); t.push_u64(u64::from(col)); t.push(b": "); }
         for p in parts { t.push(p); }
         t.push(b"\n");
@@ -219,6 +225,12 @@ mod s5b_tests;
 mod tests;
 #[cfg(test)]
 mod s4b3_tests;
+#[cfg(test)]
+mod s4c_tests;
+#[cfg(test)]
+mod s7a_tests;
+#[cfg(test)]
+mod s6a_tests;
 #[cfg(test)]
 mod s5c_tests;
 #[cfg(test)]

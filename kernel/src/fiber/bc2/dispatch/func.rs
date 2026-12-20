@@ -2,9 +2,10 @@
 use super::*;
 use crate::limits::I_CALL_DEPTH;
 
-// A call keeps the caller's stacks, loop count, positionals, redirections and last argument.
-pub(super) struct CallFrame {
-    ret: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64,
+// A call keeps the caller's stacks, loop/compound-fd counts, positionals, redirections and last argument.
+pub(in crate::fiber::bc2) struct CallFrame {
+    ret: u32, values: KVec<KBytes>, marks: KVec<usize>, loops: usize, cundo: usize, stdin_mode: StdinMode,
+    params: KVec<KBytes>, undo: Option<FdUndo>, last: Option<KRc<KBytes>>, procs: u64,
 }
 
 impl Fiber {
@@ -22,7 +23,7 @@ impl Fiber {
         Ok(())
     }
 
-    pub(super) fn bc_fn(&self, name: &[u8]) -> Option<u32> {
+    pub(in crate::fiber) fn bc_fn(&self, name: &[u8]) -> Option<u32> {
         let m = &self.vm.bc;
         m.fns.iter().find(|&&(a, b, _)| m.pool.slice(a as usize, b as usize) == Some(name)).map(|e| e.2)
     }
@@ -33,42 +34,65 @@ impl Fiber {
         r.calls.try_reserve(1)?;
         let frame = CallFrame {
             ret: r.pc, values: core::mem::replace(&mut r.values, KVec::new_in(&self.live)), marks: core::mem::replace(&mut r.marks, KVec::new_in(&self.live)),
-            loops: r.loops.len(), params: core::mem::replace(&mut self.params, args), undo: r.undo.take(), last, procs: core::mem::take(&mut r.procs),
+            loops: r.loops.len(), cundo: r.cundo.len(), stdin_mode: self.fds.input, params: core::mem::replace(&mut self.params, args), undo: r.undo.take(), last, procs: core::mem::take(&mut r.procs),
         };
         r.calls.try_push(frame)?;
         self.vm.call_depth += 1;
-        (r.pc, r.started) = (body, false);
+        self.fds.input = if self.fds.input == StdinMode::Dup { StdinMode::Local } else { StdinMode::Stream };
+        (r.pc, r.started, r.fd0, r.fd0_dup) = (body, false, false, false);
         Ok(())
     }
 
     // The caller's invocation completes next, with its own redirections and last argument.
     pub(super) fn bc_leave(&mut self) -> Result<(), Fail> {
+        let f = self.vm.bc.run.calls.pop().ok_or(Invalid)?;
+        self.bc_pop_cundo(f.cundo);
         let r = &mut self.vm.bc.run;
-        let f = r.calls.pop().ok_or(Invalid)?;
         r.loops.truncate(f.loops);
         (r.values, r.marks, r.undo, r.last, r.pc, r.phase, r.procs) = (f.values, f.marks, f.undo, f.last, f.ret, Phase::Waiting, f.procs);
         (r.started, r.cond, r.ret) = (false, false, false);
         self.params = f.params;
+        self.fds.input = f.stdin_mode;
         self.vm.call_depth = self.vm.call_depth.saturating_sub(1);
         Ok(())
     }
 
-    // A loop jump drops the inner values and loop entries, then lands with status 0.
+    // Unwinds open call frames and compound redirections in LIFO order down to a stage or top level.
+    pub(super) fn bc_unwind_fds(&mut self, cundo_to: usize, calls_to: usize) {
+        while self.vm.bc.run.calls.len() > calls_to {
+            let Some(f) = self.vm.bc.run.calls.pop() else { break };
+            self.bc_pop_cundo(f.cundo);
+            if let Some(u) = f.undo { self.fds.restore(u); }
+            self.vm.bc.run.procs |= f.procs;
+            self.params = f.params;
+            self.fds.input = f.stdin_mode;
+            self.vm.call_depth = self.vm.call_depth.saturating_sub(1);
+        }
+        self.bc_proc_end();
+        self.bc_pop_cundo(cundo_to);
+    }
+
+    // A loop jump drops the inner values, loop entries and compound redirects, then lands with status 0.
     pub(super) fn bc_jump(&mut self, i: &Insn) -> Result<u32, Fail> {
         self.bc_count("bash:cmd:SimpleCommand")?;
         let r = &mut self.vm.bc.run;
         let slots = (i.a & 0xFFFF) as usize;
         if let Some(&base) = r.marks.get(slots) { r.values.truncate(base); }
         r.marks.truncate(slots);
-        for _ in 0..i.a >> 16 { r.loops.pop().ok_or(Invalid)?; }
-        if let Some(l) = r.loops.last_mut() { l.status = 0; }
+        let mut cundo_to = r.cundo.len();
+        for _ in 0..i.a >> 16 { cundo_to = r.loops.pop().ok_or(Invalid)?.cundo; }
+        if let Some(l) = r.loops.last_mut() {
+            l.status = 0;
+            if i.a >> 16 == 0 { cundo_to = l.cundo; }
+        }
         (r.started, r.cond, self.last_exit) = (false, false, 0);
+        self.bc_pop_cundo(cundo_to);
         Ok(i.b)
     }
 }
 
 // `return` leaves its function when its first argument, if any, is a number.
-pub(super) fn ret_ok(args: &[KBytes]) -> bool {
+pub(in crate::fiber::bc2) fn ret_ok(args: &[KBytes]) -> bool {
     args.first().is_none_or(|a| {
         let d = a.strip_prefix(b"-").unwrap_or(a);
         !d.is_empty() && d.iter().all(u8::is_ascii_digit)

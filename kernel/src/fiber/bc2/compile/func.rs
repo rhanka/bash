@@ -36,30 +36,32 @@ impl Front {
             (4 | 5, Tok::Newline(..)) => self.fdef = 4,
             (4 | 5, Tok::Word { start, end, flags, .. }) if flags & W_QUOTED == 0 && src.slice(start as usize, end as usize) == Some(b"{") => {
                 self.fdef = 0;
-                return self.fn_open(code);
+                return self.fn_open(end, code);
             }
             _ => return Ok(Some(End::Unsupported)),
         }
         Ok(None)
     }
     // The body compiles from depth zero behind a jump; the definition statement runs DEF.
-    fn fn_open(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    fn fn_open(&mut self, body_start: u32, code: &mut Emitter) -> Result<Option<End>, Fail> {
         self.begin_stage(code)?;
         let (n, depth, name) = (self.count, self.depth, self.fname);
         if let Some(e) = self.push_frame(F_BODY)? { return Ok(Some(e)); }
         code.emit(DEF, &[name.0, name.1])?;
         let site = code.branch(JUMP, 0)?;
+        let body_pc = code.pc()?;
         let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
-        (o.n, o.slot, o.site) = (n, depth, Some(site));
+        (o.n, o.slot, o.site, o.name) = (n, depth, Some(site), (body_start, body_pc));
         (self.depth, self.fdepth) = (0, self.fdepth + 1);
         Ok(None)
     }
-    pub(super) fn fn_close(&mut self, code: &mut Emitter) -> Result<Option<End>, Fail> {
+    pub(super) fn fn_close(&mut self, body_end: u32, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if self.sc.is_some() || self.pipe.active || self.pipe.neg { return Ok(Some(End::Unsupported)); }
         let o = self.opens.last_mut().ok_or(code::Fault::Invalid)?;
         if o.n == self.count { code.emit(STATUS, &[0])?; }
         code.emit(RETURN, &[FUNC])?;
-        let (site, slot) = (o.site.take().ok_or(code::Fault::Invalid)?, o.slot);
+        let (site, slot, (bs, body_pc)) = (o.site.take().ok_or(code::Fault::Invalid)?, o.slot, o.name);
+        self.fn_spans.try_push((body_pc, bs, body_end))?;
         code.patch(site, code.pc()?)?;
         (self.depth, self.fdepth) = (slot, self.fdepth.saturating_sub(1));
         self.pop_frame().map(|_| None)
