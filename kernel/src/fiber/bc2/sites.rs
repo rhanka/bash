@@ -2,7 +2,7 @@
 use super::super::sites::{Report, Site, SOURCE_CAP};
 use super::super::syntax::{ident_start, identifier, ANALYSIS_ARGV, ANALYSIS_DEPTH, Error, Span, TOKEN_CAP};
 use super::lex::{is_var_start, SCAN_STEP};
-use super::quote::{decode_ansic_step, AnsiRun};
+use super::quote::{decode_ansic_step, utf8_len, AnsiRun};
 use crate::mem::{Budget, KBytes, KVec};
 
 const FIELD_CAP: usize = 1024;
@@ -28,7 +28,7 @@ impl Cmd {
     }
 }
 struct Ctx<'a, 'w> {
-    src: &'a [u8], pos: usize, line: u32, col: u32, tokens: usize, depth: u32,
+    src: &'a [u8], pos: usize, tokens: usize, depth: u32,
     hd_lim: u64, hd_used: u64, budget: &'a Budget, work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
     report: Report, fns: KVec<Span>, hds: KVec<Hd>, frames: KVec<Frame>,
     in_cond: bool, cond_st: u8, cond_un: bool, cond_bin: bool, cond_grp: u32, stmt_cmd: bool, after_op: u8, pipe_len: usize, pipe_pre: u8,
@@ -132,19 +132,13 @@ fn scan_tok_end(src: &[u8], start: usize, mut i: usize, lim: usize, mut sub_end:
 
 impl<'a, 'w> Ctx<'a, 'w> {
     fn charge(&mut self, n: u64) -> Result<(), Error> { (self.work)(n).map_err(|()| Error::Work) }
-    fn err(&self, msg: &'static str) -> Error {
-        Error::Parser { line: self.line, col: self.col,
-            message: crate::util::bytes_in(msg.as_bytes(), self.budget).unwrap_or_else(|_| KBytes::new_in(self.budget)) }
-    }
-    fn d_push(&mut self) -> Result<(), Error> { self.depth = self.depth.checked_add(1).ok_or(Error::Work)?; if self.depth > ANALYSIS_DEPTH { Err(Error::Work) } else { Ok(()) } }
-    fn d_pop(&mut self) { self.depth = self.depth.saturating_sub(1); }
-    fn peek(&self) -> Option<u8> { self.src.get(self.pos).copied() }
-    fn peek_at(&self, k: usize) -> Option<u8> { self.src.get(self.pos + k).copied() }
-    fn bump(&mut self) -> Option<u8> { let b = *self.src.get(self.pos)?; self.pos += 1; if b == b'\n' { self.line += 1; self.col = 1; } else { self.col += 1; } Some(b) }
-    fn bump_u(&mut self) {
-        let Some(b) = self.peek() else { return }; if b < 0x80 { self.bump(); return; }
-        if let Some(ch) = sl(self.src, self.pos, self.pos + 4).utf8_chunks().next().and_then(|c| c.valid().chars().next()) { self.pos += ch.len_utf8(); self.col += ch.len_utf16() as u32; } else { self.pos += 1; self.col += 1; }
-    }
+    #[inline(always)] fn err(&self, _: &'static str) -> Error { Error::Parser { line: 0, col: 0, message: KBytes::new_in(self.budget) } }
+    #[inline(always)] fn d_push(&mut self) -> Result<(), Error> { self.depth = self.depth.checked_add(1).ok_or(Error::Work)?; if self.depth > ANALYSIS_DEPTH { Err(Error::Work) } else { Ok(()) } }
+    #[inline(always)] fn d_pop(&mut self) { self.depth = self.depth.saturating_sub(1); }
+    #[inline(always)] fn peek(&self) -> Option<u8> { self.src.get(self.pos).copied() }
+    #[inline(always)] fn peek_at(&self, k: usize) -> Option<u8> { self.src.get(self.pos + k).copied() }
+    #[inline(always)] fn bump(&mut self) -> Option<u8> { let b = *self.src.get(self.pos)?; self.pos += 1; Some(b) }
+    fn bump_u(&mut self) { if self.pos < self.src.len() { self.pos += utf8_len(sl(self.src, self.pos, self.pos + 4)); } }
     fn tick(&mut self) -> Result<(), Error> { self.tokens += 1; if self.tokens > TOKEN_CAP { Err(Error::Work) } else { self.charge(1) } }
     fn skip_ws(&mut self) -> Result<(), Error> {
         let mut run = 0u64;
@@ -154,7 +148,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
     fn opaque_site(&mut self, span: Span) -> Result<(), Error> {
         self.report.opaque = true; self.report.pilot = false;
         if span.is_empty() { return Ok(()); }
-        for i in 0..self.report.sites.len() { self.charge(1)?; let s = &self.report.sites[i]; if s.span == span && s.name.is_none() && s.args.is_empty() { return Ok(()); } }
+        for i in 0..self.report.sites.len() { self.charge(1)?; if let Some(s) = self.report.sites.get(i) { if s.span == span && s.name.is_none() && s.args.is_empty() { return Ok(()); } } }
         if self.report.sites.len() == SITE_CAP { return Err(Error::Work); }
         Ok(self.report.sites.try_push(Site { span, name: None, args: KVec::new_in(self.budget), dynamic: true, indeterminate: true })?)
     }
@@ -213,7 +207,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
                 if !hd.quoted { if nl && l.iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1 { joined = true; } lines.try_push((ls, le))?; }
             }
             if hd.quoted || lines.is_empty() { continue; }
-            let sv = (self.pos, self.line, self.col);
+            let sv = self.pos;
             if joined || !found {
                 let (mut pd, mut sub) = (false, false);
                 for &(ls, le) in lines.iter() {
@@ -235,7 +229,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
                 }
                 if core::mem::take(&mut self.word_opq) { self.opaque_site(Span::new(bs, be))?; }
             }
-            (self.pos, self.line, self.col) = sv;
+            self.pos = sv;
         }
         Ok(())
     }
@@ -268,7 +262,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if esc { self.d_pop(); return self.opaque_site(Span::new(bs, be)); }
         let (r, toks, hdu, opq, mut sfns, mut ssites) = {
             let mut sub = Ctx::new(sl(self.src, 0, be - 1), self.hd_lim, self.budget, self.work);
-            (sub.pos, sub.line, sub.col, sub.tokens, sub.depth, sub.hd_used, sub.report.pilot) = (bs + 1, self.line, self.col, self.tokens, self.depth, self.hd_used, false);
+            (sub.pos, sub.tokens, sub.depth, sub.hd_used, sub.report.pilot) = (bs + 1, self.tokens, self.depth, self.hd_used, false);
             (sub.run(None), sub.tokens, sub.hd_used, sub.report.opaque, sub.fns, sub.report.sites)
         };
         (self.tokens, self.hd_used) = (toks, hdu); self.d_pop(); r?; self.report.opaque |= opq; self.report.pilot = false;
@@ -764,11 +758,11 @@ impl<'a, 'w> Ctx<'a, 'w> {
             site.indeterminate |= hidden; self.report.opaque |= hidden;
         }
         self.report.pilot &= !self.report.opaque;
-        for mut i in 1..self.report.sites.len() { while i > 0 { self.charge(1)?; if self.report.sites[i - 1].span.start <= self.report.sites[i].span.start { break; } self.report.sites.swap(i - 1, i); i -= 1; } }
+        for mut i in 1..self.report.sites.len() { while i > 0 { self.charge(1)?; let (Some(a), Some(b)) = (self.report.sites.get(i - 1), self.report.sites.get(i)) else { break }; if a.span.start <= b.span.start { break; } self.report.sites.swap(i - 1, i); i -= 1; } }
         Ok(())
     }
     fn new(src: &'a [u8], hd_lim: u64, budget: &'a Budget, work: &'w mut dyn FnMut(u64) -> Result<(), ()>) -> Self {
-        Self { src, pos: 0, line: 1, col: 1, tokens: 0, depth: 0, hd_lim, hd_used: 0, budget, work,
+        Self { src, pos: 0, tokens: 0, depth: 0, hd_lim, hd_used: 0, budget, work,
             report: Report { pilot: true, opaque: false, sites: KVec::new_in(budget) }, fns: KVec::new_in(budget), hds: KVec::new_in(budget), frames: KVec::new_in(budget),
             in_cond: false, cond_st: 0, cond_un: false, cond_bin: false, cond_grp: 0, stmt_cmd: false, after_op: 0, pipe_len: 0, pipe_pre: 0,
             expect_redir: None, redir_fd: None, redir_fd_var: false, cmd: Cmd::new(budget), fbuf: [0; FIELD_CAP], sbuf: KBytes::new_in(budget), in_arr: false, pending_opaque: None, word_opq: false }
