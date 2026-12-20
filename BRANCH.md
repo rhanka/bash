@@ -19,6 +19,7 @@ Port shell builtin dispatch in the candidate `bc2` engine (slice S7a of `spec/lo
   - `kernel/src/fiber/type_builtin.rs` (`#[cfg(feature = "bc2")]` hook only)
   - `kernel/src/fiber/dispatch_builtins.rs` (`#[cfg(feature = "bc2")]` hook only)
   - `kernel/src/fiber/read_builtin.rs` (`#[cfg(feature = "bc2")]` hook only)
+  - `test/szbc2-s5a.test.mjs` (update S5a rejection list for newly admitted S7a forms)
   - `test/szbc2-s7a.test.mjs`
   - `test/cases/szbc2-s7a/**`
   - `test/parity/szbc2-s7a.test.mjs`
@@ -36,7 +37,9 @@ Port shell builtin dispatch in the candidate `bc2` engine (slice S7a of `spec/lo
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- None yet.
+- Review #348 r1:
+  - B1: Restricted `decl_word` raw fallback to reject `-n`/`+n` (nameref) and unmodelled non-`-p` `export`/`readonly` flags pre-effect at compile time.
+  - B2: Restored line- and column-preserving `bc2` hooks in `read_builtin.rs`, `dispatch_builtins.rs` and `type_builtin.rs` so the shipped default core is byte-identical to `origin/main`, and moved newly admitted S7a forms out of `test/szbc2-s5a.test.mjs` rejection list (keeping `declare -n x` rejected).
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**

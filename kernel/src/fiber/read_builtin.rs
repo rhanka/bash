@@ -505,21 +505,10 @@ impl Fiber {
             if opt.exact.is_some() || implicit {
                 self.write_read_fields(targets, &line, &[(0, line.len())], raw)?;
                 return Ok(true);
-            }
-            let mut ifs = Delimiters::new();
-            #[cfg(feature = "bc2")]
-            if self.vm.cur.is_none() {
-                let empty = Ast::new_in(&self.live);
-                ifs.fill(&Expander { fiber: self, ast: &empty })?;
-            } else {
-                let program = self.vm.cur.as_ref().ok_or(Fail::Unsupported("read: missing shell program"))?;
-                ifs.fill(&Expander { fiber: self, ast: &program.ast })?;
-            }
-            #[cfg(not(feature = "bc2"))]
-            {
-                let program = self.vm.cur.as_ref().ok_or(Fail::Unsupported("read: missing shell program"))?;
-                ifs.fill(&Expander { fiber: self, ast: &program.ast })?;
-            }
+            } #[cfg(not(feature = "bc2"))]
+            let program = self.vm.cur.as_ref().ok_or(Fail::Unsupported("read: missing shell program"))?;
+            let mut ifs = Delimiters::new(); #[cfg(not(feature = "bc2"))]
+            ifs.fill(&Expander { fiber: self, ast: &program.ast })?; #[cfg(feature = "bc2")] if let Some(p) = self.vm.cur.as_ref() { ifs.fill(&Expander { fiber: self, ast: &p.ast })?; } else { let empty = Ast::new_in(&self.live); ifs.fill(&Expander { fiber: self, ast: &empty })?; }
             let pieces = fields(&line, &ifs, raw, if array.is_some() { usize::MAX } else { targets.len().saturating_sub(1) },
                 self.shell.lim.vals[I_ARRAY_ELEMENTS], &self.live)?;
             if let Some(name) = array {
