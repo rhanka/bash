@@ -3,7 +3,14 @@ use super::super::sites::{Report, Site, SOURCE_CAP};
 use super::super::syntax::{ident_start, identifier, ANALYSIS_ARGV, ANALYSIS_DEPTH, Error, Span, TOKEN_CAP};
 use super::lex::{is_var_start, SCAN_STEP};
 use super::quote::{decode_ansic_step, utf8_len, AnsiRun};
-use crate::mem::{Budget, KBytes, KVec};
+use crate::mem::{Budget, KBytes, KVec, MemError};
+
+#[derive(Clone, Copy)]
+struct Se(u8);
+const E_SYN: Se = Se(1);
+const E_WORK: Se = Se(2);
+type R<T> = Result<T, Se>;
+impl From<MemError> for Se { fn from(_: MemError) -> Self { E_WORK } }
 
 const FIELD_CAP: usize = 1024;
 const SITE_CAP: usize = 128;
@@ -131,53 +138,53 @@ fn scan_tok_end(src: &[u8], start: usize, mut i: usize, lim: usize, mut sub_end:
 }
 
 impl<'a, 'w> Ctx<'a, 'w> {
-    fn charge(&mut self, n: u64) -> Result<(), Error> { (self.work)(n).map_err(|()| Error::Work) }
-    #[inline(always)] fn err(&self, _: &'static str) -> Error { Error::Parser { line: 0, col: 0, message: KBytes::new_in(self.budget) } }
-    #[inline(always)] fn d_push(&mut self) -> Result<(), Error> { self.depth = self.depth.checked_add(1).ok_or(Error::Work)?; if self.depth > ANALYSIS_DEPTH { Err(Error::Work) } else { Ok(()) } }
+    fn charge(&mut self, n: u64) -> R<()> { (self.work)(n).map_err(|()| E_WORK) }
+    #[inline(always)] fn err(&self, _: &'static str) -> Se { E_SYN }
+    #[inline(always)] fn d_push(&mut self) -> R<()> { self.depth = self.depth.checked_add(1).ok_or(E_WORK)?; if self.depth > ANALYSIS_DEPTH { Err(E_WORK) } else { Ok(()) } }
     #[inline(always)] fn d_pop(&mut self) { self.depth = self.depth.saturating_sub(1); }
     #[inline(always)] fn peek(&self) -> Option<u8> { self.src.get(self.pos).copied() }
     #[inline(always)] fn peek_at(&self, k: usize) -> Option<u8> { self.src.get(self.pos + k).copied() }
     #[inline(always)] fn bump(&mut self) -> Option<u8> { let b = *self.src.get(self.pos)?; self.pos += 1; Some(b) }
     fn bump_u(&mut self) { if self.pos < self.src.len() { self.pos += utf8_len(sl(self.src, self.pos, self.pos + 4)); } }
-    fn tick(&mut self) -> Result<(), Error> { self.tokens += 1; if self.tokens > TOKEN_CAP { Err(Error::Work) } else { self.charge(1) } }
-    fn skip_ws(&mut self) -> Result<(), Error> {
+    fn tick(&mut self) -> R<()> { self.tokens += 1; if self.tokens > TOKEN_CAP { Err(E_WORK) } else { self.charge(1) } }
+    fn skip_ws(&mut self) -> R<()> {
         let mut run = 0u64;
         loop { match self.peek() { Some(b) if is_ws(b) => { self.bump(); run += 1; if run % SCAN_STEP as u64 == 0 { self.charge(1)?; } } Some(b'\\') if self.peek_at(1) == Some(b'\n') => { self.bump(); self.bump(); self.charge(1)?; } Some(b'#') => { while self.peek().is_some_and(|c| c != b'\n') { self.bump(); run += 1; if run % 32 == 0 { self.charge(1)?; } } break; } _ => break } }
         if run > 0 { self.charge(run.div_ceil(32))?; } Ok(())
     }
-    fn opaque_site(&mut self, span: Span) -> Result<(), Error> {
+    fn opaque_site(&mut self, span: Span) -> R<()> {
         self.report.opaque = true; self.report.pilot = false;
         if span.is_empty() { return Ok(()); }
         for i in 0..self.report.sites.len() { self.charge(1)?; if let Some(s) = self.report.sites.get(i) { if s.span == span && s.name.is_none() && s.args.is_empty() { return Ok(()); } } }
-        if self.report.sites.len() == SITE_CAP { return Err(Error::Work); }
+        if self.report.sites.len() == SITE_CAP { return Err(E_WORK); }
         Ok(self.report.sites.try_push(Site { span, name: None, args: KVec::new_in(self.budget), dynamic: true, indeterminate: true })?)
     }
-    fn flush_pending_opaque(&mut self, end: usize) -> Result<(), Error> {
+    fn flush_pending_opaque(&mut self, end: usize) -> R<()> {
         if let Some(sp) = self.pending_opaque.take() { let mut e = end; while e > sp.start as usize && is_ws(self.src.get(e - 1).copied().unwrap_or(0)) { e -= 1; } self.opaque_site(Span::new(sp.start as usize, e))?; } Ok(())
     }
-    fn shallow(&mut self, path: &[u8]) -> Result<bool, Error> {
+    fn shallow(&mut self, path: &[u8]) -> R<bool> {
         self.charge((path.len() as u64).div_ceil(32))?; if path.contains(&0) { return Ok(false); }
         let (mut d, mut scr) = (usize::from(!path.starts_with(b"/")), false);
         for c in path.split(|&b| b == b'/') { self.charge(1)?; match c { b"" | b"." => {} b".." => d = d.saturating_sub(1), _ => { if d == 0 { scr = c == b"scratch"; } d += 1; } } }
         Ok(!scr || d <= 2)
     }
-    fn ffin(&mut self, st: Fold) -> Result<(Option<KBytes>, bool, bool), Error> {
-        if st.dyn_ { return Ok((None, st.pilot, st.opaque)); } if st.len > FIELD_CAP { return Err(Error::Work); }
+    fn ffin(&mut self, st: Fold) -> R<(Option<KBytes>, bool, bool)> {
+        if st.dyn_ { return Ok((None, st.pilot, st.opaque)); } if st.len > FIELD_CAP { return Err(E_WORK); }
         self.charge((st.len as u64).div_ceil(32))?;
-        if self.fbuf.get(..st.len).is_some_and(|b| core::str::from_utf8(b).is_ok()) { Ok((Some(crate::util::bytes_in(self.fbuf.get(..st.len).ok_or(Error::Work)?, self.budget)?), st.pilot, st.opaque)) } else { Ok((None, st.pilot, true)) }
+        if self.fbuf.get(..st.len).is_some_and(|b| core::str::from_utf8(b).is_ok()) { Ok((Some(crate::util::bytes_in(self.fbuf.get(..st.len).ok_or(E_WORK)?, self.budget)?), st.pilot, st.opaque)) } else { Ok((None, st.pilot, true)) }
     }
     fn end_pipe(&mut self) {
         if self.after_op == 1 && !self.cmd.has_word && !self.cmd.has_assign && !self.cmd.has_redir { self.report.pilot = false; }
         self.after_op = 0;
     }
-    fn flush_cmd(&mut self) -> Result<(), Error> {
+    fn flush_cmd(&mut self) -> R<()> {
         self.redir_fd = None; self.redir_fd_var = false;
         if !self.cmd.has_word && !self.cmd.has_assign && !self.cmd.has_redir { return Ok(()); }
         let c = core::mem::replace(&mut self.cmd, Cmd::new(self.budget));
         if c.has_assign { self.report.pilot = false; }
         if c.has_redir { self.report.pilot &= c.redirs == 1 && c.redir_ok && !c.has_assign; }
         if !c.has_word { self.report.pilot = false; return Ok(()); }
-        if self.report.sites.len() == SITE_CAP || c.argc >= ANALYSIS_ARGV { return Err(Error::Work); }
+        if self.report.sites.len() == SITE_CAP || c.argc >= ANALYSIS_ARGV { return Err(E_WORK); }
         self.report.opaque |= c.opaque; self.report.pilot &= c.pilot && !c.indet;
         if c.name.is_none() && c.args.is_empty() && c.dyn_ && c.indet
             && self.report.sites.iter().any(|s| s.span == c.span && s.name.is_none() && s.args.is_empty())
@@ -186,12 +193,12 @@ impl<'a, 'w> Ctx<'a, 'w> {
         }
         Ok(self.report.sites.try_push(Site { span: c.span, dynamic: c.dyn_, indeterminate: c.indet, name: c.name, args: c.args })?)
     }
-    fn close_coproc(&mut self, end: usize) -> Result<(), Error> {
+    fn close_coproc(&mut self, end: usize) -> R<()> {
         let mut e = end; while e > 0 && is_ws(self.src.get(e - 1).copied().unwrap_or(0)) { e -= 1; }
         while let Some(f) = self.frames.last().filter(|f| f.kind == F_COPR && f.phase == 2) { let start = f.start; self.frames.pop(); self.d_pop(); self.opaque_site(Span::new(start, e.max(start)))?; }
         Ok(())
     }
-    fn heredocs(&mut self) -> Result<(), Error> {
+    fn heredocs(&mut self) -> R<()> {
         let hds = core::mem::replace(&mut self.hds, KVec::new_in(self.budget));
         for hd in hds.iter() {
             let (bs, mut be, mut joined, mut found, mut lines) = (self.pos, self.pos, false, false, KVec::<(usize, usize)>::new_in(self.budget));
@@ -203,7 +210,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
                 self.charge(1 + ((le - ls) as u64).div_ceil(32))?; be = le;
                 if l == hd.delim.as_slice() { found = true; break; }
                 self.hd_used = self.hd_used.saturating_add((le - ls) as u64);
-                if self.hd_used > self.hd_lim { return Err(Error::Work); }
+                if self.hd_used > self.hd_lim { return Err(E_WORK); }
                 if !hd.quoted { if nl && l.iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1 { joined = true; } lines.try_push((ls, le))?; }
             }
             if hd.quoted || lines.is_empty() { continue; }
@@ -234,7 +241,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         Ok(())
     }
     // Handles `$(`, `$((`, `${`, `` ` ``; returns false when the byte is not a compound expansion.
-    fn scan_dollar(&mut self, dq: bool, st: &mut Fold, lim: usize) -> Result<bool, Error> {
+    fn scan_dollar(&mut self, dq: bool, st: &mut Fold, lim: usize) -> R<bool> {
         match (self.peek(), self.peek_at(1), self.peek_at(2)) {
             (Some(b'$'), Some(b'('), Some(b'(')) => { st.dyn_ = true; st.pilot = false; self.report.pilot = false; self.bump(); self.bump(); self.bump(); self.scan_arith(lim, true, false)?; Ok(true) }
             (Some(b'$'), Some(b'('), _) => { st.dyn_ = true; st.pilot = false; self.report.pilot = false; self.bump(); self.bump(); self.scan_subst(b')', lim)?; Ok(true) }
@@ -243,7 +250,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
             _ => Ok(false),
         }
     }
-    fn scan_bt(&mut self, bs: usize, dq: bool, lim: usize) -> Result<(), Error> {
+    fn scan_bt(&mut self, bs: usize, dq: bool, lim: usize) -> R<()> {
         self.d_push()?;
         let (mut esc, mut closed) = (false, false);
         while self.pos < lim {
@@ -267,10 +274,10 @@ impl<'a, 'w> Ctx<'a, 'w> {
         };
         (self.tokens, self.hd_used) = (toks, hdu); self.d_pop(); r?; self.report.opaque |= opq; self.report.pilot = false;
         for f in sfns.iter() { self.fns.try_push(*f)?; } sfns.clear();
-        while let Some(s) = ssites.pop() { if self.report.sites.len() == SITE_CAP { return Err(Error::Work); } self.report.sites.try_push(s)?; }
+        while let Some(s) = ssites.pop() { if self.report.sites.len() == SITE_CAP { return Err(E_WORK); } self.report.sites.try_push(s)?; }
         Ok(())
     }
-    fn scan_subst(&mut self, close: u8, lim: usize) -> Result<(), Error> {
+    fn scan_subst(&mut self, close: u8, lim: usize) -> R<()> {
         self.d_push()?;
         let orig = self.src; self.src = sl(orig, 0, lim);
         let sv = (self.in_cond, self.cond_st, self.cond_un, self.cond_bin, self.cond_grp, self.stmt_cmd, self.after_op, self.in_arr, self.pipe_len, self.pipe_pre, self.expect_redir.take(), self.pending_opaque.take(), self.word_opq);
@@ -283,7 +290,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         (self.in_cond, self.cond_st, self.cond_un, self.cond_bin, self.cond_grp, self.stmt_cmd, self.after_op, self.in_arr, self.pipe_len, self.pipe_pre, self.expect_redir, self.pending_opaque, self.word_opq) = sv;
         self.d_pop(); res
     }
-    fn scan_arith(&mut self, lim: usize, exp: bool, cfor: bool) -> Result<(), Error> {
+    fn scan_arith(&mut self, lim: usize, exp: bool, cfor: bool) -> R<()> {
         let start = self.pos.saturating_sub(if exp { 3 } else { 2 });
         if exp { self.d_push()?; }
         let (closed, bad_k) = self.scan_arith_inner(lim, 0, cfor)?;
@@ -291,7 +298,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if !closed { return Err(self.err("Expected `))'")); } if bad_k { self.opaque_site(Span::new(start, self.pos))?; }
         Ok(())
     }
-    fn scan_arith_inner(&mut self, lim: usize, close: u8, cfor: bool) -> Result<(bool, bool), Error> {
+    fn scan_arith_inner(&mut self, lim: usize, close: u8, cfor: bool) -> R<(bool, bool)> {
         let (mut pd, mut closed, mut bad_k, mut semis, mut lnb, mut bend, mut qm, mut ws) = (0u32, false, false, 0u8, 0u8, false, 0u32, false);
         let mut dummy = Fold { len: 0, dyn_: true, pilot: false, opaque: false };
         while self.pos < lim {
@@ -343,7 +350,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         while pd > 0 { self.d_pop(); pd -= 1; }
         Ok((closed, bad_k))
     }
-    fn scan_param(&mut self, dq: bool, st: &mut Fold, lim: usize) -> Result<(), Error> {
+    fn scan_param(&mut self, dq: bool, st: &mut Fold, lim: usize) -> R<()> {
         let (start, has_len, has_bang) = (self.pos, self.peek() == Some(b'#'), self.peek() == Some(b'!'));
         let (mut brk_opq, mut bang_arr, mut ne) = (false, false, start);
         if has_len || has_bang { self.bump(); }
@@ -382,7 +389,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if d != 0 { return Err(self.err("unexpected EOF while looking for matching `}'")); }
         self.finish_param(dq, st, start, ne, brk_opq, true)
     }
-    fn finish_param(&mut self, dq: bool, st: &mut Fold, start: usize, ne: usize, brk: bool, has_op: bool) -> Result<(), Error> {
+    fn finish_param(&mut self, dq: bool, st: &mut Fold, start: usize, ne: usize, brk: bool, has_op: bool) -> R<()> {
         let simple = identifier(sl(self.src, start, ne));
         self.charge((ne.saturating_sub(start) as u64).div_ceil(32))?;
         if brk { self.word_opq = true; }
@@ -390,7 +397,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if !(dq && !has_op && simple) { st.pilot = false; self.report.pilot = false; }
         Ok(())
     }
-    fn scan_dq(&mut self, st: &mut Fold, lim: usize) -> Result<(), Error> {
+    fn scan_dq(&mut self, st: &mut Fold, lim: usize) -> R<()> {
         let mut closed = false;
         while self.pos < lim {
             match self.peek().unwrap_or(0) {
@@ -406,7 +413,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         }
         if !closed { return Err(self.err("unexpected EOF while looking for matching `\"'")); } Ok(())
     }
-    fn scan_ansic(&mut self, st: &mut Fold, lim: usize) -> Result<(), Error> {
+    fn scan_ansic(&mut self, st: &mut Fold, lim: usize) -> R<()> {
         st.pilot = false; self.report.pilot = false; self.sbuf.clear();
         let (mut run, mut closed, mut end, mut esc) = (AnsiRun::default(), false, self.pos, false);
         while end < lim { let c = *self.src.get(end).unwrap_or(&0); if esc { esc = false; } else if c == b'\\' { esc = true; } else if c == b'\'' { break; } end += 1; }
@@ -415,7 +422,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if !closed { return Err(self.err("unexpected EOF while looking for matching `''")); }
         if core::str::from_utf8(self.sbuf.as_slice()).is_err() { st.opaque = true; } fpush_bytes(&mut self.fbuf, st, self.sbuf.as_slice()); Ok(())
     }
-    fn scan_extglob(&mut self, lim: usize) -> Result<bool, Error> {
+    fn scan_extglob(&mut self, lim: usize) -> R<bool> {
         let (mut d, mut dqs, mut bad, mut pi, mut parens) = (0u32, 0u32, false, 0usize, [false; 65]);
         while self.pos < lim {
             let b = self.peek().unwrap_or(0); self.charge(1)?;
@@ -429,7 +436,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         let ok = d == 0; while d > 0 { self.d_pop(); d -= 1; }
         if ok && bad { self.word_opq = true; } Ok(ok)
     }
-    fn scan_regex(&mut self, lim: usize) -> Result<Span, Error> {
+    fn scan_regex(&mut self, lim: usize) -> R<Span> {
         let (start, mut pd, mut sub_end, mut st) = (self.pos, 0u32, 0usize, Fold { len: 0, dyn_: true, pilot: false, opaque: false });
         while self.pos < lim {
             let Some(b) = self.peek() else { break };
@@ -449,7 +456,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         }
         if self.pos == start { return Err(self.err("Expected regex pattern after =~")); } Ok(Span::new(start, self.pos))
     }
-    fn scan_word(&mut self, lim: usize) -> Result<(Span, Option<KBytes>, bool, bool, bool), Error> {
+    fn scan_word(&mut self, lim: usize) -> R<(Span, Option<KBytes>, bool, bool, bool)> {
         let (start, mut quoted, mut arr_d, mut sub_end, mut can_rb) = (self.pos, false, 0u32, 0usize, true);
         let mut st = Fold { len: 0, dyn_: false, pilot: true, opaque: false };
         self.word_opq = false;
@@ -516,7 +523,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
         }
         false
     }
-    fn run_op(&mut self, b: u8, lim: usize) -> Result<bool, Error> {
+    fn run_op(&mut self, b: u8, lim: usize) -> R<bool> {
         if self.expect_redir.is_some() && is_delim(b) && !(matches!(b, b'<' | b'>') && self.peek_at(1) == Some(b'(')) { return Err(self.err("Expected redirection target")); }
         if is_delim(b) && !matches!(b, b'\n' | b';') && self.frames.last().is_some_and(|f| matches!(f.kind, F_LOOP | F_SEL) && matches!(f.phase, 1 | 3 | 6)) { return Err(self.err("syntax error near unexpected token")); }
         match b {
@@ -605,7 +612,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
                         if !self.cmd.has_word { self.cmd.has_word = true; self.cmd.span = Span::new(s, self.pos); self.cmd.dyn_ = true; self.cmd.indet = true; self.cmd.pilot = false; }
                         else if adj && self.cmd.argc == 0 { self.cmd.name = None; self.cmd.dyn_ = true; self.cmd.indet = true; self.cmd.pilot = false; }
                         else if adj && self.cmd.argc > 0 { if let Some(last) = self.cmd.args.last_mut() { *last = None; } self.cmd.dyn_ = true; self.cmd.pilot = false; }
-                        else { self.cmd.argc += 1; if self.cmd.argc >= ANALYSIS_ARGV { return Err(Error::Work); } self.cmd.dyn_ = true; self.cmd.pilot = false; self.cmd.args.try_push(None)?; }
+                        else { self.cmd.argc += 1; if self.cmd.argc >= ANALYSIS_ARGV { return Err(E_WORK); } self.cmd.dyn_ = true; self.cmd.pilot = false; self.cmd.args.try_push(None)?; }
                     }
                     return Ok(true);
                 }
@@ -622,7 +629,7 @@ impl<'a, 'w> Ctx<'a, 'w> {
             _ => Ok(false),
         }
     }
-    fn run_word(&mut self, lim: usize) -> Result<(), Error> {
+    fn run_word(&mut self, lim: usize) -> R<()> {
         if self.in_cond && self.cond_st == 6 { self.scan_regex(lim)?; self.cond_bin = false; self.cond_st = 3; return Ok(()); }
         if self.frames.last().is_some_and(|f| matches!(f.kind, F_LOOP | F_SEL) && f.phase == 0) {
             let (ws, mut pd) = (self.pos, 0u32);
@@ -724,13 +731,13 @@ impl<'a, 'w> Ctx<'a, 'w> {
             self.cmd.has_word = true; self.cmd.span = span; self.cmd.indet = val.is_none();
             self.cmd.dyn_ = val.is_none() && !opaque; self.cmd.name = val; self.cmd.pilot = pilot; self.cmd.opaque = opaque;
         } else {
-            self.cmd.argc += 1; if self.cmd.argc >= ANALYSIS_ARGV { return Err(Error::Work); }
+            self.cmd.argc += 1; if self.cmd.argc >= ANALYSIS_ARGV { return Err(E_WORK); }
             self.cmd.opaque |= opaque; self.cmd.pilot &= pilot && (val.is_some() || self.cmd.allow_sc); self.cmd.dyn_ |= val.is_none() && !opaque; self.cmd.indet |= opaque;
             if self.cmd.argc == 1 { self.cmd.allow_sc = self.cmd.name.as_deref() == Some(b"printf") && val.is_some(); } self.cmd.args.try_push(val)?;
         }
         Ok(())
     }
-    fn run(&mut self, close: Option<u8>) -> Result<(), Error> {
+    fn run(&mut self, close: Option<u8>) -> R<()> {
         let lim = self.src.len();
         while self.pos < lim {
             self.skip_ws()?;
@@ -748,13 +755,13 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if close.is_some() || !self.frames.is_empty() || self.expect_redir.is_some() || self.in_cond || self.in_arr { return Err(self.err("unexpected EOF")); }
         Ok(())
     }
-    fn finish(&mut self) -> Result<(), Error> {
+    fn finish(&mut self) -> R<()> {
         for site in self.report.sites.iter_mut() {
-            (self.work)(1).map_err(|()| Error::Work)?;
+            (self.work)(1).map_err(|()| E_WORK)?;
             let Some(name) = site.name.as_deref() else { continue };
-            (self.work)((name.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            (self.work)((name.len() as u64).div_ceil(32)).map_err(|()| E_WORK)?;
             let mut hidden = !is_closed(name);
-            for &fs in self.fns.iter() { if hidden { break; } let cand = sl(self.src, fs.start as usize, fs.end as usize); (self.work)(1 + if name.len() == cand.len() { name.len() as u64 / 32 } else { 0 }).map_err(|()| Error::Work)?; hidden = cand == name; }
+            for &fs in self.fns.iter() { if hidden { break; } let cand = sl(self.src, fs.start as usize, fs.end as usize); (self.work)(1 + if name.len() == cand.len() { name.len() as u64 / 32 } else { 0 }).map_err(|()| E_WORK)?; hidden = cand == name; }
             site.indeterminate |= hidden; self.report.opaque |= hidden;
         }
         self.report.pilot &= !self.report.opaque;
@@ -774,7 +781,7 @@ pub(in super::super) fn analyze(
 ) -> Result<Report, Error> {
     if source.len() > SOURCE_CAP { return Err(Error::Work); }
     let mut c = Ctx::new(source, heredoc_limit, budget, work);
-    c.run(None)?; c.finish()?; Ok(c.report)
+    c.run(None).and_then(|()| c.finish()).map_err(|e| if e.0 == E_SYN.0 { Error::Parser { line: 0, col: 0, message: KBytes::new_in(budget) } } else { Error::Work })?; Ok(c.report)
 }
 
 #[cfg(test)]
