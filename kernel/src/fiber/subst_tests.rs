@@ -208,3 +208,20 @@ fn redirect_targets_report_braces_noclobber_and_length() {
     let long = std::format!("echo hi > /{}", "a".repeat(1024));
     assert_eq!(run_lim(&long, &[]).2, "bash: redirection target: length limit exceeded (1024 bytes)\n");
 }
+
+#[test]
+fn reference_glob_and_empty_word_rules() -> Result<(), String> {
+    let setup = "cd /; : > ab; : > ac; : > k1; : > k2; ";
+    for (script, want) in [
+        (std::format!("{setup}echo a? a[^b] a[!b]; x='a[!b]'; echo $x a[\\!b]"), "ab ac ac ac\nac ab\n"),
+        (std::format!("{setup}p=k; echo k{{1,2}}* $p{{1,2}}* {{k1,\"x\"}}* 'k'{{1,2}}*"), "k1 k2 k1 k2 k1 x* k1* k2*\n"),
+        ("x=; printf '<%s>' $x \"$x\" ''$x ${x:-}'' $(true)\"\"; IFS=; printf '<%s>' ''$x; echo".into(), "<><>\n"),
+        ("x=; set --; printf '<%s>' ''$@ \"$x\"'' $x''x; for i in ''$x; do echo n; done; echo".into(), "<><x>\n"),
+    ] {
+        let got = out(&script);
+        if got != want {
+            return Err(std::format!("{script}: got {got:?}, want {want:?}"));
+        }
+    }
+    Ok(())
+}
