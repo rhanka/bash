@@ -202,13 +202,27 @@ impl Fiber {
 impl Fiber {
     #[inline(never)]
     pub(in crate::fiber) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
-        if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
         loop {
+            while self.bc_saved_above(self.vm.frames.len()) {
+                self.bc_proc_end();
+                self.bc_pop_script();
+            }
             if let Some(step) = self.bc_flush()? { return Ok(Some(step)); }
+            if self.vm.frames.len() > self.bc_nested_floor() {
+                if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
+                if let Some(step) = self.bc_nested()? { return Ok(Some(step)); }
+                continue;
+            }
+            if self.vm.bc.chunk.is_none() {
+                if let Some(step) = self.prepare_chunk()? { return Ok(Some(step)); }
+                continue;
+            }
             if self.vm.exit_script {
                 self.bc_end_io();
                 if self.bc_stage_unwind() { self.vm.exit_script = false; continue; }
-                self.bc_unwind_fds(0, 0); self.update_status()?; return Ok(None);
+                self.bc_unwind_fds(0, 0); self.update_status()?;
+                if self.bc_pop_script() { self.vm.exit_script = false; continue; }
+                return Ok(None);
             }
             if !self.bc_credit()? { return Ok(Some(Step::OutOfFuel)); }
             let m = &mut self.vm.bc;
@@ -365,7 +379,10 @@ impl Fiber {
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
                 NOT => self.last_exit = i32::from(self.last_exit == 0),
-                RETURN if i.a == EXIT && r.parent.is_none() => return Ok(None),
+                RETURN if i.a == EXIT && r.parent.is_none() => {
+                    if self.bc_pop_script() { continue; }
+                    return Ok(None);
+                }
                 RETURN if i.a == code::FUNC => { self.bc_leave()?; continue; }
                 code::DEF => self.bc_define(&i)?,
                 code::BRK => next = self.bc_jump(&i)?,

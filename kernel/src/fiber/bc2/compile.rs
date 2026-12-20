@@ -70,10 +70,16 @@ impl Fiber {
             }
             match m.front.stage {
                 0 => if m.front.step_scan(&m.pool.src)? {
-                    if m.front.blank { self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step())); }
+                    if m.front.blank {
+                        if self.bc_in_nested() { self.last_exit = 0; self.bc_pop_script(); continue; }
+                        self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step()));
+                    }
                     let fast = self.raw_script || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
                     let units = m.front.units;
-                    if !fast { m.front.begin_norm(); } else if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); } else {
+                    if !fast { m.front.begin_norm(); } else if units > 1_000_000 {
+                        if self.bc_in_nested() { self.bc_syntax(1, 1, &[b"Input too large"])?; continue; }
+                        return Ok(Some(self.finish_prepare_err(1, units, None)));
+                    } else {
                         m.pool.src_len = m.pool.src.len();
                         m.front.lex.end = m.pool.src_len;
                         m.front.stage = 2;
@@ -83,7 +89,10 @@ impl Fiber {
                     if m.front.norm_hd { return Ok(Some(self.unsupported())); }
                     m.pool.src = core::mem::replace(&mut m.front.norm, KBytes::new_in(&self.live));
                     let units = m.front.units;
-                    if units > 1_000_000 { return Ok(Some(self.finish_prepare_err(1, units, None))); }
+                    if units > 1_000_000 {
+                        if self.bc_in_nested() { self.bc_syntax(1, 1, &[b"Input too large"])?; continue; }
+                        return Ok(Some(self.finish_prepare_err(1, units, None)));
+                    }
                     m.pool.src_len = m.pool.src.len();
                     m.front.lex.end = m.pool.src_len;
                     m.front.stage = 2;
@@ -97,16 +106,18 @@ impl Fiber {
                             m.front.err = Some(end);
                             continue;
                         }
-                        return Ok(Some(match end {
-                            End::Unsupported => self.unsupported(),
-                            End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg]),
+                        let step = match end {
+                            End::Unsupported => Some(self.unsupported()),
+                            End::Syntax(l, c, msg) => self.bc_syntax(l, c, &[msg])?,
                             End::Unexpected(l, c, s, e) => {
                                 let raw = self.vm.bc.pool.slice(s as usize, e as usize).unwrap_or(b"?");
                                 let mut buf = [0u8; 8]; let len = raw.len().min(buf.len());
                                 for (d, &b) in buf.iter_mut().zip(raw.iter()) { *d = b; }
-                                self.bc_syntax(l, c, &[b"syntax error near unexpected token `", buf.get(..len).unwrap_or(b"?"), b"'"])
+                                self.bc_syntax(l, c, &[b"syntax error near unexpected token `", buf.get(..len).unwrap_or(b"?"), b"'"])?
                             }
-                        }));
+                        };
+                        if let Some(step) = step { return Ok(Some(step)); }
+                        continue;
                     }
                     if m.front.stage == 3 {
                         m.fn_spans = core::mem::replace(&mut m.front.fn_spans, KVec::new_in(&self.live));
@@ -117,7 +128,10 @@ impl Fiber {
                         Ok(tok) => m.front.pending = tok,
                         Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
                         Err(lex::LexErr::Unsupported) => return Ok(Some(self.unsupported())),
-                        Err(lex::LexErr::Syntax { line, col, msg }) => return Ok(Some(self.bc_syntax(line, col, &[msg]))),
+                        Err(lex::LexErr::Syntax { line, col, msg }) => {
+                            if let Some(step) = self.bc_syntax(line, col, &[msg])? { return Ok(Some(step)); }
+                            continue;
+                        }
                     }
                 },
                 _ => return Err(code::Fault::Invalid.into()),
@@ -562,7 +576,7 @@ impl Front {
         // `unset` misses the definition table: a script has either definitions or `unset` (fsites at its cap).
         if !custom && text == b"unset" { if !matches!(self.fsites, 0 | u8::MAX) { return false; } self.fsites = u8::MAX; }
         let bad_builtin = !custom && Fiber::bc_is_builtin(text) && !builtins::is_admitted(text);
-        let bad_nested = !custom && matches!(text, b"bash" | b"sh" | b"env" | b"timeout" | b"xargs" | b"time");
+        let bad_nested = !custom && matches!(text, b"bash" | b"sh");
         !(text.contains(&b'/') || bad_builtin || bad_nested) && self.body_cmd_ok(text)
     }
     fn check_wrap_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> bool {
