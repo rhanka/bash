@@ -1,0 +1,25 @@
+{
+  "id": "szbc2-s6c/errexit",
+  "title": "errexit semantics across pipelines, lists, conditions, functions, subshells, and substitutions",
+  "steps": [
+    { "script": "set -e; false; echo no" },
+    { "script": "set -o errexit; true | false; echo no" },
+    { "script": "set -o pipefail -e; false | true; echo no" },
+    { "script": "set -e; false | true; echo ok" },
+    { "script": "set -e; ! true; echo ok" },
+    { "script": "set -e; ! false; echo ok" },
+    { "script": "set -e; false && echo no; echo ok" },
+    { "script": "set -e; true && false; echo no" },
+    { "script": "set -e; false || echo ok; echo yes" },
+    { "script": "set -e; false || false; echo no" },
+    { "script": "set -e; if false; then echo no; fi; echo ok" },
+    { "script": "set -e; while false; do echo no; done; echo ok" },
+    { "script": "set -e; f(){ false; echo in; }; if f; then echo yes; else echo no; fi; echo after" },
+    { "script": "set -e; f(){ false; echo in; }; f && echo yes; echo after" },
+    { "script": "set -e; f(){ false; echo in; }; f; echo no" },
+    { "script": "set -e; (false; echo no); echo no" },
+    { "script": "set -e; (false; echo no) || echo caught" },
+    { "script": "set -e; x=$(echo hi; false; echo no); echo no" },
+    { "script": "set -e; set +e; false; echo ok" }
+  ]
+}
