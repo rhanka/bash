@@ -64,6 +64,9 @@ pub(super) const M_DECL: u32 = 27;
 pub(super) const M_GLOB: u32 = 28;
 pub(super) const M_BRACE: u32 = 29;
 pub(super) const M_LINE: u32 = 30;
+// Command word and first argument word are bare unquoted literals (exec-time alias candidates).
+pub(super) const M_ALIAS: u32 = 31;
+pub(super) const M_ALIAS_ARG: u32 = 32;
 // A packed declare mark always has this bit above the low M_DECL byte; a bare M_DECL stays invalid.
 const M_DECL_PACK: u32 = 0x100;
 pub(super) fn pack_decl(flags: u16) -> u32 { M_DECL | M_DECL_PACK | (u32::from(flags) << 9) }
@@ -363,7 +366,7 @@ impl Check {
                 self.join(b, (a & 0xFFFF) * 2)?;
                 depth
             }
-MARK if (a <= M_BRACE && a != M_DECL) || decl_mark_flags(a).is_some() || line_mark(a).is_some() => depth,
+            MARK if (a <= M_ALIAS_ARG && a != M_DECL && a != M_LINE) || decl_mark_flags(a).is_some() || line_mark(a).is_some() => depth,
             RSAVE => {
                 self.join(a, depth)?;
                 depth
