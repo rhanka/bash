@@ -193,6 +193,10 @@ impl Fiber {
             }
             Some(Flow::Next) => Ok(None),
             Some(Flow::Yield) if self.has_active_cmd() => Ok(Some(Step::OutOfFuel)),
+            #[cfg(feature = "test-commands")]
+            Some(Flow::Yield) if matches!(self.state, State::Done) => Ok(Some(self.done_step())),
+            #[cfg(feature = "test-commands")]
+            Some(Flow::Spin) => { self.state = State::Spin; Ok(Some(Step::OutOfFuel)) }
             Some(Flow::Exit) if self.vm.exit_script => Ok(None),
             Some(Flow::Fail(f)) => Err(f),
             _ => Err(Invalid.into()),

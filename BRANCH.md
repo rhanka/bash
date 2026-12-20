@@ -29,7 +29,10 @@ Enable `#[cfg(feature = "test-commands")]` dispatch (`__regex`, `__glob`, and th
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- None.
+- `BR01-EX1` (scope exception for `kernel/src/fiber/vm.rs`):
+  - Reason: `bc_lookup` (the candidate command lookup named in the task), `peel_wrappers`, and `PathSearch::{prepared, mode}` live in `kernel/src/fiber/vm.rs` (`#[cfg(feature = "bc2")] impl Fiber`) and are private to `fiber::vm`. Hooking inside `bc_lookup`'s `NLook::Missing` arm reuses the exact resolution and coverage order of shipped `vm.rs:2383` with ~12 lines and zero duplication.
+  - Impact: Only inside `#[cfg(feature = "bc2")]` and `#[cfg(feature = "test-commands")]`; zero change to shipped core (`default = []`) or release core without `test-commands`.
+  - Rollback: Revert the single commit adding the `#[cfg(feature = "test-commands")]` arm in `bc_lookup`.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
