@@ -30,6 +30,14 @@ fn s5c_command_substitutions_and_backquotes_agree_across_fuels() -> Result<(), &
 fn s5c_limits_and_rejections_agree_across_fuels() -> Result<(), &'static str> {
     agree(b"echo pre; echo \"$(echo a \"$(echo b)\")\"; echo post", &[("maxSubstitutionDepth", 1)], 126, b"pre\n")?;
     agree(b"echo pre; x=`echo q`; echo $x", &[("maxSubstitutionDepth", 0)], 126, b"pre\n")?;
+    // Captured text obeys maxStringLength in UTF-16 units after newline stripping; nothing runs after the trip.
+    for (script, n, want) in [(b"echo $(echo ab; echo cd; echo ef) `echo post > f`; cat f".as_slice(), 8, b"ab cd ef\npost\n".as_slice()),
+        (b"for i in $(echo -n \xf0\x9f\x98\x80\xf0\x9f\x98\x80; echo -n \xc3\xa9; echo); do echo $i; done", 5, b"\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xc3\xa9\n"),
+        (b"echo $(echo -n \xe2\x82\xac\xe2\x82\xac\xe2\x82\xac; echo -n \xe2\x82\xac\xe2\x82\xac\xe2\x82\xac)", 6, b"\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\xe2\x82\xac\n")] {
+        agree(script, &[("maxStringLength", n)], 0, want)?;
+        agree(script, &[("maxStringLength", n - 1)], 126, b"")?;
+    }
+    agree(b"echo $(echo -n abcd; echo -n efgh; echo -n ijkl; echo -n mnop)", &[("maxStringLength", 4)], 126, b"")?;
     // Rejected before any effect: a fourth level, process substitutions, a command name, a body opening with a redirect.
     for script in [b"echo pre; echo $(echo $(echo $(echo $(echo d))))".as_slice(), b"echo pre; cat <(echo a)", b"echo pre; echo x > >(cat)", b"echo pre; `echo ls`",
         b"echo c > f; echo $(< f)", b"echo c > f; x=`< f`; echo $x", b"echo c > f; echo $(echo a; 0<f)", b"echo c > f; cat <<E\n$( < f)\nE"] {

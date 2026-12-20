@@ -366,6 +366,9 @@ impl Fiber {
                     if !buf.is_empty() { continue; }
                     let mut out = core::mem::replace(&mut r.field, KBytes::new_in(&self.live));
                     out.truncate(out.iter().rposition(|&b| b != b'\n').map_or(0, |p| p + 1));
+                    // The captured text obeys the string limit like shipped, in UTF-16 units.
+                    let lim = self.shell.lim.vals[I_STRING_LENGTH];
+                    if out.len() as u64 > lim.saturating_mul(3) || (out.len() as u64 > lim && syntax::utf16_len(&out) > lim) { return Err(Fail::StringLength); }
                     *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
                     let c = self.vm.bc.chunk.as_ref().ok_or(Invalid)?.at(r.pc)?;
                     if c.op != CHILD { return Err(Invalid.into()); }
