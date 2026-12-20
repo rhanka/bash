@@ -1,0 +1,7 @@
+{"id":"jqb2/01-formats","title":"jq PR 2 format strings","cwd":"/","env":{"TZ":"UTC"},"steps":[
+{"replaceEnv":true,"script":"jq -c '[.[] | @base64]'","stdin":"[\"hello\",\"héllo\",123,null,true,[1,2]]"},
+{"replaceEnv":true,"script":"jq -c '[.[] | @base64d]'","stdin":"[\"aGVsbG8=\",\"aGVsbG8\",\"aMOpbGxv\",\"aGVs bG8=\",\"--__\",\"!!!\",\"////\",123]"},
+{"replaceEnv":true,"script":"jq -c '[(.u[]|@uri),(.h[]|@html),(.s[]|@sh)]'","stdin":"{\"u\":[\"a b+c/d?e=f&g#h~_.-*!()'\",\"café €\",42,null],\"h\":[\"<a href=\\\"x\\\">'&</a>\",1],\"s\":[\"it's\",\"\",[1],42]}"},
+{"replaceEnv":true,"script":"jq -c '[(.c[]|@csv),(.t[]|@tsv),(.j[]|@json),(.x[]|@text)]'","stdin":"{\"c\":[[1,\"a,b\",\"c\\\"d\",true,false,null,2.5],[\"a\\rb\",\"x\",\"\"],[[1,2],\"x\"],\"a\",{}],\"t\":[[\"a\\tb\",\"c\\nd\",\"e\\\\f\",\"g\\rh\"],[[1,2],\"x\"],\"a\"],\"j\":[{\"a\":1},\"a\\\"b\",null],\"x\":[\"hi\",[1,\"a\",null],null,42,true]}"},
+{"replaceEnv":true,"script":"jq -c '@text'","stdin":"{\"a\":1}"}
+]}
