@@ -64,8 +64,9 @@ pub(super) struct Run {
     truth: i32, cmp: usize,
     // A substitution's run holds its parent; the parent receives the capture.
     parent: Option<KBox<Run>>, cap: Option<KBytes>, subst: bool,
-    // A process capture keeps its descriptor and the prior status; a command owns the descriptors it took.
-    proc: Option<(u32, i32)>, procs: u64, abort: bool, loops: KVec<Loop>,
+    // A process capture (`<(...)`, out=false) or consumer (`>(...)`, out=true) keeps its descriptor and prior status;
+    // a command owns the descriptors it took and its deferred `>(...)` consumers.
+    proc: Option<(u32, i32, bool)>, procs: u64, out_procs: KVec<(u32, u32, u32)>, proc_read: Option<KBox<proc::ProcRead>>, cons_end: u32, abort: bool, loops: KVec<Loop>,
     prep: Option<StagePrep>, pipes: KVec<Pipe>,
     undo: Option<FdUndo>, rd: Option<KBox<RedirRead>>, lease: Option<KBox<BcLease>>, fd0: bool, redir_err: bool,
     // A shared redirection setup parked on a host exchange.
@@ -85,7 +86,7 @@ impl Run {
     pub(super) fn new(live: &Budget) -> Self {
         Self { pc: 0, off: 0, phase: Phase::Ready, last: None, field: KBytes::new_in(live), values: KVec::new_in(live),
             marks: KVec::new_in(live), segs: KVec::new_in(live), held: None, param: 0, split: false,
-            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, proc: None, procs: 0, abort: false,
+            present: false, open: false, start: 0, cmd_base: 0, word_kind: 0, meta: false, asm: None, started: false, cond: false, esc: 0, extra: 0, truth: 0, cmp: 0, parent: None, cap: None, subst: false, proc: None, procs: 0, out_procs: KVec::new_in(live), proc_read: None, cons_end: 0, abort: false,
             loops: KVec::new_in(live), prep: None, pipes: KVec::new_in(live),
             undo: None, rd: None, lease: None, fd0: false, redir_err: false, arr: None, elems: None, dflags: 0, stash: None, dfail: false,
             calls: KVec::new_in(live), ret: false, cundo: KVec::new_in(live), rs: None, brace: None }
@@ -227,9 +228,16 @@ impl Fiber {
                 }
                 continue;
             }
+            if self.vm.bc.run.cons_end != 0 {
+                let end_pc = self.vm.bc.run.cons_end;
+                if self.bc_stage_start(&Insn { op: STAGE, a: 0, b: end_pc, next: self.vm.bc.run.pc })? { continue; }
+                self.vm.bc.run.cons_end = 0;
+                continue;
+            }
             // Resuming stage snapshot/teardown or chunked VFS reads charges its own ticks.
             let r = &self.vm.bc.run;
             let resume_stage = (matches!(i.op, STAGE | CHILD) && r.prep.is_some())
+                || (matches!(i.op, INVOKE | STATUS | code::RSAVE) && r.proc_read.is_some())
                 || (i.op == REDIRECT && (r.rd.is_some() || r.rs.is_some()))
                 || (i.op == MARK && i.a == M_STAGE_END && r.pipes.last().and_then(|p| p.stage.as_deref()).is_some_and(|s| s.tearing));
             if !resume_stage { self.charge_work(1)?; }
@@ -251,7 +259,7 @@ impl Fiber {
                 if matches!(i.op, INVOKE | STATUS | code::RSAVE) {
                     if i.op == STATUS && i.a == code::ASSIGNED && r.redir_err { self.last_arg = None; }
                     self.bc_restore_fds();
-                    self.bc_proc_end();
+                    if self.bc_proc_drain(1)? { continue; }
                     let r = &mut self.vm.bc.run;
                     (r.abort, r.started, r.subst, r.fd0, r.redir_err, self.last_exit) = (false, false, false, false, false, 1);
                 }
@@ -304,7 +312,9 @@ impl Fiber {
                 MARK => self.bc_mark(i.a)?,
                 REDIRECT => if let Some(step) = self.bc_redirect(&i)? { return Ok(Some(step)); },
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
-                    self.bc_end_io();
+                    self.bc_end_lease();
+                    self.bc_restore_fds();
+                    if self.bc_proc_drain(self.last_exit)? { continue; }
                     let r = &mut self.vm.bc.run;
                     (r.phase, r.subst, r.started, r.fd0, r.redir_err) = (Phase::Ready, false, false, false, false);
                     self.last_arg = r.last.take();
@@ -354,6 +364,8 @@ impl Fiber {
                     // a decl-only command keeps the status its DECL op already set.
                     let assigned = if r.fd0 { 0 } else if r.subst { self.last_exit } else { 0 };
                     let st = if i.a == code::ASSIGNED { assigned } else if i.a == code::KEEP { self.last_exit } else { i.a as i32 };
+                    if self.bc_proc_drain(st)? { continue; }
+                    let r = &mut self.vm.bc.run;
                     (self.last_exit, r.started, r.subst, r.fd0, r.redir_err) = (st, false, false, false, false);
                 }
                 NOT if r.cond => r.truth = i32::from(r.truth == 0),
@@ -369,10 +381,16 @@ impl Fiber {
                 }
                 CHILD if r.parent.is_none() || r.pipes.first().is_some_and(|p| p.stage.is_some()) => {
                     let pc = r.pc;
-                    self.bc_subst_depth(i.a & 2 != 0)?;
-                    let proc = if i.a & 2 != 0 { Some((self.bc_proc_open()?, self.last_exit)) } else { None };
+                    self.bc_subst_depth(i.a & 6 != 0)?;
+                    if i.a & 4 != 0 {
+                        let path = self.bc_proc_open_out(i.next, i.b)?;
+                        let r = &mut self.vm.bc.run;
+                        (r.cap, r.pc) = (Some(path), i.b.checked_add(10).ok_or(Invalid)?);
+                        continue;
+                    }
+                    let proc = if i.a & 2 != 0 { Some((self.bc_proc_open()?, self.last_exit, false)) } else { None };
                     let r = &mut self.vm.bc.run;
-                    if let Some((fd, _)) = proc { r.procs |= 1u64 << fd; }
+                    if let Some((fd, _, _)) = proc { r.procs |= 1u64 << fd; }
                     let parent = core::mem::replace(r, Run::new(&self.live));
                     let r = &mut self.vm.bc.run;
                     (r.parent, r.pc, r.proc) = (Some(KBox::try_new_in(parent, &self.live).map_err(|(_, e)| e)?), pc, proc);
@@ -382,6 +400,12 @@ impl Fiber {
                 CHILD => if self.bc_stage_start(&Insn { op: STAGE, a: 1, b: i.b, next: i.next })? { continue; },
                 // The capture moves one block per tick, then resumes the parent after its CHILD.
                 RETURN if i.a == CAPTURE => {
+                    if let Some((fd, st, true)) = r.proc {
+                        *r = KBox::into_inner(r.parent.take().ok_or(Invalid)?);
+                        self.last_exit = st;
+                        self.bc_proc_unlink(fd);
+                        continue;
+                    }
                     let buf = r.pipes.last_mut().and_then(|p| p.input.as_mut()).ok_or(Invalid)?;
                     let (field, mut res) = (&mut r.field, Ok(()));
                     buf.drain_front(BYTE_CHUNK, |b| if res.is_ok() { res = field.try_extend_from_slice(b); });
@@ -400,7 +424,7 @@ impl Fiber {
                     if c.op != CHILD { return Err(Invalid.into()); }
                     let pc = c.b.checked_add(10).ok_or(Invalid)?;
                     // A process capture hands back its path and keeps the prior status.
-                    if let Some((fd, st)) = proc {
+                    if let Some((fd, st, false)) = proc {
                         let path = self.bc_proc_fill(fd, &out)?;
                         (self.vm.bc.run.pc, self.vm.bc.run.cap, self.last_exit) = (pc, Some(path), st);
                     } else { (r.pc, r.cap, r.subst) = (pc, Some(out), true); }
@@ -839,12 +863,16 @@ impl Fiber {
         }
     }
 
-    fn bc_end_io(&mut self) {
+    fn bc_end_lease(&mut self) {
         if let Some(lease) = self.vm.bc.run.lease.take() {
             let BcLease { prior, pos, fd0 } = KBox::into_inner(lease);
             if let Some((f, loaded)) = pos { f.pos.set(f.pos.get().saturating_add(loaded.saturating_sub(self.stdin.len()))); }
             (self.stdin, self.fds.std[0]) = (prior, fd0);
         }
+    }
+
+    fn bc_end_io(&mut self) {
+        self.bc_end_lease();
         self.bc_restore_fds();
         self.bc_proc_end();
     }
