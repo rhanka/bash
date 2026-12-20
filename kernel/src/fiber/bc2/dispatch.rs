@@ -25,6 +25,7 @@ struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
     vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, tearing: bool, left: usize, shell: bool, fns: KVec<(u32, u32, u32)>,
+    comps: Option<(KVec<KBytes>, KBytes)>,
 }
 
 // One active multi-stage pipeline and its buffered hand-off between stages.
@@ -516,7 +517,8 @@ impl Fiber {
             None => {
                 let mut env = Env::new_in(&self.live);
                 env.reserve_entries(self.env.len())?;
-                StagePrep { env, left: 0, state_ticks: self.state_cost(), copied: false }
+                let ticks = self.state_cost().saturating_add(if i.a == 2 { self.comp_cost() } else { 0 });
+                StagePrep { env, left: 0, state_ticks: ticks, copied: false }
             }
         };
         while !self.bc_spent() {
@@ -539,6 +541,11 @@ impl Fiber {
                 let sub = self.vm.bc.run.parent.is_some() && self.vm.bc.run.pipes.len() == 1;
                 let input = self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.input.take();
                 let state = self.bc_save_stage_state(i.a == 2)?;
+                let comps = if i.a == 2 {
+                    let (mut cs, mut def) = (KVec::new_in(&self.live), KBytes::new_in(&self.live));
+                    self.save_comps(&mut cs, &mut def)?;
+                    Some((cs, def))
+                } else { None };
                 let mut fns = KVec::new_in(&self.live);
                 fns.try_extend_from_slice(&self.vm.bc.fns)?;
                 self.bc_setup_stage(input, has_next, sub)?;
@@ -546,7 +553,7 @@ impl Fiber {
                 let r = &mut self.vm.bc.run;
                 let stage = Stage {
                     env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
-                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), tearing: false, left: 0, shell: i.a == 2, fns,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), tearing: false, left: 0, shell: i.a == 2, fns, comps,
                 };
                 let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
                 r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
@@ -568,8 +575,9 @@ impl Fiber {
         while !self.bc_spent() {
             if stage.left == 0 {
                 let Some(pos) = self.env.len().checked_sub(1) else {
-                    let Stage { env, state, prev_exit, exit, has_next, shell, fns, .. } = KBox::into_inner(stage);
+                    let Stage { env, state, prev_exit, exit, has_next, shell, fns, comps, .. } = KBox::into_inner(stage);
                     (self.env, self.vm.bc.fns) = (env, fns);
+                    if let Some((cs, def)) = comps { (self.vm.comps, self.vm.comp_default) = (cs, def); }
                     self.restore_state(state);
                     // A subshell keeps its status and drops its own pipe entry.
                     if shell { self.vm.bc.run.pipes.pop(); return Ok(false); }

@@ -10,6 +10,7 @@ pub(in crate::fiber) fn is_io_builtin(name: &[u8]) -> bool {
             | b"shopt" | b"cd" | b"shift" | b"wait" | b"dirs" | b"pushd" | b"popd"
             | b"let" | b"getopts" | b"read" | b"mapfile" | b"readarray" | b"type"
             | b"declare" | b"typeset" | b"local" | b"export" | b"readonly"
+            | b"compgen" | b"complete" | b"compopt" | b"history"
     )
 }
 
