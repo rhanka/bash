@@ -18,6 +18,7 @@ Port shell builtin dispatch in the candidate `bc2` engine (slice S7a of `spec/lo
   - `kernel/src/fiber/vm.rs` (`#[cfg(feature = "bc2")]` blocks only)
   - `kernel/src/fiber/type_builtin.rs` (`#[cfg(feature = "bc2")]` hook only)
   - `kernel/src/fiber/dispatch_builtins.rs` (`#[cfg(feature = "bc2")]` hook only)
+  - `kernel/src/fiber/read_builtin.rs` (`#[cfg(feature = "bc2")]` hook only)
   - `test/szbc2-s7a.test.mjs`
   - `test/cases/szbc2-s7a/**`
   - `test/parity/szbc2-s7a.test.mjs`
