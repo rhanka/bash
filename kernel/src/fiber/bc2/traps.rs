@@ -2,6 +2,7 @@
 use super::*;
 use super::trap::{ERR_FIRED, RUN_ERR, RUN_EXIT, SIG_ERR, SIG_EXIT};
 use crate::fiber::array::I_SOURCE_DEPTH;
+use crate::fiber::expand::number;
 
 pub(super) use traps_pre::{decode_dquote, is_reset, TrapPre};
 
@@ -105,10 +106,44 @@ impl Fiber {
     }
 
     pub(super) fn bc_trap_diag(&mut self, line: u32, col: u32, msg: &[u8]) -> Result<(), Fail> {
-        let mut t = Diagnostic::new();
-        t.push(b"bash: trap: Parse error at "); t.push_u64(u64::from(line)); t.push(b":");
-        t.push_u64(u64::from(col)); t.push(b": "); t.push(msg); t.push(b"\n");
-        self.write_out(Chan::Stderr, t.bytes())
+        let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
+        let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
+        let mut charge = |u: u64| -> Result<(), ()> {
+            let next = work_cell.get().checked_add(u).ok_or(())?;
+            if next > work_cap { return Err(()); }
+            work_cell.set(next);
+            Ok(())
+        };
+        let parsed = syntax::Ast::parse(&self.vm.bc.pool.src, max_hd, &self.live, &mut charge);
+        match parsed {
+            Ok(ast) => {
+                let def = ast.stmt_lists.get(ast.root.range()).and_then(|list| {
+                    list.iter().find_map(|id| ast.stmts.get(id.0 as usize).and_then(|s| s.deferred_error))
+                });
+                let Some(span) = def else {
+                    let (l, c) = (number(i64::from(line)), number(i64::from(col)));
+                    return self.diag(&[b"trap: Parse error at ", l.bytes(), b":", c.bytes(), b": ", msg], 1);
+                };
+                let dmsg = bytes_in(ast.bytes(span), &self.live)?;
+                let catch = self.traps.can_fire_exit() || self.vm.bc.traps.iter().any(|t| {
+                    t.flags & (TF_STAGE | TF_CAP) != 0 || t.run.parent.is_some() || t.run.pipes.iter().any(|p| p.stage.is_some())
+                });
+                if !catch { self.stdout.clear(); self.out_total = 0; }
+                if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND; }
+                self.diag(&[b"syntax error: Parse error at 1:1: ", &dmsg], 2)
+            }
+            Err(syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
+            Err(syntax::Error::Work) => Err(Fail::Work),
+            Err(syntax::Error::Lexer { line, message }) => {
+                let l = number(i64::from(line));
+                if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND; }
+                self.diag(&[b"line ", l.bytes(), b": ", &message], 2)
+            }
+            Err(syntax::Error::Parser { line, col, message }) => {
+                let (l, c) = (number(i64::from(line)), number(i64::from(col)));
+                self.diag(&[b"trap: Parse error at ", l.bytes(), b":", c.bytes(), b": ", &message], 1)
+            }
+        }
     }
 
     /// Finishes a trap during `prepare_chunk`, finalizing the fiber if it was the top-level trap.
