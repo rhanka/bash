@@ -58,6 +58,26 @@ disk usage from `ctx.fs`.
 - `id` — `-u`, `-g`, `-n`, `[USER]`.
 - `nproc` — `--all`, `--ignore=N`.
 
+## Commands in PR 5 (data and binary utilities)
+
+- `dd` — `if=`, `of=`, `bs=`, `ibs=`, `obs=`, `count=`, `skip=`, `seek=`, `conv=notrunc,ucase,lcase,sync,noerror`, `status=none|noxfer|progress`.
+- `xxd` — `-c`, `-g`, `-h`, `-i`, `-l`, `-n`, `-o`, `-p`/`-ps`, `-r`, `-s`, `-u`, `-v`.
+- `shuf` — `-e`, `-i`, `-n`, `-o`, `-r`, `-z`, `--help`, `--version`.
+
+Intentional divergences from GNU coreutils / vim `xxd`:
+
+1. `shuf` uses a fixed-seed xorshift64* PRNG so output is deterministic across
+   runs and platforms (no `Math.random`, no host entropy). `--random-source` is
+   rejected with an error.
+2. `shuf -r` (`--repeat`) without `-n` caps output at the input line count
+   instead of looping forever.
+3. `dd` prints a deterministic `0 s` elapsed time in its transfer summary so
+   repeated runs produce identical stderr.
+4. `dd` with `seek=` on stdout pads NUL bytes instead of failing with
+   `Illegal seek`, because sandbox stdout is buffered.
+5. `xxd` with a negative `-s` seek on stdin reads buffered stdin from the end
+   instead of exiting `4` (`Sorry, cannot seek.`).
+
 ## Known differences vs in-kernel wrappers
 
 Because prefix wrappers re-enter the shell through `ctx.exec`:

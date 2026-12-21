@@ -1,14 +1,20 @@
-// FS utility commands: cmp, realpath, unlink, install (trusted: false).
+// Utility commands: cmp, realpath, unlink, install, dd, xxd, shuf (trusted: false).
 import { execCmp } from "./cmp.js";
 import { execRealpath } from "./realpath.js";
 import { execUnlink } from "./unlink.js";
 import { execInstall } from "./install.js";
+import { execDd } from "./dd.js";
+import { execXxd } from "./xxd.js";
+import { execShuf } from "./shuf.js";
 
 const EXECUTORS = Object.freeze({
   cmp: execCmp,
   realpath: execRealpath,
   unlink: execUnlink,
   install: execInstall,
+  dd: execDd,
+  xxd: execXxd,
+  shuf: execShuf,
 });
 
 export const UTIL_COMMAND_NAMES = Object.freeze(Object.keys(EXECUTORS));
