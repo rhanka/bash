@@ -485,6 +485,8 @@ fn slice_has_any_needle(haystack: &[u8], needles: &[KBytes], icase: bool) -> boo
     needles.iter().any(|n| if icase { contains_icase(haystack, n) } else { find_bytes(haystack, 0, n).is_some() })
 }
 
+fn glob_meta(p: &[u8]) -> bool { p.iter().any(|&c| matches!(c, b'*' | b'?' | b'[')) }
+
 fn map_match_err(e: MatchError) -> Fail {
     match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work }
 }
@@ -495,6 +497,7 @@ fn map_match_err(e: MatchError) -> Fail {
 enum Phase {
     LoadPatternFile { pf_idx: usize, vfs: Option<VfsAccess> },
     Compile,
+    Expand,
     AfterExpand,
     /// Recursive mode: the walk yields the next file to search.
     Walk,
@@ -662,6 +665,30 @@ impl GrepFrame {
             copied += n;
         }
         if ctx.stdin().is_empty() { self.stdin_loaded = true; Ok(true) } else { Ok(false) }
+    }
+
+    fn exp_push(&mut self, ctx: &CmdCtx<'_>, path: KBytes) -> Result<(), Fail> {
+        self.exp_out.try_push(path)?;
+        let cap = self.max_array(ctx);
+        if self.exp_out.len() as u64 > cap {
+            return Err(support::limit(ctx, "grep", "array element", cap, false, "maxArrayElements"));
+        }
+        Ok(())
+    }
+
+    fn exp_store_frame(&mut self, mut entries: KVec<(KBytes, Kind)>, read: &[u8], disp: &[u8], b: &Budget) -> Result<(), Fail> {
+        entries.as_mut_slice().sort_unstable_by(|a, c| a.0.as_slice().cmp(c.0.as_slice()));
+        let start = self.walk_names.len();
+        let len = entries.len();
+        for slot in entries.as_mut_slice().iter_mut() {
+            let (n, k) = core::mem::replace(slot, (KBytes::new_in(b), Kind::File));
+            self.walk_names.try_push(n)?;
+            self.walk_kinds.try_push(kind_to_u8(k))?;
+        }
+        self.walk_read_stk.try_push(bytes_in(read, b)?)?;
+        self.walk_disp_stk.try_push(bytes_in(disp, b)?)?;
+        self.walk_meta.try_extend_from_slice(&[start, len, 0, 0, 0])?;
+        Ok(())
     }
 
     fn push_pattern(&mut self, ctx: &CmdCtx<'_>, pat: KBytes, max_arr: u64) -> Result<(), Fail> {
@@ -869,6 +896,92 @@ impl GrepFrame {
         }
     }
 
+    /// Quoted file-pattern expansion. Reuses the walk scratch stacks (`walk_pending`,
+    /// `walk_stage`, `walk_root`, names/kinds/meta frames) because expansion completes
+    /// before the recursive walk starts; `walk_stage` 1/6 are the single-level listing
+    /// and its entry scan here.
+    #[inline(never)]
+    fn expand_poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        let b = ctx.live_budget().clone();
+        loop {
+            if let Some(mut io) = self.walk_pending.take() {
+                match io.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => { self.walk_pending = Some(io); return Ok(Some(poll)); }
+                    VfsPoll::Ready(reply) => {
+                        match (self.walk_stage, reply) {
+                            (1, Ok(VfsReply::Entries(entries))) => {
+                                let op = match self.operands.get(self.walk_root) {
+                                    Some(o) => bytes_in(o.as_slice(), &b)?,
+                                    None => return Err(Fail::Work),
+                                };
+                                let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
+                                let prefix = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), &b)?;
+                                self.exp_store_frame(entries, prefix.as_slice(), prefix.as_slice(), &b)?;
+                                self.walk_stage = 6;
+                            }
+                            (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
+                            _ => return Err(Fail::Work),
+                        }
+                        continue;
+                    }
+                }
+            }
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            match self.walk_stage {
+                0 => {
+                    let op = match self.operands.get(self.walk_root) {
+                        Some(o) => bytes_in(o.as_slice(), &b)?,
+                        None => { self.phase = Phase::AfterExpand; return Ok(None); }
+                    };
+                    if !glob_meta(op.as_slice()) {
+                        self.exp_push(ctx, op)?;
+                        self.walk_root += 1;
+                        continue;
+                    }
+                    self.glob_tick(ctx)?;
+                    let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
+                    let readp = bytes_in(if cut == 0 { b".".as_slice() } else { op.as_slice().get(..cut).unwrap_or(b"") }, &b)?;
+                    self.walk_pending = Some(VfsAccess::read_dir(ctx, &readp, false)?);
+                    self.walk_stage = 1;
+                }
+                6 => {
+                    let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { return Err(Fail::Work); };
+                    let Some(frame) = self.walk_meta.as_slice().get(base..base + META_STRIDE) else { return Err(Fail::Work); };
+                    let (start, len, pos) = (frame[0], frame[1], frame[2]);
+                    if pos >= len {
+                        self.walk_names.truncate(start);
+                        self.walk_kinds.truncate(start);
+                        self.walk_meta.truncate(base);
+                        self.walk_read_stk.pop();
+                        self.walk_disp_stk.pop();
+                        self.walk_root += 1;
+                        self.walk_stage = 0;
+                        continue;
+                    }
+                    if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 2) { *slot = pos + 1; }
+                    let name = match self.walk_names.get(start + pos) {
+                        Some(n) => bytes_in(n.as_slice(), &b)?,
+                        None => return Err(Fail::Work),
+                    };
+                    self.glob_tick(ctx)?;
+                    let op = match self.operands.get(self.walk_root) {
+                        Some(o) => bytes_in(o.as_slice(), &b)?,
+                        None => return Err(Fail::Work),
+                    };
+                    let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
+                    let seg = bytes_in(op.as_slice().get(cut..).unwrap_or(b""), &b)?;
+                    if accept_file(ctx, name.as_slice(), &[seg], &[], None)? {
+                        let mut disp = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), &b)?;
+                        disp.try_extend_from_slice(name.as_slice())?;
+                        self.exp_push(ctx, disp)?;
+                    }
+                }
+                _ => return Err(Fail::Work),
+            }
+        }
+    }
+
     fn done_phase(&self) -> Phase {
         let exit_code = if self.had_error { 2 } else if self.any_selected { 0 } else { 1 };
         Phase::Flush { out_charged: false, err_pos: 0, exit_code }
@@ -957,7 +1070,20 @@ impl CmdFrame for GrepFrame {
                     }
                     self.glob_cap = limits::index_of("maxGlobOperations")
                         .and_then(|i| ctx.limits().vals.get(i).copied()).unwrap_or(u64::MAX);
-                    self.phase = Phase::AfterExpand;
+                    if self.operands.as_slice().iter().any(|op| glob_meta(op.as_slice())) {
+                        self.expanded = true;
+                        self.walk_stage = 0;
+                        self.walk_root = 0;
+                        self.phase = Phase::Expand;
+                    } else {
+                        self.phase = Phase::AfterExpand;
+                    }
+                }
+                Phase::Expand => {
+                    if let Some(poll) = self.expand_poll(ctx, outcome.take())? {
+                        self.phase = Phase::Expand;
+                        return Ok(poll);
+                    }
                 }
                 Phase::AfterExpand => {
                     let had_operands = !self.operands.is_empty();
