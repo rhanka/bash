@@ -66,10 +66,15 @@ impl Eval {
             }
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
             | Contains | Inside | Flatten | Add => self.arg_op(b, args, prog, values, meter)?,
+            Map | MapValues | WithEntries => self.map_op(b, args, prog, values, meter)?,
+            Any | All => self.any_all(b, args, prog, values, meter)?,
             First | Last => self.first_last(b, args, prog, values, meter)?,
             Nth | Limit => self.nth_limit(b, args, prog, values, meter)?,
             Range => self.range_op(args, prog, values, meter)?,
             SortBy | GroupBy | UniqueBy | MinBy | MaxBy => self.by_op(b, args, prog, values, meter)?,
+            Recurse if args.len == 0 => self.recurse(input, values, meter)?,
+            Recurse => self.recurse_op(args, prog, values, meter)?,
+            Paths | LeafPaths => self.paths_op(b, args, prog, values, meter)?,
         }
         Ok(())
     }
