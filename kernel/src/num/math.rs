@@ -40,16 +40,49 @@ pub(crate) fn exp_f64(x: f64) -> f64 {
     sum * f64::from_bits(((sk + 1023) as u64) << 52) * tail
 }
 
+fn split_f64(x: f64) -> (f64, i32) {
+    let bits = x.to_bits();
+    let e = (((bits >> 52) & 0x7ff) as i32) - 1023;
+    (f64::from_bits((bits & !(0x7ffu64 << 52)) | (1023u64 << 52)), e)
+}
+
+fn pow_neg_scaled(base: f64, orig_n: u64) -> f64 {
+    let zero = if base < 0.0 && (orig_n & 1) != 0 { -0.0 } else { 0.0 };
+    let (mut n, mut b, mut be, mut acc, mut ae) = (orig_n, base, 0i32, 1.0f64, 0i32);
+    while n > 0 {
+        let (bm, e) = split_f64(b);
+        b = bm;
+        be = be.saturating_add(e);
+        if be > 2100 { return zero; }
+        if n & 1 != 0 {
+            let (am, e) = split_f64(acc * b);
+            acc = am;
+            ae = ae.saturating_add(be).saturating_add(e);
+            if ae > 2100 { return zero; }
+        }
+        n >>= 1;
+        if n > 0 {
+            b *= b;
+            be = be.saturating_mul(2);
+        }
+    }
+    ldexp_f64(1.0 / acc, -ae as f64)
+}
+
 pub(crate) fn pow_f64(base: f64, exp: f64) -> f64 {
     if exp == 0.0 { return 1.0; }
     if base.is_nan() || exp.is_nan() || (base.abs() == 1.0 && exp.is_infinite()) { return f64::NAN; }
     if base == 1.0 { return 1.0; }
     if exp == f64_trunc(exp) && exp.abs() <= (u64::MAX as f64) {
-        let (mut n, mut b, mut acc) = (exp.abs() as u64, base, 1.0f64);
+        let orig_n = exp.abs() as u64;
+        let (mut n, mut b, mut acc) = (orig_n, base, 1.0f64);
         while n > 0 {
             if n & 1 != 0 { acc *= b; }
             n >>= 1;
             if n > 0 { b *= b; }
+        }
+        if exp < 0.0 && base.is_finite() && acc.is_infinite() {
+            return pow_neg_scaled(base, orig_n);
         }
         return if exp < 0.0 { 1.0 / acc } else { acc };
     }

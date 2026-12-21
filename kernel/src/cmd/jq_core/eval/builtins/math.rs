@@ -87,7 +87,11 @@ impl Eval {
             return self.spawn(node, self.current.input);
         }
         let out = match (self.current.input, self.last(0)) {
-            (Value::Num(m), Some(arg)) => Value::Num(ldexp_f64(m, self.to_num(values, arg, meter)?)),
+            // Matches just-bash 3.6.0: m * Math.pow(2, e) overflows/underflows 2^e before multiplying m.
+            (Value::Num(m), Some(arg)) => {
+                let e = self.to_num(values, arg, meter)?;
+                Value::Num(m * ldexp_f64(1.0, e))
+            }
             _ => Value::Null,
         };
         self.emit(out)
