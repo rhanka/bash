@@ -1,0 +1,52 @@
+{
+  "case": "jqb2/01-formats",
+  "caseHash": "5c871645df05ba2084abd23a9fc175618314087a8e5eb744944c1dc1c1622372",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"aGVsbG8=\",\"aMOpbGxv\",null,null,null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"hello\",\"hello\",\"héllo\",\"hello\",\"���\",\"\",\"���\",null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a%20b%2Bc%2Fd%3Fe%3Df%26g%23h~_.-%2A%21%28%29%27\",\"caf%C3%A9%20%E2%82%AC\",null,null,\"&lt;a href=&quot;x&quot;&gt;&apos;&amp;&lt;/a&gt;\",null,\"'it'\\\\''s'\",\"''\",null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"1,\\\"a,b\\\",\\\"c\\\"\\\"d\\\",true,false,,2.5\",\"\\\"a\\rb\\\",x,\",\"\\\"1,2\\\",x\",null,null,\"a\\\\tb\\tc\\\\nd\\te\\\\f\\tg\\rh\",\"1,2\\tx\",null,\"{\\\"a\\\":1}\",\"\\\"a\\\\\\\"b\\\"\",\"null\",\"hi\",\"1,a,\",\"\",\"42\",\"true\"]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot convert object to primitive value\n",
+      "stdout": ""
+    }
+  ]
+}

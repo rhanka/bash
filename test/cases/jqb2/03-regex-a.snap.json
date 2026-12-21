@@ -1,0 +1,52 @@
+{
+  "case": "jqb2/03-regex-a",
+  "caseHash": "1d140f2c5b002c289baebd644410bbfef4ae9513e946b921a5f979f0268f86a7",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[true,false,true,false,true,true,false]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"offset\":1,\"length\":3,\"string\":\"abc\",\"captures\":[{\"offset\":null,\"length\":1,\"string\":\"b\",\"name\":null}]},{\"offset\":0,\"length\":2,\"string\":\"ac\",\"captures\":[{\"offset\":null,\"length\":0,\"string\":\"\",\"name\":null},{\"offset\":null,\"length\":1,\"string\":\"c\",\"name\":null}]},{\"offset\":1,\"length\":3,\"string\":\"😀y\",\"captures\":[{\"offset\":null,\"length\":1,\"string\":\"y\",\"name\":null}]},{\"offset\":0,\"length\":1,\"string\":\"A\",\"captures\":[]},null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"k\":\"a\",\"v\":\"12\"},{\"b\":\"y\"},{},{\"k\":\"AB\"},null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"1\",\"23\",[\"a\",\"1\"],[\"b\",\"2\"],[null,\"b\"],\"a\",\"A\",\"\",\"\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\",\"b\",\"c\",\"a\",\"b\",\"\",\"\",\"a\",[\"a  b\"]]\n"
+    }
+  ]
+}

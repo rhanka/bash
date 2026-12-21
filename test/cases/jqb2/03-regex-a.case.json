@@ -1,0 +1,7 @@
+{"id":"jqb2/03-regex-a","title":"jq PR 2 regex test/match/capture/scan/splits","cwd":"/","env":{"TZ":"UTC"},"steps":[
+{"replaceEnv":true,"script":"jq -c '[(\"foobar\"|test(\"foo\"),test(\"baz\"),test(\"FOO\";\"i\"),test(\"[\")),(\"a\\nb\"|test(\"^b\";\"m\"),test(\"a.b\";\"s\")),(123|test(\"1\"))]'","stdin":"null"},
+{"replaceEnv":true,"script":"jq -c '[(\"xabcy\"|match(\"a(b)c\"),match(\"z\")),(\"ac\"|match(\"a(b)?(c)\")),(\"x😀y\"|match(\"😀(.)\")),(\"A\"|match(\"a\";\"i\")),(42|match(\"a\")),(\"a\"|match(\"[\"))]'","stdin":"null"},
+{"replaceEnv":true,"script":"jq -c '[(\"a=12\"|capture(\"(?<k>[a-z]+)=(?<v>[0-9]+)\")),(\"y\"|capture(\"(?<a>x)?(?<b>y)\")),(\"a=12\"|capture(\"(?<k>z)\")),(\"AB\"|capture(\"(?<k>[a-z]+)\";\"i\")),(42|capture(\"(?<k>a)\")),(\"a\"|capture(\"[\"))]'","stdin":"null"},
+{"replaceEnv":true,"script":"jq -c '[(\"a1b23\"|scan(\"[0-9]+\")),(\"a=1 b=2\"|scan(\"([a-z]+)=([0-9]+)\")),(\"b\"|scan(\"(a)?(b)\")),(\"aAb\"|scan(\"a\";\"i\")),(\"b\"|scan(\"a*\")),(42|scan(\"a\")),(\"a\"|scan(\"[\"))]'","stdin":"null"},
+{"replaceEnv":true,"script":"jq -c '[(\"a  b c\"|splits(\" +\")),(\"a,b,\"|splits(\",\")),(\",a\"|splits(\",\")),(\"ab\"|splits(\"\")),(\"aba\"|splits(\"a*\")),(42|splits(\",\")),(\"a\"|splits(\"[\")),(\"a  b\"|split(\" +\";\"g\"))]'","stdin":"null"}
+]}
