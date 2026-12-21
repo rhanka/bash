@@ -2,6 +2,7 @@ use super::{
     finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes,
     KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply,
 };
+use super::parts::grep_walk::{Filters, Next, Walk};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
 use crate::limits::{self, I_ARRAY_ELEMENTS};
@@ -18,7 +19,8 @@ pub const SPEC: &[CommandSpec] = &[
         kind: CommandKind::Standard,
         flags: &[
             "-E", "-F", "-P", "-i", "-v", "-w", "-x", "-c", "-l", "-L", "-n", "-h", "-o", "-q",
-            "-r", "-m", "-A", "-B", "-C", "-e", "-f",
+            "-r", "-R", "-m", "-A", "-B", "-C", "-e", "-f",
+            "--recursive", "--include", "--exclude", "--exclude-dir",
         ],
         start: start_grep,
     },
@@ -50,6 +52,7 @@ struct GrepOpts {
     only_matching: bool,
     output: OutputMode,
     max_count: Option<u64>,
+    recursive: bool,
 }
 
 struct ParsedArgs {
@@ -57,6 +60,9 @@ struct ParsedArgs {
     patterns: KVec<KBytes>,
     pattern_files: KVec<KBytes>,
     operands: KVec<KBytes>,
+    includes: KVec<KBytes>,
+    excludes: KVec<KBytes>,
+    exclude_dirs: KVec<KBytes>,
 }
 
 fn start_grep(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> { start_mode(ctx, args, Mode::Basic) }
@@ -99,7 +105,9 @@ fn parse_max_count(s: &[u8]) -> Option<u64> {
     if !any || neg || val == 0 { None } else { Some(val) }
 }
 
-/// Long options sorted by name, with their slot: 0 = help, 1 = file, 2..14 = boolean flags, 15 = quiet.
+/// Long options sorted by name, with their slot: 0 = help, 1 = file, 2..14 = boolean flags,
+/// 15 = quiet, 16 = recursive. The `--include`/`--exclude`/`--exclude-dir` values are only
+/// admitted in their `--opt=value` form, which the prefix arms below handle.
 const LONG_OPTS: &[(&[u8], u8)] = &[
     (b"--count", 9),
     (b"--extended-regexp", 2),
@@ -116,6 +124,7 @@ const LONG_OPTS: &[(&[u8], u8)] = &[
     (b"--only-matching", 14),
     (b"--perl-regexp", 4),
     (b"--quiet", 15),
+    (b"--recursive", 16),
     (b"--silent", 15),
     (b"--word-regexp", 7),
 ];
@@ -131,8 +140,9 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
     let (mut ignore_case, mut invert_match, mut whole_word, mut line_regexp) = (false, false, false, false);
     let (mut count, mut files_match, mut files_nomatch, mut line_number) = (false, false, false, false);
     let (mut no_filename, mut only_matching, mut quiet) = (false, false, false);
-    let mut max_count = None;
+    let (mut recursive, mut max_count) = (false, None);
     let (mut e_args, mut pattern_files, mut operands) = (KVec::new_in(&b), KVec::new_in(&b), KVec::new_in(&b));
+    let (mut includes, mut excludes, mut exclude_dirs) = (KVec::new_in(&b), KVec::new_in(&b), KVec::new_in(&b));
     let (mut ended, mut idx) = (false, 0usize);
 
     while let Some(arg_buf) = args.get(idx) {
@@ -167,11 +177,15 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
                     12 => line_number = true,
                     13 => no_filename = true,
                     14 => only_matching = true,
+                    16 => recursive = true,
                     _ => quiet = true,
                 },
                 None => {
                     if let Some(v) = arg.strip_prefix(b"--file=") { pattern_files.try_push(bytes_in(v, &b)?)?; }
                     else if let Some(v) = arg.strip_prefix(b"--max-count=") { max_count = parse_max_count(v); }
+                    else if let Some(v) = arg.strip_prefix(b"--include=") { includes.try_push(bytes_in(v, &b)?)?; }
+                    else if let Some(v) = arg.strip_prefix(b"--exclude-dir=") { exclude_dirs.try_push(bytes_in(v, &b)?)?; }
+                    else if let Some(v) = arg.strip_prefix(b"--exclude=") { excludes.try_push(bytes_in(v, &b)?)?; }
                     else { return Ok(Err(support::unknown_option(ctx, "grep", arg)?)); }
                 }
             }
@@ -202,6 +216,7 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
                 b'x' => line_regexp = true, b'c' => count = true, b'l' => files_match = true,
                 b'L' => files_nomatch = true, b'n' => line_number = true, b'h' => no_filename = true,
                 b'o' => only_matching = true, b'q' => quiet = true,
+                b'r' | b'R' => recursive = true,
                 b'f' => {
                     let tail = rest.get(j + 1..).unwrap_or(b"");
                     if !tail.is_empty() { pattern_files.try_push(bytes_in(tail, &b)?)?; }
@@ -233,8 +248,8 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
         else if count { OutputMode::Count }
         else { OutputMode::Lines };
     Ok(Ok(ParsedArgs {
-        opts: GrepOpts { mode, ignore_case, invert_match, whole_word, line_regexp, line_number, no_filename, only_matching, output, max_count },
-        patterns, pattern_files, operands,
+        opts: GrepOpts { mode, ignore_case, invert_match, whole_word, line_regexp, line_number, no_filename, only_matching, output, max_count, recursive },
+        patterns, pattern_files, operands, includes, excludes, exclude_dirs,
     }))
 }
 
@@ -435,6 +450,8 @@ fn map_match_err(e: MatchError) -> Fail {
 enum Phase {
     LoadPatternFile { pf_idx: usize, vfs: Option<VfsAccess> },
     Compile,
+    /// Recursive mode: the walk yields the next file to search.
+    Walk,
     NextInput { idx: usize },
     ReadInput { idx: usize, name: KBytes, vfs: VfsAccess },
     Scan(InputScan),
@@ -491,7 +508,11 @@ struct GrepFrame {
     patterns: KVec<KBytes>,
     pattern_files: KVec<KBytes>,
     operands: KVec<KBytes>,
+    includes: KVec<KBytes>,
+    excludes: KVec<KBytes>,
+    exclude_dirs: KVec<KBytes>,
     matcher: Matcher,
+    walk: Option<Walk>,
     stdin_cache: Option<KChunks>,
     stdin_loaded: bool,
     stdin_used_by_pfile: bool,
@@ -508,13 +529,21 @@ impl GrepFrame {
         let phase = if p.pattern_files.is_empty() { Phase::Compile } else { Phase::LoadPatternFile { pf_idx: 0, vfs: None } };
         Self {
             opts: p.opts, patterns: p.patterns, pattern_files: p.pattern_files, operands: p.operands,
-            matcher: Matcher::empty(b), stdin_cache: None, stdin_loaded: false,
+            includes: p.includes, excludes: p.excludes, exclude_dirs: p.exclude_dirs,
+            matcher: Matcher::empty(b), walk: None,
+            stdin_cache: None, stdin_loaded: false,
             stdin_used_by_pfile: false, stdin_used_by_operand: false,
             any_selected: false, had_error: false, out_buf: KChunks::new_in(b), err_buf: KBytes::new_in(b), phase,
         }
     }
 
-    fn show_filename(&self) -> bool { !self.opts.no_filename && self.operands.len() > 1 }
+    /// The name prefix is shown when two or more operands are given, as in non-recursive mode,
+    /// and in recursive mode for every file operand. Standard input is prefixed only when two
+    /// or more operands are given, exactly as the oracle behaves in both modes.
+    fn show_filename(&self, name: &[u8]) -> bool {
+        !self.opts.no_filename
+            && (self.operands.len() > 1 || (self.opts.recursive && name != b"(standard input)"))
+    }
     fn max_array(&self, ctx: &CmdCtx<'_>) -> u64 { ctx.limits().vals[I_ARRAY_ELEMENTS] }
     fn work_cap(&self, ctx: &CmdCtx<'_>) -> u64 {
         let max_arr = self.max_array(ctx);
@@ -529,7 +558,7 @@ impl GrepFrame {
     }
 
     fn append_line(&mut self, ctx: &CmdCtx<'_>, name: &[u8], line_num: u64, content: &[u8]) -> Result<(), Fail> {
-        if self.show_filename() { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
+        if self.show_filename(name) { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
         if self.opts.line_number {
             let mut num = [0u8; 20];
             self.out_buf.try_append(support::fmt_u64(line_num, &mut num))?;
@@ -599,15 +628,21 @@ impl GrepFrame {
         match self.opts.output {
             OutputMode::FilesNoMatch if selected == 0 => { self.out_buf.try_append(name)?; self.append_out(ctx, b"\n")?; }
             OutputMode::Count => {
-                if self.show_filename() { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
+                if self.show_filename(name) { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
                 let mut num = [0u8; 20];
                 self.out_buf.try_append(support::fmt_u64(count, &mut num))?;
                 self.append_out(ctx, b"\n")?;
             }
             _ => {}
         }
-        self.phase = Phase::NextInput { idx: idx + 1 };
+        self.phase = self.next_phase(idx + 1);
         Ok(())
+    }
+
+    /// After one input, the recursive walk yields the next file; otherwise the operand list
+    /// advances. `idx` is only meaningful for the operand list.
+    fn next_phase(&self, idx: usize) -> Phase {
+        if self.walk.is_some() { Phase::Walk } else { Phase::NextInput { idx } }
     }
 
     fn done_phase(&self) -> Phase {
@@ -617,7 +652,7 @@ impl GrepFrame {
 
     fn maybe_stop_input(&mut self, scan: &InputScan) {
         if matches!(self.opts.output, OutputMode::Lines) && self.opts.max_count.is_some_and(|m| scan.selected_count >= m) {
-            self.phase = Phase::NextInput { idx: scan.idx + 1 };
+            self.phase = self.next_phase(scan.idx + 1);
         }
     }
 }
@@ -699,7 +734,63 @@ impl CmdFrame for GrepFrame {
                     if self.operands.len() as u64 > max_arr {
                         return Err(support::limit(ctx, "grep", "array element", max_arr, false, "maxArrayElements"));
                     }
+                    if self.opts.recursive && !self.operands.is_empty() {
+                        // Compile the include/exclude filters and hand every operand to the
+                        // walk, which processes them in command-line order. A `-` operand is
+                        // yielded back as `Next::Stdin` for the frame to read.
+                        let mut filters = Filters::new(&b);
+                        for pat in self.includes.as_slice() {
+                            filters.push(pat.as_slice(), false, true, &b)?;
+                        }
+                        for pat in self.excludes.as_slice() {
+                            filters.push(pat.as_slice(), false, false, &b)?;
+                        }
+                        for pat in self.exclude_dirs.as_slice() {
+                            filters.push(pat.as_slice(), true, false, &b)?;
+                        }
+                        let mut roots = KVec::new_in(&b);
+                        for op in self.operands.as_slice() {
+                            let raw = op.as_slice();
+                            if raw.is_empty() || raw.contains(&0) { continue; }
+                            let display = bytes_in(raw, &b)?;
+                            let read = if raw == b"-" {
+                                KBytes::new_in(&b)
+                            } else {
+                                let r = ctx.vfs().resolve(ctx.cwd(), raw).map_err(|_| MemError::Ceiling)?;
+                                bytes_in(&r, &b)?
+                            };
+                            roots.try_push((display, read))?;
+                        }
+                        self.walk = Some(Walk::new(ctx, roots, filters));
+                        self.phase = Phase::Walk;
+                        continue;
+                    }
                     self.phase = Phase::NextInput { idx: 0 };
+                }
+                Phase::Walk => {
+                    let Some(walk) = self.walk.as_mut() else { self.phase = self.done_phase(); continue; };
+                    match walk.poll(ctx, outcome.take())? {
+                        Next::Pending(poll) => { self.phase = Phase::Walk; return Ok(poll); }
+                        Next::End => {
+                            self.walk = None;
+                            self.phase = self.done_phase();
+                        }
+                        Next::Stdin => {
+                            if !self.ensure_stdin(ctx)? {
+                                self.phase = Phase::Walk;
+                                return Ok(CmdPoll::Yield);
+                            }
+                            self.stdin_used_by_operand = true;
+                            let data = self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b));
+                            let scan = self.start_scan(ctx, 0, bytes_in(b"(standard input)", &b)?, data)?;
+                            self.phase = Phase::Scan(scan);
+                        }
+                        Next::File { display, read } => {
+                            ctx.charge_work((read.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                            let vfs = VfsAccess::read_all(ctx, &read, u64::MAX)?;
+                            self.phase = Phase::ReadInput { idx: 0, name: display, vfs };
+                        }
+                    }
                 }
                 Phase::NextInput { idx } => {
                     let is_default = self.operands.is_empty();
@@ -743,12 +834,15 @@ impl CmdFrame for GrepFrame {
                         VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
                         VfsPoll::Ready(res) => {
                             let is_dir = matches!(res, Err(Code::IsDirectory));
-                            if !is_dir { self.had_error = true; }
-                            if !matches!(self.opts.output, OutputMode::Quiet) {
+                            // In recursive mode a file that cannot be read is silent, as the
+                            // oracle skips unreadable entries without a diagnostic or status.
+                            let recursive = self.walk.is_some();
+                            if !is_dir && !recursive { self.had_error = true; }
+                            if !recursive && !matches!(self.opts.output, OutputMode::Quiet) {
                                 let msg = if is_dir { b": Is a directory".as_slice() } else { b": No such file or directory".as_slice() };
                                 push_diag(&mut self.err_buf, &[&name, msg])?;
                             }
-                            self.phase = Phase::NextInput { idx: idx + 1 };
+                            self.phase = self.next_phase(idx + 1);
                         }
                     }
                 }
@@ -949,9 +1043,9 @@ impl GrepFrame {
             OutputMode::FilesMatch => {
                 self.out_buf.try_append(&scan.name)?;
                 self.append_out(ctx, b"\n")?;
-                self.phase = Phase::NextInput { idx: scan.idx + 1 };
+                self.phase = self.next_phase(scan.idx + 1);
             }
-            OutputMode::FilesNoMatch => self.phase = Phase::NextInput { idx: scan.idx + 1 },
+            OutputMode::FilesNoMatch => self.phase = self.next_phase(scan.idx + 1),
             OutputMode::Count => scan.match_count += 1,
             OutputMode::Lines => {
                 if !self.opts.only_matching {
