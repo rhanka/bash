@@ -1703,6 +1703,7 @@ impl Front {
                         Ok(None)
                     }
                     None => Ok(Some(End::Unexpected(1, 1, start, end))),
+                    Some(4) if self.fst == 1 => Ok(Some(End::Syntax(line, col, b"Expected NAME, got RPAREN"))),
                     Some(t) => Ok(Some(diag::close_err(t, line, col, b"RPAREN").unwrap_or(End::Unsupported))),
                 };
             }
@@ -1860,7 +1861,8 @@ impl Front {
                     OP_SEMI if !self.frames.is_empty() || self.sc.is_some() || self.pipe.active || self.pipe.neg || self.count >= syntax::TOP_STMT_CAP as u32 => {
                         return Ok(Some(match self.frames.last().copied() {
                             Some(t @ (2 | 4)) if self.fst == 0 && self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
-                                diag::close_err(t, line, col, b"SEMICOLON").unwrap_or(End::Unsupported)
+                                if t == 2 && self.opens.last().is_some_and(|o| o.n != self.count) { End::Unexpected(line, col, start, end) }
+                                else { diag::close_err(t, line, col, b"SEMICOLON").unwrap_or(End::Unsupported) }
                             }
                             Some(4) if self.fst == 1 && self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
                                 End::Syntax(line, col, b"Expected NAME, got SEMICOLON")
