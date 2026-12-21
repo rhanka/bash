@@ -126,6 +126,7 @@ impl Eval {
         Ok(Value::Array(out))
     }
 
+    #[inline(never)]
     pub(super) fn builtin(&mut self, name: TextId, args: Args, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<bool, QueryFail>
     {

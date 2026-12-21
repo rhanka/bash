@@ -85,9 +85,7 @@ impl Eval {
             let Some(cond) = arg_at(prog, args, 0) else { return self.emit(Value::Bool(!stop)) };
             let Value::Array(id) = input else { return self.emit(Value::Bool(!stop)) };
             if self.current.phase == 2 {
-                for j in 0..self.last_len() {
-                    if self.last(j).is_some_and(|v| truthy(v) == stop) { return self.emit(Value::Bool(stop)); }
-                }
+                if self.last(0).map_or(true, truthy) == stop { return self.emit(Value::Bool(stop)); }
                 self.cut(0);
             }
             let at = self.current.i;
@@ -101,9 +99,8 @@ impl Eval {
         self.current.swallow = if stop { 1 } else { 2 };
         if self.current.phase == 0 { return self.spawn(gen, input); }
         if self.current.phase == 3 {
-            for j in 0..self.last_len() {
-                if self.last(j).is_some_and(|v| truthy(v) == stop) { return self.emit(Value::Bool(stop)); }
-            }
+            let ok = (0..self.last_len()).any(|j| self.last(j).is_some_and(truthy));
+            if ok == stop { return self.emit(Value::Bool(stop)); }
             self.cut(1);
         }
         let at = self.current.i;
