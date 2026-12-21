@@ -135,14 +135,8 @@ Intentional divergences from Info-ZIP UnZip 6.00:
 
 ## Commands in PR 10a (zstd decoder core and CLI)
 
-- `zstd`, `unzstd`, `zstdcat` — `-d`/`--decompress`, `-c`/`--stdout`, `-o FILE`,
-  `-f`/`--force`, `-k`/`--keep`, `--rm`, `-q`/`--quiet`, `-t`/`--test`,
-  `-h`/`-H`/`--help`, `-V`/`--version`. Pure JS RFC 8878 entropy/bitstream core
-  (reverse bit reader, FSE, Huffman 1/4-stream, XXH64), frame headers, skippable
-  and multi-frame streams, raw and RLE blocks, checksum check, output byte cap,
-  and 128 MiB window-size cap (matching host zstd). Compression without `-d`/`-t` exits `1` before side effects.
-- Remaining for PR 10b: compressed blocks (literals, sequence FSE decoding,
-  repeat offsets, match copy across window history) and compressed host vectors.
+- `zstd`, `unzstd`, `zstdcat` — `-d`/`--decompress`, `-c`/`--stdout`, `-o FILE`, `-f`/`--force`, `-k`/`--keep`, `--rm`, `-q`/`--quiet`, `-t`/`--test`, `-h`/`-H`/`--help`, `-V`/`--version`. Pure JS RFC 8878 core (reverse bits, FSE, Huffman 1/4-stream, XXH64), frame headers, skippable/multi-frame streams, raw/RLE blocks, checksum, output cap, and 128 MiB window cap (matches host zstd). Compression without `-d`/`-t` exits `1` before side effects.
+- Remaining for PR 10b: compressed blocks (literals, sequence FSE, repeat offsets, match copy) and compressed host vectors.
 
 ## Known differences vs in-kernel wrappers
 

@@ -38,30 +38,22 @@ test("zstd -d, unzstd, zstdcat handle flags, overwrite, --rm, -t, -q, and binary
   assert.equal(s.exitCode, 0);
   assert.deepEqual(latin1ToBytes(s.stdout), payload);
   assert.deepEqual(latin1ToBytes((await b.exec("zstdcat a.zst")).stdout), payload);
-  // default -k keeps input, -o writes target, refuses overwrite without -f
-  assert.equal((await b.exec("unzstd a.zst")).exitCode, 0);
-  assert.deepEqual(latin1ToBytes((await b.exec("cat a")).stdout), payload);
-  assert.equal((await b.exec("test -e a.zst")).exitCode, 0);
-  assert.equal((await b.exec("zstd -d exist.zst")).exitCode, 1);
-  assert.equal((await b.exec("cat exist")).stdout, "old");
-  assert.equal((await b.exec("zstd -df exist.zst")).exitCode, 0);
-  assert.deepEqual(latin1ToBytes((await b.exec("cat exist")).stdout), payload);
-  // -o with multiple inputs concatenates; -t and -c ignore --rm
-  assert.equal((await b.exec("zstd -d -o combo.bin a.zst b.zst")).exitCode, 0);
-  assert.equal((await b.exec("cat combo.bin")).stdout.length, payload.length + 10);
-  assert.equal((await b.exec("zstd -t --rm a.zst")).exitCode, 0);
-  assert.equal((await b.exec("test -e a.zst")).exitCode, 0);
-  assert.equal((await b.exec("zstd -dc --rm a.zst > /dev/null")).exitCode, 0);
-  assert.equal((await b.exec("test -e a.zst")).exitCode, 0);
-  // --rm deletes input on success, keeps on error; unknown suffix / missing / bad flag exit 1
-  assert.equal((await b.exec("zstd -d --rm -o r.out b.zst")).exitCode, 0);
-  assert.equal((await b.exec("test ! -e b.zst")).exitCode, 0);
-  assert.equal((await b.exec("zstd -d --rm corrupt.zst")).exitCode, 1);
-  assert.equal((await b.exec("test -e corrupt.zst")).exitCode, 0);
-  assert.equal((await b.exec("zstd -dq bad.bin")).exitCode, 1);
-  assert.equal((await b.exec("zstd -d missing.zst")).exitCode, 1);
-  assert.equal((await b.exec("zstd -Z")).exitCode, 1);
-  assert.equal((await b.exec("zstd -d -o")).exitCode, 1);
+  // default -k keeps input, -o writes/concatenates, refuses overwrite without -f, -t/-c ignore --rm, --rm only on success
+  for (const [cmd, code, cat, check] of [
+    ["unzstd a.zst", 0, "a", (r) => assert.deepEqual(latin1ToBytes(r.stdout), payload)],
+    ["test -e a.zst", 0],
+    ["zstd -d exist.zst", 1, "exist", (r) => assert.equal(r.stdout, "old")],
+    ["zstd -df exist.zst", 0, "exist", (r) => assert.deepEqual(latin1ToBytes(r.stdout), payload)],
+    ["zstd -d -o combo.bin a.zst b.zst", 0, "combo.bin", (r) => assert.equal(r.stdout.length, payload.length + 10)],
+    ["zstd -t --rm a.zst", 0], ["test -e a.zst", 0],
+    ["zstd -dc --rm a.zst > /dev/null", 0], ["test -e a.zst", 0],
+    ["zstd -d --rm -o r.out b.zst", 0], ["test ! -e b.zst", 0],
+    ["zstd -d --rm corrupt.zst", 1], ["test -e corrupt.zst", 0],
+    ["zstd -dq bad.bin", 1], ["zstd -d missing.zst", 1], ["zstd -Z", 1], ["zstd -d -o", 1],
+  ]) {
+    assert.equal((await b.exec(cmd)).exitCode, code, cmd);
+    if (cat) check(await b.exec(`cat ${cat}`));
+  }
 });
 
 test("zstd CLI enforces output cap and interoperates with host zstd", async () => {

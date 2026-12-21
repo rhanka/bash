@@ -8,43 +8,31 @@ const ZSTD_CMDS = ["zstd", "unzstd", "zstdcat"];
 test("zstd, unzstd, and zstdcat register as lazy untrusted descriptors", () => {
   const cmds = utilCommands({ include: ZSTD_CMDS });
   assert.deepEqual(cmds.map((c) => c.name), ZSTD_CMDS);
-  for (const cmd of cmds) {
-    assert.equal(cmd.trusted, false);
-    assert.equal(typeof cmd.load, "function");
-    assert.equal("execute" in cmd, false);
-  }
-  for (const cmd of utilCommands({ include: ZSTD_CMDS, eager: true })) {
-    assert.equal(cmd.trusted, false);
-    assert.equal(typeof cmd.execute, "function");
-  }
+  for (const c of cmds) { assert.equal(c.trusted, false); assert.equal(typeof c.load, "function"); assert.equal("execute" in c, false); }
+  for (const c of utilCommands({ include: ZSTD_CMDS, eager: true })) { assert.equal(c.trusted, false); assert.equal(typeof c.execute, "function"); }
 });
 
 test("zstd, unzstd, and zstdcat defer load until first execution", async () => {
   const loads = { zstd: 0, unzstd: 0, zstdcat: 0 };
-  const spied = utilCommands({ include: ZSTD_CMDS }).map((c) => ({
-    name: c.name,
-    trusted: c.trusted,
-    load: async () => (loads[c.name]++, c.load()),
-  }));
+  const spied = utilCommands({ include: ZSTD_CMDS }).map((c) => ({ name: c.name, trusted: c.trusted, load: async () => (loads[c.name]++, c.load()) }));
   const b = new Bash({ customCommands: spied });
-  assert.equal((await b.exec("echo idle")).stdout, "idle\n");
-  assert.deepEqual(loads, { zstd: 0, unzstd: 0, zstdcat: 0 });
-  assert.equal((await b.exec("zstd --version")).exitCode, 0);
-  assert.deepEqual(loads, { zstd: 1, unzstd: 0, zstdcat: 0 });
-  assert.equal((await b.exec("unzstd --help")).exitCode, 0);
-  assert.deepEqual(loads, { zstd: 1, unzstd: 1, zstdcat: 0 });
-  assert.equal((await b.exec("zstdcat -V")).exitCode, 0);
-  assert.deepEqual(loads, { zstd: 1, unzstd: 1, zstdcat: 1 });
+  for (const [cmd, expected] of [
+    ["echo idle", { zstd: 0, unzstd: 0, zstdcat: 0 }],
+    ["zstd --version", { zstd: 1, unzstd: 0, zstdcat: 0 }],
+    ["unzstd --help", { zstd: 1, unzstd: 1, zstdcat: 0 }],
+    ["zstdcat -V", { zstd: 1, unzstd: 1, zstdcat: 1 }],
+  ]) {
+    const r = await b.exec(cmd);
+    assert.equal(r.exitCode, 0);
+    if (cmd === "echo idle") assert.equal(r.stdout, "idle\n");
+    assert.deepEqual(loads, expected);
+  }
 });
 
 test("zstd commands expose help/version flags and resolve via which", async () => {
   const b = new Bash({ customCommands: companionCommands() });
-  for (const name of ZSTD_CMDS) {
-    assert.equal((await b.exec(`${name} --help`)).exitCode, 0, `${name} --help`);
-    assert.equal((await b.exec(`${name} -h`)).exitCode, 0, `${name} -h`);
-    assert.equal((await b.exec(`${name} -H`)).exitCode, 0, `${name} -H`);
-    assert.equal((await b.exec(`${name} --version`)).exitCode, 0, `${name} --version`);
-    assert.equal((await b.exec(`${name} -V`)).exitCode, 0, `${name} -V`);
-  }
+  for (const name of ZSTD_CMDS)
+    for (const flag of ["--help", "-h", "-H", "--version", "-V"])
+      assert.equal((await b.exec(`${name} ${flag}`)).exitCode, 0, `${name} ${flag}`);
   assert.equal((await b.exec("which zstd unzstd zstdcat")).exitCode, 0);
 });
