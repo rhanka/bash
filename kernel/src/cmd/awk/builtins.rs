@@ -1,9 +1,10 @@
 //! AWK string and regex builtins matching `just-bash 3.6.0` semantics.
-use super::super::super::support::push_cp_utf8;
-use super::super::{Fail, Res};
-use super::{check_str, Runner};
+use super::super::super::support::{fmt_u64, push_cp_utf8};
+use super::super::{push_u64, regex, Fail, Res, VAR_RLENGTH, VAR_RSTART};
+use super::{cached_regex, check_str, is_js_space, Runner, State, Val};
 use crate::mem::{Budget, KBytes};
 use crate::num::{f64_trunc, next_utf8_recovery};
+use crate::regex::MatchError;
 
 pub(super) const B_LEN: u8 = 0;
 pub(super) const B_SUBSTR: u8 = 1;
@@ -102,4 +103,128 @@ fn convert_case(s: &[u8], upper: bool, max_str: u64, budget: &Budget, out: &mut 
         check_str(out.len(), max_str, budget)?;
     }
     Ok(())
+}
+
+#[inline(never)]
+pub(super) fn set_oob_for(st: &mut State, s: &[u8]) -> Res<()> {
+    st.err_msg.clear();
+    st.err_msg.try_extend_from_slice(b"awk: start index out of bounds: ").map_err(Fail::Mem)?;
+    push_u64(&mut st.err_msg, utf16_len(s) + 1)?;
+    st.err_msg.try_push(b'\n').map_err(Fail::Mem)?;
+    st.err_code = 2;
+    Ok(())
+}
+
+#[inline(never)]
+fn clear_arr(st: &mut State, aid: u32, runner: &mut dyn Runner) -> Res<()> {
+    let mut n = 0u32;
+    loop {
+        let head = st.arr_heads[aid as usize];
+        if head == u32::MAX { return Ok(()); }
+        if n & 63 == 0 && n > 0 { runner.work(1)?; }
+        st.arr_remove(head);
+        n += 1;
+    }
+}
+
+fn push_arr_elem(st: &mut State, aid: u32, idx: u64, val: &[u8]) -> Res<()> {
+    let mut nb = [0u8; 20];
+    let key = fmt_u64(idx, &mut nb);
+    let sid = st.alloc_slot(val)?;
+    let r = st.arr_put(aid, key, Val::Str(sid), true);
+    st.free_slot(sid);
+    r
+}
+
+#[inline(never)]
+fn do_split(st: &mut State, aid: u32, hay: &[u8], sep: &[u8], is_re: bool, runner: &mut dyn Runner) -> Res<f64> {
+    clear_arr(st, aid, runner)?;
+    let mut count = 0u64;
+    if is_re {
+        let b = st.budget.clone();
+        if let Some(re) = cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, sep, &b)? {
+            let (mut last_end, mut search_at, mut werr) = (0usize, 0usize, None);
+            let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+            loop {
+                if search_at > hay.len() { set_oob_for(st, hay)?; return Ok(0.0); }
+                match re.find_at(hay, search_at, &b, &mut fwork) {
+                    Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                    Ok(None) => { count += 1; push_arr_elem(st, aid, count, &hay[last_end..])?; return Ok(count as f64); }
+                    Ok(Some(sp)) => {
+                        search_at = if sp.end > sp.start { sp.end }
+                            else if sp.end == hay.len() { hay.len() + 1 }
+                            else { sp.end + next_utf8_recovery(&hay[sp.end..]).1 };
+                        count += 1; push_arr_elem(st, aid, count, &hay[last_end..sp.start])?;
+                        last_end = sp.end;
+                    }
+                }
+            }
+        }
+        push_arr_elem(st, aid, 1, hay)?;
+        return Ok(1.0);
+    }
+    if sep.is_empty() {
+        let mut i = 0usize;
+        while i < hay.len() {
+            if i & 63 == 0 && i > 0 { runner.work(1)?; }
+            let (cp, step) = next_utf8_recovery(&hay[i..]);
+            if cp > 0xffff {
+                count += 1; push_arr_elem(st, aid, count, "\u{fffd}".as_bytes())?;
+                count += 1; push_arr_elem(st, aid, count, "\u{fffd}".as_bytes())?;
+            } else {
+                let slice = if char::from_u32(cp).is_some() { &hay[i..i + step] } else { "\u{fffd}".as_bytes() };
+                count += 1; push_arr_elem(st, aid, count, slice)?;
+            }
+            i += step;
+        }
+        return Ok(count as f64);
+    }
+    if sep == b" " {
+        let (mut i, mut start) = (0usize, 0usize);
+        while i < hay.len() {
+            if i & 255 == 0 && i > 0 { runner.work(1)?; }
+            let (cp, step) = if hay[i] < 0x80 { (hay[i] as u32, 1) } else { next_utf8_recovery(&hay[i..]) };
+            if is_js_space(cp) {
+                count += 1; push_arr_elem(st, aid, count, &hay[start..i])?;
+                while i < hay.len() {
+                    let (cp2, st2) = if hay[i] < 0x80 { (hay[i] as u32, 1) } else { next_utf8_recovery(&hay[i..]) };
+                    if !is_js_space(cp2) { break; }
+                    i += st2;
+                }
+                start = i;
+            } else {
+                i += step;
+            }
+        }
+        count += 1; push_arr_elem(st, aid, count, &hay[start..])?;
+        return Ok(count as f64);
+    }
+    let mut start = 0usize;
+    while let Some(pos) = hay[start..].windows(sep.len()).position(|w| w == sep) {
+        if count & 63 == 0 && count > 0 { runner.work(1)?; }
+        count += 1; push_arr_elem(st, aid, count, &hay[start..start + pos])?;
+        start += pos + sep.len();
+    }
+    count += 1; push_arr_elem(st, aid, count, &hay[start..])?;
+    Ok(count as f64)
+}
+
+#[inline(never)]
+fn do_match(st: &mut State, hay: &[u8], pat: &[u8], runner: &mut dyn Runner) -> Res<f64> {
+    let b = st.budget.clone();
+    let mut werr = None;
+    let found = match cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, pat, &b)? {
+        Some(re) => {
+            let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+            re.find_at(hay, 0, &b, &mut fwork).map_err(|e| werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work }))?
+        }
+        None => None,
+    };
+    let (rs, rl) = match found {
+        Some(sp) => ((1 + utf16_len(&hay[..sp.start])) as f64, utf16_len(&hay[sp.start..sp.end]) as f64),
+        None => (0.0, -1.0),
+    };
+    let o0 = st.vars[VAR_RSTART]; st.vars[VAR_RSTART] = Val::Num(rs); st.drop_val(o0);
+    let o1 = st.vars[VAR_RLENGTH]; st.vars[VAR_RLENGTH] = Val::Num(rl); st.drop_val(o1);
+    Ok(rs)
 }
