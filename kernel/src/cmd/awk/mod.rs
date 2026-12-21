@@ -515,14 +515,38 @@ impl<'a> Parser<'a> {
     }
     /// The `$` operand: one bounded primary continuation, charged to the depth
     /// and stack guards before it is pushed (section 5.8).
+    fn unary_expr(&mut self, k: lex::Kind, rhs: u32) -> PRes<u32> {
+        use lex::Kind::*;
+        match k {
+            Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs)),
+            Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs)),
+            Not => self.push_expr(Expr::Unary(UnOp::Not, rhs)),
+            _ => match self.lvalue(rhs) {
+                Some(lv) => self.push_expr(Expr::Inc(lv, k == Inc, false)),
+                None => {
+                    let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
+                    let inner = self.push_expr(Expr::Unary(u, rhs))?;
+                    self.push_expr(Expr::Unary(u, inner))
+                }
+            },
+        }
+    }
     fn field_operand(&mut self) -> PRes<u32> {
+        use lex::Kind::*;
         if self.rec >= 512 {
             self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
             return Err(());
         }
         self.enter()?;
         self.rec += 1;
-        let res = self.parse_primary();
+        let k = self.cur.kind;
+        let res = if matches!(k, Plus | Minus | Not | Inc | Dec) {
+            self.advance()?;
+            let rhs = self.field_operand()?;
+            self.unary_expr(k, rhs)
+        } else {
+            self.parse_primary()
+        };
         self.rec -= 1;
         self.depth -= 1;
         res
@@ -533,19 +557,7 @@ impl<'a> Parser<'a> {
             let k = self.cur.kind;
             self.advance()?;
             let rhs = self.parse_expr(21, in_print)?;
-            match k {
-                Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
-                Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs))?,
-                Not => self.push_expr(Expr::Unary(UnOp::Not, rhs))?,
-                _ => match self.lvalue(rhs) {
-                    Some(lv) => self.push_expr(Expr::Inc(lv, k == Inc, false))?,
-                    None => {
-                        let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
-                        let inner = self.push_expr(Expr::Unary(u, rhs))?;
-                        self.push_expr(Expr::Unary(u, inner))?
-                    }
-                },
-            }
+            self.unary_expr(k, rhs)?
         } else {
             self.parse_primary()?
         };
@@ -1169,6 +1181,17 @@ mod tests {
             ("BEGIN { print int(3.9) }", "", (2, "", "awk: function 'int()' is not implemented\n")),
             ("BEGIN { print sqrt(16) }", "", (2, "", "awk: function 'sqrt()' is not implemented\n")),
             ("BEGIN { print sprintf(\"%d\", 1) }", "", (2, "", "awk: function 'sprintf()' is not implemented\n")),
+            // B1: sub/gsub on field >= 1 writes back even on 0 matches when regex is valid.
+            ("{ n=sub(/[0-9]/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0 5 [a1 b2   ]\n", "")),
+            ("{ n=gsub(/[0-9]/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0 5 [a1 b2   ]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:5:[a1:b2:::]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$2); print n,NF,\"[\" $0 \"]\" }", "a1   b2\n", (0, "0:2:[a1:b2]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$0); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:2:[a1 b2]\n", "")),
+            ("{ OFS=\":\"; n=sub(\"[\",\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:2:[a1 b2]\n", "")),
+            // B2: unary operators directly after $.
+            ("{ x=3; print \"[\" $-1 \"]\", \"[\" $+1 \"]\", \"[\" $!0 \"]\", \"[\" $--x \"]\", x, \"[\" $-1+2 \"]\", \"[\" $$-1 \"]\"; $-1=\"z\"; print NF, \"[\" $0 \"]\" }", "a1 b2\n", (0, "[] [a1] [a1] [b2] 2 [2] [a1 b2]\n2 [a1 b2]\n", "")),
+            // B3a: astral surrogate-half rendering emits U+FFFD (V126).
+            ("BEGIN { n=split(\"a😀b\",a,\"\"); print n, length(a[2]), a[2]==\"\u{fffd}\", a[3]==\"\u{fffd}\", substr(\"a😀b\",2,1)==\"\u{fffd}\" }", "", (0, "4 1 1 1 1\n", "")),
         ])?;
         for fn_name in ["exp", "log", "sin", "cos", "atan2", "rand", "srand"] {
             let src = format!("BEGIN {{ print {fn_name}(1) }}");
