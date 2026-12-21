@@ -263,17 +263,23 @@ fn parse_args(
                         None => None,
                     },
                 };
-                if let Some(v) = value {
-                    if name == b"--key" {
+                if name == b"--key" {
+                    if let Some(v) = value {
                         if let Some(k) = parse_keydef(v) {
                             let (a, b, o) = pack_key(&k);
                             key_a.try_push(a)?;
                             key_b.try_push(b)?;
                             key_opts.try_push(o)?;
                         }
-                    } else if !v.is_empty() {
-                        let slot = if name == b"--output" { &mut output } else { &mut sep };
-                        *slot = Some(bytes_in(v, &budget)?);
+                    }
+                } else if name == b"--output" {
+                    output = match value {
+                        Some(v) if !v.is_empty() => Some(bytes_in(v, &budget)?),
+                        _ => None,
+                    };
+                } else if let Some(v) = value {
+                    if !v.is_empty() {
+                        sep = Some(bytes_in(v, &budget)?);
                     }
                 }
             } else {
@@ -295,17 +301,23 @@ fn parse_args(
                     None => None,
                 }
             };
-            if let Some(v) = value {
-                if first == b'k' {
+            if first == b'k' {
+                if let Some(v) = value {
                     if let Some(k) = parse_keydef(v) {
                         let (a, b, o) = pack_key(&k);
                         key_a.try_push(a)?;
                         key_b.try_push(b)?;
                         key_opts.try_push(o)?;
                     }
-                } else if !v.is_empty() {
-                    let slot = if first == b'o' { &mut output } else { &mut sep };
-                    *slot = Some(bytes_in(v, &budget)?);
+                }
+            } else if first == b'o' {
+                output = match value {
+                    Some(v) if !v.is_empty() => Some(bytes_in(v, &budget)?),
+                    _ => None,
+                };
+            } else if let Some(v) = value {
+                if !v.is_empty() {
+                    sep = Some(bytes_in(v, &budget)?);
                 }
             }
         } else if arg.len() >= 2 && arg.first() == Some(&b'-') {
@@ -1683,6 +1695,9 @@ mod tests {
             (b"printf 'c\\na\\n' > w.txt; sort -o '' w.txt", 0, b"a\nc\n", b""),
             (b"printf 'c\\na\\n' > w.txt; sort w.txt -o", 0, b"a\nc\n", b""),
             (b"printf 'c\\na\\n' > w.txt; sort -o a.txt -o b.txt w.txt; cat b.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > s.txt; sort -o a.txt -o '' s.txt; echo $?; cat a.txt", 1, b"a\nc\n0\n", b"cat: a.txt: No such file or directory\n"),
+            (b"printf 'b\\na\\n' | sort -o a.txt -o; echo $?; cat a.txt", 1, b"a\nb\n0\n", b"cat: a.txt: No such file or directory\n"),
+            (b"printf 'c\\na\\n' > s.txt; sort --output a.txt --output= s.txt; echo $?; cat a.txt", 1, b"a\nc\n0\n", b"cat: a.txt: No such file or directory\n"),
             (b"sort -o nope.out missing.txt; echo $?; cat nope.out", 1, b"1\n", b"sort: missing.txt: No such file or directory\ncat: nope.out: No such file or directory\n"),
             (b"printf 'a\\nb\\n' > s.txt; sort -robad.txt s.txt", 1, b"", b"sort: invalid option -- 'robad.txt'\n"),
             (b"sort --help | grep -c -- '-c, --check'", 0, b"1\n", b""),
