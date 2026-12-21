@@ -60,7 +60,13 @@ function parseHunk(rawLines, startIdx) {
   let oldRem = oldCount, newRem = newCount, i = startIdx + 1;
   const ops = [];
   while (oldRem > 0 || newRem > 0) {
-    if (i >= rawLines.length) return { malformed: { lineNo: i, text: " " } };
+    if (i >= rawLines.length) {
+      if (oldRem === newRem && oldRem <= 3 && ops.some((o) => o.op !== " ")) {
+        while (oldRem-- > 0) ops.push({ op: " ", text: "", noEol: false });
+        break;
+      }
+      return { malformed: { lineNo: i, text: " " } };
+    }
     const line = rawLines[i];
     if (line.startsWith("\\ ")) {
       if (ops.length > 0) ops[ops.length - 1].noEol = true;
