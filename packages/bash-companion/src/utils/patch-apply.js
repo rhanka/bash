@@ -35,7 +35,7 @@ function findHunkMatch(lines, noEol, sides, expected, searchCenter, maxFuzz) {
     return { pos, offset: pos - expected, fuzz: 0, skipTop: 0, skipBot: 0 };
   }
   const fuzzCap = Math.min(maxFuzz, Math.max(leadCtx, trailCtx));
-  const maxDist = Math.max(searchCenter, Math.max(0, lines.length - searchCenter));
+  const center = Math.max(0, Math.min(searchCenter, lines.length)), maxDist = Math.max(center, lines.length - center);
   for (let fuzz = 0; fuzz <= fuzzCap; fuzz++) {
     const skipTop = Math.min(fuzz, leadCtx);
     const skipBot = Math.min(fuzz, trailCtx);
@@ -43,7 +43,7 @@ function findHunkMatch(lines, noEol, sides, expected, searchCenter, maxFuzz) {
     if (rem < 0) break;
     if (rem === 0) { const pos = Math.max(0, Math.min(expected, lines.length)); return { pos, offset: pos - expected, fuzz, skipTop, skipBot }; }
     for (let d = 0; d <= maxDist; d++) {
-      const cands = d === 0 ? [searchCenter] : [searchCenter - d, searchCenter + d];
+      const cands = d === 0 ? [center] : [center - d, center + d];
       for (const pos of cands) {
         if (pos < 0 || pos + oldLines.length - skipBot > lines.length) continue;
         if (matchAt(lines, noEol, oldLines, pos, skipTop, skipBot)) {

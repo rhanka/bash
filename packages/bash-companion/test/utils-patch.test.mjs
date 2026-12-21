@@ -10,9 +10,7 @@ test("patch applies single-file and multi-file unified diffs with -p strip", asy
   const diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-b\n+B\n";
   const r = await b.exec("patch -p1", { stdin: diff });
   assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "patching file a.txt\npatching file b.txt\n", ""]);
-  assert.equal(await read(b, "a.txt"), "1\ntwo\n3\n");
-  assert.equal(await read(b, "b.txt"), "B\n");
-  assert.equal(await exists(b, "a.txt.orig"), false);
+  assert.deepEqual([await read(b, "a.txt"), await read(b, "b.txt"), await exists(b, "a.txt.orig")], ["1\ntwo\n3\n", "B\n", false]);
 });
 
 test("patch handles default strip, -p0, timestamps, git preamble, and bare empty lines", async () => {
@@ -36,9 +34,7 @@ test("patch reports offsets, cumulative offsets, negative offsets, and tie-break
   for (const [files, args, stdin, stdout, expect] of cases) {
     const b = makeBash({ files });
     const r = await b.exec(`patch ${args}`, { stdin });
-    assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, stdout, ""]);
-    assert.equal(await read(b, "a.txt"), expect);
-    assert.equal(await read(b, "a.txt.orig"), files["a.txt"]);
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr, await read(b, "a.txt"), await read(b, "a.txt.orig")], [0, stdout, "", expect, files["a.txt"]]);
   }
 });
 
@@ -52,8 +48,7 @@ test("patch handles fuzz matching, -F limits, and prefers exact offsets over fuz
   assert.deepEqual([r2.exitCode, r2.stdout], [0, "patching file a.txt\nHunk #1 succeeded at 1 with fuzz 2.\n"]);
   const b3 = makeBash({ files: { "a.txt": "A\n2\n3\n4\n5\n" } });
   const r3 = await b3.exec("patch -p1 -F0", { stdin: "--- a/a.txt\n+++ b/a.txt\n@@ -1,5 +1,5 @@\n 1\n 2\n-3\n+THREE\n 4\n 5\n" });
-  assert.equal(r3.exitCode, 1);
-  assert.equal(r3.stdout, "patching file a.txt\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file a.txt.rej\n");
+  assert.deepEqual([r3.exitCode, r3.stdout], [1, "patching file a.txt\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file a.txt.rej\n"]);
   const b4 = makeBash({ files: { "a.txt": "1\n2\nX\n1\n2\n3\n" } });
   const r4 = await b4.exec("patch -p1", { stdin: "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n" });
   assert.equal(r4.stdout, "patching file a.txt\nHunk #1 succeeded at 4 (offset 3 lines).\n");
@@ -75,18 +70,13 @@ test("patch supports /dev/null create, nested create, delete, -R, and no-newline
   assert.equal(await read(b4, "ne.txt"), "a\nB\n");
   const b5 = makeBash({ files: { "old.txt": "a\nb\n" } });
   const r5 = await b5.exec("patch -p1", { stdin: "--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n" });
-  assert.equal(r5.exitCode, 1);
-  assert.equal(r5.stdout, "patching file old.txt\nNot deleting file old.txt as content differs from patch\n");
-  assert.equal(await read(b5, "old.txt"), "b\n");
+  assert.deepEqual([r5.exitCode, r5.stdout, await read(b5, "old.txt")], [1, "patching file old.txt\nNot deleting file old.txt as content differs from patch\n", "b\n"]);
 });
 
 test("patch writes .rej files, handles -r, partial failures, and reversed/already-applied detection", async () => {
   const b1 = makeBash({ files: { "a.txt": "1\n2\n3\na\nb\nc\n" } });
   const r1 = await b1.exec("patch -p1", { stdin: "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+TWO\n 3\n@@ -4,3 +4,3 @@\n X\n-Y\n+Z\n W\n" });
-  assert.equal(r1.exitCode, 1);
-  assert.equal(r1.stdout, "patching file a.txt\nHunk #2 FAILED at 4.\n1 out of 2 hunks FAILED -- saving rejects to file a.txt.rej\n");
-  assert.equal(await read(b1, "a.txt"), "1\nTWO\n3\na\nb\nc\n");
-  assert.equal(await read(b1, "a.txt.rej"), "--- a.txt\n+++ a.txt\n@@ -4,3 +4,3 @@\n X\n-Y\n+Z\n W\n");
+  assert.deepEqual([r1.exitCode, r1.stdout, await read(b1, "a.txt"), await read(b1, "a.txt.rej")], [1, "patching file a.txt\nHunk #2 FAILED at 4.\n1 out of 2 hunks FAILED -- saving rejects to file a.txt.rej\n", "1\nTWO\n3\na\nb\nc\n", "--- a.txt\n+++ a.txt\n@@ -4,3 +4,3 @@\n X\n-Y\n+Z\n W\n"]);
   const b2 = makeBash({ files: { "a.txt": "1\ntwo\n3\n" } });
   const diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n";
   const r2 = await b2.exec("patch -p1 -N", { stdin: diff });
@@ -333,4 +323,14 @@ test("patch pads up to 3 missing trailing context lines at EOF", async () => {
     ["-p1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,5 +1,5 @@\n 1\n-2\n+two\n 3\n", 0, "1\ntwo\n3\n", /at 1 with fuzz 2\./], ["-p1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,4 +1,4 @@\n 1\n-2\n+two\n 3\n", 0, "1\ntwo\n3\n", /at 1 with fuzz 1\./], ["-p1", "0\n1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,5 +1,5 @@\n 1\n-2\n+two\n 3\n", 0, "0\n1\ntwo\n3\n", /at 2 with fuzz 2 \(offset 1 line\)\./], ["-p1 -F0", "1\n2\n3\n\n\n\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,6 +1,6 @@\n 1\n-2\n+two\n 3\n", 0, "1\ntwo\n3\n\n\n\n", /^patching file a\.txt\n$/],
     ["-p1", "1\n2\n3\n4\n5\n6\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,6 +1,6 @@\n 1\n-2\n+two\n 3\n", 1, "1\n2\n3\n4\n5\n6\n", /FAILED at 1/, " 3\n \n \n \n"], ["-p1", "1\n2\n3\n4\n5\n6\n7\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,7 +1,7 @@\n 1\n-2\n+two\n 3\n", 2, "1\n2\n3\n4\n5\n6\n7\n", /patching file/], ["-p1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,2 @@\n-2\n", 0, "1\n3\n", /at 2 with fuzz 2 \(offset 1 line\)\./], ["-p1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,2 +1,3 @@\n+x\n", 0, "x\n1\n2\n3\n", /at 1 with fuzz 2\./], ["-p1 -F1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,2 +1,3 @@\n+x\n", 1, "1\n2\n3\n", /FAILED at 1/],
   ]) { const b = makeBash({ files: { "a.txt": file } }); const r = await b.exec(`patch ${args}`, { stdin: diff }); assert.equal(r.exitCode, code); assert.equal(await read(b, "a.txt"), want); assert.match(r.stdout, match); if (rej) assert.ok((await read(b, "a.txt.rej")).endsWith(rej)); }
+});
+test("patch clamps huge hunk-header line numbers to target file length", async () => {
+  for (const [args, file, diff, code, want, out] of [
+    ["-p1", "x\n", "--- a/a.txt\n+++ a/a.txt\n@@ -99999999999 +99999999999 @@\n-x\n+y\n", 0, "y\n", "patching file a.txt\nHunk #1 succeeded at 1 (offset -99999999998 lines).\n"],
+    ["-p1", "x\ny\n", "--- a/a.txt\n+++ a/a.txt\n@@ -99999999999 +99999999999 @@\n-x\n+X\n@@ -2 +2 @@\n-y\n+Y\n", 0, "X\nY\n", "patching file a.txt\nHunk #1 succeeded at 1 (offset -99999999998 lines).\n"],
+    ["-p1 -r -", "x\n", "--- a/a.txt\n+++ a/a.txt\n@@ -99999999999 +99999999999 @@\n-z\n+y\n", 1, "x\n", "patching file a.txt\nHunk #1 FAILED at 99999999999.\n1 out of 1 hunk FAILED\n"],
+    ["-p1 -R -N", "x\n", "--- a/a.txt\n+++ a/a.txt\n@@ -99999999999 +99999999999 @@\n-x\n+y\n", 1, "x\n", "patching file a.txt\nUnreversed patch detected!  Skipping patch.\n1 out of 1 hunk ignored -- saving rejects to file a.txt.rej\n"],
+    ["-p1 -R -f", "x\n", "--- a/a.txt\n+++ a/a.txt\n@@ -99999999999 +99999999999 @@\n-x\n+y\n", 1, "x\n", "patching file a.txt\nHunk #1 FAILED at 99999999999.\n1 out of 1 hunk FAILED -- saving rejects to file a.txt.rej\n"],
+    ["-p1", "a\nb\na\nb\n", "--- a/a.txt\n+++ a/a.txt\n@@ -99999999999,2 +99999999999,2 @@\n a\n-b\n+B\n", 0, "a\nb\na\nB\n", "patching file a.txt\nHunk #1 succeeded at 3 (offset -99999999996 lines).\n"],
+  ]) { const b = makeBash({ files: { "a.txt": file } }); const t0 = performance.now(); const r = await b.exec(`patch ${args}`, { stdin: diff }); assert.ok(performance.now() - t0 < 1000); assert.deepEqual([r.exitCode, r.stdout, r.stderr, await read(b, "a.txt")], [code, out, "", want]); }
 });
