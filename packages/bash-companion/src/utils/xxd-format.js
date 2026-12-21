@@ -36,7 +36,10 @@ export function normalDump(body, base, cols, group, upper) {
       for (let k = i; k < Math.min(i + step, slice.length); k++) g += hexByte(slice[k], upper);
       parts.push(g);
     }
-    const offset = (base + pos).toString(16).padStart(8, "0");
+    const lineOff = base + pos;
+    const offset = lineOff < 0
+      ? BigInt.asUintN(64, BigInt(lineOff)).toString(16).padStart(16, "0")
+      : lineOff.toString(16).padStart(8, "0");
     lines.push(`${offset}: ${parts.join(" ").padEnd(hexWidth)}  ${Array.from(slice, asciiChar).join("")}\n`);
   }
   return lines.join("");
