@@ -222,6 +222,9 @@ impl Fiber {
     /// assignments, arguments or redirections of its own.
     #[inline(never)]
     pub(super) fn value_shape(&mut self, value: &[u8]) -> ValueShape {
+        #[cfg(feature = "bc2")]
+        { return self.bc_value_shape(value); }
+        #[cfg(not(feature = "bc2"))] {
         let mut shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, target_key: u32::MAX, target_argc: 0, target_named: false };
         let max_hd = crate::limits::index_of("maxHeredocSize")
             .and_then(|i| self.shell.lim.vals.get(i).copied())
@@ -286,6 +289,7 @@ impl Fiber {
             _ => false,
         };
         ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign, target_key: shape.target_key, target_argc: shape.target_argc, target_named: shape.target_named }
+        }
     }
 
     #[inline(never)]
