@@ -126,4 +126,4 @@ parsing a prelude on every invocation).
 - `isempty`/`isvalid` catch runtime errors via `swallow` (`isempty(1, error("e"))` noted in `V124`); `skip(1)` emits empty; `skip(n; gen)` truncates `n` (`NaN` -> `0`, `+Inf` -> skip all, `< 0` errors).
 - `until`/`while` take the first output of `update` (stopping if empty; `until` emits `cur` on empty `update`); `repeat` stops on `empty` (not `null`); `recurse_down` (0-arg) emits `null` too.
 - `walk(f)` applies `f` bottom-up to arrays/objects only (skipping nested scalars), keeping the first output (unchanged on nested empty, `null` on root empty), and runs `f` on scalar roots.
-- `pick` rebuilds nested containers over literal field/non-negative index chains (returning input unchanged on negative indices, slices, or `[]`; `pick(empty)` -> `null`).
+- `pick` rebuilds nested containers over literal field/non-negative integer index chains (erroring with `Cannot index array with string` / `Cannot index object with number` on conflicting container types at the same path prefix; returning input unchanged on negative indices, non-integer numeric indices noted in `V125`, slices, or `[]`; `pick(empty)` -> `null`).
