@@ -1,6 +1,6 @@
 {
   "case": "jqb1/01-types-inspect-b",
-  "caseHash": "74c2aa0cda21b55b1929020787cd68c0ddb6b96481c939c06d9e825c3bfd54f8",
+  "caseHash": "f3bbf06a0b0973e97c74981fa70c13413bf906b008f53e4464df6604464bedfd",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -30,31 +30,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[[\"10\",\"2\",\"a\",\"b\"],[0,1,2],null,[\"2\",\"10\",\"b\",\"a\"]]\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "true\nfalse\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "true\nfalse\ntrue\n"
-    },
-    {
-      "env": {
-        "?": "0"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[true,true,false]\n"
+      "stdout": "[[\"10\",\"2\",\"a\",\"b\"],[0,1,2],null,[\"2\",\"10\",\"b\",\"a\"],true,false,true,false,true,true,false,false,false,true,true,true,false,false,true]\n"
     },
     {
       "env": {
@@ -70,7 +46,23 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[[[1,[2,[3]]]],[[1,[2,[3]]]],[1,[2,[3]]],[[1,[2,[3]]]],[1,2,[3]],[[1,[2,[3]]]],[1,2,[3]],[1,2,[3]],[[1,[2,[3]]]],[[1,[2,[3]]]],[1,2,[3]],[[1,[2,[3]]]],[1,2,3],null]\n"
+      "stdout": "[true,true,true,true,true,true,true,true,true,true,\"bc\",\"bc\",\"abc\",\"ab\",\"a-b\",\"a1,2b\",\"ab\",\"a1,,2b\",\"a1,2b\",\"atrueb\",\"anullb\",[\"a\",\"b\"],[\"a\",\"b\"],[\"a\",\",\",\"b\"],[\"a\",\"b\"],[\"a\",\"b\"],{\"0\":4,\"a\":1,\"a,b\":3,\"\":2},false,false,123,123,null,null,\"Cannot convert object to primitive value\",\"Cannot convert object to primitive value\",\"Cannot convert object to primitive value\",\"Cannot convert object to primitive value\",\"Cannot convert object to primitive value\",\"Cannot convert object to primitive value\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[[1,[2,[3]]]],[[1,[2,[3]]]],[1,[2,[3]]],[[1,[2,[3]]]],[1,2,[3]],[[1,[2,[3]]]],[1,2,[3]],[1,2,[3]],[[1,[2,[3]]]],[[1,[2,[3]]]],[[1,[2,[3]]]],[[1,[2,[3]]]],[1,2,[3]],[[1,[2,[3]]]],[1,2,3],null]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot convert object to primitive value\n",
+      "stdout": ""
     },
     {
       "env": {

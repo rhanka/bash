@@ -1,6 +1,6 @@
 //! Conversion, reverse, join, and flatten builtins (JQB PR 1).
 use super::super::super::json::{message, JsonMode, Reader};
-use super::super::super::value::{ArrayId, Cursor, Value, Values};
+use super::super::super::value::{ArrayId, Cursor, TextId, Value, Values};
 use super::super::{count_units, put_unit, Eval, Meter, Next, QueryFail};
 use crate::mem::{KBytes, KVec};
 
@@ -17,39 +17,52 @@ impl Eval {
                 meter.charge(s.len() as u64)?;
                 Ok(crate::num::parse_f64_strict(s).unwrap_or(f64::NAN))
             }
-            Value::Array(id) => self.arr_to_num(values, id, meter),
+            Value::Array(id) => {
+                let buf = self.js_str_buf(values, id, meter)?;
+                Ok(crate::num::parse_f64_strict(buf.as_slice()).unwrap_or(f64::NAN))
+            }
             Value::Object(_) => Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
         }
     }
 
-    fn arr_to_num(&mut self, values: &Values, root: ArrayId, meter: &mut Meter)
-        -> Result<f64, QueryFail>
+    fn js_str_buf(&mut self, values: &Values, root: ArrayId, meter: &mut Meter)
+        -> Result<KBytes, QueryFail>
     {
         let mut stk = KVec::new_in(values.budget());
         stk.try_push((root, 0usize))?;
         let mut buf = KBytes::new_in(values.budget());
-        let (mut any, mut bad) = (false, false);
         while let Some((aid, idx)) = stk.pop() {
             let Some(&el) = values.array(aid).get(idx) else { continue };
+            if idx > 0 { buf.try_push(b',')?; }
             stk.try_push((aid, idx + 1))?;
             meter.iteration()?;
-            if any { bad = true; }
-            any = true;
             match el {
                 Value::Null | Value::Missing => {}
                 Value::Object(_) => return Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
-                Value::Array(sub) => {
-                    meter.depth(stk.len() as u64)?;
-                    if !values.array(sub).is_empty() { any = false; stk.try_push((sub, 0))?; }
-                }
-                _ if bad => {}
+                Value::Array(sub) => { meter.depth(stk.len() as u64)?; stk.try_push((sub, 0))?; }
                 Value::Text(t) => buf.try_extend_from_slice(values.text(t))?,
                 other => { let p = self.compact(values, other, meter)?; buf.try_extend_from_slice(p.as_slice())?; }
             }
+            meter.string(buf.len() as u64)?;
         }
-        if bad { return Ok(f64::NAN); }
         meter.charge(buf.len() as u64)?;
-        Ok(crate::num::parse_f64_strict(buf.as_slice()).unwrap_or(f64::NAN))
+        Ok(buf)
+    }
+
+    pub(super) fn js_string(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
+        -> Result<TextId, QueryFail>
+    {
+        match v {
+            Value::Text(id) => Ok(id),
+            Value::Null | Value::Missing => Ok(values.try_text(b"null", 4)?),
+            Value::Object(_) => Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
+            Value::Array(id) => {
+                let buf = self.js_str_buf(values, id, meter)?;
+                let units = count_units(buf.as_slice()) as u32;
+                Ok(values.try_text(buf.as_slice(), units)?)
+            }
+            other => self.coerce_text(values, other, meter),
+        }
     }
 
     pub(super) fn tonumber(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
@@ -126,7 +139,7 @@ impl Eval {
         -> Result<Value, QueryFail>
     {
         let Value::Array(id) = v else { return Ok(Value::Null) };
-        let sep_id = self.coerce_text(values, sep_v, meter)?;
+        let sep_id = self.js_string(values, sep_v, meter)?;
         let mut sep = KBytes::new_in(values.budget());
         sep.try_extend_from_slice(values.text(sep_id))?;
         let mut buf = KBytes::new_in(values.budget());

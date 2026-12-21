@@ -101,7 +101,10 @@ impl Eval {
             if n.is_nan() { continue; }
             if b == Builtin::Nth {
                 if self.last_len() == 0 { continue; }
-                let v = nth_idx(values, arg).and_then(|i| self.last(i)).unwrap_or(Value::Null);
+                let v = match nth_idx(values, arg) {
+                    Some(i) => match self.last(i) { Some(x) => x, None => continue },
+                    None => Value::Null,
+                };
                 self.check_slot(self.current.acc.len(), meter)?;
                 self.acc(v)?;
             } else {

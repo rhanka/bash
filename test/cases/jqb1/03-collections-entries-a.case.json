@@ -18,42 +18,12 @@
     },
     {
       "replaceEnv": true,
-      "script": "jq -c '[(.a|sort),(.b|sort)]'",
-      "stdin": "{\"a\":[true,false,null,0,-1,1,\"b\",\"a\"],\"b\":[[2],[1,2],[1],{\"b\":1},{\"a\":1},{\"a\":1,\"b\":2}]}"
+      "script": "jq -c '[(.a|sort),(.b|sort),(.c|sort_by(.a)),(.g|group_by(.a)),(.u|unique),(.ub|unique_by(.a)),(.m|min),(.m|max),([ ]|min),([ ]|max),(.t|min_by(.k)),(.t|max_by(.k)),(.t|min_by(.zzz)),([3,1,2]|min_by(empty)),([3,1,2]|max_by(empty))]'",
+      "stdin": "{\"a\":[true,false,null,0,-1,1,\"b\",\"a\"],\"b\":[[2],[1,2],[1],{\"b\":1},{\"a\":1},{\"a\":1,\"b\":2}],\"c\":[{\"a\":2,\"b\":1},{\"a\":1,\"b\":2},{\"a\":1,\"b\":3}],\"g\":[{\"a\":2},{\"a\":1,\"v\":\"x\"},{\"a\":2,\"v\":\"y\"},{\"a\":1,\"v\":\"z\"}],\"u\":[3,1,2,1,3],\"ub\":[{\"a\":2,\"v\":1},{\"a\":1,\"v\":2},{\"a\":2,\"v\":3}],\"m\":[3,1,2],\"t\":[{\"k\":2,\"v\":\"a\"},{\"k\":1,\"v\":\"b\"},{\"k\":1,\"v\":\"c\"},{\"k\":2,\"v\":\"d\"}]}"
     },
     {
       "replaceEnv": true,
-      "script": "jq -c 'sort_by(.a)'",
-      "stdin": "[{\"a\":2,\"b\":1},{\"a\":1,\"b\":2},{\"a\":1,\"b\":3}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c 'group_by(.a)'",
-      "stdin": "[{\"a\":2},{\"a\":1,\"v\":\"x\"},{\"a\":2,\"v\":\"y\"},{\"a\":1,\"v\":\"z\"}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c unique",
-      "stdin": "[3,1,2,1,3]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c 'unique_by(.a)'",
-      "stdin": "[{\"a\":2,\"v\":1},{\"a\":1,\"v\":2},{\"a\":2,\"v\":3}]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c 'min, max'",
-      "stdin": "[3,1,2]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c 'min, max'",
-      "stdin": "[]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[([1,2]|contains([1],[3])),([1,2]|contains(empty)),([1]|inside([1,2],[3])),([1]|inside(empty)),([10,20,30]|nth(1,2)),[nth(1,2;10,20,30)],[nth(empty;10,20)],[limit(1,2;10,20,30)],[limit(empty;10,20)],[range(1,2)],[range(0;2,3)],[range(0;5;2,3)],[range(empty)]]'",
+      "script": "jq -c '[([1,2]|contains([1],[3])),([1,2]|contains(empty)),([1]|inside([1,2],[3])),([1]|inside(empty)),([10,20,30]|nth(1,2)),[nth(1,2;10,20,30)],[nth(5;10,20,30)],[nth(0,9;10,20,30)],[nth(\"9\";10,20,30)],[nth(1e15;1,2,3)],[nth(empty;10,20)],[limit(1,2;10,20,30)],[limit(empty;10,20)],[range(1,2)],[range(0;2,3)],[range(0;5;2,3)],[range(empty)]]'",
       "stdin": "null"
     },
     {
