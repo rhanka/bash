@@ -118,3 +118,82 @@ test("free reports sandbox memory limit across -k, -b, -m, -h and rejects bad ar
   assert.equal((await b.exec("free extra")).exitCode, 1);
   assert.equal((await b.exec("free -z")).exitCode, 1);
 });
+
+test("ps formats single sandbox process for default, -e, -f, -o, and aux", async () => {
+  const b = makeBash({ processInfo: { pid: 42, ppid: 7, uid: 0, gid: 0 } });
+  const def = await b.exec("ps");
+  assert.equal(def.exitCode, 0);
+  assert.match(def.stdout, /^\s+PID TTY\s+TIME CMD\n\s+42 \?\s+00:00:00 bash\n$/);
+  assert.equal((await b.exec("ps -e")).stdout, def.stdout);
+
+  const f = await b.exec("ps -ef");
+  assert.match(f.stdout, /^UID\s+PID\s+PPID\s+C STIME TTY\s+TIME CMD\nroot\s+42\s+7\s+0 00:00 \?\s+00:00:00 bash\n$/);
+
+  const aux = await b.exec("ps aux");
+  assert.match(aux.stdout, /^USER\s+PID %CPU %MEM\s+VSZ\s+RSS TTY\s+STAT START\s+TIME COMMAND\nroot\s+42\s+0\.0\s+0\.0\s+0\s+0 \?\s+R\s+00:00\s+0:00 bash\n$/);
+
+  const custom = await b.exec("ps -o pid,comm,args");
+  assert.equal(custom.stdout, "PID COMMAND COMMAND\n 42 bash    bash\n");
+
+  const noHdr = await b.exec("ps -o pid=");
+  assert.equal(noHdr.stdout, "42\n");
+
+  assert.equal((await b.exec("ps -o bogus")).exitCode, 1);
+  assert.equal((await b.exec("ps -o ''")).exitCode, 1);
+  assert.equal((await b.exec("ps bogus")).exitCode, 1);
+  assert.equal((await b.exec("ps -z")).exitCode, 1);
+});
+
+test("pgrep matches virtual process with -f, -l, -x, -u and exits 1/2 properly", async () => {
+  const b = makeBash({ processInfo: { pid: 42, ppid: 7, uid: 1001, gid: 1001 } });
+  assert.equal((await b.exec("pgrep bash")).stdout, "42\n");
+  assert.equal((await b.exec("pgrep ba")).stdout, "42\n");
+  assert.equal((await b.exec("pgrep -x bash")).stdout, "42\n");
+  assert.equal((await b.exec("pgrep -x ba")).exitCode, 1);
+  assert.equal((await b.exec("pgrep -l bash")).stdout, "42 bash\n");
+  assert.equal((await b.exec("pgrep -fl '^bash$'")).stdout, "42 bash\n");
+  assert.equal((await b.exec("pgrep -u 1001 bash")).stdout, "42\n");
+  assert.equal((await b.exec("pgrep -u root,user")).stdout, "42\n");
+  assert.equal((await b.exec("pgrep -u nobody bash")).exitCode, 1);
+  assert.equal((await b.exec("pgrep -u 9999")).exitCode, 1);
+
+  const miss = await b.exec("pgrep nonexistent");
+  assert.equal(miss.exitCode, 1);
+  assert.equal(miss.stdout, "");
+
+  assert.equal((await b.exec("pgrep")).exitCode, 2);
+  assert.equal((await b.exec("pgrep a b")).exitCode, 2);
+  assert.equal((await b.exec("pgrep '['")).exitCode, 2);
+  assert.equal((await b.exec("pgrep -u ''")).exitCode, 2);
+  assert.equal((await b.exec("pgrep -z bash")).exitCode, 2);
+  assert.equal((await b.exec(`pgrep ${"a".repeat(257)}`)).exitCode, 2);
+});
+
+test("pkill matches virtual process as a no-op and shares pgrep exit codes", async () => {
+  const b = makeBash({ processInfo: { pid: 42, ppid: 7, uid: 1001, gid: 1001 } });
+  const hit = await b.exec("pkill -fx -u user bash");
+  assert.equal(hit.exitCode, 0);
+  assert.equal(hit.stdout, "");
+  // Sandbox remains alive after matching pkill.
+  assert.equal((await b.exec("echo alive")).stdout, "alive\n");
+
+  assert.equal((await b.exec("pkill -x ba")).exitCode, 1);
+  assert.equal((await b.exec("pkill -u 9999 bash")).exitCode, 1);
+  assert.equal((await b.exec("pkill -l bash")).exitCode, 2);
+  assert.equal((await b.exec("pkill")).exitCode, 2);
+  assert.equal((await b.exec("pkill '['")).exitCode, 2);
+  assert.equal((await b.exec("pkill a b")).exitCode, 2);
+});
+
+test("virtual system commands are deterministic across repeated runs", async () => {
+  const b = makeBash({
+    processInfo: { pid: 9, ppid: 1, uid: 1000, gid: 1000 },
+    executionLimits: { maxFileSystemBytes: 2 * 1024 * 1024, maxLiveBytes: 8 * 1024 * 1024 },
+  }, { virtualSystem: { nproc: 2, uptimeSec: 120 } });
+  const script = "pgrep -l bash; ps -ef; df -k; free -m; uptime -p; id; nproc; pkill bash";
+  const r1 = await b.exec(script);
+  const r2 = await b.exec(script);
+  assert.equal(r1.exitCode, 0);
+  assert.equal(r1.stdout, r2.stdout);
+  assert.equal(r1.stderr, r2.stderr);
+});
