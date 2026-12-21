@@ -164,70 +164,31 @@ test("patch enforces containment on operator paths and escaping symlinks", async
   await b.fs.symlink("..", "/home/user/dir-link");
   await b.fs.symlink("../realdir", "/home/user/ldir");
   const refused2 = [
-    ["patch -p1 -o ../escape.txt", diff],
-    ["patch -p1 -o /abs/escape.txt", diff],
-    ["patch -p1 -d sub -o ../a.txt", diff],
-    ["patch -p1 -r ../esc.rej", failDiff],
-    ["patch -p1 -r /abs/esc.rej", failDiff],
-    ["patch -p1 -d /", diff],
-    ["patch -p1 -d ..", diff],
-    ["patch -p1 -i /secret.patch", ""],
-    ["patch -p1 -i ../secret.patch", ""],
-    ["patch -p1 a.txt /secret.patch", ""],
-    ["patch -p1 -o out-link.txt", diff],
-    ["patch -p1 -r rej-link.rej", failDiff],
-    ["patch -p1 -i in-link.patch", ""],
-    ["patch -p1 -d dir-link", diff],
+    ["patch -p1 -o ../escape.txt", diff], ["patch -p1 -o /abs/escape.txt", diff], ["patch -p1 -d sub -o ../a.txt", diff],
+    ["patch -p1 -r ../esc.rej", failDiff], ["patch -p1 -r /abs/esc.rej", failDiff], ["patch -p1 -d /", diff], ["patch -p1 -d ..", diff],
+    ["patch -p1 -i /secret.patch", ""], ["patch -p1 -i ../secret.patch", ""], ["patch -p1 a.txt /secret.patch", ""],
+    ["patch -p1 -o out-link.txt", diff], ["patch -p1 -r rej-link.rej", failDiff], ["patch -p1 -i in-link.patch", ""], ["patch -p1 -d dir-link", diff],
   ];
-  for (const [cmd, stdin] of refused2) {
-    const r = await b.exec(cmd, { stdin });
-    assert.equal(r.exitCode, 2, cmd);
-    assert.match(r.stderr, /^patch: \*\*\*\* /);
+  for (const [cmd, stdin] of refused2) { const r = await b.exec(cmd, { stdin }); assert.equal(r.exitCode, 2, cmd); assert.match(r.stderr, /^patch: \*\*\*\* /); }
+  for (const [cmd, stdin] of [["patch -p1 /victim.txt", diff], ["patch -p1 ../escape.txt", diff], ["patch -p1", "--- a/ldir/a.txt\n+++ a/ldir/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n"]]) {
+    const r = await b.exec(cmd, { stdin }); assert.equal(r.exitCode, 1, cmd); assert.match(r.stdout, /^Ignoring potentially dangerous file name /);
   }
-  for (const [cmd, stdin] of [
-    ["patch -p1 /victim.txt", diff],
-    ["patch -p1 ../escape.txt", diff],
-    ["patch -p1", "--- a/ldir/a.txt\n+++ b/ldir/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n"],
-  ]) {
-    const r = await b.exec(cmd, { stdin });
-    assert.equal(r.exitCode, 1, cmd);
-    assert.match(r.stdout, /^Ignoring potentially dangerous file name /);
-  }
-  assert.equal(await b.fs.readFile("/home/escape.txt"), "keep\n");
-  assert.equal(await b.fs.readFile("/victim.txt"), "orig\n");
-  assert.equal(await b.fs.exists("/abs/escape.txt"), false);
-  assert.equal(await b.fs.exists("/home/esc.rej"), false);
-  assert.equal(await b.fs.exists("/a.txt"), false);
-  assert.equal(await read(b, "a.txt"), "1\n2\n3\n");
+  assert.deepEqual([await b.fs.readFile("/home/escape.txt"), await b.fs.readFile("/victim.txt"), await b.fs.exists("/abs/escape.txt"), await b.fs.exists("/home/esc.rej"), await b.fs.exists("/a.txt"), await read(b, "a.txt")], ["keep\n", "orig\n", false, false, false, "1\n2\n3\n"]);
 });
 
 test("patch refuses symlinked and non-regular target files like GNU patch", async () => {
-  const diff = "--- a/link2.txt\n+++ b/link2.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n";
-  const b = makeBash({ files: { "real2.txt": "1\n2\n3\n", "b.txt": "x\n" } });
-  await b.fs.symlink("real2.txt", "/home/user/link2.txt");
-  await b.fs.symlink("nope.txt", "/home/user/dang.txt");
-  await b.fs.mkdir("/home/user/adir");
+  const diff = "--- a/link2.txt\n+++ b/link2.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n", b = makeBash({ files: { "real2.txt": "1\n2\n3\n", "b.txt": "x\n" } });
+  await b.fs.symlink("real2.txt", "/home/user/link2.txt"); await b.fs.symlink("nope.txt", "/home/user/dang.txt"); await b.fs.mkdir("/home/user/adir");
   for (const args of ["-p1", "-p1 -f", "-p1 -s"]) {
     const r = await b.exec(`patch ${args}`, { stdin: diff });
     assert.deepEqual([r.exitCode, r.stdout, r.stderr], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file link2.txt.rej\n", ""]);
   }
-  const dry = await b.exec("patch -p1 --dry-run", { stdin: diff });
-  assert.deepEqual([dry.exitCode, dry.stdout], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored\n"]);
-  const outR = await b.exec("patch -p1 -o out.txt", { stdin: diff });
-  assert.deepEqual([outR.exitCode, outR.stdout], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file out.txt.rej\n"]);
-  assert.equal(await read(b, "out.txt"), "");
-  const dang = await b.exec("patch -p1", { stdin: "--- a/dang.txt\n+++ b/dang.txt\n@@ -1 +1 @@\n-1\n+2\n" });
-  assert.deepEqual([dang.exitCode, dang.stdout], [1, "File dang.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file dang.txt.rej\n"]);
-  const orig = await b.exec("patch -p1 link2.txt", { stdin: "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n" });
-  assert.deepEqual([orig.exitCode, orig.stdout], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file link2.txt.rej\n"]);
-  assert.equal(await read(b, "link2.txt.rej"), "--- a.txt\n+++ a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n");
-  const dirR = await b.exec("patch -p1", { stdin: "--- a/adir\n+++ b/adir\n@@ -1 +1 @@\n-a\n+b\n" });
-  assert.deepEqual([dirR.exitCode, dirR.stdout], [1, "File adir is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file adir.rej\n"]);
-  const multi = await b.exec("patch -p1", { stdin: `${diff}--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-x\n+X\n` });
-  assert.deepEqual([multi.exitCode, multi.stdout], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file link2.txt.rej\npatching file b.txt\n"]);
-  assert.equal(await read(b, "real2.txt"), "1\n2\n3\n");
-  assert.equal(await exists(b, "link2.txt.orig"), false);
-  assert.equal(await read(b, "b.txt"), "X\n");
+  const dry = await b.exec("patch -p1 --dry-run", { stdin: diff }); assert.deepEqual([dry.exitCode, dry.stdout], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored\n"]);
+  const outR = await b.exec("patch -p1 -o out.txt", { stdin: diff }); assert.deepEqual([outR.exitCode, outR.stdout, await read(b, "out.txt")], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file out.txt.rej\n", ""]);
+  const dang = await b.exec("patch -p1", { stdin: "--- a/dang.txt\n+++ b/dang.txt\n@@ -1 +1 @@\n-1\n+2\n" }); assert.deepEqual([dang.exitCode, dang.stdout], [1, "File dang.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file dang.txt.rej\n"]);
+  const orig = await b.exec("patch -p1 link2.txt", { stdin: "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n" }); assert.deepEqual([orig.exitCode, orig.stdout, await read(b, "link2.txt.rej")], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file link2.txt.rej\n", "--- a.txt\n+++ a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n"]);
+  const dirR = await b.exec("patch -p1", { stdin: "--- a/adir\n+++ b/adir\n@@ -1 +1 @@\n-a\n+b\n" }); assert.deepEqual([dirR.exitCode, dirR.stdout], [1, "File adir is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file adir.rej\n"]);
+  const multi = await b.exec("patch -p1", { stdin: `${diff}--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-x\n+X\n` }); assert.deepEqual([multi.exitCode, multi.stdout, await read(b, "real2.txt"), await exists(b, "link2.txt.orig"), await read(b, "b.txt")], [1, "File link2.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file link2.txt.rej\npatching file b.txt\n", "1\n2\n3\n", false, "X\n"]);
 });
 
 test("patch matches GNU -R unreversed prompt and empty stripped names", async () => {
