@@ -66,17 +66,85 @@ fn declare_invalid_ident_continues_operands() -> Result<(), String> {
 }
 
 #[test]
-fn declare_p_rejected_until_l6a_1b() -> Result<(), String> {
-    // V37: declare -p formatters deferred to L6a-1b; parse rejects with no side effects.
-    check("export x=1; y=2; declare -px x y; echo \"s:$?|$x|$y\"", 0, "s:2|1|2\n", "bash: typeset: -p: invalid option\n")?;
-    check("declare u1; declare -p u1; echo \"s:$?|[${u1-u}]\"", 0, "s:2|[u]\n", "bash: typeset: -p: invalid option\n")
+fn declare_p_scalars_flags_and_missing() -> Result<(), String> {
+    check("x=1; declare -p x; echo s:$?", 0, "declare -- x=\"1\"\ns:0\n", "")?;
+    check("declare -p missing; echo s:$?", 0, "s:1\n", "bash: declare: missing: not found\n")?;
+    check(
+        "export ex=1; readonly ro=2; declare -i iv=4; declare -l lv=Hi; declare -rx rx=3; y=plain; declare -p ex ro iv lv rx y; echo s:$?",
+        0,
+        "declare -x ex=\"1\"\ndeclare -r ro=\"2\"\ndeclare -i iv=\"4\"\ndeclare -l lv=\"hi\"\ndeclare -rx rx=\"3\"\ndeclare -- y=\"plain\"\ns:0\n",
+        "",
+    )?;
+    check("declare -p missing1 x missing2; echo s:$?", 0, "s:1\n", "bash: declare: missing1: not found\nbash: declare: x: not found\nbash: declare: missing2: not found\n")?;
+    check("x=1; declare -p x x; echo s:$?", 0, "declare -- x=\"1\"\ndeclare -- x=\"1\"\ns:0\n", "")
 }
 
 #[test]
-fn declare_bare_listings_deferred_until_l6a_1b() -> Result<(), String> {
-    // V38: bare declare/typeset listings deferred to L6a-1b (no output, exit 0).
-    // Bare readonly/export listings are L6a-1b follow-up scope (legacy path prints nothing).
-    check("s1=x; declare; echo \"d:$?|$s1\"", 0, "d:0|x\n", "")
+fn declare_p_quoting() -> Result<(), String> {
+    check(
+        "a='b c'; b='x\"y'; d=$'t\\tn\\n'; e='a\\\\b'; f='$HOME'; g='*'; declare -p a b d e f g",
+        0,
+        "declare -- a=\"b c\"\ndeclare -- b=\"x\\\"y\"\ndeclare -- d=$'t\\tn\\n'\ndeclare -- e=\"a\\\\\\\\b\"\ndeclare -- f=\"\\$HOME\"\ndeclare -- g=\"*\"\n",
+        "",
+    )?;
+    check("a=$'\\a\\b\\v\\f\\e\\r\\x01\\x7fend'; b='`tick`'; declare -p a b", 0, "declare -- a=$'\\a\\b\\v\\f\\e\\r\\001\\177end'\ndeclare -- b=\"\\`tick\\`\"\n", "")
+}
+
+#[test]
+fn declare_p_declared_unset_and_x_mark() -> Result<(), String> {
+    // Declared-unset scalars print without `=value`; `declare -x` on an unset name
+    // creates no env entry, and on a set name keeps its value.
+    check("declare du; declare -p du; echo s:$?; declare -xr du2; declare -p du2; echo \"t:[${du2-u}]\"", 0, "declare -- du\ns:0\ndeclare -rx du2\nt:[u]\n", "")?;
+    check("w=2; declare -x w; echo \"$w\"; declare -p w", 0, "2\ndeclare -x w=\"2\"\n", "")?;
+    check("declare +x q; declare -p q; echo s:$?", 0, "s:1\n", "bash: declare: q: not found\n")
+}
+
+#[test]
+fn declare_p_arrays() -> Result<(), String> {
+    check("declare -a a=(1 'b c' ''); declare -p a; declare -a e=(); declare -p e; declare -ia ia=(1 2); declare -p ia", 0, "declare -a a=([0]=\"1\" [1]=\"b c\" [2]=\"\")\ndeclare -a e=()\ndeclare -a ia=([0]=\"1\" [1]=\"2\")\n", "")?;
+    check(
+        "declare -A m=(['k 1']='v 1' [plain]=ok [\"it's\"]=x ['a\"b']='q\"z' [empty]=''); declare -p m",
+        0,
+        "declare -A m=(['a\"b']='q\"z' ['empty']='' ['it'\\''s']=x ['k 1']='v 1' ['plain']=ok)\n",
+        "",
+    )?;
+    check("a[0]=$'x\\ty'; a[1]=$'p\\nq'; declare -p a", 0, "declare -a a=([0]=$'x\\ty' [1]=$'p\\nq')\n", "")
+}
+
+#[test]
+fn declare_p_no_operand_filters() -> Result<(), String> {
+    // Sort order is bytewise; PIPESTATUS materialises as an indexed array.
+    check(
+        "declare -a ai=(1); s=scalar; export ex=1; declare -pa; echo ---; declare -px; echo s:$?",
+        0,
+        "declare -a PIPESTATUS=([0]=\"0\")\ndeclare -a ai=([0]=\"1\")\n---\ndeclare -x ex=\"1\"\ns:0\n",
+        "",
+    )?;
+    check("declare -a ai=(1); declare -pA; echo ---; declare -paA; echo s:$?", 0, "---\ns:0\n", "")?;
+    check("x=1; declare -p; echo s:$?", 0, "declare -- ?=\"0\"\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -- x=\"1\"\ns:0\n", "")
+}
+
+#[test]
+fn declare_bare_listings() -> Result<(), String> {
+    check("s1=x; declare; echo \"d:$?|$s1\"", 0, "?=0\ns1=x\nd:0|x\n", "")?;
+    check("sp='a b'; typeset; echo s:$?", 0, "?=0\nsp='a b'\ns:0\n", "")?;
+    check("declare -a a=(1 2); s=scal; declare; echo ---; declare -a; echo ---; declare -A; echo s:$?", 0, "?=0\ns=scal\n---\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -a a=([0]=\"1\" [1]=\"2\")\n---\ns:0\n", "")
+}
+
+#[test]
+fn declare_valueless_subscript_rejected() -> Result<(), String> {
+    check("declare a[0]; echo \"s:$?\"; declare -p a; echo \"p:$?\"", 0, "s:1\np:1\n", "bash: typeset: `a[0]': not a valid identifier\nbash: declare: a: not found\n")?;
+    check("declare a[0] ok=1; echo \"s:$?|$ok\"", 0, "s:1|1\n", "bash: typeset: `a[0]': not a valid identifier\n")?;
+    check("typeset b[1]; echo \"s:$?\"", 0, "s:1\n", "bash: typeset: `b[1]': not a valid identifier\n")?;
+    check("declare e[0]=; echo \"s:$?\"; declare -p e", 0, "s:0\ndeclare -a e=([0]=\"\")\n", "")?;
+    check("f(){ local a[0]; echo \"s:$?\"; }; f", 0, "s:1\n", "bash: local: `a[0]': not a valid identifier\n")
+}
+
+#[test]
+fn export_readonly_bare_and_invalid() -> Result<(), String> {
+    check("export ex=1; readonly ro=2; y=3; export; echo ---; readonly; echo ---; export -p", 0, "declare -x ex=\"1\"\n---\ndeclare -r ro=\"2\"\n---\ndeclare -x ex=\"1\"\n", "")?;
+    check("export c[2]; echo \"s:$?\"; export 1bad; echo \"t:$?\"", 0, "s:1\nt:1\n", "bash: export: `c[2]': not a valid identifier\nbash: export: `1bad': not a valid identifier\n")?;
+    check("readonly d[3]; echo \"s:$?\"; declare -p d; echo \"p:$?\"", 0, "s:0\np:1\n", "bash: declare: d: not found\n")
 }
 
 #[test]
@@ -218,12 +286,17 @@ fn readonly_p_with_operands_marks_readonly() -> Result<(), String> {
 }
 
 #[test]
-fn func_mode_flags_rejected_until_l6a_1b() -> Result<(), String> {
-    // V35: `-f`/`-F` formatters deferred to L6a-1b; parse rejects as unknown with no side effects.
-    check("zz=1; declare -f zz; echo \"s:$?|$zz\"", 0, "s:2|1\n", "bash: typeset: -f: invalid option\n")?;
-    check("alpha(){ :; }; declare -f alpha missing; echo \"m:$?|[${alpha-u}|${missing-u}]\"", 0, "m:2|[u|u]\n", "bash: typeset: -f: invalid option\n")?;
-    check("beta(){ :; }; declare -F beta; echo \"f:$?|[${beta-u}]\"", 0, "f:2|[u]\n", "bash: typeset: -F: invalid option\n")?;
-    check("zz=1; declare +f +F; echo done", 0, "done\n", "")
+fn func_mode_listings() -> Result<(), String> {
+    check("zeta(){ :; }; alpha(){ :; }; declare -F; echo ---; declare -f", 0, "declare -f alpha\ndeclare -f zeta\n---\nalpha ()\n{\n    # function body\n}\nzeta ()\n{\n    # function body\n}\n", "")?;
+    check("f(){ echo hi; }; declare -f f; echo a:$?; declare -f f missing; echo b:$?; declare -f missing; echo c:$?", 0, "a:0\nb:1\nc:1\n", "")?;
+    check("f(){ echo hi; }; g(){ :; }; declare -F f missing g; echo s:$?; v=1; declare -F v; echo t:$?", 0, "f\ng\ns:1\nt:1\n", "")?;
+    check("f(){ :; }; declare -pf; echo a:$?; declare -pF f; echo b:$?; declare +f +F >/dev/null; echo done", 0, "f ()\n{\n    # function body\n}\na:0\nf\nb:0\ndone\n", "")
+}
+
+#[test]
+fn declare_p_visible_locals_and_long_run() -> Result<(), String> {
+    check("x=glob; f(){ local x=loc; declare -g -p x; echo a:$?; }; f; declare -p x", 0, "declare -- x=\"loc\"\na:0\ndeclare -- x=\"glob\"\n", "")?;
+    check("x=1; i=0; while [ $i -lt 300 ]; do i=$((i+1)); done; declare -p x; echo done:$i", 0, "declare -- x=\"1\"\ndone:300\n", "")
 }
 
 #[test]
