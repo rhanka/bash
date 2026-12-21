@@ -1,6 +1,6 @@
 {
   "case": "jqb1/03-collections-entries-a",
-  "caseHash": "d3533bc6d9ca806bf9a389893b4ca1111cecf00764222ee508038109f8ececc2",
+  "caseHash": "7ba6e12031e4da1558c80b3d8c1ea12e26396a2c90f6634af70a9eaadea2a090",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -38,7 +38,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[true,false,true,false,20,30,[20,30],[],[10],[],[],[],[10,10,20],[],[0,0,1],[0,1,0,1,2],[0,2,4,0,3],[]]\n"
+      "stdout": "[true,false,false,true,true,false,false,true,null,null,false,false,null,null,null,null,20,30,[20,30],[],[10],[],[],[],[10,10,20],[],[0,0,1],[0,1,0,1,2],[0,2,4,0,3],[]]\n"
     },
     {
       "env": {
