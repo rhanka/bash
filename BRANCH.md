@@ -17,6 +17,7 @@ Fix PR #402 round-1 finding B1 in `kernel/src/cmd/sort.rs`: a repeated `-o`/`--o
   - `test/l2.test.mjs`
   - `test/l9b-s1-direct.test.mjs`
   - `test/l9b-s2-direct.test.mjs`
+  - `test/registry/index.mjs` (shared `flagTail`/`BASE_FLAGS` source for the three tests above)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
