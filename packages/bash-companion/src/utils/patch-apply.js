@@ -18,17 +18,17 @@ function hunkSides(hunk) {
   return { oldLines, newLines, leadCtx, trailCtx };
 }
 
-function matchAt(lines, oldLines, pos, skipTop, skipBot) {
+function matchAt(lines, noEol, oldLines, pos, skipTop, skipBot) {
   const start = pos + skipTop;
   const end = pos + oldLines.length - skipBot;
   if (start < 0 || end > lines.length) return false;
   for (let i = start, j = skipTop; i < end; i++, j++) {
-    if (lines[i] !== oldLines[j].text) return false;
+    if (lines[i] !== oldLines[j].text || (noEol && i === lines.length - 1) !== !!oldLines[j].noEol) return false;
   }
   return true;
 }
 
-function findHunkMatch(lines, sides, expected, searchCenter, maxFuzz) {
+function findHunkMatch(lines, noEol, sides, expected, searchCenter, maxFuzz) {
   const { oldLines, leadCtx, trailCtx } = sides;
   if (oldLines.length === 0) {
     const pos = Math.max(0, Math.min(expected, lines.length));
@@ -44,7 +44,7 @@ function findHunkMatch(lines, sides, expected, searchCenter, maxFuzz) {
       const cands = d === 0 ? [searchCenter] : [searchCenter - d, searchCenter + d];
       for (const pos of cands) {
         if (pos < 0 || pos + oldLines.length - skipBot > lines.length) continue;
-        if (matchAt(lines, oldLines, pos, skipTop, skipBot)) {
+        if (matchAt(lines, noEol, oldLines, pos, skipTop, skipBot)) {
           return { pos, offset: pos - expected, fuzz, skipTop, skipBot };
         }
       }
@@ -76,7 +76,7 @@ function applyAllHunks(lines, noEol, hunks, opts, headerOut) {
     const center = Math.max(0, expected + lastOffset);
     const m = (opts.isCreate && sides.oldLines.length === 0 && hunk.oldStart === 0 && work.length > 0)
       ? null
-      : findHunkMatch(work, sides, expected, center, opts.maxFuzz);
+      : findHunkMatch(work, curNoEol, sides, expected, center, opts.maxFuzz);
     if (!m) {
       const failLine = (sides.oldLines.length === 0 && hunk.oldStart === 0) ? 1 : (hunk.newStart > 0 ? hunk.newStart : 1) + lastOffset;
       if (!opts.silent) stdout += `Hunk #${idx + 1} FAILED at ${failLine}.\n`;
@@ -111,12 +111,12 @@ export function applyFilePatch(content, fp, opts) {
     const h0 = hunks[0];
     const s0 = hunkSides(h0);
     const exp0 = h0.oldStart > 0 ? h0.oldStart - 1 : 0;
-    if (s0.oldLines.length > 0 && !findHunkMatch(lines, s0, exp0, exp0, opts.maxFuzz)) {
+    if (s0.oldLines.length > 0 && !findHunkMatch(lines, noEol, s0, exp0, exp0, opts.maxFuzz)) {
       const rev = reverseFilePatch(fp);
       const rh0 = rev.hunks[0];
       const rs0 = hunkSides(rh0);
       const rexp0 = rh0.oldStart > 0 ? rh0.oldStart - 1 : 0;
-      if (findHunkMatch(lines, rs0, rexp0, rexp0, opts.maxFuzz)) {
+      if (findHunkMatch(lines, noEol, rs0, rexp0, rexp0, opts.maxFuzz)) {
         const label = opts.reversed ? "Unreversed" : "Reversed (or previously applied)";
         if (opts.forward) {
           return {

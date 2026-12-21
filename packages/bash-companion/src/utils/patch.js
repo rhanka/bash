@@ -207,7 +207,7 @@ export async function execPatch(args, ctx) {
     const headerOut = opts.silent ? extra : `${extra}${opts.dryRun ? "checking" : "patching"} file ${outName}${opts.output ? ` (read from ${target})` : ""}\n`;
     const res = applyFilePatch(cur.ok ? cur.text : "", curFp, { ...opts, isCreate: curCreate, force: opts.force || forcedRev, reversed: opts.reverse, headerOut });
     stdout += res.stdout;
-    if (curDelete && !opts.output && res.content.length > 0) {
+    if (curDelete && !opts.output && res.content.length > 0 && (forcedRev || (!res.ignored && res.failed.length === 0))) {
       if (!opts.silent) stdout += `Not deleting file ${target} as content differs from patch\n`;
       exitCode = Math.max(exitCode, 1);
     }
