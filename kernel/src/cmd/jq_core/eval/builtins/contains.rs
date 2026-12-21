@@ -82,7 +82,7 @@ impl Eval {
                 meter.iteration()?;
                 let (Some(&kb), Some(&ki)) = (keys.get(best), keys.get(i)) else { break };
                 let o = self.value_cmp(values, ki, kb, meter)?;
-                if (max && o == Ordering::Greater) || (!max && o == Ordering::Less) { best = i; }
+                if (max && o != Ordering::Less) || (!max && o != Ordering::Greater) { best = i; }
             }
             return Ok(values.array(aid).get(best).copied().unwrap_or(Value::Null));
         }
