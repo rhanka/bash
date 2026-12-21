@@ -279,26 +279,38 @@ fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is
     let (mut search_at, mut last_end, mut mnum, mut count, mut werr) = (0usize, 0usize, 0i64, 0u64, None);
     let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
     while search_at <= hay.len() {
-        let (full, caps) = if is_gensub {
+        let full = if is_gensub {
             match re.captures_at(hay, search_at, &b, &mut fwork) {
                 Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
                 Ok(None) => break,
-                Ok(Some(c)) => (c.full(), Some(c)),
+                Ok(Some(c)) => {
+                    let full = c.full();
+                    mnum += 1;
+                    if mode == 0 || mnum == mode {
+                        out.try_extend_from_slice(&hay[last_end..full.start]).map_err(Fail::Mem)?;
+                        expand_repl(repl, hay, full, Some(&c), st.limits.max_str, &b, &mut out)?;
+                        last_end = full.end; count += 1;
+                        if mode != 0 { break; }
+                    }
+                    full
+                }
             }
         } else {
             match re.find_at(hay, search_at, &b, &mut fwork) {
                 Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
                 Ok(None) => break,
-                Ok(Some(sp)) => (sp, None),
+                Ok(Some(full)) => {
+                    mnum += 1;
+                    if mode == 0 || mnum == mode {
+                        out.try_extend_from_slice(&hay[last_end..full.start]).map_err(Fail::Mem)?;
+                        expand_repl(repl, hay, full, None, st.limits.max_str, &b, &mut out)?;
+                        last_end = full.end; count += 1;
+                        if mode != 0 { break; }
+                    }
+                    full
+                }
             }
         };
-        mnum += 1;
-        if mode == 0 || mnum == mode {
-            out.try_extend_from_slice(&hay[last_end..full.start]).map_err(Fail::Mem)?;
-            expand_repl(repl, hay, full, caps.as_ref(), st.limits.max_str, &b, &mut out)?;
-            last_end = full.end; count += 1;
-            if mode != 0 { break; }
-        }
         search_at = if full.end > full.start { full.end }
             else if full.end == hay.len() { break; }
             else { full.end + next_utf8_recovery(&hay[full.end..]).1 };
@@ -348,21 +360,57 @@ fn copy_val(st: &mut State, strs: &[KBytes], v: Val) -> Res<KBytes> {
 fn slot_val(st: &mut State, bytes: &[u8]) -> Res<Val> { Ok(Val::Str(st.alloc_slot(bytes)?)) }
 
 #[inline(never)]
+fn run_sub(
+    st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pcount: u16,
+    e0: Option<Expr>, e2: Option<Expr>, av: &[Val], k: &mut usize,
+) -> Res<Val> {
+    if pcount < 2 { return Ok(Val::Num(0.0)); }
+    let strs = st.prog.strs.as_slice();
+    let tv = if matches!(e0, Some(Expr::Regex(_))) { None } else { let v = av.get(*k).copied(); *k += 1; v };
+    let pat = pat_of(st, e0, tv)?;
+    let rv = av.get(*k).copied().unwrap_or(Val::Uninit); *k += 1;
+    let repl = copy_val(st.st, strs, rv)?;
+    let fidx = if pcount >= 3 && matches!(e2, Some(Expr::Field(_))) {
+        let fv = av.get(*k).copied().unwrap_or(Val::Uninit); *k += 1; Some(to_num(st.st, st.prog, fv))
+    } else { None };
+    let hay = if pcount < 3 {
+        let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
+    } else if let Some(Expr::Var(vid)) = e2 {
+        copy_val(st.st, strs, st.st.vars[vid as usize])?
+    } else if let Some(idx) = fidx {
+        copy_val(st.st, strs, st.st.read_field(idx))?
+    } else { return Ok(Val::Num(0.0)); };
+    let mode = if bid == B_GSUB { 0 } else { 1 };
+    let (out, count) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
+    if count > 0 {
+        if pcount < 3 || fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
+        let sv = slot_val(st.st, out.as_slice())?;
+        let wr = if pcount < 3 { st.st.write_field(st.prog, 0.0, sv, &mut |u| st.runner.work(u)) }
+            else if let Some(Expr::Var(vid)) = e2 { st.st.write_var(st.prog, vid as usize, sv) }
+            else { st.st.write_field(st.prog, fidx.unwrap_or(0.0), sv, &mut |u| st.runner.work(u)) };
+        st.st.drop_val(sv);
+        wr?;
+    }
+    Ok(Val::Num(count as f64))
+}
+
+#[inline(never)]
+fn pat_of(cx: &mut Ctx<'_>, e: Option<Expr>, tv: Option<Val>) -> Res<KBytes> {
+    if let Some(Expr::Regex(rid)) = e {
+        let mut out = KBytes::new_in(cx.budget);
+        out.try_extend_from_slice(cx.prog.regexes[rid as usize].as_slice()).map_err(Fail::Mem)?;
+        return Ok(out);
+    }
+    copy_val(cx.st, cx.prog.strs.as_slice(), tv.unwrap_or(Val::Uninit))
+}
+
+#[inline(never)]
 fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pcount: u16, av: &[Val]) -> Res<Val> {
     let strs = st.prog.strs.as_slice();
-    let e0 = arg_expr(st, pstart, pcount, 0);
-    let e1 = arg_expr(st, pstart, pcount, 1);
-    let e2 = arg_expr(st, pstart, pcount, 2);
+    let (e0, e1, e2) = (arg_expr(st, pstart, pcount, 0), arg_expr(st, pstart, pcount, 1), arg_expr(st, pstart, pcount, 2));
     let mut k = 0usize;
+    if matches!(bid, B_SUB | B_GSUB) { return run_sub(st, vals, bid, pcount, e0, e2, av, &mut k); }
     let mut take = || -> Val { let v = av.get(k).copied().unwrap_or(Val::Uninit); k += 1; v };
-    let pat_of = |cx: &mut Ctx<'_>, e: Option<Expr>, tv: Option<Val>| -> Res<KBytes> {
-        if let Some(Expr::Regex(rid)) = e {
-            let mut out = KBytes::new_in(cx.budget);
-            out.try_extend_from_slice(cx.prog.regexes[rid as usize].as_slice()).map_err(Fail::Mem)?;
-            return Ok(out);
-        }
-        copy_val(cx.st, strs, tv.unwrap_or(Val::Uninit))
-    };
     match bid {
         B_LEN => {
             let n = if pcount == 0 { utf16_len(st.st.rec0.as_slice()) } else {
@@ -412,32 +460,6 @@ fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pco
             let tv = if matches!(e1, Some(Expr::Regex(_))) { None } else { Some(take()) };
             let pat = pat_of(st, e1, tv)?;
             Ok(Val::Num(do_match(st.st, hay.as_slice(), pat.as_slice(), st.runner)?))
-        }
-        B_SUB | B_GSUB => {
-            if pcount < 2 { return Ok(Val::Num(0.0)); }
-            let tv = if matches!(e0, Some(Expr::Regex(_))) { None } else { Some(take()) };
-            let pat = pat_of(st, e0, tv)?;
-            let repl = copy_val(st.st, strs, take())?;
-            let fidx = if pcount >= 3 && matches!(e2, Some(Expr::Field(_))) { Some(to_num(st.st, st.prog, take())) } else { None };
-            let hay = if pcount < 3 {
-                let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
-            } else if let Some(Expr::Var(vid)) = e2 {
-                copy_val(st.st, strs, st.st.vars[vid as usize])?
-            } else if let Some(idx) = fidx {
-                copy_val(st.st, strs, st.st.read_field(idx))?
-            } else { return Ok(Val::Num(0.0)); };
-            let mode = if bid == B_GSUB { 0 } else { 1 };
-            let (out, count) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
-            if count > 0 {
-                if pcount < 3 || fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
-                let sv = slot_val(st.st, out.as_slice())?;
-                let wr = if pcount < 3 { st.st.write_field(st.prog, 0.0, sv, &mut |u| st.runner.work(u)) }
-                    else if let Some(Expr::Var(vid)) = e2 { st.st.write_var(st.prog, vid as usize, sv) }
-                    else { st.st.write_field(st.prog, fidx.unwrap_or(0.0), sv, &mut |u| st.runner.work(u)) };
-                st.st.drop_val(sv);
-                wr?;
-            }
-            Ok(Val::Num(count as f64))
         }
         _ => {
             if pcount < 3 { return Ok(Val::Uninit); }
