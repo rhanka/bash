@@ -142,26 +142,34 @@ fn do_split(st: &mut State, aid: u32, hay: &[u8], sep: &[u8], is_re: bool, runne
     let mut count = 0u64;
     if is_re {
         let b = st.budget.clone();
-        if let Some(re) = cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, sep, &b)? {
+        if cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, sep, &b)?.is_none() {
+            push_arr_elem(st, aid, 1, hay)?;
+            return Ok(1.0);
+        }
+        let mut re_slot = core::mem::replace(&mut st.dyn_re, KVec::new_in(&b));
+        let mut r = Ok(0.0);
+        if let Some(re) = re_slot.get_mut(0) {
             let (mut last_end, mut search_at, mut werr) = (0usize, 0usize, None);
-            let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
-            loop {
-                if search_at > hay.len() { set_oob_for(st, hay)?; return Ok(0.0); }
-                match re.find_at(hay, search_at, &b, &mut fwork) {
-                    Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
-                    Ok(None) => { count += 1; push_arr_elem(st, aid, count, &hay[last_end..])?; return Ok(count as f64); }
-                    Ok(Some(sp)) => {
-                        search_at = if sp.end > sp.start { sp.end }
-                            else if sp.end == hay.len() { hay.len() + 1 }
-                            else { sp.end + next_utf8_recovery(&hay[sp.end..]).1 };
-                        count += 1; push_arr_elem(st, aid, count, &hay[last_end..sp.start])?;
-                        last_end = sp.end;
+            r = (|| -> Res<f64> {
+                loop {
+                    if search_at > hay.len() { set_oob_for(st, hay)?; return Ok(0.0); }
+                    let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+                    match re.find_at(hay, search_at, &b, &mut fwork) {
+                        Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                        Ok(None) => { count += 1; push_arr_elem(st, aid, count, &hay[last_end..])?; return Ok(count as f64); }
+                        Ok(Some(sp)) => {
+                            search_at = if sp.end > sp.start { sp.end }
+                                else if sp.end == hay.len() { hay.len() + 1 }
+                                else { sp.end + next_utf8_recovery(&hay[sp.end..]).1 };
+                            count += 1; push_arr_elem(st, aid, count, &hay[last_end..sp.start])?;
+                            last_end = sp.end;
+                        }
                     }
                 }
-            }
+            })();
         }
-        push_arr_elem(st, aid, 1, hay)?;
-        return Ok(1.0);
+        st.dyn_re = re_slot;
+        return r;
     }
     if sep.is_empty() {
         let mut i = 0usize;
