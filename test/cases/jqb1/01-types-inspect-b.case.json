@@ -18,23 +18,8 @@
     },
     {
       "replaceEnv": true,
-      "script": "jq -c '[(.o|keys),(.a|keys),(.n|keys),(.o|keys_unsorted)]'",
+      "script": "jq -c '.o as $o | .a as $a | [($o|keys),($a|keys),(.n|keys),($o|keys_unsorted),($o|has(\"a\")),($o|has(\"c\")),($a|has(1)),($a|has(-1)),($a|has(\"0\")),($a|has(-0.0)),($a|has(-0.1)),($a|has(-0.5)),($a|has(-0.9)),($a|has(0.9)),(\"a\"|in($o)),(1|in($a)),(5|in($a)),(-0.5|in($a)),(-0.0|in($a))]'",
       "stdin": "{\"o\":{\"b\":1,\"10\":2,\"2\":3,\"a\":4},\"a\":[10,20,30],\"n\":42}"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c 'has(\"a\"), has(\"c\")'",
-      "stdin": "{\"a\":null}"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c 'has(1), has(-1), has(\"0\")'",
-      "stdin": "[10,20]"
-    },
-    {
-      "replaceEnv": true,
-      "script": "jq -c '[(\"a\"|in({\"a\":1})),(1|in([10,20])),(5|in([10,20]))]'",
-      "stdin": "null"
     },
     {
       "replaceEnv": true,
@@ -43,13 +28,23 @@
     },
     {
       "replaceEnv": true,
-      "script": "jq -c '[flatten(null),flatten(false),flatten(true),flatten(\"\"),flatten(\"2\"),flatten(\"abc\"),flatten(\"0x2\"),flatten([2]),flatten([]),flatten([1,2]),flatten(2.7),flatten(-0),flatten(\"Infinity\"),(123|flatten({}))]'",
+      "script": "jq -c '[(\"1bc\"|startswith(1)),(\"nullbc\"|startswith(null)),(\"truebc\"|startswith(true)),(\"0bc\"|startswith(-0)),(\"abc\"|startswith([\"a\"])),(\"a,bc\"|startswith([\"a\",\"b\"])),(\"a,bc\"|startswith([[\"a\"],[\"b\"]])),(\"abc\"|startswith([])),(\"1,,2c\"|startswith([1,null,2])),(\"ab1\"|endswith(1)),(\"1bc\"|ltrimstr(1)),(\"nullbc\"|ltrimstr(null)),(\"a,babc\"|ltrimstr([\"a\",\"b\"])),(\"abtrue\"|rtrimstr(true)),([\"a\",\"b\"]|join([\"-\"])),([\"a\",\"b\"]|join([1,2])),([\"a\",\"b\"]|join([])),([\"a\",\"b\"]|join([1,null,2])),([\"a\",\"b\"]|join([[1],[2]])),([\"a\",\"b\"]|join(true)),([\"a\",\"b\"]|join(null)),(\"a-,+b\"|split([\"-\",\"+\"])),(\"ab\"|split([])),(\"a,b\"|split([null])),(\"a1b\"|split(1)),(\"atrueb\"|split(true)),([{\"key\":[\"a\"],\"value\":1},{\"key\":[\"a\",\"b\"],\"value\":0},{\"key\":[],\"value\":2},{\"key\":[[\"a\"],[\"b\"]],\"value\":3},{\"key\":-0,\"value\":4}]|from_entries),(123|startswith({})),(123|endswith({})),(123|ltrimstr({})),(123|rtrimstr({})),(123|join({})),(123|split({})) ,(try (\"abc\"|startswith({\"a\":1})) catch .),(try (\"abc\"|ltrimstr({\"a\":1})) catch .),(try ([\"a\"]|join({\"s\":\"-\"})) catch .),(try (\"abc\"|split({\"a\":1})) catch .),(try ([{\"key\":{\"a\":1},\"value\":1}]|from_entries) catch .),(try (\"abc\"|startswith([{},1])) catch .)]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[flatten(null),flatten(false),flatten(true),flatten(\"\"),flatten(\"2\"),flatten(\"abc\"),flatten(\"0x2\"),flatten([2]),flatten([]),flatten([1,2]),flatten([null,2]),flatten([[],2]),flatten(2.7),flatten(-0),flatten(\"Infinity\"),(123|flatten({}))]'",
       "stdin": "[[1,[2,[3]]]]"
     },
     {
       "replaceEnv": true,
       "script": "jq -c 'flatten({})'",
       "stdin": "[[1,[2]]]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'startswith({\"a\":1})'",
+      "stdin": "\"abc\""
     }
   ]
 }
