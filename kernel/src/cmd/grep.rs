@@ -1209,7 +1209,7 @@ impl GrepFrame {
         }
         if self.opts.ctx_active() && (scan.after_left > 0 || self.opts.ctx_before.pos() > 0) {
             if scan.after_left > 0 { scan.materialize_line(borrowed)?; }
-            return self.on_line_unselected(ctx, scan, line_num, max_arr);
+            self.on_line_unselected(ctx, scan, line_num, max_arr)?;
         }
         Ok(None)
     }
@@ -1254,13 +1254,13 @@ impl GrepFrame {
         Ok(())
     }
 
-    fn on_line_unselected(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, max_arr: u64) -> Result<Option<CmdPoll>, Fail> {
-        if !self.opts.ctx_active() { return Ok(None); }
+    fn on_line_unselected(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, max_arr: u64) -> Result<(), Fail> {
+        if !self.opts.ctx_active() { return Ok(()); }
         if scan.after_left > 0 {
             scan.after_left -= 1;
             scan.last_printed = line_num;
             scan.bump_record(ctx, max_arr)?;
-            return self.append_line(ctx, &scan.name, line_num, &scan.line_buf, b"-").map(|()| None);
+            return self.append_line(ctx, &scan.name, line_num, &scan.line_buf, b"-");
         }
         let bcap = self.opts.ctx_before.pos();
         if bcap > 0 {
@@ -1274,12 +1274,13 @@ impl GrepFrame {
                 scan.before_first_ln += 1;
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     fn on_line_matched(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, matched: bool, max_arr: u64, b: &Budget) -> Result<Option<CmdPoll>, Fail> {
         if !(matched ^ self.opts.invert_match) {
-            return self.on_line_unselected(ctx, scan, line_num, max_arr);
+            self.on_line_unselected(ctx, scan, line_num, max_arr)?;
+            return Ok(None);
         }
         self.any_selected = true;
         scan.selected_count += 1;
