@@ -1177,7 +1177,7 @@ mod tests {
         }
         // Pool stays bounded across repeated string builtin calls.
         let budget = Budget::root(crate::mem::LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
-        let src = b"BEGIN { s=\"a1b2\"; for(i=0;i<500;i++) { t=tolower(toupper(substr(gensub(/[0-9]/,\"X\",\"g\",s),1,4))); n=split(t,a,\"\"); m=match(t,/X/); } print n,m }";
+        let src = b"BEGIN { s=\"a1b2\"; for(i=0;i<500;i++) { t=tolower(toupper(substr(gensub(/[0-9]/,\"X\",\"g\",s),1,4))); n=split(t,a,\"\"); m=match(t,/x/); } print n,m }";
         let (code, out, err) = run_sources(src, &[], &budget, &caps);
         if (code, out.as_slice(), err.as_slice()) != (0, b"4 2\n", b"") {
             return Err(format!("loop failed: {code} {out:?} {err:?}"));
