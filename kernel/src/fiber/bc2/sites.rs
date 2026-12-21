@@ -1359,4 +1359,36 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn bc2_sites_r3_review_regressions() -> Result<(), &'static str> {
+        let budget = Budget::root(LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
+        let run = |src: &str| Report::analyze(src.as_bytes(), 1 << 20, &budget, &mut |_| Ok(()));
+        // F1: array literal directly followed by a word stays one assignment word.
+        for src in ["a=(1 2)pwd", "a=(1 2)echo", "a=(1 2)ls", "a=()pwd", "a=(1)pwd", "a=(1 2)!(a)", "a=(1 2)\\)"] {
+            let r = run(src).map_err(|_| src)?;
+            if r.opaque || r.pilot || !r.sites.is_empty() { return Err(src); }
+        }
+        for bad in ["a=(1 2)$(pwd)", "a=(1 2)$((1+2))", "a=(1 2)a=(3 4)pwd"] {
+            if !matches!(run(bad), Err(Error::Parser { .. })) { return Err(bad); }
+        }
+        let r = run("arr=(x y)mcp_read k").map_err(|_| "arr_adj_cmd")?;
+        if !r.opaque || r.sites.len() != 1 || r.sites.first().is_none_or(|s| s.name.as_deref() != Some(b"k") || !s.indeterminate) { return Err("arr_adj_cmd"); }
+        let r = run("a=(1 2)`pwd`").map_err(|_| "arr_adj_bt")?;
+        if r.opaque || r.sites.len() != 1 || r.sites.first().is_none_or(|s| s.name.as_deref() != Some(b"pwd")) { return Err("arr_adj_bt"); }
+        // F2: pipe into a redirection-only stage clears after_op before another pipe.
+        for (src, n) in [("pwd | 2>&1 | cat", 2), ("pwd | 2>&1 |", 1), ("pwd | > /scratch/x | cat", 2), ("pwd | &> x | cat", 2), ("pwd | 2>&1 | 3>&2 |", 1)] {
+            let r = run(src).map_err(|_| src)?;
+            if r.opaque || r.pilot || r.sites.len() != n { return Err(src); }
+        }
+        // F3: lex errors take precedence over ANALYSIS_ARGV=64; parse errors keep limit.
+        let pfx = ["echo ".into(), "a ".repeat(64)].concat();
+        for tail in ["`", "'", "\"", "$(", "${", "$((", "a=(1"] {
+            if !matches!(run(&[pfx.as_str(), tail].concat()), Err(Error::Parser { .. })) { return Err(tail); }
+        }
+        for tail in ["", "| |", "&&", ";;"] {
+            if !matches!(run(&[pfx.as_str(), tail].concat()), Err(Error::Work)) { return Err("argv_lim"); }
+        }
+        Ok(())
+    }
 }

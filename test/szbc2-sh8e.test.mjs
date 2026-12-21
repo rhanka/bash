@@ -165,10 +165,27 @@ const R2_FINDINGS = [
     "a=" + "(".repeat(65) + "1" + ")".repeat(65),
   ]],
   ["Note 7 unclosed POSIX bracket", ["echo ${x:-[[:$a]}", "echo ${x:-[[.$a]}", "echo ${x:-[[=$a]}", "echo ${x:-[[:digit:]$a]}", "[[ a =~ [[:$a] ]]", "[[ a =~ [[:digit:]][b$c] ]]"]],
+  ["R3 F1 array adjacent word", [
+    "a=(1 2)pwd", "a=(1 2)$(pwd)", "arr=(x y)mcp_read k", "a=(1 2)echo", "a=(1 2)echo hi",
+    "a=(1 2)time pwd", "a=(1 2){ pwd; }", "a=(1 2)[[ a == b ]]", "a=(1 2)cat f", "a=(1 2)ls",
+    "a=(1 2)$x", "a=(1 2){a,b}", "a=(1 2)*", "a=(1 2)[a]", "a=()pwd", "a=(1)pwd", "a=(1 2)`pwd`",
+    "a=(1 2)a=(3 4)pwd", "a=(1|2)pwd", "a[0]=(1 2)pwd", "a[0]=(1 2)$(pwd)", "a=(1 2)\\)",
+    "a=(1 \"2)\" 3)pwd", "a=($(echo x))pwd", "a=(1 2)$((1+2))", "a=(" + "1 ".repeat(600) + ")pwd",
+  ]],
+  ["R3 F2 pipe redir-only stage", [
+    "pwd | 2>&1 | cat", "pwd | 2>&1 |", "pwd | > /scratch/x | cat", "echo hi | 2>&1 | cat",
+    "pwd | &> x | cat", "pwd | 2>&1 | 3>&2 |", "pwd |& 2>&1 | cat", "pwd | {fd}>x | cat",
+    "pwd | >(cat) | cat", "pwd | 2>&1\n! pwd", "pwd | 2>&1\ntime pwd",
+  ]],
+  ["R3 F3 argv64 error precedence", [
+    "echo " + "a ".repeat(64) + "`", "echo " + "a ".repeat(64) + "'", "echo " + "a ".repeat(64) + "\"",
+    "echo " + "a ".repeat(64) + "$(", "echo " + "a ".repeat(64) + "${", "echo " + "a ".repeat(64) + "$((",
+    "echo " + "a ".repeat(64) + "a=(1", "echo " + "a ".repeat(64) + "| |", "echo " + "a ".repeat(64),
+  ]],
 ];
 
 for (const [label, rows] of R2_FINDINGS) {
-  test(`SH8e R2 ${label} matches shipped report`, () => {
+  test(`SH8e ${label.startsWith("R3 ") ? label : `R2 ${label}`} matches shipped report`, () => {
     const is = makeInst(shippedMod);
     const ic = candMod ? makeInst(candMod) : null;
     for (const s of rows) {
