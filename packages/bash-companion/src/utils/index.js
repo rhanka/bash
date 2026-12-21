@@ -1,4 +1,4 @@
-// Utility commands: cmp, realpath, unlink, install, dd, xxd, shuf, sha512sum, bc, unzip, patch (trusted: false).
+// Utility commands: cmp, realpath, unlink, install, dd, xxd, shuf, sha512sum, bc, zstd, unzstd, zstdcat, unzip, patch (trusted: false).
 import { execBc } from "./bc.js";
 import { execCmp } from "./cmp.js";
 import { execDd } from "./dd.js";
@@ -10,6 +10,7 @@ import { execShuf } from "./shuf.js";
 import { execUnlink } from "./unlink.js";
 import { execUnzip } from "./unzip.js";
 import { execXxd } from "./xxd.js";
+import { execUnzstd, execZstd, execZstdcat } from "./zstd.js";
 
 const EXECUTORS = Object.freeze({
   cmp: execCmp,
@@ -21,6 +22,9 @@ const EXECUTORS = Object.freeze({
   shuf: execShuf,
   sha512sum: execSha512sum,
   bc: execBc,
+  zstd: execZstd,
+  unzstd: execUnzstd,
+  zstdcat: execZstdcat,
   unzip: execUnzip,
   patch: execPatch,
 });

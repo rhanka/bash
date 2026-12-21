@@ -5,5 +5,8 @@
   "type": "module",
   "devDependencies": {
     "just-bash": "3.6.0"
+  },
+  "overrides": {
+    "undici": "7.30.1"
   }
 }

@@ -246,7 +246,7 @@ impl Ast {
         parser::parse_script(source, max_heredoc_size, budget, work, DEPTH_CAP)
     }
 
-    #[cfg(any(test, target_arch = "wasm32"))]
+    #[cfg(any(test, all(target_arch = "wasm32", not(feature = "bc2"))))]
     pub(super) fn parse_analysis(
         source: &[u8],
         max_heredoc_size: u64,
