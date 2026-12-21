@@ -9,7 +9,7 @@ import { UTIL_COMMAND_NAMES } from "../packages/bash-companion/src/utils/index.j
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC_DIR = join(ROOT, "packages/bash-companion/src");
-const UTILS = ["cmp", "realpath", "unlink", "install", "dd", "xxd", "shuf", "sha512sum", "bc", "zstd", "unzstd", "zstdcat"];
+const UTILS = ["cmp", "realpath", "unlink", "install", "dd", "xxd", "shuf", "sha512sum", "bc", "zstd", "unzstd", "zstdcat", "unzip"];
 
 function listJsFiles(dir) {
   const files = [];
@@ -36,7 +36,7 @@ test("PR 4 registers cmp, realpath, unlink, install as lazy untrusted descriptor
     assert.equal("execute" in cmd, false);
   }
   assert.deepEqual(utilCommands({ include: ["cmp", "install"] }).map((c) => c.name), ["cmp", "install"]);
-  assert.deepEqual(utilCommands({ exclude: ["unlink"] }).map((c) => c.name), ["cmp", "realpath", "install", "dd", "xxd", "shuf", "sha512sum", "bc", "zstd", "unzstd", "zstdcat"]);
+  assert.deepEqual(utilCommands({ exclude: ["unlink"] }).map((c) => c.name), ["cmp", "realpath", "install", "dd", "xxd", "shuf", "sha512sum", "bc", "zstd", "unzstd", "zstdcat", "unzip"]);
   const eager = utilCommands({ include: ["cmp"], eager: true });
   assert.equal(eager[0].trusted, false);
   assert.equal(typeof eager[0].execute, "function");
