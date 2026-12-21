@@ -36,8 +36,8 @@ parsing a prelude on every invocation).
 |---|---|---:|---:|---:|
 | **PR 1 (merged)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
 | **PR 2 (merged)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | 618 new (993 diff) | +6,645 B (measured) |
-| **PR 3 (this PR)** | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | 692 new (967 diff) | +4,313 B (measured) |
-| PR 4 | Math & IEEE-754 classification builtins | 12 | ~250-350 | ~+1.5-3 KB |
+| **PR 3 (merged)** | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | 692 new (967 diff) | +4,313 B (measured) |
+| **PR 4 (this PR)** | Math & IEEE-754 classification builtins (`floor`, `sqrt`, `pow`, `log`, `infinite`, `nan`, `isinfinite`, `isnan`, `isnormal`, `frexp`, `ldexp`, `significand`) | 12 | 316 new (459 diff) | +1,436 B (measured) |
 | PR 5 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
 | **Total** | | **122** | | **~+22-35 KB** |
 
@@ -127,3 +127,14 @@ parsing a prelude on every invocation).
 - `until`/`while` use standard jq truthiness (`null`/`false` falsy; numbers including `0`/`1` are truthy — `while(.; .+1)` stops on strings/arrays/objects because `x + 1` evaluates to `null`) and take the first output of `update` (stopping if empty; `until` emits `cur` on empty `update`); `repeat` stops on `empty` (not `null`); `recurse_down` (0-arg) emits `null` too.
 - `walk(f)` runs bottom-up: on nested scalars it evaluates `f` (propagating errors) and discards the return value, keeping the original scalar (matching just-bash 3.6.0, unlike jq's `def walk(f)` which keeps `f`'s output); on arrays/objects it keeps the first output (unchanged on nested empty, `null` on root empty), and on scalar roots it keeps the first output (`null` on empty).
 - `pick` rebuilds nested containers over literal field/non-negative integer index chains (`pick(.)` returns the input via copy-on-write on mutation; `pick(empty)` returns `null`; conflicting container types error with `Cannot index array with string` / `Cannot index object with number`; negative indices, non-integer numeric indices noted in `V125`, slices, and `[]` return input unchanged).
+
+## PR 4 oracle-verified edge semantics
+
+- `floor`, `sqrt`, `log`, `frexp`, and `significand` return `null` on non-numeric inputs; `sqrt` uses a `no_std` correctly rounded `u128` integer square root in `kernel/src/num/math.rs`, which also shares `ln_f64`, `exp_f64`, `log2_f64`, `ldexp_f64`, and `pow_f64` with `awk`.
+- `infinite` and `nan` have `type == "number"`, render as `"null"` in `tostring`/`tojson`, and compare equal to each other and `null` via `comparable()`.
+- Host-language (JS) quirks reproduced byte-for-byte from `just-bash` 3.6.0 (differing from the jq 1.7 manual):
+  - `isinfinite` returns `true` for `infinite`, `-infinite`, and `nan` (`typeof v === "number" && !Number.isFinite(v)`).
+  - `isnormal` returns `true` for subnormals (`5e-324`, `2.225073858507201e-308`) as well as normal finite non-zero numbers (`Number.isFinite(v) && v !== 0`).
+  - `frexp` uses `e = floor(log2(|x|)) + 1` and `m = x / 2^e`, overflowing `2^e` to `Infinity` so `1e308` yields `[0, 1024]` and `1.7976931348623157e308` yields `[0, 1025]`; `significand` returns `null` on `0`/`-0` and `0` near `Number.MAX_VALUE` (`1.7976931348623155e308`, `1.7976931348623157e308`).
+  - `frexp` on non-finite numbers returns `[x, x]` (`infinite` -> two infinities, `nan` -> two NaNs).
+  - `ldexp` takes the pipeline input as mantissa and its first argument as exponent (coerced via `to_num`, supporting fractional exponents via `exp2_frac` and ignoring extra arguments); `pow(x; y)` takes two filter arguments (first output each, returning `null` on non-numbers, empty, or missing arguments).
