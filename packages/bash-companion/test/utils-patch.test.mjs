@@ -318,3 +318,19 @@ test("patch unlinks default .rej symlinks and refuses .orig and -r symlinks", as
   await b5.fs.mkdir("/home/user/a.txt.orig");
   assert.deepEqual([(await b5.exec("patch -p1", { stdin: diff })).exitCode, (await b5.exec("patch -p1", { stdin: diff })).stderr], [2, "patch: **** Can't create file a.txt.orig : Is a directory\n"]);
 });
+
+test("patch checks no-newline markers against target EOF state", async () => {
+  const mod = "--- a/a.txt\n+++ a/a.txt\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+B\n\\ No newline at end of file\n", del = "--- a/a.txt\n+++ /dev/null\n@@ -1 +1,0 @@\n-a\n\\ No newline at end of file\n";
+  for (const [args, file, diff, code, want, match] of [
+    ["-p1", "a\nb\n", mod, 1, "a\nb\n", /Hunk #1 FAILED at 1\./], ["-p1 -f", "a\nb\n", mod, 1, "a\nb\n", /Hunk #1 FAILED at 1\./], ["-p1 -N", "a\nb\n", mod, 1, "a\nb\n", /Hunk #1 FAILED at 1\./],
+    ["-p1", "a\n", del, 1, "a\n", /^(?!.*Not deleting).*Reversed/s], ["-p1 -N", "a\n", del, 1, "a\n", /^(?!.*Not deleting).*Skipping patch/s], ["-p1 -f", "a\n", del, 1, "a\n", /^(?!.*Not deleting).*FAILED at 1/s],
+    ["-p1", "a\nb", "--- a/a.txt\n+++ a/a.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n", 1, "a\nb", /FAILED at 1/], ["-p1", "a\nb\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,2 +1,2 @@\n a\n b\n\\ No newline at end of file\n", 1, "a\nb\n", /FAILED at 1/],
+    ["-p1", "a\nb\nc\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n\\ No newline at end of file\n", 0, "a\nB\nc\n", /with fuzz 1/], ["-p1", "a\nb\nc", "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n", 0, "a\nB\nc", /with fuzz 1/],
+  ]) { const b = makeBash({ files: { "a.txt": file } }); const r = await b.exec(`patch ${args}`, { stdin: diff }); assert.equal(r.exitCode, code); assert.equal(await read(b, "a.txt"), want); assert.match(r.stdout, match); }
+});
+test("patch pads up to 3 missing trailing context lines at EOF", async () => {
+  for (const [args, file, diff, code, want, match, rej] of [
+    ["-p1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,5 +1,5 @@\n 1\n-2\n+two\n 3\n", 0, "1\ntwo\n3\n", /at 1 with fuzz 2\./], ["-p1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,4 +1,4 @@\n 1\n-2\n+two\n 3\n", 0, "1\ntwo\n3\n", /at 1 with fuzz 1\./], ["-p1", "0\n1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,5 +1,5 @@\n 1\n-2\n+two\n 3\n", 0, "0\n1\ntwo\n3\n", /at 2 with fuzz 2 \(offset 1 line\)\./], ["-p1 -F0", "1\n2\n3\n\n\n\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,6 +1,6 @@\n 1\n-2\n+two\n 3\n", 0, "1\ntwo\n3\n\n\n\n", /^patching file a\.txt\n$/],
+    ["-p1", "1\n2\n3\n4\n5\n6\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,6 +1,6 @@\n 1\n-2\n+two\n 3\n", 1, "1\n2\n3\n4\n5\n6\n", /FAILED at 1/, " 3\n \n \n \n"], ["-p1", "1\n2\n3\n4\n5\n6\n7\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,7 +1,7 @@\n 1\n-2\n+two\n 3\n", 2, "1\n2\n3\n4\n5\n6\n7\n", /patching file/], ["-p1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,2 @@\n-2\n", 0, "1\n3\n", /at 2 with fuzz 2 \(offset 1 line\)\./], ["-p1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,2 +1,3 @@\n+x\n", 0, "x\n1\n2\n3\n", /at 1 with fuzz 2\./], ["-p1 -F1", "1\n2\n3\n", "--- a/a.txt\n+++ a/a.txt\n@@ -1,2 +1,3 @@\n+x\n", 1, "1\n2\n3\n", /FAILED at 1/],
+  ]) { const b = makeBash({ files: { "a.txt": file } }); const r = await b.exec(`patch ${args}`, { stdin: diff }); assert.equal(r.exitCode, code); assert.equal(await read(b, "a.txt"), want); assert.match(r.stdout, match); if (rej) assert.ok((await read(b, "a.txt.rej")).endsWith(rej)); }
+});
