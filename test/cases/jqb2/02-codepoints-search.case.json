@@ -1,0 +1,8 @@
+{"id":"jqb2/02-codepoints-search","title":"jq PR 2 codepoints and search","cwd":"/","env":{"TZ":"UTC"},"steps":[
+{"replaceEnv":true,"script":"jq -c '[(.a[]|ascii),(.e[]|explode),(.i[]|implode),([null,true,[1],{\"a\":1},\"a\"]|map(try([.]|implode)catch.))]'","stdin":"{\"a\":[\"abc\",\"\",\"😀\",65],\"e\":[\"aé😀\",\"\",42],\"i\":[[97,233,128512],[1114112],[-1],[55296],[]]}"},
+{"replaceEnv":true,"script":"jq -c implode","stdin":"42"},
+{"replaceEnv":true,"script":"jq -c implode","stdin":"[65,\"x\"]"},
+{"replaceEnv":true,"script":"jq -c '[(\"abcabc\"|index(\"bc\"),index(\"z\"),index(\"\")),(\"😀b\"|index(\"b\")),([1,2,3,2]|index(2),index([2,3]),index([]),index(9)),(42|index(1)),(\"abcabc\"|rindex(\"bc\"),rindex(\"z\"),rindex(\"\")),(\"😀b\"|rindex(\"b\")),([1,2,3,2,3]|rindex(2),rindex([2,3]),rindex([]),rindex(9)),(42|rindex(1))]'","stdin":"null"},
+{"replaceEnv":true,"script":"jq -c '[(\"ababa\"|indices(\"aba\")),(\"aaaa\"|indices(\"aa\")),(\"abc\"|indices(\"z\")),(\"😀b\"|indices(\"b\")),([1,1,1]|indices([1,1]),indices(1),indices([])),(42|indices(1))]'","stdin":"null"},
+{"replaceEnv":true,"script":"jq -c 'indices(\"\")'","stdin":"\"ab\""}
+]}

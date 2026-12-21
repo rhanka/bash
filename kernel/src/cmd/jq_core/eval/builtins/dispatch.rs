@@ -65,7 +65,10 @@ impl Eval {
                 self.emit(v)?;
             }
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
-            | Contains | Inside | Flatten | Add => self.arg_op(b, args, prog, values, meter)?,
+            | Contains | Inside | Flatten | Add | Index | RIndex | Indices => self.arg_op(b, args, prog, values, meter)?,
+            AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
+            | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
+            Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,
             Map | MapValues | WithEntries => self.map_op(b, args, prog, values, meter)?,
             Any | All => self.any_all(b, args, prog, values, meter)?,
             First | Last => self.first_last(b, args, prog, values, meter)?,
@@ -103,6 +106,7 @@ impl Eval {
                 let units = count_units(tmp.as_slice()) as u32;
                 Ok(Value::Text(values.try_text(tmp.as_slice(), units)?))
             }
+            Builtin::Index | Builtin::RIndex | Builtin::Indices => self.search_op(b, arg, values, meter),
             Builtin::Split => {
                 let Value::Text(src) = input else { return Ok(Value::Null) };
                 let sep = self.js_string(values, arg, meter)?;

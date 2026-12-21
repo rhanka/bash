@@ -34,13 +34,12 @@ parsing a prelude on every invocation).
 
 | PR | Builtins | Count | Est. LOC | Est. gzip delta |
 |---|---|---:|---:|---:|
-| **PR 1 (this PR)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
-| PR 2 | Remaining helpers, search, control & structural combinators | 21 | ~450-650 | ~+3-5 KB |
-| PR 3 | Format strings (`@*`), `ascii`, codepoint conversions | 12 | ~400-550 | ~+3-5 KB |
-| PR 4 | Regex string builtins (`test`, `match`, `capture`, `scan`, `sub`, `gsub`, `splits`) | 7 | ~400-700 | ~+3-6 KB |
-| PR 5 | Math & IEEE-754 classification builtins | 12 | ~250-350 | ~+1.5-3 KB |
-| PR 6 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
-| **Total** | | **122** | | **~+19-33 KB** |
+| **PR 1 (merged)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
+| **PR 2 (this PR)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | 618 new (993 diff) | +6,645 B (measured) |
+| PR 3 | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | ~400-550 | ~+3-5 KB |
+| PR 4 | Math & IEEE-754 classification builtins | 12 | ~250-350 | ~+1.5-3 KB |
+| PR 5 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
+| **Total** | | **122** | | **~+22-35 KB** |
 
 ### PR 1 — Core high-usage builtins (57)
 
@@ -56,27 +55,26 @@ parsing a prelude on every invocation).
 - **HOF / streams / paths (13):** `map`, `map_values`, `add`, `any`, `all`, `range`, `first`,
   `last`, `nth`, `limit`, `recurse`, `paths`, `leaf_paths`
 
-### PR 2 — Remaining helpers, search & control (21)
+### PR 2 — Format strings, codepoints, search & regex (22)
 
-`toboolean`, `trim`, `ltrim`, `rtrim`, `index`, `rindex`, `indices`, `bsearch`, `IN`, `INDEX`,
-`isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`,
-`transpose`, `pick`, `isvalid`.
+- **Format strings (9):** `@base64`, `@base64d`, `@csv`, `@tsv`, `@sh`, `@uri`, `@html`, `@json`,
+  `@text` (just-bash 3.6.0 rejects `@fmt "..."` interpolation as a parse error).
+- **Codepoints (3):** `ascii`, `explode`, `implode`.
+- **Search (3):** `index`, `rindex`, `indices`.
+- **Regex (7):** `test`, `match`, `capture`, `scan`, `sub`, `gsub`, `splits` (reuses `crate::regex`).
+- **Edge fix:** `tonumber` normalizes `-0` to `0` (`ltrimstr`/`rtrimstr` coercion already landed in PR 1).
 
-### PR 3 — Format strings & codepoints (12)
+### PR 3 — Remaining helpers & control (18)
 
-`@base64`, `@base64d`, `@csv`, `@tsv`, `@sh`, `@uri`, `@html`, `@json`, `@text`, `ascii`,
-`explode`, `implode`.
+`toboolean`, `trim`, `ltrim`, `rtrim`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`,
+`while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`.
 
-### PR 4 — Regex builtins (7)
-
-`test`, `match`, `capture`, `scan`, `sub`, `gsub`, `splits`.
-
-### PR 5 — Math & float classification (12)
+### PR 4 — Math & float classification (12)
 
 `floor`, `sqrt`, `pow`, `log`, `infinite`, `nan`, `isinfinite`, `isnan`, `isnormal`, `frexp`,
 `ldexp`, `significand`.
 
-### PR 6 — Dates, streams & introspection (13)
+### PR 5 — Dates, streams & introspection (13)
 
 `now`, `todate`, `fromdate`, `gmtime`, `mktime`, `strftime`, `strptime`, `tostream`,
 `fromstream`, `truncate_stream`, `builtins`, `debug`, `input_line_number`.
@@ -103,3 +101,18 @@ parsing a prelude on every invocation).
 - Zero-arg user `def`s shadow builtins (parameterized calls dispatch builtins before `user_call`, matching the oracle).
 - String collation in `sort`/`sort_by`/`min`/`max`/`min_by`/`max_by`/`unique_by` uses UTF-16 code units (`V115`, sandbox — no host locale tables).
 - `range` coerces non-numeric start/end/step arguments to numbers (`V116`, upstream-defect — JS `+` quirk on raw start/string step).
+
+## PR 2 oracle-verified edge semantics
+
+- `@base64`/`@uri`/`@html`/`@sh` return `null` on non-string; `@base64d` normalizes `-_`, ignores
+  non-alphabet bytes, maps invalid UTF-8 to U+FFFD, returns `""` on invalid input.
+- `@csv`/`@tsv` return `null` on non-array and render cells via JS stringification (`null` -> `""`,
+  objects error with `Cannot convert object to primitive value`); `@tsv` leaves `\` and `\r` unescaped.
+- `just-bash` 3.6.0 rejects `@fmt "..."` string interpolation as a parse error (`Unexpected token STRING`).
+- `ascii` returns the first UTF-16 code unit; `implode` replaces out-of-range/surrogates with U+FFFD.
+- `index`/`rindex`/`indices` use UTF-16 offsets on strings; `index("")` on `""` returns `null`; `indices("")` exits 5 with `Invalid array length`.
+- `match` returns the first match only (even with `"g"`) with `captures[].offset = null` and `name = null`.
+- `capture` omits unmatched optional groups; `scan` emits `null` for unmatched capture slots and `""` for repeated groups that matched empty.
+- `splits` discards results on a zero-length match at end-of-string (non-EOF zero-width matches such as `^` and `\B` split normally); `sub`/`gsub` strip `\` before any byte (keeping trailing `\`), expand `$0`..`$N` to the longest digit run `<= captureCount` after leading zeros (full match + rest when out of range; `$$`/`$&` stay literal), expand `${name}` for existing group names (unmatched -> `""`, unknown/unterminated -> literal), and return input unchanged on invalid regex.
+- `implode` emits `number (null) can't be imploded, unicode codepoint needs to be numeric` for non-string, non-numeric elements (matching just-bash 3.6.0).
+- `split/2` ignores flags and splits literally; `tojson` emits `"0"` for `-0`.
