@@ -38,7 +38,7 @@
     "l14a-s7/95-persistent-input": "V108",
     "l16a1-s11/40-bzip-vector": "V106",
     "glob-brace-parity/div-brace-escaped-comma": "V109",
-    "l14a-s6-fix/01-reserved-dispatch": "V127"
+    "l14a-s6-fix/01-reserved-dispatch": "V130"
   },
   "divergences": {
     "V11": "sandbox",
@@ -113,6 +113,6 @@
     "V114": "sandbox",
     "V115": "sandbox",
     "V116": "upstream-defect",
-    "V127": "kernel-divergence"
+    "V130": "kernel-divergence"
   }
 }

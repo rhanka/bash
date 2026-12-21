@@ -1190,7 +1190,7 @@ mod tests {
             ("{ OFS=\":\"; n=sub(\"[\",\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:2:[a1 b2]\n", "")),
             // B2: unary operators directly after $.
             ("{ x=3; print \"[\" $-1 \"]\", \"[\" $+1 \"]\", \"[\" $!0 \"]\", \"[\" $--x \"]\", x, \"[\" $-1+2 \"]\", \"[\" $$-1 \"]\"; $-1=\"z\"; print NF, \"[\" $0 \"]\" }", "a1 b2\n", (0, "[] [a1] [a1] [b2] 2 [2] [a1 b2]\n2 [a1 b2]\n", "")),
-            // B3a: astral surrogate-half rendering emits U+FFFD (V126).
+            // B3a: astral surrogate-half rendering emits U+FFFD (V129).
             ("BEGIN { n=split(\"a😀b\",a,\"\"); print n, length(a[2]), a[2]==\"\u{fffd}\", a[3]==\"\u{fffd}\", substr(\"a😀b\",2,1)==\"\u{fffd}\" }", "", (0, "4 1 1 1 1\n", "")),
         ])?;
         for fn_name in ["exp", "log", "sin", "cos", "atan2", "rand", "srand"] {
