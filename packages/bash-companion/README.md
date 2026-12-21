@@ -184,6 +184,11 @@ Intentional divergences from Info-ZIP UnZip 6.00:
 8. `--help`, `--version` (`0.0.0`), and usage errors on invalid option / no args
    emit compact companion text with matching exit codes (`0` / `10`).
 
+## Commands in PR 10a (zstd decoder core and CLI)
+
+- `zstd`, `unzstd`, `zstdcat` — `-d`/`--decompress`, `-c`/`--stdout`, `-o FILE`, `-f`/`--force`, `-k`/`--keep`, `--rm`, `-q`/`--quiet`, `-t`/`--test`, `-h`/`-H`/`--help`, `-V`/`--version`. Pure JS RFC 8878 core (reverse bits, FSE, Huffman 1/4-stream, XXH64), frame headers, skippable/multi-frame streams, raw/RLE blocks, checksum, output cap, and 128 MiB window cap (matches host zstd). Compression without `-d`/`-t` exits `1` before side effects.
+- Remaining for PR 10b: compressed blocks (literals, sequence FSE, repeat offsets, match copy) and compressed host vectors.
+
 ## Known differences vs in-kernel wrappers
 
 Because prefix wrappers re-enter the shell through `ctx.exec`:
