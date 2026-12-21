@@ -278,17 +278,29 @@ test("[[ argument does not corrupt cond_depth and for-loop respects readonly var
 test("linear-time lookahead in dparen, arith_subst, brace, extglob, and subscript scans (work-bounded and linear scaling in Wasm)", async () => {
   const ABS_CAP_MS = 2_000;
 
-  // Min of 3 runs filters transient OS scheduling/GC pauses while still verifying every run.
-  async function measureMinMs(fn, runs = 3) {
-    let best = Infinity;
-    let last;
-    for (let i = 0; i < runs; i++) {
-      const t0 = performance.now();
-      last = await fn();
-      const ms = performance.now() - t0;
-      if (ms < best) best = ms;
+  // Binary-search the exact minimum maxWorkUnits that succeeds (deterministic, load-independent).
+  async function measureWorkUnits(script, expectedExit, workCap) {
+    const probe = statusProbe();
+    const fits = async (limit) => {
+      probe.last.status = undefined;
+      probe.last.limit = undefined;
+      const sh = bash({ executionLimitProfile: "normal", executionLimits: { maxWorkUnits: limit } }, probe.hooks);
+      const r = await sh.exec(script);
+      if (r.exitCode === 126 && probe.last.status === "limit-exceeded" && probe.last.limit === "maxWorkUnits") {
+        return false;
+      }
+      assert.equal(r.exitCode, expectedExit, `expected exit ${expectedExit} at maxWorkUnits=${limit}, got ${r.exitCode}: ${r.stderr}`);
+      return true;
+    };
+    let lo = 0;
+    let hi = workCap;
+    assert.ok(await fits(hi), `script exceeded upper bound maxWorkUnits=${hi}`);
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (await fits(mid)) hi = mid;
+      else lo = mid;
     }
-    return { result: last, ms: best };
+    return hi;
   }
 
   // Warm up the Wasm instance before timing.
@@ -348,26 +360,29 @@ test("linear-time lookahead in dparen, arith_subst, brace, extglob, and subscrip
     assert.equal(probe.last.limit, "maxWorkUnits", label);
   }
 
-  // 3. Load-independent N vs 4N time scaling check across all 5 families (linear ~4x, quadratic ~16x).
+  // 3. Deterministic N vs 4N kernel work-counter scaling check across all 5 families (linear ~4x, quadratic ~16x).
   const scalingCases = [
-    ["dparen", (n) => "(( ".repeat(n) + "))", 5_000, 2],
-    ["arith_subst", (n) => "echo $(( " + " ".repeat(n) + "1))", 10_000, 0],
-    ["brace", (n) => "if false; then echo " + "{".repeat(n) + "a,b" + "}".repeat(n) + "; fi; echo ok", 10_000, 0],
-    ["extglob", (n) => "echo " + "@(".repeat(n) + ")", 10_000, 0],
-    ["subscript", (n) => "if false; then " + "a[ ".repeat(n) + "]=1; fi; echo ok", 10_000, 0],
+    ["dparen", (n) => "(( ".repeat(n) + "))", 5_000, 2, 150_000],
+    ["arith_subst", (n) => "echo $(( " + " ".repeat(n) + "1))", 10_000, 0, 50_000],
+    ["brace", (n) => "if false; then echo " + "{".repeat(n) + "a,b" + "}".repeat(n) + "; fi; echo ok", 10_000, 0, 40_000],
+    ["extglob", (n) => "echo " + "@(".repeat(n) + ")", 10_000, 0, 40_000],
+    ["subscript", (n) => "if false; then " + "a[ ".repeat(n) + "]=1; fi; echo ok", 10_000, 0, 250_000],
   ];
   const shell = new Bash({ executionLimitProfile: "normal" });
-  for (const [label, gen, n, expectedExit] of scalingCases) {
-    const small = await measureMinMs(() => shell.exec(gen(n)));
-    const large = await measureMinMs(() => shell.exec(gen(n * 4)));
-    assert.equal(small.result.exitCode, expectedExit, `${label} N=${n}`);
-    assert.equal(large.result.exitCode, expectedExit, `${label} 4N=${n * 4}`);
-    assert.ok(large.ms < ABS_CAP_MS, `${label} 4N took ${large.ms.toFixed(1)}ms (expected < ${ABS_CAP_MS}ms)`);
-    const ratio = large.ms / Math.max(small.ms, 1);
+  for (const [label, gen, n, expectedExit, workCap] of scalingCases) {
+    const smallWork = await measureWorkUnits(gen(n), expectedExit, workCap);
+    const largeWork = await measureWorkUnits(gen(n * 4), expectedExit, workCap);
+    const workRatio = largeWork / smallWork;
     assert.ok(
-      ratio < 10,
-      `${label} non-linear scaling: N=${n} took ${small.ms.toFixed(1)}ms, 4N=${n * 4} took ${large.ms.toFixed(1)}ms (ratio ${ratio.toFixed(2)}x, expected < 10x)`,
+      smallWork > 0 && workRatio < 6,
+      `${label} non-linear work scaling: N=${n} used ${smallWork} work units, 4N=${n * 4} used ${largeWork} work units (ratio ${workRatio.toFixed(2)}x, expected < 6x)`,
     );
+
+    const t0 = performance.now();
+    const large = await shell.exec(gen(n * 4));
+    const largeMs = performance.now() - t0;
+    assert.equal(large.exitCode, expectedExit, `${label} 4N=${n * 4}`);
+    assert.ok(largeMs < ABS_CAP_MS, `${label} 4N took ${largeMs.toFixed(1)}ms (expected < ${ABS_CAP_MS}ms)`);
   }
 
   await usable(shell);
