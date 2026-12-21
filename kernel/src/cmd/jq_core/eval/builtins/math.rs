@@ -1,0 +1,96 @@
+//! Math and IEEE-754 classification builtins (JQB PR 4).
+use super::super::super::query::{Args, Program};
+use super::super::super::value::{Value, Values};
+use super::super::{Eval, Meter, QueryFail};
+use super::{arg_at, Builtin};
+use crate::num::{f64_floor, ldexp_f64, ln_f64, log2_f64, pow_f64};
+
+fn log_val(n: f64) -> f64 {
+    if n.is_nan() || n < 0.0 { f64::NAN }
+    else if n == 0.0 { f64::NEG_INFINITY }
+    else if n.is_infinite() { f64::INFINITY }
+    else { ln_f64(n) }
+}
+
+fn frexp_val(values: &mut Values, x: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
+    let out = values.try_array()?;
+    let (m, e) = if !x.is_finite() { (x, x) }
+        else if x == 0.0 { (0.0, 0.0) }
+        else {
+            // Matches just-bash 3.6.0: floor(log2(|x|)) + 1 with 2^e overflowing past 1023.
+            let e = f64_floor(log2_f64(x.abs())) + 1.0;
+            (x / ldexp_f64(1.0, e), e)
+        };
+    meter.member(true, 0)?;
+    values.try_push(out, Value::Num(m))?;
+    meter.member(true, 1)?;
+    values.try_push(out, Value::Num(e))?;
+    Ok(Value::Array(out))
+}
+
+fn significand_val(x: f64) -> Value {
+    if x == 0.0 { return Value::Null; }
+    if !x.is_finite() { return Value::Num(x); }
+    let e = f64_floor(log2_f64(x.abs()));
+    Value::Num(x / ldexp_f64(1.0, e))
+}
+
+impl Eval {
+    #[inline(never)]
+    pub(super) fn dispatch_pr4(&mut self, b: Builtin, args: Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        use Builtin::*;
+        let input = self.current.input;
+        match b {
+            Infinite => self.emit(Value::Num(f64::INFINITY)),
+            Nan => self.emit(Value::Num(f64::NAN)),
+            IsInfinite => self.emit(Value::Bool(matches!(input, Value::Num(n) if !n.is_finite()))),
+            IsNan => self.emit(Value::Bool(matches!(input, Value::Num(n) if n.is_nan()))),
+            IsNormal => self.emit(Value::Bool(matches!(input, Value::Num(n) if n.is_finite() && n != 0.0))),
+            Floor => self.emit(match input { Value::Num(n) => Value::Num(f64_floor(n)), _ => Value::Null }),
+            Sqrt => self.emit(match input { Value::Num(n) => Value::Num(n.sqrt()), _ => Value::Null }),
+            Log => self.emit(match input { Value::Num(n) => Value::Num(log_val(n)), _ => Value::Null }),
+            Frexp => {
+                let v = match input { Value::Num(n) => frexp_val(values, n, meter)?, _ => Value::Null };
+                self.emit(v)
+            }
+            Significand => self.emit(match input { Value::Num(n) => significand_val(n), _ => Value::Null }),
+            Pow => self.pow_op(args, prog),
+            Ldexp => self.ldexp_op(args, prog, values, meter),
+            _ => Ok(()),
+        }
+    }
+
+    #[inline(never)]
+    fn pow_op(&mut self, args: Args, prog: &Program) -> Result<(), QueryFail> {
+        if self.current.phase == 0 {
+            let (Some(a), Some(_)) = (arg_at(prog, args, 0), arg_at(prog, args, 1))
+                else { return self.emit(Value::Null) };
+            return self.spawn(a, self.current.input);
+        }
+        if self.current.phase == 1 {
+            let Some(b) = arg_at(prog, args, 1) else { return self.emit(Value::Null) };
+            if self.len(0) == 0 { return self.emit(Value::Null); }
+            return self.spawn(b, self.current.input);
+        }
+        let out = match (self.get(0, 0), self.last(0)) {
+            (Some(Value::Num(x)), Some(Value::Num(y))) => Value::Num(pow_f64(x, y)),
+            _ => Value::Null,
+        };
+        self.emit(out)
+    }
+
+    #[inline(never)]
+    fn ldexp_op(&mut self, args: Args, prog: &Program, values: &Values, meter: &mut Meter)
+        -> Result<(), QueryFail> {
+        if self.current.phase == 0 {
+            let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
+            return self.spawn(node, self.current.input);
+        }
+        let out = match (self.current.input, self.last(0)) {
+            (Value::Num(m), Some(arg)) => Value::Num(ldexp_f64(m, self.to_num(values, arg, meter)?)),
+            _ => Value::Null,
+        };
+        self.emit(out)
+    }
+}
