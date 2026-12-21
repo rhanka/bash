@@ -647,6 +647,88 @@ impl Fiber {
         self.diag(&[b"declare: ", target, b": ", what], 1)
     }
 
+    /// Sorted candidate names of a listing: env scalars beside no array, plus every array.
+    fn decl_candidates(&mut self) -> Result<KVec<KBytes>, Fail> {
+        if self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for (name, _) in self.env.iter() {
+            if !self.arrays.arrays.contains_key(name.bytes()) {
+                names.try_push(bytes_in(name.bytes(), &self.scratch)?)?;
+            }
+        }
+        for name in self.arrays.arrays.keys() {
+            names.try_push(bytes_in(name, &self.scratch)?)?;
+        }
+        self.charge_work(1 + (names.len() as u64 * (1 + u64::from((names.len().max(1) as u64).ilog2()))) / 16)?;
+        Self::sort_kbytes(names.as_mut_slice());
+        Ok(names)
+    }
+
+    fn print_bare_scalars(&mut self) -> Result<(), Fail> {
+        let names = self.decl_candidates()?;
+        for name in names.iter() {
+            if self.arrays.arrays.contains_key(name.as_slice()) {
+                continue;
+            }
+            let Some(entry) = self.env.get(name) else { continue };
+            let mut line = bytes_in(name, &self.scratch)?;
+            line.try_push(b'=')?;
+            quote_shell_word(&entry.value, &mut line)?;
+            self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+        }
+        Ok(())
+    }
+
+    fn print_array_kind(&mut self, assoc: bool) -> Result<(), Fail> {
+        let names = self.decl_candidates()?;
+        for name in names.iter() {
+            let hit = match self.arrays.arrays.get(name.as_slice()) {
+                Some(ShellArray::Assoc(_)) => assoc,
+                Some(ShellArray::Indexed(_)) => !assoc,
+                None => false,
+            };
+            if hit {
+                if let Some(line) = self.fmt_decl(name)? {
+                    self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `-p` no-operand filter: kind and seen minus-form attribute letters, all conjunctive.
+    fn decl_passes(&self, flags: &DeclFlags, name: &[u8]) -> bool {
+        if flags.indexed && !matches!(self.arrays.arrays.get(name), Some(ShellArray::Indexed(_))) {
+            return false;
+        }
+        if flags.assoc && !matches!(self.arrays.arrays.get(name), Some(ShellArray::Assoc(_))) {
+            return false;
+        }
+        if flags.seen & VarAttrs::READONLY != 0 && !self.arrays.has_attr(name, VarAttrs::READONLY) {
+            return false;
+        }
+        if flags.seen & VarAttrs::EXPORTED != 0 && !(self.env.get(name).is_some_and(|e| e.exported) || self.arrays.has_attr(name, VarAttrs::EXPORTED)) {
+            return false;
+        }
+        if flags.seen & VarAttrs::NAMEREF != 0 && !self.arrays.has_attr(name, VarAttrs::NAMEREF) {
+            return false;
+        }
+        true
+    }
+
+    fn print_filtered(&mut self, flags: &DeclFlags, names: &[KBytes]) -> Result<(), Fail> {
+        for name in names {
+            if self.decl_passes(flags, name.as_slice()) {
+                if let Some(line) = self.fmt_decl(name)? {
+                    self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn listing_no_operands(&mut self, kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
         match kind {
             DeclKind::Local => {
