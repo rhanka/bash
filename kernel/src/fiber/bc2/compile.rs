@@ -145,10 +145,8 @@ impl Fiber {
                             return Ok(Some(self.unsupported()));
                         }
                         if in_trap {
-                            match end {
-                                End::Syntax(l, c, msg) => self.bc_trap_diag(l, c, msg)?,
-                                End::Unexpected(l, c, _, _) => self.bc_trap_diag(l, c, b"unexpected token")?,
-                                End::Unsupported => {}
+                            if !matches!(end, End::Unsupported) {
+                                self.bc_trap_diag(end, false)?;
                             }
                             if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); }
                             continue;
@@ -210,7 +208,7 @@ impl Fiber {
                             continue;
                         }
                         Err(lex::LexErr::Syntax { line, col, msg }) if in_trap && m.cur_nested.is_none() => {
-                            self.bc_trap_diag(line, col, msg)?;
+                            self.bc_trap_diag(End::Syntax(line, col, msg), col == u32::MAX)?;
                             if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue;
                         }
                         Err(lex::LexErr::Syntax { line, col, msg }) => {
@@ -307,7 +305,7 @@ pub(super) struct Front {
     // A closed compound that admits redirects, the pending skip over its redirect entry and that entry.
     cok: bool, cskip: Option<Patch>, cent: u32,
     // Pending EOF-terminated here-doc newline position (`nl - 1` is `\n`), last emitted line, and deferred root `}`/`)`.
-    hd_nl: u32, last_line: u32, deferred: Option<End>,
+    hd_nl: u32, last_line: u32, deferred: Option<End>, pub(super) def_err: bool,
     pub(super) word_only: u8,
     // Exec-time alias tracking for compile-time validation (SZ-BC2 S7b).
     pub(super) in_alias: bool, pub(super) expand_aliases: bool, alias_st: bool, pub(super) alias_bad: bool, pub(super) alias_depth: u8, pub(super) dyn_cmd: bool,
@@ -489,7 +487,7 @@ impl Front {
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
             fdef: 0, fname: (0, 0), fdepth: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
-            hd_nl: 0, last_line: 0, deferred: None, word_only: 0,
+            hd_nl: 0, last_line: 0, deferred: None, def_err: false, word_only: 0,
             in_alias: false, expand_aliases: false, alias_st: false, alias_bad: false, alias_depth: 0, dyn_cmd: false,
         }
     }
@@ -907,18 +905,9 @@ impl Front {
         }
         None
     }
-    fn front_admits(&self, src: &[u8], shell: &Shell, is_c: bool) -> Result<bool, Fail> {
+    fn front_admits(&self, src: &[u8], shell: &Shell) -> Result<bool, Fail> {
         if self.nest >= 3 { return Ok(false); }
         let live = self.frames.budget();
-        if is_c {
-            let max_hd = crate::limits::index_of("maxHeredocSize").and_then(|i| shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
-            match Ast::parse(src, max_hd, live, &mut |_| Ok(())) {
-                Ok(_) => {}
-                Err(syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
-                Err(syntax::Error::Work) => return Err(Fail::Work),
-                Err(_) => return Ok(true),
-            }
-        }
         let mut pool = Pool::new(live);
         pool.src = bytes_in(src, live)?;
         let (mut f, mut em) = (Front::new(live), Emitter::new(live));
@@ -983,7 +972,7 @@ impl Front {
                 let Some(end) = Self::match_paren(rest) else { return Ok(false); };
                 let body = rest.get(..end).unwrap_or(b"");
                 if Self::has_case_kw(body) { return Ok(false); }
-                if !self.front_admits(body, shell, false)? { return Ok(false); }
+                if !self.front_admits(body, shell)? { return Ok(false); }
                 i += 3 + end;
                 continue;
             }
@@ -991,7 +980,7 @@ impl Front {
                 let rest = s.get(i + 1..).unwrap_or(b"");
                 let Some(rel) = rest.iter().position(|&c| c == b'`') else { return Ok(false); };
                 let body = rest.get(..rel).unwrap_or(b"");
-                if body.contains(&b'\\') || !self.front_admits(body, shell, false)? { return Ok(false); }
+                if body.contains(&b'\\') || !self.front_admits(body, shell)? { return Ok(false); }
                 i += 2 + rel;
                 continue;
             }
@@ -1013,7 +1002,7 @@ impl Front {
         let Some(inner) = decode_lit_arg(text, flags, self.frames.budget())? else { return Ok(false); };
         if !is_gen { return Ok(true); }
         match st {
-            2 => self.front_admits(&inner, shell, true),
+            2 => self.front_admits(&inner, shell),
             4 => self.comp_word_admits(&inner, shell),
             _ => Ok(true),
         }
@@ -1463,6 +1452,9 @@ impl Front {
                     None
                 }
                 None => Some(End::Unexpected(1, 1, start, end)),
+                Some(3) if self.opens.last().is_some_and(|o| o.n == self.count) && self.word == 0 && !self.asg && !self.has_redir => {
+                    Some(End::Syntax(line, col, b"syntax error near unexpected token `fi'"))
+                }
                 Some(t) => Some(diag::close_err(t, line, col, b"RBRACE").unwrap_or(End::Unsupported)),
             }));
         }
@@ -1702,7 +1694,7 @@ impl Front {
         let (tok, close_eof) = match tok {
             t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => (t, false),
             Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() && !self.eof => (Tok::Eof(line, col), true),
-            Tok::Op { kind: OP_RP, start, end, line, col } if self.arr.is_none() => {
+            Tok::Op { kind: OP_RP, start, end, line, col } if self.arr.is_none() && self.expect_redir.is_none() => {
                 return match self.frames.last().copied() {
                     None if self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
                         if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
@@ -1711,6 +1703,7 @@ impl Front {
                         Ok(None)
                     }
                     None => Ok(Some(End::Unexpected(1, 1, start, end))),
+                    Some(4) if self.fst == 1 => Ok(Some(End::Syntax(line, col, b"Expected NAME, got RPAREN"))),
                     Some(t) => Ok(Some(diag::close_err(t, line, col, b"RPAREN").unwrap_or(End::Unsupported))),
                 };
             }
@@ -1828,7 +1821,7 @@ impl Front {
                 }
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
-                if let Some(d) = self.deferred.take() { return Ok(Some(d)); }
+                if let Some(d) = self.deferred.take() { self.def_err = true; return Ok(Some(d)); }
                 if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) || (!self.in_alias && self.expand_aliases && (self.alias_bad || self.dyn_cmd)) { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
@@ -1868,7 +1861,8 @@ impl Front {
                     OP_SEMI if !self.frames.is_empty() || self.sc.is_some() || self.pipe.active || self.pipe.neg || self.count >= syntax::TOP_STMT_CAP as u32 => {
                         return Ok(Some(match self.frames.last().copied() {
                             Some(t @ (2 | 4)) if self.fst == 0 && self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
-                                diag::close_err(t, line, col, b"SEMICOLON").unwrap_or(End::Unsupported)
+                                if t == 2 && self.opens.last().is_some_and(|o| o.n != self.count) { End::Unexpected(line, col, start, end) }
+                                else { diag::close_err(t, line, col, b"SEMICOLON").unwrap_or(End::Unsupported) }
                             }
                             Some(4) if self.fst == 1 && self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
                                 End::Syntax(line, col, b"Expected NAME, got SEMICOLON")
@@ -1935,7 +1929,7 @@ impl Front {
                 }
                 match self.fst {
                     1 => {
-                        if !bare || !syntax::identifier(text) || RESERVED.contains(&text) || matches!(text, b"LINENO" | b"PIPESTATUS") {
+                        if !bare || !syntax::identifier(text) || (RESERVED.contains(&text) && !matches!(text, b"do" | b"done" | b"in")) || matches!(text, b"LINENO" | b"PIPESTATUS") {
                             return Ok(Some(End::Unsupported));
                         }
                         code.emit(MARK, &[M_FOR])?;
@@ -1947,6 +1941,7 @@ impl Front {
                         self.fst = 4;
                         return Ok(self.keyword(b"do", (start, end, line, col), code)?.flatten());
                     }
+                    2 | 6 if bare && text == b"done" => return Ok(Some(End::Syntax(line, col, b"Expected DO, got DONE"))),
                     2 | 6 => return Ok(Some(End::Unsupported)),
                     3 => return self.word(tok, (start, end, flags), K_LIST, (0, 0), src, shell, code),
                     4 | 5 => if !bare || text != b"do" { return Ok(Some(End::Unsupported)); }
@@ -2139,6 +2134,94 @@ fn decode_lit_arg(raw: &[u8], flags: u8, live: &Budget) -> Result<Option<KBytes>
         }
     }
     Ok((q == 0).then_some(out))
+}
+
+pub(super) fn fmt_unexpected(pool: &Pool, s: u32, e: u32, live: &Budget) -> Result<KBytes, Fail> {
+    let raw = pool.slice(s as usize, e as usize).unwrap_or(b"?");
+    let mut msg = KBytes::with_capacity_in(raw.len() + 36, live)?;
+    msg.try_extend_from_slice(b"syntax error near unexpected token `")?;
+    msg.try_extend_from_slice(raw)?;
+    msg.try_push(b'\'')?;
+    Ok(msg)
+}
+
+pub(in crate::fiber) enum ParseCheck {
+    Ok,
+    Blank,
+    Unsupported,
+    Lexer { line: u32, msg: &'static [u8] },
+    Parser { line: u32, col: u32, msg: KBytes },
+}
+
+/// Validates `src` through the `bc2` front end with work accounting.
+pub(in crate::fiber) fn bc_parse_check(
+    src: &[u8], live: &Budget, shell: &Shell, cwd: &[u8], charge: &mut impl FnMut(u64) -> Result<(), Fail>,
+) -> Result<ParseCheck, Fail> {
+    charge(1 + (src.len() / BYTE_CHUNK) as u64)?;
+    let mut pool = Pool::new(live);
+    pool.src = bytes_in(src, live)?;
+    let (mut f, mut em) = (Front::new(live), Emitter::new(live));
+    f.wd.try_extend_from_slice(cwd)?;
+    loop {
+        charge(1)?;
+        match f.stage {
+            0 => if f.step_scan(&pool.src)? {
+                if f.blank { return Ok(ParseCheck::Blank); }
+                let fast = f.ascii && !f.has_nl && pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' '));
+                if !fast { f.begin_norm(); } else { pool.src_len = pool.src.len(); (f.lex.end, f.stage) = (pool.src_len, 2); }
+            },
+            1 => if f.step_norm(&pool.src)? {
+                if f.norm_hd { return Ok(ParseCheck::Unsupported); }
+                pool.src = core::mem::replace(&mut f.norm, KBytes::new_in(live));
+                pool.src_len = pool.src.len();
+                (f.lex.end, f.stage) = (pool.src_len, 2);
+            },
+            2 => if let Some(tok) = f.pending.take() {
+                let eof = matches!(tok, lex::Tok::Eof(_, _));
+                if let Some(end) = f.step_tok(tok, &mut pool, shell, &mut em)? {
+                    if !eof && !matches!(end, End::Unsupported) { f.err = Some(end); continue; }
+                    return Ok(match end {
+                        End::Unsupported => ParseCheck::Unsupported,
+                        End::Syntax(line, col, msg) => ParseCheck::Parser { line, col, msg: bytes_in(msg, live)? },
+                        End::Unexpected(line, col, s, e) => ParseCheck::Parser { line, col, msg: fmt_unexpected(&pool, s, e, live)? },
+                    });
+                }
+                if f.stage == 3 { return Ok(ParseCheck::Ok); }
+            } else {
+                match f.lex.step(&mut pool) {
+                    Ok(tok) => f.pending = tok,
+                    Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                    Err(lex::LexErr::Unsupported) => return Ok(ParseCheck::Unsupported),
+                    Err(lex::LexErr::Syntax { line, col, msg }) => {
+                        return Ok(if col == u32::MAX { ParseCheck::Lexer { line, msg } }
+                            else { ParseCheck::Parser { line, col, msg: bytes_in(msg, live)? } });
+                    }
+                }
+            },
+            _ => return Ok(ParseCheck::Ok),
+        }
+    }
+}
+
+/// Returns `true` when `text` lexes as exactly one `Tok::Word` followed by `Tok::Eof`.
+pub(in crate::fiber) fn bc_check_word(text: &[u8], live: &Budget, charge: &mut impl FnMut(u64) -> Result<(), Fail>) -> Result<bool, Fail> {
+    charge(1 + (text.len() / BYTE_CHUNK) as u64)?;
+    let mut pool = Pool::new(live);
+    pool.src = bytes_in(text, live)?;
+    pool.src_len = pool.src.len();
+    let mut lx = lex::Lex::new(live);
+    lx.end = pool.src_len;
+    let mut saw = false;
+    loop {
+        charge(1)?;
+        match lx.step(&mut pool) {
+            Ok(None) => {}
+            Ok(Some(lex::Tok::Word { .. })) if !saw => saw = true,
+            Ok(Some(lex::Tok::Eof(..))) => return Ok(saw),
+            Ok(Some(_)) | Err(lex::LexErr::Syntax { .. } | lex::LexErr::Unsupported) => return Ok(false),
+            Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+        }
+    }
 }
 
 // `select` is a plain command name for the shipped parser.

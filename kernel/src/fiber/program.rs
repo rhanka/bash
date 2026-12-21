@@ -166,7 +166,7 @@ impl Fiber {
         if units > 1_000_000 {
             let n = number(units as i64);
             return self.diag(&[label, b": Parse error at 1:1: Input too large: ", n.bytes(), b" bytes exceeds limit of 1000000"], 2);
-        }
+        } #[cfg(feature = "bc2")] { return self.bc_parse_and_enter_kind(&source, label, nested_script, err_code); } #[cfg(not(feature = "bc2"))] {
         let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
         let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
         let mut charge = |u: u64| -> Result<(), ()> {
@@ -221,7 +221,7 @@ impl Fiber {
         if !matches!(pe.kind, ProgKind::Script) { self.vm.source_depth += 1; }
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
         self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: nested_script, in_cond })?;
-        Ok(())
+        Ok(()) }
     }
 
     #[inline(never)]
@@ -250,6 +250,28 @@ impl Fiber {
         match saved_pos {
             Some(saved) => self.exit_source_params(saved),
             None => Ok(()),
+        }
+    }
+}
+
+#[cfg(feature = "bc2")]
+impl Fiber {
+    fn bc_parse_and_enter_kind(&mut self, source: &[u8], label: &[u8], nested_script: bool, err_code: i32) -> Result<(), Fail> {
+        let (live, shell) = (self.live.clone(), self.shell.clone());
+        let cwd = bytes_in(&self.cwd, &live)?;
+        match super::super::bc2::bc_parse_check(source, &live, &shell, &cwd, &mut |u| self.charge_work(u))? {
+            super::super::bc2::ParseCheck::Blank => { self.last_exit = 0; Ok(()) }
+            super::super::bc2::ParseCheck::Lexer { line, msg } => {
+                if nested_script { let l = number(i64::from(line)); self.diag(&[b"line ", l.bytes(), b": ", msg], 2) }
+                else { Err(Fail::LexerFatal { line, msg: bytes_in(msg, &live)? }) }
+            }
+            super::super::bc2::ParseCheck::Parser { line, col, msg } => {
+                let (l, c) = (number(i64::from(line)), number(i64::from(col)));
+                self.diag(&[label, b": Parse error at ", l.bytes(), b":", c.bytes(), b": ", &msg], err_code)
+            }
+            super::super::bc2::ParseCheck::Ok | super::super::bc2::ParseCheck::Unsupported => {
+                Err(Fail::Unsupported("bc2: parse_and_enter"))
+            }
         }
     }
 }
