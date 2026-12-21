@@ -73,6 +73,7 @@ async function runCheck(ctx, files, f) {
     if (lines[lines.length - 1] === "") lines.pop();
     let valid = 0, bad = 0, unreadable = 0, mismatch = 0, verified = 0;
     for (let i = 0; i < lines.length; i++) {
+      if (lines[i] === "" || lines[i].startsWith("#")) continue;
       const entry = parseCheckLine(lines[i]);
       if (!entry) {
         bad++;
