@@ -65,7 +65,8 @@ impl Eval {
                 self.emit(v)?;
             }
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
-            | Contains | Inside | Flatten | Add | Index | RIndex | Indices => self.arg_op(b, args, prog, values, meter)?,
+            | Contains | Inside | Flatten | Add | Index | RIndex | Indices | BSearch => self.arg_op(b, args, prog, values, meter)?,
+            ToBoolean | Trim | LTrim | RTrim => { let v = self.helper_op(b, input, values, meter)?; self.emit(v)?; }
             AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
             | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
             Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,
@@ -107,6 +108,7 @@ impl Eval {
                 Ok(Value::Text(values.try_text(tmp.as_slice(), units)?))
             }
             Builtin::Index | Builtin::RIndex | Builtin::Indices => self.search_op(b, arg, values, meter),
+            Builtin::BSearch => self.bsearch_val(input, arg, values, meter),
             Builtin::Split => {
                 let Value::Text(src) = input else { return Ok(Value::Null) };
                 let sep = self.js_string(values, arg, meter)?;
@@ -137,8 +139,8 @@ impl Eval {
             return self.spawn(node, self.current.input);
         }
         if b == Builtin::Add { let v = self.add_fold(values, None, meter)?; return self.emit(v); }
-        if matches!(b, Builtin::Join | Builtin::Flatten) {
-            if self.last_len() == 0 && !matches!(self.current.input, Value::Array(_)) {
+        if matches!(b, Builtin::Join | Builtin::Flatten | Builtin::BSearch) {
+            if self.last_len() == 0 && b != Builtin::BSearch && !matches!(self.current.input, Value::Array(_)) {
                 return self.emit(Value::Null);
             }
             for i in 0..self.last_len() {

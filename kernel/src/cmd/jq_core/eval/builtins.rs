@@ -11,6 +11,7 @@ mod conv;
 mod dispatch;
 mod fmt;
 mod fmt_seq;
+mod helpers;
 mod hof;
 mod re_stream;
 mod regex;
@@ -32,6 +33,7 @@ pub(super) enum Builtin {
     Map, MapValues, Add, Any, All, Range, First, Last, Nth, Limit, Recurse, Paths, LeafPaths,
     AtBase64, AtBase64d, AtUri, AtCsv, AtTsv, AtSh, AtHtml, AtText, Ascii, Explode, Implode,
     Index, RIndex, Indices, Test, Match, Capture, Scan, Splits, Sub, Gsub,
+    ToBoolean, Trim, LTrim, RTrim, BSearch,
 }
 
 impl Builtin {
@@ -65,6 +67,8 @@ impl Builtin {
             b"index" => Index, b"rindex" => RIndex, b"indices" => Indices,
             b"test" => Test, b"match" => Match, b"capture" => Capture, b"scan" => Scan,
             b"splits" => Splits, b"sub" => Sub, b"gsub" => Gsub,
+            b"toboolean" => ToBoolean, b"trim" => Trim, b"ltrim" => LTrim,
+            b"rtrim" => RTrim, b"bsearch" => BSearch,
             _ => return None,
         })
     }
