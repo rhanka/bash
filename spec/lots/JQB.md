@@ -110,9 +110,9 @@ parsing a prelude on every invocation).
   objects error with `Cannot convert object to primitive value`); `@tsv` leaves `\` and `\r` unescaped.
 - `just-bash` 3.6.0 rejects `@fmt "..."` string interpolation as a parse error (`Unexpected token STRING`).
 - `ascii` returns the first UTF-16 code unit; `implode` replaces out-of-range/surrogates with U+FFFD.
-- `index`/`rindex`/`indices` use UTF-16 offsets on strings; `indices("")` exits 5 with `Invalid array length`.
+- `index`/`rindex`/`indices` use UTF-16 offsets on strings; `index("")` on `""` returns `null`; `indices("")` exits 5 with `Invalid array length`.
 - `match` returns the first match only (even with `"g"`) with `captures[].offset = null` and `name = null`.
-- `capture` omits unmatched optional groups; `scan` emits `null` for unmatched capture slots.
-- `splits` returns empty on zero-length match; `sub`/`gsub` strip `\` before any byte (keeping trailing `\`), expand `$0`..`$N` to the longest digit run `<= captureCount` after leading zeros (full match + rest when out of range; `$$`/`$&` stay literal), and return input unchanged on invalid regex.
+- `capture` omits unmatched optional groups; `scan` emits `null` for unmatched capture slots and `""` for repeated groups that matched empty.
+- `splits` discards results on a zero-length match at end-of-string (non-EOF zero-width matches such as `^` and `\B` split normally); `sub`/`gsub` strip `\` before any byte (keeping trailing `\`), expand `$0`..`$N` to the longest digit run `<= captureCount` after leading zeros (full match + rest when out of range; `$$`/`$&` stay literal), expand `${name}` for existing group names (unmatched -> `""`, unknown/unterminated -> literal), and return input unchanged on invalid regex.
 - `implode` emits `number (null) can't be imploded, unicode codepoint needs to be numeric` for non-string, non-numeric elements (matching just-bash 3.6.0).
 - `split/2` ignores flags and splits literally; `tojson` emits `"0"` for `-0`.
