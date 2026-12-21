@@ -872,6 +872,7 @@ impl<'a> Parser<'a> {
             b'f' => self.char_node(0x0C),
             b'v' => self.char_node(0x0B),
             b'K' => self.push_node(AstNode::Keep),
+            b'A' => self.push_node(AstNode::Assert(AssertKind::StartText)),
             b'e' | b'a' => self.err(SyntaxKind::InvalidEscape),
             b'x' => {
                 let ch = self.parse_hex_escape()?;

@@ -69,6 +69,7 @@ enum CompileOp {
         rem_opt: u32,
         star: bool,
         lazy: bool,
+        tail_split: bool,
     },
     PatchOptSplit {
         split_pc: u32,
@@ -79,6 +80,7 @@ enum CompileOp {
         split_pc: u32,
         body_pc: u32,
         lazy: bool,
+        tail_split: bool,
     },
 }
 
@@ -184,6 +186,7 @@ impl<'a> Compiler<'a> {
                             rem_opt,
                             star: max.is_none(),
                             lazy: *lazy,
+                            tail_split: *min == 0 && !*lazy,
                         })?;
                     }
                 },
@@ -234,6 +237,7 @@ impl<'a> Compiler<'a> {
                     rem_opt,
                     star,
                     lazy,
+                    tail_split,
                 } => {
                     if rem_min > 0 {
                         stack.try_push(CompileOp::RepeatLoop {
@@ -242,6 +246,7 @@ impl<'a> Compiler<'a> {
                             rem_opt,
                             star,
                             lazy,
+                            tail_split,
                         })?;
                         stack.try_push(CompileOp::Node(inner))?;
                     } else if rem_opt > 0 {
@@ -253,6 +258,7 @@ impl<'a> Compiler<'a> {
                             rem_opt: rem_opt - 1,
                             star,
                             lazy,
+                            tail_split,
                         })?;
                         stack.try_push(CompileOp::PatchOptSplit {
                             split_pc,
@@ -267,6 +273,7 @@ impl<'a> Compiler<'a> {
                             split_pc,
                             body_pc,
                             lazy,
+                            tail_split,
                         })?;
                         stack.try_push(CompileOp::Node(inner))?;
                     }
@@ -287,12 +294,16 @@ impl<'a> Compiler<'a> {
                     split_pc,
                     body_pc,
                     lazy,
+                    tail_split,
                 } => {
-                    self.emit(Inst::Jump(split_pc))?;
+                    let tail_pc = self.emit(Inst::Jump(split_pc))?;
                     let after_pc = self.here();
                     if lazy {
                         self.patch(split_pc, Inst::Split(after_pc, body_pc));
                     } else {
+                        if tail_split {
+                            self.patch(tail_pc, Inst::Split(body_pc, after_pc));
+                        }
                         self.patch(split_pc, Inst::Split(body_pc, after_pc));
                     }
                 }
