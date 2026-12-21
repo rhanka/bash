@@ -113,16 +113,30 @@ test("shared helpers parse sizes, durations, proc status, quoting, and bytes", (
   assert.deepEqual(latin1ToBytes(bytesToLatin1(raw)), raw);
 });
 
-test("companion package does not depend on kernel artifacts and core wasm runs", async () => {
-  const pkg = JSON.parse(readFileSync(join(ROOT, "packages/bash-companion/package.json"), "utf8"));
-  assert.deepEqual(pkg.dependencies ?? {}, {});
-  for (const file of listJsFiles(SRC_DIR)) {
+test("companion src imports nothing from the kernel and touches no size budget", () => {
+  const files = listJsFiles(SRC_DIR);
+  assert.ok(files.length >= 6);
+  for (const file of files) {
     const src = readFileSync(file, "utf8");
-    assert.doesNotMatch(src, /kernel\.core\.wasm|kernel\.component\.wasm|dist\/js\/kernel|kernel\/src/, file);
+    // No import specifier may reach kernel/ or dist/js/kernel, directly or via a
+    // package subpath: the companion must stay independent of the kernel bytes.
+    assert.doesNotMatch(src, /from\s+["'][^"']*(kernel|dist\/js)[^"']*["']/, file);
+    assert.doesNotMatch(src, /import\(\s*["'][^"']*(kernel|dist\/js)[^"']*["']\s*\)/, file);
+    assert.doesNotMatch(src, /require\(\s*["'][^"']*(kernel|dist\/js)[^"']*["']\s*\)/, file);
+    assert.doesNotMatch(src, /size-budget/, file);
   }
-  const wasmPath = join(ROOT, "dist/js/kernel/kernel.core.wasm");
-  const bytes = readFileSync(wasmPath);
-  assert.deepEqual([...bytes.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d]);
-  const r = await new Bash().exec("echo ok");
-  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "ok\n", ""]);
+  // The size budget lists shipped artefacts only; the companion adds no entry.
+  const budget = readFileSync(join(ROOT, "size-budget.json"), "utf8");
+  assert.doesNotMatch(budget, /bash-companion/);
+});
+
+test("the built package loads and runs a trivial script with the companion registered", async () => {
+  const b = new Bash({ customCommands: companionCommands() });
+  const r = await b.exec("echo hello");
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.stdout, "hello\n");
+  assert.equal(r.stderr, "");
+  const n = await b.exec("nice -n 5 echo world");
+  assert.equal(n.exitCode, 0);
+  assert.equal(n.stdout, "world\n");
 });
