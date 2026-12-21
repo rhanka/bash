@@ -60,7 +60,7 @@ function parseHunk(rawLines, startIdx) {
   let oldRem = oldCount, newRem = newCount, i = startIdx + 1;
   const ops = [];
   while (oldRem > 0 || newRem > 0) {
-    if (i >= rawLines.length) return { malformed: { lineNo: i, text: rawLines[i - 1] ?? "" } };
+    if (i >= rawLines.length) return { malformed: { lineNo: i, text: " " } };
     const line = rawLines[i];
     if (line.startsWith("\\ ")) {
       if (ops.length > 0) ops[ops.length - 1].noEol = true;
@@ -122,18 +122,33 @@ export function parsePatch(text) {
   return { files, empty: false };
 }
 
+function reverseOps(ops) {
+  const out = [];
+  for (let i = 0; i < ops.length; ) {
+    if (ops[i].op === " ") { out.push(ops[i++]); continue; }
+    const add = [], del = [];
+    while (i < ops.length && ops[i].op !== " ") {
+      const o = ops[i++];
+      if (o.op === "+") add.push({ op: "-", text: o.text, noEol: o.noEol });
+      else del.push({ op: "+", text: o.text, noEol: o.noEol });
+    }
+    out.push(...add, ...del);
+  }
+  return out;
+}
+
 export function reverseFilePatch(fp) {
   const hunks = fp.hunks.map((h) => ({
     oldStart: h.newStart, oldCount: h.newCount,
     newStart: h.oldStart, newCount: h.oldCount,
-    ops: h.ops.map((o) => ({ op: o.op === "+" ? "-" : o.op === "-" ? "+" : " ", text: o.text, noEol: o.noEol })),
+    ops: reverseOps(h.ops),
     header: `@@ -${h.newStart}${h.newCount === 1 ? "" : "," + h.newCount} +${h.oldStart}${h.oldCount === 1 ? "" : "," + h.oldCount} @@`,
   }));
   return { ...fp, oldName: fp.newName, newName: fp.oldName, oldLine: fp.newLine, newLine: fp.oldLine, hunks };
 }
 
-export function formatReject(target, hunks) {
-  let out = `--- ${target}\n+++ ${target}\n`;
+export function formatReject(target, hunks, oldTarget = target, newTarget = target) {
+  let out = `--- ${oldTarget}\n+++ ${newTarget}\n`;
   for (const h of hunks) {
     out += `${h.header}\n`;
     for (const o of h.ops) {

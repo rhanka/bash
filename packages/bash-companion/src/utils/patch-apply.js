@@ -126,7 +126,8 @@ export function applyFilePatch(content, fp, opts) {
         }
         if (opts.batch) {
           const action = opts.reversed ? "Ignoring -R" : "Assuming -R";
-          return applyAllHunks(lines, noEol, rev.hunks, opts, `${headerOut}${label} patch detected!  ${action}.\n`);
+          const res = applyAllHunks(lines, noEol, rev.hunks, opts, `${headerOut}${label} patch detected!  ${action}.\n`);
+          return { ...res, hadMismatch: true };
         }
         const skipMsg = opts.silent ? "" : "Skipping patch.\n";
         return {

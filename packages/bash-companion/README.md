@@ -96,6 +96,17 @@ Intentional divergences from GNU bc 1.07.1:
    toward zero and emits a `Runtime warning` on stderr instead of failing,
    matching GNU bc's warning path.
 
+## Commands in PR 8 (unified patch)
+
+- `patch` — `-p`, `-F`, `-i`, `-o`, `-r`, `-d`, `-R`, `-N`, `-f`, `-t`, `-s`,
+  `-u`, `--dry-run`, `-v`, `--help`; multi-file unified diffs, `/dev/null`
+  create/delete, fuzz and offset reporting, `.rej` reject files, `.orig`
+  backups on mismatch, exit codes `0`/`1`/`2`.
+- Sandbox path-traversal guard: patch headers resolving outside the working
+  directory (or `-d` directory) or containing `..` / leading `/` after `-p`
+  stripping are rejected with `Ignoring potentially dangerous file name` and
+  never read or write outside the sandbox root.
+
 ## Known differences vs in-kernel wrappers
 
 Because prefix wrappers re-enter the shell through `ctx.exec`:
