@@ -125,6 +125,14 @@ fn declare_p_no_operand_filters() -> Result<(), String> {
 }
 
 #[test]
+fn declare_p_local_declared_unset() -> Result<(), String> {
+    check("x=global; f(){ local x=loc; unset x; declare -p x; echo dp:$?; }; f; echo \"out:$x\"", 0, "declare -- x\ndp:0\nout:global\n", "")?;
+    check("x=g; f(){ local x; declare -p x; echo dp:$?; }; f", 0, "declare -- x\ndp:0\n", "")?;
+    check("g(){ declare -p x; echo dp:$?; }; f(){ local x; g; }; f", 0, "declare -- x\ndp:0\n", "")?;
+    check("declare x; f(){ local x=loc; g(){ unset x; }; g; declare -p x; echo dp:$?; }; f; declare -p x; echo dq:$?", 0, "declare -- x\ndp:0\ndeclare -- x\ndq:0\n", "")
+}
+
+#[test]
 fn declare_bare_listings() -> Result<(), String> {
     check("s1=x; declare; echo \"d:$?|$s1\"", 0, "?=0\ns1=x\nd:0|x\n", "")?;
     check("sp='a b'; typeset; echo s:$?", 0, "?=0\nsp='a b'\ns:0\n", "")?;

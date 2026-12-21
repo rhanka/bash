@@ -877,6 +877,24 @@ impl Fiber {
         Ok(())
     }
 
+    /// True when the nearest visible function-frame cell for `name` is active (not a
+    /// retired tombstone): a declared-unset local prints `declare -- name`, while a
+    /// retired cell reveals the binding beneath it instead (case `l6a/13`).
+    fn has_active_local_cell(&self, name: &[u8]) -> bool {
+        for f in self.vm.frames.iter().rev() {
+            match f {
+                Frame::Func(fr) => {
+                    if let Some(c) = fr.cells.get(name) {
+                        return !c.fully_unset;
+                    }
+                }
+                _ if f.is_scope_end() => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Formatted `declare ...` line for `name` without newline; `None` when unset and not declared.
     fn fmt_decl(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         if name == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
@@ -922,7 +940,7 @@ impl Fiber {
             return Ok(Some(line));
         }
         let scalar = self.env.get(name).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
-        let declared = scalar.is_none() && self.arrays.has_attr(name, VarAttrs::DECLARED);
+        let declared = scalar.is_none() && (self.arrays.has_attr(name, VarAttrs::DECLARED) || self.has_active_local_cell(name));
         if scalar.is_none() && !declared {
             return Ok(None);
         }
