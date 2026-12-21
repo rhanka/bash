@@ -18,10 +18,137 @@ use crate::fiber::{Fail, Outcome};
 use crate::fs::Kind;
 use crate::glob::{CompiledGlob, GlobError, GlobOptions};
 use crate::limits::{id_of_index, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
-use crate::mem::{Budget, KBytes, KVec, MemError};
+use crate::mem::{Budget, KBytes, KVec, MemError, MemResult};
+use crate::regex::{decode_scalar, posix_ranges, CompileLimits, CompiledRegex, RegexError, RegexFlags, RegexMode, SyntaxKind};
 use crate::util::bytes_in;
 
 const BLOCK: usize = 4096;
+
+pub const META_STRIDE: usize = 5;
+pub const SIFT_NONE: usize = usize::MAX;
+
+pub fn kind_to_u8(k: Kind) -> u8 { match k { Kind::File => 0, Kind::Dir => 1, Kind::Symlink => 2 } }
+pub fn u8_to_kind(t: u8) -> Kind { match t { 0 => Kind::File, 1 => Kind::Dir, _ => Kind::Symlink } }
+
+fn colon_end(s: &[u8]) -> Option<usize> {
+    (0..s.len().saturating_sub(1)).take_while(|&i| !matches!(s[i], b'[' | b']')).find(|&i| s[i] == b':' && s[i + 1] == b']')
+}
+
+/// Converts glob `raw` into `^...$` regex bytes. When `!for_disp`, escapes leading `!`/`]` inside
+/// `[...]` to match RE2 class rules. Returns `Ok(Some(cls_start))` when `[` is unclosed at EOF.
+fn write_glob_re(raw: &[u8], out: &mut KBytes, for_disp: bool) -> MemResult<Option<usize>> {
+    let (mut in_cls, mut head, mut start, mut i) = (false, false, 0usize, 0usize);
+    out.try_push(b'^')?;
+    while let Some(&c) = raw.get(i) {
+        if !in_cls {
+            match c {
+                b'*' => out.try_extend_from_slice(b".*")?,
+                b'?' => out.try_push(b'.')?,
+                b'[' => {
+                    out.try_push(b'[')?; in_cls = true; start = i; head = true;
+                    if raw.get(i + 1) == Some(&b'^') { out.try_push(b'^')?; i += 1; }
+                    else if !for_disp && raw.get(i + 1) == Some(&b'!') { out.try_extend_from_slice(b"\\!")?; i += 1; head = false; }
+                }
+                _ => {
+                    if matches!(c, b'.' | b'+' | b'^' | b'$' | b'{' | b'}' | b'(' | b')' | b'|' | b'\\') { out.try_push(b'\\')?; }
+                    out.try_push(c)?;
+                }
+            }
+            i += 1;
+        } else if head && c == b']' {
+            if !for_disp { out.try_push(b'\\')?; }
+            out.try_push(b']')?; head = false; i += 1;
+        } else if c == b'\\' {
+            head = false; out.try_push(b'\\')?;
+            if let Some(&n) = raw.get(i + 1) { out.try_push(n)?; i += 2; } else { i += 1; }
+        } else if c == b'[' && raw.get(i + 1) == Some(&b':') {
+            head = false;
+            if let Some(rel) = raw.get(i + 2..).and_then(colon_end) { out.try_extend_from_slice(raw.get(i..i + 4 + rel).unwrap_or(b""))?; i += 4 + rel; }
+            else { out.try_push(c)?; i += 1; }
+        } else if c == b']' { out.try_push(b']')?; in_cls = false; i += 1; }
+        else { head = false; out.try_push(c)?; i += 1; }
+    }
+    out.try_push(b'$')?;
+    Ok(in_cls.then_some(start))
+}
+
+fn fmt_err(raw: &[u8], reason: &[u8], detail: &[u8], b: &Budget) -> MemResult<KBytes> {
+    let mut m = KBytes::new_in(b);
+    m.try_extend_from_slice(b"Invalid regular expression: /")?;
+    write_glob_re(raw, &mut m, true)?;
+    for p in [b"/: error parsing regexp: ".as_slice(), reason, b": `", detail, b"`"] { m.try_extend_from_slice(p)?; }
+    Ok(m)
+}
+
+fn class_err(raw: &[u8], want_posix: bool, b: &Budget) -> MemResult<KBytes> {
+    let (mut in_cls, mut head, mut i, mut prev) = (false, false, 0usize, None::<(u32, usize)>);
+    while let Some(&c) = raw.get(i) {
+        if !in_cls {
+            if c == b'[' { in_cls = true; head = true; prev = None; if raw.get(i + 1) == Some(&b'^') { i += 1; } }
+            i += 1; continue;
+        }
+        if c == b']' && !head { in_cls = false; prev = None; i += 1; continue; }
+        head = false;
+        if c == b'[' && raw.get(i + 1) == Some(&b':') {
+            if let Some(rel) = raw.get(i + 2..).and_then(colon_end) {
+                if want_posix && posix_ranges(raw.get(i + 2..i + 2 + rel).unwrap_or(b"")).is_none() { return bytes_in(raw.get(i..i + 4 + rel).unwrap_or(b""), b); }
+                prev = None; i += 4 + rel; continue;
+            }
+        }
+        if !want_posix && c == b'-' && raw.get(i + 1).is_some_and(|&n| n != b']') {
+            if let Some((lo, lp)) = prev.take() {
+                let hp = i + 1 + usize::from(raw.get(i + 1) == Some(&b'\\') && i + 2 < raw.len());
+                let (hi, hl) = decode_scalar(raw, hp);
+                if lo > hi { return bytes_in(raw.get(lp..hp + hl).unwrap_or(b""), b); }
+                i = hp + hl; continue;
+            }
+        }
+        let cp = i;
+        if c == b'\\' && i + 1 < raw.len() { i += 1; }
+        let (ch, len) = decode_scalar(raw, i);
+        prev = Some((ch, cp)); i += len;
+    }
+    Ok(KBytes::new_in(b))
+}
+
+fn match_filter(raw: &[u8], name: &[u8], b: &Budget, err: Option<&mut KBytes>, charge: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<bool>, Fail> {
+    if raw.len() > BLOCK { return Err(Fail::Work); }
+    let mut re = KBytes::new_in(b);
+    if let Some(st) = write_glob_re(raw, &mut re, false)? {
+        if let Some(dst) = err {
+            let mut tail = KBytes::new_in(b);
+            for &c in raw.get(st..).unwrap_or(b"") { if c == b'/' { tail.try_extend_from_slice(b"\\/")?; } else { tail.try_push(c)?; } }
+            tail.try_push(b'$')?;
+            *dst = fmt_err(raw, b"missing closing ]", &tail, b)?;
+        }
+        return Ok(None);
+    }
+    let mut compiled = match CompiledRegex::compile(&re, RegexMode::Extended, RegexFlags::default(), CompileLimits::default(), b) {
+        Ok(c) => c,
+        Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
+        Err(RegexError::Syntax(k @ (SyntaxKind::InvalidCharacterRange | SyntaxKind::UnknownPosixClass))) => {
+            if let Some(dst) = err { *dst = fmt_err(raw, b"invalid character class range", &class_err(raw, k == SyntaxKind::UnknownPosixClass, b)?, b)?; }
+            return Ok(None);
+        }
+        Err(_) => return Ok(None),
+    };
+    compiled.is_match(name, b, charge).map(Some).map_err(|_| Fail::Work)
+}
+
+pub fn accept_file(name: &[u8], inc: &[KBytes], exc: &[KBytes], mut err: Option<&mut KBytes>, b: &Budget, charge: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, Fail> {
+    for pat in exc {
+        charge(1).map_err(|_| Fail::Work)?;
+        if !matches!(match_filter(pat, name, b, err.as_deref_mut(), charge)?, Some(false)) { return Ok(false); }
+    }
+    if inc.is_empty() { return Ok(true); }
+    for pat in inc {
+        charge(1).map_err(|_| Fail::Work)?;
+        match match_filter(pat, name, b, err.as_deref_mut(), charge)? {
+            None => return Ok(false), Some(true) => return Ok(true), Some(false) => {}
+        }
+    }
+    Ok(false)
+}
 
 pub struct Filters {
     files: KVec<(Option<CompiledGlob>, bool)>,
