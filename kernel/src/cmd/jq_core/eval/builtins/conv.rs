@@ -125,11 +125,20 @@ impl Eval {
                     cur = next;
                 }
                 self.text.clear();
-                for &u in units_buf.as_slice().iter().rev() {
+                let s = units_buf.as_slice();
+                let mut i = s.len();
+                while let Some(&u) = i.checked_sub(1).and_then(|j| s.get(j)) {
+                    i -= 1;
+                    if (0xD800..0xDC00).contains(&u) {
+                        if let Some(&lo) = i.checked_sub(1).and_then(|j| s.get(j)).filter(|&&c| (0xDC00..0xE000).contains(&c)) {
+                            i -= 1;
+                            put_unit(0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00), &mut self.text)?;
+                            continue;
+                        }
+                    }
                     put_unit(u, &mut self.text)?;
                 }
-                let units = units_buf.len() as u32;
-                Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
+                Ok(Value::Text(values.try_text(self.text.as_slice(), s.len() as u32)?))
             }
             _ => Ok(Value::Null),
         }
@@ -142,29 +151,29 @@ impl Eval {
         let sep_id = self.js_string(values, sep_v, meter)?;
         let mut sep = KBytes::new_in(values.budget());
         sep.try_extend_from_slice(values.text(sep_id))?;
-        let mut buf = KBytes::new_in(values.budget());
+        self.text.clear();
         let len = values.array(id).len();
         for i in 0..len {
             meter.iteration()?;
-            if i > 0 { buf.try_extend_from_slice(sep.as_slice())?; }
+            if i > 0 { self.append(sep.as_slice())?; }
             let item = values.array(id).get(i).copied().unwrap_or(Value::Null);
             match item {
                 Value::Array(_) | Value::Object(_) => {
                     return Err(message(values.budget(), &[b"cannot join: contains arrays or objects"]));
                 }
                 Value::Null | Value::Missing => {}
-                Value::Text(tid) => buf.try_extend_from_slice(values.text(tid))?,
+                Value::Text(tid) => self.append(values.text(tid))?,
                 other => {
                     let part = self.compact(values, other, meter)?;
-                    buf.try_extend_from_slice(part.as_slice())?;
+                    self.append(part.as_slice())?;
                 }
             }
-            let u = count_units(buf.as_slice()) as u64;
+            let u = count_units(self.text.as_slice()) as u64;
             meter.string(u)?;
         }
-        meter.charge(buf.len() as u64)?;
-        let units = count_units(buf.as_slice()) as u32;
-        Ok(Value::Text(values.try_text(buf.as_slice(), units)?))
+        meter.charge(self.text.len() as u64)?;
+        let units = count_units(self.text.as_slice()) as u32;
+        Ok(Value::Text(values.try_text(self.text.as_slice(), units)?))
     }
 
     pub(super) fn flatten_arr(&self, values: &mut Values, v: Value, depth: usize, meter: &mut Meter)
