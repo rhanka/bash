@@ -1421,7 +1421,8 @@ mod tests {
             ("grep --bogus a", 1, "", "grep: unrecognized option '--bogus'\n"),
             // `-r` is now accepted: the missing operand `a` is silent in recursive mode.
             ("grep -r a", 1, "", ""),
-            ("grep -A 1 a", 1, "", "grep: invalid option -- 'A'\n"),
+            // `-A 1` is accepted: `a` is the pattern and stdin is `--help\n`.
+            ("grep -A 1 a", 1, "", ""),
             // Non-recursive `--include` is accepted but has no effect; `a` is the pattern and
             // the input is stdin.
             ("grep --include=*.txt a", 1, "", ""),
@@ -1640,5 +1641,80 @@ mod tests {
         let sh_w = make_shell(&[(b"/w/big.txt", &small_big)], &[("maxLoopIterations", 2), ("maxArrayElements", 1000)], None);
         let (r, _, e, _) = run(&sh_w, "grep ab big.txt", b"", 100_000);
         assert_eq!((r.exit, r.limit_name.as_deref(), e.as_slice()), (126, Some("maxLoopIterations"), b"bash: search: matching work limit exceeded (20)\n".as_slice()));
+    }
+
+    #[test]
+    fn context_options_and_edge_cases() -> Result<(), String> {
+        for (s, want) in [
+            (b"0".as_slice(), CtxVal::Num(0)), (b"-0", CtxVal::Num(0)), (b"+0", CtxVal::Num(0)),
+            (b" 2z", CtxVal::Num(2)), (b"+3", CtxVal::Num(3)), (b"-1", CtxVal::Neg),
+            (b"x", CtxVal::Invalid), (b"", CtxVal::Invalid), (b"999999999999999999999", CtxVal::Num(u64::MAX)),
+        ] {
+            if parse_ctx_num(s) != want { return Err(format!("parse_ctx_num({s:?}) != {want:?}")); }
+        }
+        let sh = make_tree(
+            &[b"/w/d"],
+            &[
+                (b"/w/c.txt", b"1 foo\n2 x\n3 x\n4 foo\n5 x\n6 x\n7 x\n8 foo\n9 x\n10 x\n"),
+                (b"/w/adj.txt", b"1 foo\n2 x\n3 x\n4 foo\n5 foo\n6 x\n"),
+                (b"/w/e.txt", b"b1 x\nb2 foo\nb3 x\n"),
+                (b"/w/d/a.txt", b"a1 foo\na2 x\n"),
+                (b"/w/d/b.txt", b"b1 x\nb2 foo\n"),
+                (b"/w/bin.txt", b"\xffa\n\xfeb\n"),
+                (b"/w/nt.txt", b"p\nfoo\nq"),
+            ],
+            &[],
+        )?;
+        check_cases(&sh, &[
+            ("grep -A 1 foo c.txt", b"", 0, "1 foo\n2 x\n--\n4 foo\n5 x\n--\n8 foo\n9 x\n", ""),
+            ("grep -B 1 foo c.txt", b"", 0, "1 foo\n--\n3 x\n4 foo\n--\n7 x\n8 foo\n", ""),
+            ("grep -C 1 foo c.txt", b"", 0, "1 foo\n2 x\n3 x\n4 foo\n5 x\n--\n7 x\n8 foo\n9 x\n", ""),
+            ("grep -A1 -n foo adj.txt", b"", 0, "1:1 foo\n2-2 x\n--\n4:4 foo\n5:5 foo\n6-6 x\n", ""),
+            ("grep -A 2 -B 1 foo c.txt", b"", 0, "1 foo\n2 x\n3 x\n4 foo\n5 x\n6 x\n7 x\n8 foo\n9 x\n10 x\n", ""),
+            ("grep -A x foo c.txt", b"", 0, "1 foo\n--\n4 foo\n--\n8 foo\n", ""),
+            ("grep -B x foo c.txt", b"", 0, "1 foo\n4 foo\n8 foo\n", ""),
+            ("grep -C -1 foo c.txt", b"", 0, "1 foo\n--\n4 foo\n--\n8 foo\n", ""),
+            ("grep -A -0 -B -0 foo c.txt", b"", 0, "1 foo\n4 foo\n8 foo\n", ""),
+            ("grep -A 1 -C 0 foo c.txt", b"", 0, "1 foo\n4 foo\n8 foo\n", ""),
+            ("grep -A 1 -B x foo c.txt", b"", 0, "1 foo\n2 x\n4 foo\n5 x\n8 foo\n9 x\n", ""),
+            ("grep -A 1 -m 1 foo adj.txt", b"", 0, "1 foo\n2 x\n", ""),
+            ("grep -A 1 -m 2 -n foo adj.txt", b"", 0, "1:1 foo\n2-2 x\n--\n4:4 foo\n5-5 foo\n", ""),
+            ("grep -B 1 -A 1 -o -n foo adj.txt", b"", 0, "1:foo\n2-2 x\n3-3 x\n4:foo\n5:foo\n6-6 x\n", ""),
+            ("grep -c -A 1 foo c.txt", b"", 0, "3\n", ""),
+            ("grep -l -A 1 foo c.txt e.txt", b"", 0, "c.txt\ne.txt\n", ""),
+            ("grep -L -A 1 zzz c.txt", b"", 1, "c.txt\n", ""),
+            ("grep -q -A 1 foo c.txt", b"", 0, "", ""),
+            ("grep -v -A 1 x c.txt", b"", 0, "1 foo\n2 x\n--\n4 foo\n5 x\n--\n8 foo\n9 x\n", ""),
+            ("grep -r -A 1 foo d", b"", 0, "d/a.txt:a1 foo\nd/a.txt-a2 x\nd/b.txt:b2 foo\n", ""),
+            ("grep -r -B 1 -n foo d", b"", 0, "d/a.txt:1:a1 foo\nd/b.txt-1-b1 x\nd/b.txt:2:b2 foo\n", ""),
+            ("grep -A 1 foo nt.txt", b"", 0, "foo\nq\n", ""),
+            ("grep -A 1 -o -m 1 foo e.txt", b"", 0, "foo\nb3 x\n", ""),
+            ("grep -A 1 foo c.txt miss.txt e.txt", b"", 2, "c.txt:1 foo\nc.txt-2 x\n--\nc.txt:4 foo\nc.txt-5 x\n--\nc.txt:8 foo\nc.txt-9 x\ne.txt:b2 foo\ne.txt-b3 x\n", "grep: miss.txt: No such file or directory\n"),
+            ("grep -A 1000 -B 1000 foo e.txt", b"", 0, "b1 x\nb2 foo\nb3 x\n", ""),
+            ("grep -2 foo c.txt", b"", 1, "", "grep: invalid option -- '2'\n"),
+            ("grep --no-group-separator -A 1 foo c.txt", b"", 1, "", "grep: unrecognized option '--no-group-separator'\n"),
+            ("grep -A", b"", 1, "", "grep: invalid option -- 'A'\n"),
+            ("grep -B", b"", 1, "", "grep: invalid option -- 'B'\n"),
+            ("grep -C", b"", 1, "", "grep: invalid option -- 'C'\n"),
+            ("grep -nA1 foo c.txt", b"", 1, "", "grep: invalid option -- 'A'\n"),
+            ("grep -Ax foo c.txt", b"", 1, "", "grep: invalid option -- 'A'\n"),
+            ("grep -A+1 foo c.txt", b"", 1, "", "grep: invalid option -- 'A'\n"),
+            ("grep -A-1 foo c.txt", b"", 1, "", "grep: invalid option -- 'A'\n"),
+        ])?;
+        let (_, o, e, _) = run(&sh, "grep -A 1 a bin.txt", b"", 100_000);
+        if o != b"\xffa\n\xfeb\n" || !e.is_empty() { return Err("binary context bytes altered".into()); }
+        let long = b"x".repeat(LONG_LINE + 32);
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&long);
+        data.extend_from_slice(b"\nhit\n");
+        data.extend_from_slice(&long);
+        data.push(b'\n');
+        let sh2 = make_shell(&[(b"/w/long.txt", &data)], &[], None);
+        let (r1, o1, e1, _) = run(&sh2, "grep -C 1 hit long.txt", b"", 100_000);
+        let (r2, o2, e2, yields) = run(&sh2, "grep -C 1 hit long.txt", b"", 1);
+        if yields <= 5 || (r1.exit, &o1, &e1) != (r2.exit, &o2, &e2) || o1 != data {
+            return Err(format!("long/yield ctx mismatch: yields={yields} exit={}", r2.exit));
+        }
+        Ok(())
     }
 }
