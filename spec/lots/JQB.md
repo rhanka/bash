@@ -37,7 +37,7 @@ parsing a prelude on every invocation).
 | **PR 1 (merged)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
 | **PR 2 (merged)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | 618 new (993 diff) | +6,645 B (measured) |
 | **PR 3 (merged)** | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | 692 new (967 diff) | +4,313 B (measured) |
-| **PR 4 (this PR)** | Math & IEEE-754 classification builtins (`floor`, `sqrt`, `pow`, `log`, `infinite`, `nan`, `isinfinite`, `isnan`, `isnormal`, `frexp`, `ldexp`, `significand`) | 12 | 316 new (459 diff) | +1,436 B (measured) |
+| **PR 4 (this PR)** | Math & IEEE-754 classification builtins (`floor`, `sqrt`, `pow`, `log`, `infinite`, `nan`, `isinfinite`, `isnan`, `isnormal`, `frexp`, `ldexp`, `significand`) | 12 | 496 ins (553 diff) | +1,436 B (measured) |
 | PR 5 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
 | **Total** | | **122** | | **~+22-35 KB** |
 
