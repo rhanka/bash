@@ -487,6 +487,12 @@ fn slice_has_any_needle(haystack: &[u8], needles: &[KBytes], icase: bool) -> boo
 
 fn glob_meta(p: &[u8]) -> bool { p.iter().any(|&c| matches!(c, b'*' | b'?' | b'[')) }
 
+fn one_pat(v: KBytes, b: &Budget) -> MemResult<KVec<KBytes>> {
+    let mut list = KVec::new_in(b);
+    list.try_push(v)?;
+    Ok(list)
+}
+
 fn join_disp(parent: &[u8], name: &[u8], b: &Budget) -> MemResult<KBytes> {
     if parent.is_empty() || parent == b"." { return bytes_in(name, b); }
     let mut out = bytes_in(parent, b)?;
@@ -691,8 +697,7 @@ impl GrepFrame {
         Ok(bytes_in(rest.strip_prefix(b"/").unwrap_or(rest), b)?)
     }
 
-    fn exp_store_frame(&mut self, mut entries: KVec<(KBytes, Kind)>, read: &[u8], disp: &[u8], b: &Budget) -> Result<(), Fail> {
-        entries.as_mut_slice().sort_unstable_by(|a, c| a.0.as_slice().cmp(c.0.as_slice()));
+    fn exp_store_frame(&mut self, ctx: &mut CmdCtx<'_>, mut entries: KVec<(KBytes, Kind)>, read: &[u8], disp: &[u8], b: &Budget) -> Result<(), Fail> {
         let start = self.walk_names.len();
         let len = entries.len();
         for slot in entries.as_mut_slice().iter_mut() {
@@ -702,7 +707,36 @@ impl GrepFrame {
         }
         self.walk_read_stk.try_push(bytes_in(read, b)?)?;
         self.walk_disp_stk.try_push(bytes_in(disp, b)?)?;
-        self.walk_meta.try_extend_from_slice(&[start, len, 0, 0, 0])?;
+        self.walk_meta.try_extend_from_slice(&[start, len, len / 2, SIFT_NONE, 0])?;
+        self.exp_sort_frame(ctx)
+    }
+
+    /// Heap-sorts the top expansion frame in place through the walk's `heap_step`
+    /// (no new sort instantiation), leaving the frame ready for a forward scan.
+    fn exp_sort_frame(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { return Err(Fail::Work); };
+        let (orig_start, orig_len) = match self.walk_meta.as_slice().get(base..base + 2) {
+            Some(s) => (s[0], s[1]),
+            None => return Err(Fail::Work),
+        };
+        loop {
+            let plen = match self.walk_meta.as_slice().get(base + 1) { Some(v) => *v, None => return Err(Fail::Work) };
+            if plen == 0 { break; }
+            while !heap_step(&mut self.walk_names, &mut self.walk_kinds, &mut self.walk_meta)? {
+                ctx.charge_work(1)?;
+            }
+            // The minimum sits at the window start; shrink the window from the front.
+            if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base) { *slot += 1; }
+            if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 1) { *slot = plen - 1; }
+            if plen > 1 {
+                if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 3) { *slot = 0; }
+            }
+            ctx.charge_work(1)?;
+        }
+        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base) { *slot = orig_start; }
+        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 1) { *slot = orig_len; }
+        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 2) { *slot = 0; }
+        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 3) { *slot = 0; }
         Ok(())
     }
 
@@ -931,14 +965,14 @@ impl GrepFrame {
                                 };
                                 let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
                                 let prefix = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), &b)?;
-                                self.exp_store_frame(entries, prefix.as_slice(), prefix.as_slice(), &b)?;
+                                self.exp_store_frame(ctx, entries, prefix.as_slice(), prefix.as_slice(), &b)?;
                                 self.walk_stage = 6;
                             }
                             (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
                             (2, Ok(VfsReply::Entries(entries))) => {
                                 let read = bytes_in(self.walk_cur_read.as_slice(), &b)?;
                                 let disp = bytes_in(self.walk_cur_display.as_slice(), &b)?;
-                                self.exp_store_frame(entries, read.as_slice(), disp.as_slice(), &b)?;
+                                self.exp_store_frame(ctx, entries, read.as_slice(), disp.as_slice(), &b)?;
                                 self.walk_stage = 3;
                             }
                             (2, _) => {
@@ -952,8 +986,8 @@ impl GrepFrame {
                                     if info.kind == Kind::File {
                                         let disp = bytes_in(self.walk_cur_display.as_slice(), &b)?;
                                         let bn = bytes_in(disp.as_slice().rsplit(|&c| c == b'/').next().unwrap_or(b""), &b)?;
-                                        let suf = self.exp_suffix(&b)?;
-                                        if accept_file(ctx, bn.as_slice(), &[suf], &[], None)? {
+                                        let suf = one_pat(self.exp_suffix(&b)?, &b)?;
+                                        if accept_file(ctx, bn.as_slice(), suf.as_slice(), &[], None)? {
                                             self.exp_push(ctx, disp)?;
                                         }
                                     }
@@ -1024,8 +1058,8 @@ impl GrepFrame {
                     self.glob_tick(ctx)?;
                     match kind {
                         Kind::File => {
-                            let suf = self.exp_suffix(&b)?;
-                            if accept_file(ctx, name.as_slice(), &[suf], &[], None)? {
+                            let suf = one_pat(self.exp_suffix(&b)?, &b)?;
+                            if accept_file(ctx, name.as_slice(), suf.as_slice(), &[], None)? {
                                 let dp = match self.walk_disp_stk.last() {
                                     Some(d) => bytes_in(d.as_slice(), &b)?,
                                     None => return Err(Fail::Work),
@@ -1080,8 +1114,8 @@ impl GrepFrame {
                         None => return Err(Fail::Work),
                     };
                     let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
-                    let seg = bytes_in(op.as_slice().get(cut..).unwrap_or(b""), &b)?;
-                    if accept_file(ctx, name.as_slice(), &[seg], &[], None)? {
+                    let seg = one_pat(bytes_in(op.as_slice().get(cut..).unwrap_or(b""), &b)?, &b)?;
+                    if accept_file(ctx, name.as_slice(), seg.as_slice(), &[], None)? {
                         let mut disp = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), &b)?;
                         disp.try_extend_from_slice(name.as_slice())?;
                         self.exp_push(ctx, disp)?;
