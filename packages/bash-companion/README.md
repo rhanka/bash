@@ -96,6 +96,94 @@ Intentional divergences from GNU bc 1.07.1:
    toward zero and emits a `Runtime warning` on stderr instead of failing,
    matching GNU bc's warning path.
 
+## Commands in PR 8 (unified patch)
+
+- `patch` — `-p`, `-F`, `-i`, `-o`, `-r`, `-d`, `-R`, `-N`, `-f`, `-t`, `-s`,
+  `-u`, `--dry-run`, `-v`, `--help`; multi-file unified diffs, `/dev/null`
+  create/delete, fuzz and offset reporting, `.rej` reject files, `.orig`
+  backups on mismatch, exit codes `0`/`1`/`2`.
+- Sandbox path-traversal guard: every path — patch headers and operator options
+  (`-d`, `-i`, `-o`, `-r`, positional `ORIGFILE`/`PATCHFILE`) — must be relative,
+  free of `..`, leading `/`, and NUL bytes, and resolve (including symlink
+  components) within the working directory (for `-d`) or the effective
+  `-d`/working directory (for all other paths). Sentinels `-i -`, positional
+  `-`, and `-r -` remain accepted.
+  - Header paths and positional `ORIGFILE` outside the scope are rejected with
+    exit `1` and `Ignoring potentially dangerous file name` (prefix omitted when
+    the stripped name is empty or both headers are `/dev/null`).
+  - `-d`, `-i`/positional `PATCHFILE`, `-o`, and `-r` outside the scope fail
+    immediately with exit `2` (`patch: **** ...`).
+- Symlinked and non-regular target files are refused without modifying the
+  target, matching GNU patch 2.8 (`File <name> is not a regular file -- refusing
+  to patch`, exit `1`).
+- Default `.rej` files unlink and replace a pre-existing symlink leaf (never
+  writing through it, matching GNU patch 2.8). Explicit `-r FILE` rejects and
+  `.orig` backups refuse symlink leaves with exit `2` (`Too many levels of
+  symbolic links`), and all three refuse directory leaves (`Is a directory`) or
+  escaping parent directory symlinks.
+- Create patches targeting an existing non-empty file fail the `@@ -0,0` hunk
+  under `-f` and assume `-R` (attempt delete) under `-t`. Delete patches
+  targeting a missing file prompt/skip by default or `-N`, fail with an empty
+  `.orig` and `.rej` under `-f`, and assume `-R` (create the file) under `-t`.
+
+Intentional divergences from GNU patch 2.8:
+
+1. Operator paths (`-d`, `-i`, `-o`, `-r`, `ORIGFILE`, `PATCHFILE`) that escape
+   the working/`-d` directory via `..`, leading `/`, or symlinks are refused
+   for sandbox containment even where host GNU patch 2.8 permits them (such as
+   absolute `-o`/`-r`, `-d ..`, or `-i /abs`).
+2. `--version` prints a deterministic one-line string
+   (`GNU patch 2.8 (companion 0.0.0)`).
+3. `.orig` backups refuse symlink leaves with exit `2` even on offset-only
+   successes or missing-target deletes (GNU replaces `.orig` in those two
+   sub-cases), preventing any pre-planted symlink target from being clobbered.
+
+Known parity gaps vs GNU patch 2.8 (not yet implemented):
+
+- `-o FILE` on a multi-file diff overwrites `FILE` with the last result instead of appending each patched file.
+- Context-only hunks with matching counts are accepted instead of `malformed patch`; a `\ No newline` mismatch now fails without dropping the file's trailing newline.
+- `malformed patch` diagnostic text differs on truncated (>3 missing trailing context lines), empty-body, unparseable `@@` header (GNU reports garbage with no stdout), and huge-count hunks (all exit `2`).
+- `formatReject` preserves redundant `,1` counts and keeps `\ No newline at end of file` markers (GNU omits them in `.rej`).
+- Failing hunks on CRLF targets omit ` (different line endings)`; quoted header names echo unquoted; `-Z` (`--set-utc`) and `-E` (`--remove-empty-files`) are rejected as invalid options.
+- Offsets for `2^63-1` hunk headers lose float64 precision (`>= 2^63` rejected exit `2`); zero-trailing-context mid-file hunks match exactly instead of GNU's leading-context fuzz floor; NUL in non-header garbage reports garbage.
+
+## Commands in PR 9 (archive utility: unzip)
+
+- `unzip` — `-l`, `-t`, `-p`, `-z`, `-q`, `-o`, `-n`, `-j`, `-d DIR`, `-x PAT...`,
+  `[PAT...]`, `--help`, `--version`; central directory parsing, store and
+  deflate (`DecompressionStream("deflate-raw")` with pure-JS RFC 1951 fallback),
+  CRC-32 verification, Zip Slip and symlink-escape guards, zip-bomb caps
+  (`maxArchiveEntries`, `maxArchiveBytes`, `maxArchiveEntryBytes`,
+  `maxArchiveCompressedBytes`, 100:1 ratio cap above 16 KiB), and clean refusal
+  of encrypted, multi-disk, and ZIP64 archives.
+
+Intentional divergences from Info-ZIP UnZip 6.00:
+
+1. `-p` binary output (bytes `>= 0x80`) is API-edge-only: direct `bash.exec()`
+   returns exact bytes via `stdoutKind: "bytes"`, whereas sandbox pipes and
+   file redirects pass custom-command output through `encode_surrogates` and
+   UTF-8-expand bytes `>= 0x80` (a pre-existing kernel/host channel limitation
+   affecting `unzip -p`, `dd`, and `xxd`; custom commands receive no fd/tty
+   metadata to detect pipes/redirects at runtime). Use `-d` for binary VFS
+   extraction until the raw custom-command stdout channel lands.
+2. Zip Slip paths (`../`, absolute, backslash, drive prefix, NUL) are
+   hard-refused with exit `2` instead of sanitized; archive symlink entries and
+   symlink pivots are refused with exit `2` in extract, `-t`, and `-p` (listed
+   in `-l` with exit `0`).
+3. Encrypted archives are refused up front with exit `81` across all modes
+   including `-l` (host lists exit `0` and skips/exits `5` on extract/`-p`).
+4. Multi-disk and ZIP64 archives uniformly exit `3`; unsupported compression
+   methods (including bzip2 method `12`) exit `81` (host exits `6` for bzip2).
+5. Zip-bomb caps (entry count, total bytes, per-entry bytes, compressed archive
+   bytes, and 100:1 ratio above 16 KiB) exit `50`; host has no caps.
+6. Non-interactive conflict handling: when a target exists without `-o` or `-n`,
+   `unzip` never reads stdin, skips the file, prints a single-line hint, and
+   exits `1`.
+7. Corrupt CRC reports both computed and expected hex CRCs, aborts at the first
+   bad entry with exit `2`, and emits no corrupt bytes under `-p`.
+8. `--help`, `--version` (`0.0.0`), and usage errors on invalid option / no args
+   emit compact companion text with matching exit codes (`0` / `10`).
+
 ## Known differences vs in-kernel wrappers
 
 Because prefix wrappers re-enter the shell through `ctx.exec`:
