@@ -269,12 +269,12 @@ fn gensub_mode(how: &[u8]) -> i64 {
 }
 
 #[inline(never)]
-fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is_gensub: bool, runner: &mut dyn Runner) -> Res<(KBytes, u64)> {
+fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is_gensub: bool, runner: &mut dyn Runner) -> Res<(KBytes, u64, bool)> {
     let b = st.budget.clone();
     let mut out = KBytes::new_in(&b);
-    if mode < 0 { out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0)); }
+    if mode < 0 { out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0, false)); }
     let Some(re) = cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, pat, &b)? else {
-        out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0));
+        out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0, false));
     };
     let (mut search_at, mut last_end, mut mnum, mut count, mut werr) = (0usize, 0usize, 0i64, 0u64, None);
     let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
@@ -317,7 +317,7 @@ fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is
     }
     out.try_extend_from_slice(&hay[last_end..]).map_err(Fail::Mem)?;
     check_str(out.len(), st.limits.max_str, &b)?;
-    Ok((out, count))
+    Ok((out, count, true))
 }
 
 fn need_eval(bid: u8, idx: u16, expr: Expr) -> bool {
@@ -381,8 +381,9 @@ fn run_sub(
         copy_val(st.st, strs, st.st.read_field(idx))?
     } else { return Ok(Val::Num(0.0)); };
     let mode = if bid == B_GSUB { 0 } else { 1 };
-    let (out, count) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
-    if count > 0 {
+    let (out, count, re_ok) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
+    // Referencing a field >= 1 with a valid pattern writes back even on 0 matches (extends NF / rebuilds $0).
+    if count > 0 || (re_ok && matches!(fidx, Some(i) if f64_trunc(i) >= 1.0)) {
         if pcount < 3 || fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
         let sv = slot_val(st.st, out.as_slice())?;
         let wr = if pcount < 3 { st.st.write_field(st.prog, 0.0, sv, &mut |u| st.runner.work(u)) }
@@ -470,7 +471,7 @@ fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pco
             let hay = if pcount >= 4 { copy_val(st.st, strs, take())? } else {
                 let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
             };
-            let (out, _) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), gensub_mode(how.as_slice()), true, st.runner)?;
+            let (out, _, _) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), gensub_mode(how.as_slice()), true, st.runner)?;
             slot_val(st.st, out.as_slice())
         }
     }
