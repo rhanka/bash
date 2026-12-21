@@ -131,8 +131,8 @@ export async function execShuf(args, ctx) {
   const rand = makeRandom();
   let selected;
   if (opts.repeat) {
+    if (lines.length === 0 && (count === null || count > 0)) return err("shuf", "no lines to repeat");
     const limit = count ?? lines.length;
-    if (lines.length === 0 && limit > 0) return err("shuf", "no lines to repeat");
     selected = Array.from({ length: limit }, () => lines[Math.floor(rand() * lines.length)]);
   } else {
     selected = shuffled(lines, rand);
