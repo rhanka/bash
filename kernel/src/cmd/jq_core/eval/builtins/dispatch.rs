@@ -81,6 +81,8 @@ impl Eval {
             Recurse if args.len == 0 => self.recurse(input, values, meter)?,
             Recurse => self.recurse_op(args, prog, values, meter)?,
             Paths | LeafPaths => self.paths_op(b, args, prog, values, meter)?,
+            Floor | Sqrt | Pow | Log | Infinite | Nan | IsInfinite | IsNan
+            | IsNormal | Frexp | Ldexp | Significand => self.dispatch_pr4(b, args, prog, values, meter)?,
         }
         Ok(())
     }
