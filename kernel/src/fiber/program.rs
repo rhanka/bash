@@ -167,6 +167,30 @@ impl Fiber {
             let n = number(units as i64);
             return self.diag(&[label, b": Parse error at 1:1: Input too large: ", n.bytes(), b" bytes exceeds limit of 1000000"], 2);
         }
+        #[cfg(feature = "bc2")]
+        {
+            let (live, shell) = (self.live.clone(), self.shell.clone());
+            let cwd = bytes_in(&self.cwd, &live)?;
+            match super::super::bc2::bc_parse_check(&source, &live, &shell, &cwd, &mut |u| self.charge_work(u))? {
+                super::super::bc2::ParseCheck::Blank => { self.last_exit = 0; return Ok(()); }
+                super::super::bc2::ParseCheck::Lexer { line, msg } => {
+                    if nested_script {
+                        let l = number(i64::from(line));
+                        return self.diag(&[b"line ", l.bytes(), b": ", msg], 2);
+                    }
+                    return Err(Fail::LexerFatal { line, msg: bytes_in(msg, &live)? });
+                }
+                super::super::bc2::ParseCheck::Parser { line, col, msg } => {
+                    let (l, c) = (number(i64::from(line)), number(i64::from(col)));
+                    return self.diag(&[label, b": Parse error at ", l.bytes(), b":", c.bytes(), b": ", &msg], err_code);
+                }
+                super::super::bc2::ParseCheck::Ok | super::super::bc2::ParseCheck::Unsupported => {
+                    return Err(Fail::Unsupported("bc2: parse_and_enter"));
+                }
+            }
+        }
+        #[cfg(not(feature = "bc2"))]
+        {
         let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
         let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
         let mut charge = |u: u64| -> Result<(), ()> {
@@ -222,6 +246,7 @@ impl Fiber {
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
         self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: nested_script, in_cond })?;
         Ok(())
+        }
     }
 
     #[inline(never)]
