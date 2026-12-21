@@ -97,3 +97,87 @@ pub struct Walk {
     cur_explicit: bool, cur_linked: bool, cur_literal: Kind,
     filters: Filters, entries_left: u64,
 }
+
+impl Walk {
+    pub fn new(ctx: &CmdCtx<'_>, roots: KVec<(KBytes, KBytes)>, filters: Filters) -> Self {
+        let b = ctx.live_budget();
+        Self {
+            stage: Stage::Root, pending: None, stack: KVec::new_in(b), roots, root: 0,
+            cur_display: KBytes::new_in(b), cur_read: KBytes::new_in(b),
+            cur_explicit: false, cur_linked: false, cur_literal: Kind::File, filters,
+            entries_left: ctx.limits().vals[I_TRAVERSAL_ENTRIES],
+        }
+    }
+
+    fn count(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        self.entries_left = self.entries_left.checked_sub(1)
+            .ok_or(MemError::Limit(id_of_index(I_TRAVERSAL_ENTRIES)))?;
+        if self.stack.len() as u64 > ctx.limits().vals[I_TRAVERSAL_DEPTH] {
+            return Err(MemError::Limit(id_of_index(I_TRAVERSAL_DEPTH)).into());
+        }
+        Ok(())
+    }
+
+    fn join(parent: &[u8], name: &[u8], display: bool, b: &Budget) -> Result<KBytes, Fail> {
+        if display && parent == b"." { return bytes_in(name, b).map_err(Into::into); }
+        let slash = display || (!parent.is_empty() && !parent.ends_with(b"/"));
+        if parent.len() + name.len() + usize::from(slash) > BLOCK { return Err(Fail::Work); }
+        let mut path = bytes_in(parent, b)?;
+        if slash { path.try_push(b'/')?; }
+        path.try_extend_from_slice(name)?;
+        Ok(path)
+    }
+
+    fn order(level: &mut Level) -> Result<bool, Fail> {
+        let Some(parent) = level.sift.take() else {
+            if level.build == 0 { return Ok(true); }
+            level.build -= 1;
+            level.sift = Some(level.build);
+            return Ok(false);
+        };
+        let left = parent * 2 + 1;
+        let Some(a) = level.children.get(left) else { return Ok(false); };
+        let right = level.children.get(left + 1).is_some_and(|b| name_cmp(&b.0, &a.0).is_lt());
+        let child = left + usize::from(right);
+        let key = level.children.get(child).ok_or(Fail::Work)?;
+        let top = level.children.get(parent).ok_or(Fail::Work)?;
+        if name_cmp(&key.0, &top.0).is_lt() {
+            level.children.swap(parent, child);
+            level.sift = Some(child);
+        }
+        Ok(false)
+    }
+
+    fn pop_child(level: &mut Level) -> Option<(KBytes, Kind)> {
+        let last = level.children.pop()?;
+        let Some(top) = level.children.first_mut() else { return Some(last); };
+        level.sift = Some(0);
+        Some(core::mem::replace(top, last))
+    }
+
+    fn root(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<Next>, Fail> {
+        let b = ctx.live_budget().clone();
+        let Some((d, r)) = self.roots.get(self.root) else { return Ok(Some(Next::End)); };
+        self.root += 1;
+        let (display, read) = (bytes_in(d.as_slice(), &b)?, bytes_in(r.as_slice(), &b)?);
+        self.count(ctx)?;
+        ctx.charge_work(1 + display.len() as u64 + read.len() as u64)?;
+        if display.as_slice() == b"-" { return Ok(Some(Next::Stdin)); }
+        self.cur_display = display;
+        self.cur_read = read;
+        self.cur_explicit = true;
+        self.cur_linked = false;
+        self.cur_literal = Kind::File;
+        self.pending = Some(VfsAccess::stat(ctx, &self.cur_read, false)?);
+        self.stage = Stage::RootLstat;
+        Ok(None)
+    }
+
+    fn take_file(&mut self, ctx: &CmdCtx<'_>) -> Next {
+        let b = ctx.live_budget();
+        let display = core::mem::replace(&mut self.cur_display, KBytes::new_in(b));
+        let read = core::mem::replace(&mut self.cur_read, KBytes::new_in(b));
+        self.stage = Stage::Child;
+        Next::File { display, read }
+    }
+}
