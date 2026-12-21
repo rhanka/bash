@@ -123,7 +123,7 @@ impl Eval {
             }
             let Some(kv) = key else { continue };
             if matches!(kv, Value::Null | Value::Missing) { continue; }
-            let k_id = self.coerce_text(values, kv, meter)?;
+            let k_id = self.js_string(values, kv, meter)?;
             let mut val = Value::Null;
             for &vn in &val_names {
                 let vid = values.try_text(vn, vn.len() as u32)?;

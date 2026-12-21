@@ -65,30 +65,28 @@ impl Eval {
         match b {
             Builtin::Has => Ok(Value::Bool(has_key(values, input, arg))),
             Builtin::In => Ok(Value::Bool(has_key(values, arg, input))),
-            Builtin::StartsWith | Builtin::EndsWith => match (input, arg) {
-                (Value::Text(a), Value::Text(b_id)) => {
-                    let (hay, nd) = (values.text(a), values.text(b_id));
-                    meter.charge(nd.len() as u64)?;
-                    Ok(Value::Bool(if b == Builtin::StartsWith { hay.starts_with(nd) } else { hay.ends_with(nd) }))
-                }
-                _ => Ok(Value::Bool(false)),
-            },
-            Builtin::LTrimStr | Builtin::RTrimStr => match (input, arg) {
-                (Value::Text(a), Value::Text(b_id)) => {
-                    let (hay, nd) = (values.text(a), values.text(b_id));
-                    meter.charge(nd.len() as u64)?;
-                    let Some(s) = (if b == Builtin::LTrimStr { hay.strip_prefix(nd) } else { hay.strip_suffix(nd) })
-                        else { return Ok(input) };
-                    let mut tmp = KBytes::new_in(values.budget());
-                    tmp.try_extend_from_slice(s)?;
-                    let units = count_units(tmp.as_slice()) as u32;
-                    Ok(Value::Text(values.try_text(tmp.as_slice(), units)?))
-                }
-                _ => Ok(input),
-            },
+            Builtin::StartsWith | Builtin::EndsWith => {
+                let Value::Text(a) = input else { return Ok(Value::Bool(false)) };
+                let b_id = self.js_string(values, arg, meter)?;
+                let (hay, nd) = (values.text(a), values.text(b_id));
+                meter.charge(nd.len() as u64)?;
+                Ok(Value::Bool(if b == Builtin::StartsWith { hay.starts_with(nd) } else { hay.ends_with(nd) }))
+            }
+            Builtin::LTrimStr | Builtin::RTrimStr => {
+                let Value::Text(a) = input else { return Ok(input) };
+                let b_id = self.js_string(values, arg, meter)?;
+                let (hay, nd) = (values.text(a), values.text(b_id));
+                meter.charge(nd.len() as u64)?;
+                let Some(s) = (if b == Builtin::LTrimStr { hay.strip_prefix(nd) } else { hay.strip_suffix(nd) })
+                    else { return Ok(input) };
+                let mut tmp = KBytes::new_in(values.budget());
+                tmp.try_extend_from_slice(s)?;
+                let units = count_units(tmp.as_slice()) as u32;
+                Ok(Value::Text(values.try_text(tmp.as_slice(), units)?))
+            }
             Builtin::Split => {
                 let Value::Text(src) = input else { return Ok(Value::Null) };
-                let sep = self.coerce_text(values, arg, meter)?;
+                let sep = self.js_string(values, arg, meter)?;
                 self.split(values, src, sep, meter)
             }
             Builtin::Join => self.join_arr(values, input, arg, meter),

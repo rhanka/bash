@@ -60,7 +60,7 @@ fn has_key(values: &Values, container: Value, key: Value) -> bool {
         (Value::Object(id), Value::Text(k)) => values.object_get(id, k).is_some(),
         (Value::Array(id), Value::Num(n)) => {
             let t = crate::num::f64_trunc(n);
-            t.is_finite() && t >= 0.0 && (t as usize) < values.array(id).len()
+            n >= 0.0 && t.is_finite() && t >= 0.0 && (t as usize) < values.array(id).len()
         }
         (Value::Array(id), Value::Text(k)) => {
             values.index_key(k).is_some_and(|i| (i as usize) < values.array(id).len())
