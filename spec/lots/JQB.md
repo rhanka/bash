@@ -37,9 +37,9 @@ parsing a prelude on every invocation).
 | **PR 1 (merged)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
 | **PR 2 (merged)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | 618 new (993 diff) | +6,645 B (measured) |
 | **PR 3 (merged)** | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | 692 new (967 diff) | +4,313 B (measured) |
-| **PR 4 (this PR)** | Math & IEEE-754 classification builtins (`floor`, `sqrt`, `pow`, `log`, `infinite`, `nan`, `isinfinite`, `isnan`, `isnormal`, `frexp`, `ldexp`, `significand`) | 12 | 496 ins (553 diff) | +1,436 B (measured) |
-| PR 5 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
-| **Total** | | **122** | | **~+22-35 KB** |
+| **PR 4 (merged)** | Math & IEEE-754 classification builtins (`floor`, `sqrt`, `pow`, `log`, `infinite`, `nan`, `isinfinite`, `isnan`, `isnormal`, `frexp`, `ldexp`, `significand`) | 12 | 496 ins (553 diff) | +1,436 B (measured) |
+| **PR 5 (this PR)** | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | 904 ins (917 diff) | +6,235 B (measured) |
+| **Total** | | **122** | | **+32,035 B (measured)** |
 
 ### PR 1 — Core high-usage builtins (57)
 
@@ -138,3 +138,16 @@ parsing a prelude on every invocation).
   - `frexp` uses `e = floor(log2(|x|)) + 1` and `m = x / 2^e`, overflowing `2^e` to `Infinity` so `1e308` yields `[0, 1024]` and `1.7976931348623157e308` yields `[0, 1025]`; `significand` returns `null` on `0`/`-0` and `0` near `Number.MAX_VALUE` (`1.7976931348623155e308`, `1.7976931348623157e308`).
   - `frexp` on non-finite numbers returns `[x, x]` (`infinite` -> two infinities, `nan` -> two NaNs).
   - `ldexp` takes the pipeline input as mantissa and its first argument as exponent (coerced via `to_num`, supporting fractional exponents via `exp2_frac` and ignoring extra arguments); `pow(x; y)` takes two filter arguments (first output each, returning `null` on non-numbers, empty, or missing arguments).
+
+## PR 5 oracle-verified edge semantics
+
+- `now` reads the sandbox clock (`HostReq::Clock` when `G_REAL_CLOCK` is granted, else `virt_ms`), scanned in `cli.rs` alongside `env`/`$ENV` so queries without `now` make no host calls.
+- `todate`/`gmtime`/`strftime` reuse `crate::format::civil_from_timestamp` and `date_parse::days_from_civil`, floor finite numeric timestamps within `[-8640000000000, 8640000000000]` seconds, and match `just-bash` 3.6.0 UTC/JS `Date.UTC` quirks:
+  - `todate` formats `0..=9999` as 4-digit years, `> 9999` as `+YYYYYY`, `< 0` as `-YYYYYY`; non-number inputs error with `todate requires a number input`.
+  - `gmtime` returns `null` on non-numbers, computes `yday` against `Date.UTC(year, 0, 1)` (years `0..=99` shift to `1900..=1999`, giving `-693961` for year `0`, and `-271821` yields `null`).
+  - `fromdate` and `strptime` strictly accept `%Y-%m-%dT%H:%M:%SZ` with years `>= 100` (other `strptime` formats error with `strptime format is not supported: <fmt>`).
+  - `mktime` and `strftime` accept arrays of length `>= 2` (defaulting day to `1`, time to `00:00:00`, shifting years `0..=99` to `1900..=1999`, normalizing overflowing months/days/times); `mktime` allows `null` elements as `0` and returns `null` on non-finite elements; `strftime` expands `%Y` (unpadded), `%m`, `%d`, `%H`, `%M`, `%S`, `%Z` (`UTC`), `%A`, `%B`, `%%` (leaving other specifiers literal; non-finite array elements render `NaN`/`undefined`).
+- `tostream` emits `[path, value]` for scalars and empty containers in insertion order, ending with `[[]]`.
+- `fromstream` emits one value (`null` when empty), skips closing markers, skips string keys on arrays and scalar descents, and stringifies numeric keys on existing objects.
+- `truncate_stream` strips `floor(n)` path elements from pipeline input (JS `slice(n)` for negative `n`; empty for `NaN`/`+Infinity`; returns input if no arg).
+- `builtins` emits the exact 135-entry oracle array; `debug` is an identity no-op (no stderr); `input_line_number` emits `1`.
