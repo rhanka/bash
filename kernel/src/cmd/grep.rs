@@ -1408,6 +1408,43 @@ mod tests {
     }
 
     #[test]
+    fn recursive_and_operand_filters() -> Result<(), String> {
+        let sh = make_tree(
+            &[b"/w/sub", b"/w/other"],
+            &[(b"/w/a.txt", b"foo\n"), (b"/w/b.md", b"foo\n"), (b"/w/sub/c.txt", b"foo\n"), (b"/w/other/d.md", b"foo\n")],
+            &[],
+        )?;
+        let e_br = "grep: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$\x60\n";
+        check_cases(&sh, &[
+            ("grep -r --include=*.txt foo .", b"", 0, "a.txt:foo\nsub/c.txt:foo\n", ""),
+            ("grep -r --exclude=*.txt foo .", b"", 0, "b.md:foo\nother/d.md:foo\n", ""),
+            ("grep -r --exclude-dir=sub foo sub", b"", 1, "", ""),
+            ("grep -r --exclude-dir=sub foo sub/", b"", 0, "sub//c.txt:foo\n", ""),
+            ("grep -r --include=[ foo .", b"", 1, "", ""),
+            ("grep -r --exclude=[ foo .", b"", 1, "", ""),
+            ("grep -r --exclude=[] foo .", b"", 1, "", ""),
+            ("grep -r --exclude=[a foo .", b"", 1, "", ""),
+            ("grep -r --exclude=a[ foo .", b"", 1, "", ""),
+            ("grep -r --exclude=\\\\ foo .", b"", 0, "a.txt:foo\nb.md:foo\nother/d.md:foo\nsub/c.txt:foo\n", ""),
+            ("grep -r --exclude-dir=[ foo .", b"", 1, "", ""),
+            ("grep -r --exclude-dir=\\\\ foo .", b"", 0, "a.txt:foo\nb.md:foo\nother/d.md:foo\nsub/c.txt:foo\n", ""),
+            ("grep -r --include=[ --include=*.txt foo a.txt", b"", 1, "", ""),
+            ("grep -r --include=*.txt --include=[ foo .", b"", 0, "a.txt:foo\nsub/c.txt:foo\n", ""),
+            ("grep --include=*.txt foo a.txt b.md", b"", 0, "a.txt:foo\n", ""),
+            ("grep --include=*.md foo a.txt b.md", b"", 0, "b.md:foo\n", ""),
+            ("grep --exclude=*.txt foo a.txt b.md", b"", 0, "b.md:foo\n", ""),
+            ("grep --exclude=* foo a.txt", b"", 1, "", ""),
+            ("grep --exclude=a* foo a.txt b.md", b"", 0, "b.md:foo\n", ""),
+            ("grep --include=[ foo", b"foo\n", 0, "foo\n", ""),
+            ("grep --exclude-dir=[ foo a.txt", b"", 0, "foo\n", ""),
+            ("grep --include=[ foo a.txt", b"", 1, "", e_br),
+            ("grep --exclude=[ foo a.txt", b"", 1, "", e_br),
+            ("grep --include=[z-a] foo a.txt", b"", 1, "", "grep: Invalid regular expression: /^[z-a]$/: error parsing regexp: invalid character class range: `z-a`\n"),
+            ("grep --include=[[:bogus:]] foo a.txt", b"", 1, "", "grep: Invalid regular expression: /^[[:bogus:]]$/: error parsing regexp: invalid character class range: `[:bogus:]`\n"),
+        ])
+    }
+
+    #[test]
     fn empty_and_nul_paths_rejected_before_vfs() {
         let sh = make_shell(&[], &[], Some(b"/m"));
         for s in ["grep foo ''", "grep -f '' /m/x", "grep foo $'a\\0b'", "grep -f $'a\\0b' /m/x"] {
