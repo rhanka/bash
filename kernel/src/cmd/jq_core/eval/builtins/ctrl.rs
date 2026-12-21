@@ -52,14 +52,16 @@ impl Eval {
         if args.len == 0 { return self.emit(Value::Object(values.try_object()?)); }
         if args.len == 1 {
             if self.current.phase == 0 {
-                let Some(k) = arg_at(prog, args, 0) else { return self.emit(Value::Object(values.try_object()?)) };
-                return self.spawn(k, input);
+                let Some(s) = arg_at(prog, args, 0) else { return self.emit(Value::Object(values.try_object()?)) };
+                return self.spawn(s, input);
             }
             let out = values.try_object()?;
-            if let Some(kv) = self.last(0) {
-                let kid = self.js_string(values, kv, meter)?;
-                meter.member(false, 0)?;
-                values.try_set(out, kid, input)?;
+            for j in 0..self.last_len() {
+                if let Some(kv) = self.last(j) {
+                    let kid = self.js_string(values, kv, meter)?;
+                    meter.member(false, 0)?;
+                    values.try_set(out, kid, kv)?;
+                }
             }
             return self.emit(Value::Object(out));
         }
