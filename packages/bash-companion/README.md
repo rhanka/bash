@@ -96,6 +96,16 @@ Intentional divergences from GNU bc 1.07.1:
    toward zero and emits a `Runtime warning` on stderr instead of failing,
    matching GNU bc's warning path.
 
+## Commands in PR 9 (archive utility: unzip)
+
+- `unzip` — `-l`, `-t`, `-p`, `-q`, `-o`, `-n`, `-j`, `-d DIR`, `-x PAT...`,
+  `[PAT...]`, `--help`, `--version`; central directory parsing, store and
+  deflate (`DecompressionStream("deflate-raw")` with pure-JS RFC 1951 fallback),
+  CRC-32 verification, Zip Slip and symlink-escape guards, zip-bomb caps
+  (`maxArchiveEntries`, `maxArchiveBytes`, `maxArchiveEntryBytes`,
+  `maxArchiveCompressedBytes`, 100:1 ratio cap above 16 KiB), and clean refusal
+  of encrypted, multi-disk, and ZIP64 archives.
+
 ## Known differences vs in-kernel wrappers
 
 Because prefix wrappers re-enter the shell through `ctx.exec`:
