@@ -9,7 +9,7 @@ use super::{
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
 use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_FS_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
-use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict};
+use crate::num::{exp_f64, f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict, pow_f64};
 use crate::regex::{CompiledRegex, MatchError};
 use crate::util::{bytes_in, Env};
 use core::cmp::Ordering;
@@ -137,60 +137,6 @@ fn cmp_vals(op: BinOp, st: &mut State, prog: &Program, a: Val, b: Val) -> Res<bo
     let mask = match op { BinOp::Lt => 1u8, BinOp::Eq => 2, BinOp::Le => 3, BinOp::Gt => 4, BinOp::Ne => 5, _ => 6 };
     let bit = match ord { Ordering::Less => 1u8, Ordering::Equal => 2, Ordering::Greater => 4 };
     Ok((mask & bit) != 0)
-}
-
-const LN2_HI: f64 = 0.6931471803691238;
-const LN2_LO: f64 = 1.9082149292705877e-10;
-
-fn ln_f64(x: f64) -> f64 {
-    let (mut m, mut k) = (x, 0i32);
-    if (x.to_bits() >> 52) & 0x7ff == 0 { m *= 1.8014398509481984e16; k -= 54; }
-    let bits = m.to_bits();
-    k += (((bits >> 52) & 0x7ff) as i32) - 1023;
-    let mut m = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
-    if m > core::f64::consts::SQRT_2 { m *= 0.5; k += 1; }
-    let u = (m - 1.0) / (m + 1.0);
-    let u2 = u * u;
-    let (mut term, mut sum) = (u, u);
-    for d in [3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0, 17.0] { term *= u2; sum += term / d; }
-    (k as f64) * LN2_HI + ((k as f64) * LN2_LO + 2.0 * sum)
-}
-
-fn exp_f64(x: f64) -> f64 {
-    if x > 709.782712893384 { return f64::INFINITY; }
-    if x < -745.1332191019412 { return 0.0; }
-    let k = f64_trunc(x * core::f64::consts::LOG2_E + if x >= 0.0 { 0.5 } else { -0.5 }) as i32;
-    let r = (x - (k as f64) * LN2_HI) - (k as f64) * LN2_LO;
-    let (mut term, mut sum) = (1.0, 1.0);
-    for d in 1..=12 { term *= r / (d as f64); sum += term; }
-    let (sk, tail) = if k < -1022 {
-        (k + 54, 5.551115123125783e-17)
-    } else if k > 1023 {
-        (k - 54, 18014398509481984.0)
-    } else {
-        (k, 1.0)
-    };
-    sum * f64::from_bits(((sk + 1023) as u64) << 52) * tail
-}
-
-fn pow_f64(base: f64, exp: f64) -> f64 {
-    if exp == 0.0 { return 1.0; }
-    if base.is_nan() || exp.is_nan() || (base.abs() == 1.0 && exp.is_infinite()) { return f64::NAN; }
-    if base == 1.0 { return 1.0; }
-    if exp == f64_trunc(exp) && exp.abs() <= (u64::MAX as f64) {
-        let (mut n, mut b, mut acc) = (exp.abs() as u64, base, 1.0f64);
-        while n > 0 {
-            if n & 1 != 0 { acc *= b; }
-            n >>= 1;
-            if n > 0 { b *= b; }
-        }
-        return if exp < 0.0 { 1.0 / acc } else { acc };
-    }
-    if base == 0.0 { return if exp > 0.0 { 0.0 } else { f64::INFINITY }; }
-    if base < 0.0 { return if base.is_infinite() && exp > 0.0 { f64::INFINITY } else if base.is_infinite() { 0.0 } else { f64::NAN }; }
-    if base.is_infinite() { return if exp > 0.0 { f64::INFINITY } else { 0.0 }; }
-    if exp.is_infinite() { return if (base > 1.0) == (exp > 0.0) { f64::INFINITY } else { 0.0 }; }
-    exp_f64(exp * ln_f64(base))
 }
 
 fn apply_arith(op: BinOp, a: f64, b: f64) -> f64 {
