@@ -1,6 +1,6 @@
 // bc - arbitrary-precision calculator language (GNU bc(1) semantics, clean-room).
 import { err, out } from "../shared/opts.js";
-import { parseProgram } from "./bc-lang.js";
+import { createParser } from "./bc-lang.js";
 import { BC_MATH_LIB } from "./bc-lib.js";
 import { BcError, ONE, ZERO, bcAdd, bcCmp, bcDiv, bcFromInt, bcIsZero, bcLength, bcMod, bcMul, bcNeg, bcPow, bcScale, bcSqrt, bcSub, bcToInt, formatBcNum, parseBcNum, wrapBcLine } from "./bc-num.js";
 import { errnoText, normalizePath } from "./paths.js";
@@ -29,7 +29,7 @@ function parseArgs(args) {
 
 function createRuntime(maxIters) {
   const vars = new Map(), arrs = new Map(), funcs = new Map();
-  let scale = 0, ibase = 10, obase = 10, last = ZERO, stdout = "", stderr = "", iters = 0, depth = 0, curFunc = "(main)";
+  let scale = 0, ibase = 10, obase = 10, last = ZERO, stdout = "", stderr = "", iters = 0, depth = 0, curFunc = "(main)", fatal = false;
   const rtWarn = (m) => { stderr += `Runtime warning (func=${curFunc}, adr=1): ${m}\n`; };
   const tick = () => { if (++iters > maxIters) throw new BcError("loop iteration limit exceeded", "lim"); };
   const getArr = (n) => arrs.get(n) ?? (arrs.set(n, new Map()), arrs.get(n));
@@ -135,11 +135,24 @@ function createRuntime(maxIters) {
     return null;
   }
   const execList = (list) => { for (const s of list) { const sig = execStmt(s); if (sig) return sig; } return null; };
-  function run(src, mathlib = false) {
-    try { return execList(parseProgram(src, mathlib)) === QUIT; }
-    catch (e) { if (e === QUIT) return true; stderr += `Runtime error: ${e.message}\n`; return true; }
+  function run(src, mathlib = false, source = "(standard_in)") {
+    const p = createParser(src, mathlib);
+    for (;;) {
+      try {
+        const s = p.next();
+        if (!s) return false;
+        if (execStmt(s) === QUIT) return true;
+      } catch (e) {
+        if (e === QUIT) return true;
+        if (!(e instanceof BcError) || e.k === "lim") { fatal = true; stderr += `Runtime error: ${e instanceof BcError ? e.message : "internal error"}\n`; return true; }
+        if (e.k === "eofc") { stderr += `${e.message}\n`; return false; }
+        if (e.k === "eofs") { stderr += `${source} ${e.line}: ${e.message}\n${source} ${e.line}: syntax error\n`; return false; }
+        stderr += e.k === "syn" ? `${source} ${e.line}: syntax error\n` : `Runtime error (func=${e.fn ?? curFunc}, adr=1): ${e.message}\n`;
+        p.skipLine();
+      }
+    }
   }
-  return { run, result: () => out(stdout, stderr, stderr ? 1 : 0) };
+  return { run, result: () => out(stdout, stderr, fatal ? 1 : 0) };
 }
 
 export async function execBc(args, ctx) {
@@ -150,7 +163,7 @@ export async function execBc(args, ctx) {
   const rt = createRuntime(ctx.limits?.maxLoopIterations ?? 100000);
   if (parsed.flags.mathlib) rt.run(BC_MATH_LIB, true);
   for (const file of parsed.files) {
-    try { if (rt.run(await ctx.fs.readFile(normalizePath(ctx.cwd, file)))) return rt.result(); }
+    try { if (rt.run(await ctx.fs.readFile(normalizePath(ctx.cwd, file)), false, file)) return rt.result(); }
     catch (e) { return err(NAME, `File ${file} is unavailable: ${errnoText(e)}`, 1); }
   }
   if (parsed.files.length === 0 || ctx.stdin?.length) rt.run(ctx.stdin ?? "");

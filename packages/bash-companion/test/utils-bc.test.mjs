@@ -6,7 +6,11 @@ const bcRun = async (b, expr, args = "") => b.exec(`printf %s '${expr.replaceAll
 
 test("bc evaluates arithmetic, scale, precedence, and wraps lines at 70 columns", async () => {
   const b = makeBash();
-  assert.equal((await bcRun(b, "2+3*4\n-2^2\n(-2)^2\n0^0\n")).stdout, "14\n-4\n4\n1\n");
+  assert.equal((await bcRun(b, "2+3*4\n-2^2\n-3^2\n3*-2^2\n(-2)^2\n-(2^2)\n0^0\n")).stdout, "14\n4\n9\n12\n4\n-4\n1\n");
+  assert.equal((await bcRun(b, "1-2^2\n2^3^2\nscale=4; -2^-2\n")).stdout, "-3\n512\n.2500\n");
+  const wexp = await bcRun(b, "-2^0.5\n");
+  assert.equal(wexp.stdout, "1\n"); assert.equal(wexp.exitCode, 0);
+  assert.match(wexp.stderr, /Runtime warning \(func=\(main\), adr=\d+\): non-zero scale in exponent\n/);
   assert.equal((await bcRun(b, "scale=10; 1/3; 0/1; sqrt(2)\n")).stdout, ".3333333333\n0\n1.4142135623\n");
   assert.equal((await bcRun(b, "scale=4; 5%3; 5.5%2; 2^-3; (-2)^-3\n")).stdout, ".0002\n0\n.1250\n-.1250\n");
   assert.equal((await bcRun(b, "length(0); length(0.00); length(0.05); length(-12.34); scale(1.200); scale(100)\n")).stdout, "1\n2\n2\n4\n3\n0\n");
@@ -28,7 +32,7 @@ test("bc handles ibase, obase, last, print, comments, and quit", async () => {
   assert.equal((await bcRun(b, "ibase=17\n10\n1F\nFF\n")).stdout, "17\n32\n270\n");
   assert.equal((await bcRun(b, "ibase=36\nZ\n10\nZZ\n")).stdout, "35\n36\n1295\n");
   const bw = await bcRun(b, "ibase=100\n10\nibase=0\nibase=-5\nobase=1\nobase=-5\nscale=-1\n");
-  assert.equal(bw.stdout, "36\n");
+  assert.equal(bw.exitCode, 0); assert.equal(bw.stdout, "36\n");
   assert.match(bw.stderr, /ibase too large, set to 36\n.*ibase too small, set to 2\n.*negative ibase, set to 2\n.*obase too small, set to 2\n.*negative obase, set to 2\n.*negative scale, set to 0\n/s);
   assert.equal((await bcRun(b, "obase=100; 12345\n")).stdout, " 01 23 45\n");
   assert.equal((await bcRun(b, "scale=4; obase=16; 1/2\n")).stdout, ".8000\n");
@@ -88,15 +92,25 @@ test("bc reads files and reports errors and loop limits cleanly", async () => {
   assert.equal((await bcRun(b, "2\n", "stop.bc")).stdout, "1\n");
   assert.equal((await b.exec("bc missing.bc")).exitCode, 1);
   assert.equal((await b.exec("bc -Z")).exitCode, 1);
-  assert.match((await bcRun(b, "1/0\n")).stderr, /Divide by zero/);
-  assert.match((await bcRun(b, "1%0\n")).stderr, /Modulo by zero/);
-  assert.match((await bcRun(b, "0^-1\n")).stderr, /divide by zero/);
-  assert.match((await bcRun(b, "2^0.5\n")).stderr, /non-zero scale in exponent/);
-  assert.match((await bcRun(b, "sqrt(-1)\n")).stderr, /Square root of a negative number/);
-  assert.match((await bcRun(b, "nope(1)\n")).stderr, /not defined/);
-  assert.match((await bcRun(b, "define f(a){return a}\nf(1,2)\n")).stderr, /Parameter number mismatch/);
-  assert.match((await bcRun(b, "/* unclosed")).stderr, /EOF in comment/);
-  assert.match((await bcRun(b, '"unclosed')).stderr, /EOF in string/);
+  const div0 = await bcRun(b, "1/0\n2\n");
+  assert.equal(div0.exitCode, 0); assert.equal(div0.stdout, "2\n"); assert.match(div0.stderr, /Runtime error \(func=\(main\), adr=\d+\): Divide by zero\n/);
+  const mod0 = await bcRun(b, "1%0\n2\n");
+  assert.equal(mod0.exitCode, 0); assert.equal(mod0.stdout, "2\n"); assert.match(mod0.stderr, /Modulo by zero\n/);
+  const p0 = await bcRun(b, "0^-1\n2\n");
+  assert.equal(p0.exitCode, 0); assert.equal(p0.stdout, "2\n"); assert.match(p0.stderr, /divide by zero\n/);
+  const sqn = await bcRun(b, "sqrt(-1)\n2\n");
+  assert.equal(sqn.exitCode, 0); assert.equal(sqn.stdout, "2\n"); assert.match(sqn.stderr, /Square root of a negative number\n/);
+  const nf = await bcRun(b, "nope(1)\n2\n");
+  assert.equal(nf.exitCode, 0); assert.equal(nf.stdout, "2\n"); assert.match(nf.stderr, /Function nope not defined\.\n/);
+  const pm = await bcRun(b, "define f(a){return a}\nf(1,2)\n2\n");
+  assert.equal(pm.exitCode, 0); assert.equal(pm.stdout, "2\n"); assert.match(pm.stderr, /Parameter number mismatch\n/);
+  const se = await bcRun(b, "--5\n++5\n5=3\n2\n");
+  assert.equal(se.exitCode, 0); assert.equal(se.stdout, "2\n");
+  assert.equal(se.stderr, "(standard_in) 1: syntax error\n(standard_in) 2: syntax error\n(standard_in) 3: syntax error\n");
+  const oc = await bcRun(b, "1+2\n/* unclosed");
+  assert.equal(oc.exitCode, 0); assert.equal(oc.stdout, "3\n"); assert.equal(oc.stderr, "EOF encountered in a comment.\n");
+  const os = await bcRun(b, '"unclosed');
+  assert.equal(os.exitCode, 0); assert.equal(os.stderr, '(standard_in) 1: illegal character: "\n(standard_in) 1: syntax error\n');
   const limited = makeBash({ executionLimits: { maxLoopIterations: 20 } });
   const lr = await bcRun(limited, "while (1) {}\n");
   assert.equal(lr.exitCode, 1);
