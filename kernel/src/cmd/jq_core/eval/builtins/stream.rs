@@ -127,16 +127,19 @@ impl Eval {
             if let Some(node) = arg_at(prog, args, p) { return self.spawn(node, self.current.input); }
         }
         if nargs == 0 { self.phase(DONE); return Ok(()); }
-        let mut lists = [KVec::new_in(values.budget()), KVec::new_in(values.budget()), KVec::new_in(values.budget())];
+        let (mut a, mut b, mut c) = (
+            KVec::new_in(values.budget()), KVec::new_in(values.budget()), KVec::new_in(values.budget()),
+        );
         for w in 0..nargs {
+            let dst = match w { 0 => &mut a, 1 => &mut b, _ => &mut c };
             for j in 0..self.len(w) {
-                if let Some(v) = self.get(w, j) { lists[w].try_push(self.to_num(values, v, meter)?)?; }
+                if let Some(v) = self.get(w, j) { dst.try_push(self.to_num(values, v, meter)?)?; }
             }
         }
         let (fs, ts, ss) = match nargs {
-            1 => (&[0.0][..], lists[0].as_slice(), &[1.0][..]),
-            2 => (lists[0].as_slice(), lists[1].as_slice(), &[1.0][..]),
-            _ => (lists[0].as_slice(), lists[1].as_slice(), lists[2].as_slice()),
+            1 => (&[0.0][..], a.as_slice(), &[1.0][..]),
+            2 => (a.as_slice(), b.as_slice(), &[1.0][..]),
+            _ => (a.as_slice(), b.as_slice(), c.as_slice()),
         };
         for &from in fs {
             for &to in ts {
