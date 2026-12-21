@@ -907,18 +907,9 @@ impl Front {
         }
         None
     }
-    fn front_admits(&self, src: &[u8], shell: &Shell, is_c: bool) -> Result<bool, Fail> {
+    fn front_admits(&self, src: &[u8], shell: &Shell) -> Result<bool, Fail> {
         if self.nest >= 3 { return Ok(false); }
         let live = self.frames.budget();
-        if is_c {
-            let max_hd = crate::limits::index_of("maxHeredocSize").and_then(|i| shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
-            match Ast::parse(src, max_hd, live, &mut |_| Ok(())) {
-                Ok(_) => {}
-                Err(syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
-                Err(syntax::Error::Work) => return Err(Fail::Work),
-                Err(_) => return Ok(true),
-            }
-        }
         let mut pool = Pool::new(live);
         pool.src = bytes_in(src, live)?;
         let (mut f, mut em) = (Front::new(live), Emitter::new(live));
@@ -983,7 +974,7 @@ impl Front {
                 let Some(end) = Self::match_paren(rest) else { return Ok(false); };
                 let body = rest.get(..end).unwrap_or(b"");
                 if Self::has_case_kw(body) { return Ok(false); }
-                if !self.front_admits(body, shell, false)? { return Ok(false); }
+                if !self.front_admits(body, shell)? { return Ok(false); }
                 i += 3 + end;
                 continue;
             }
@@ -991,7 +982,7 @@ impl Front {
                 let rest = s.get(i + 1..).unwrap_or(b"");
                 let Some(rel) = rest.iter().position(|&c| c == b'`') else { return Ok(false); };
                 let body = rest.get(..rel).unwrap_or(b"");
-                if body.contains(&b'\\') || !self.front_admits(body, shell, false)? { return Ok(false); }
+                if body.contains(&b'\\') || !self.front_admits(body, shell)? { return Ok(false); }
                 i += 2 + rel;
                 continue;
             }
@@ -1013,7 +1004,7 @@ impl Front {
         let Some(inner) = decode_lit_arg(text, flags, self.frames.budget())? else { return Ok(false); };
         if !is_gen { return Ok(true); }
         match st {
-            2 => self.front_admits(&inner, shell, true),
+            2 => self.front_admits(&inner, shell),
             4 => self.comp_word_admits(&inner, shell),
             _ => Ok(true),
         }
@@ -1935,7 +1926,7 @@ impl Front {
                 }
                 match self.fst {
                     1 => {
-                        if !bare || !syntax::identifier(text) || RESERVED.contains(&text) || matches!(text, b"LINENO" | b"PIPESTATUS") {
+                        if !bare || !syntax::identifier(text) || (RESERVED.contains(&text) && !matches!(text, b"do" | b"done" | b"in")) || matches!(text, b"LINENO" | b"PIPESTATUS") {
                             return Ok(Some(End::Unsupported));
                         }
                         code.emit(MARK, &[M_FOR])?;
@@ -1947,6 +1938,7 @@ impl Front {
                         self.fst = 4;
                         return Ok(self.keyword(b"do", (start, end, line, col), code)?.flatten());
                     }
+                    2 | 6 if bare && text == b"done" => return Ok(Some(End::Syntax(line, col, b"Expected DO, got DONE"))),
                     2 | 6 => return Ok(Some(End::Unsupported)),
                     3 => return self.word(tok, (start, end, flags), K_LIST, (0, 0), src, shell, code),
                     4 | 5 => if !bare || text != b"do" { return Ok(Some(End::Unsupported)); }
