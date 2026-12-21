@@ -1,29 +1,14 @@
-//! Recursive directory walk for `grep -r` (lot grep-r), aligned black-box with just-bash 3.6.0.
-//!
-//! Oracle rules (run only, never read):
-//! - Operands run in order; directories walk depth-first with children sorted by `name_cmp`.
-//!   Display joins parent and name with `/` (always appended, so `sub/` yields `sub//c.txt`);
-//!   a parent of exactly `.` yields the bare name. Read joins with a normal single `/`.
-//! - Discovered dot names are skipped; explicit dot operands are searched.
-//! - Discovered symlinks to files are skipped. A symlink to a directory (explicit or discovered)
-//!   lists one level only: immediate regular files are emitted, subdirectories and nested symlinks
-//!   are skipped. Missing or unreadable entries are silent and set no error status.
-//! - `--include`/`--exclude` match basenames (explicit files included); `--exclude-dir` matches
-//!   the last `/`-separated segment of any directory (`sub/` ends in `""`, so it is not excluded).
-//!   Exclude always wins over include; an include list is an allowlist; invalid globs match nothing.
+//! Filter glob matching and path helpers for `grep` (lot grep-r), aligned black-box with just-bash 3.6.0.
+//! No owned wrapper structs live here so recursive grep adds no `drop_in_place` monomorphizations.
 
 use super::super::cmd_ls::name_cmp;
-use super::super::{CmdCtx, CmdPoll, VfsAccess, VfsPoll, VfsReply};
-use crate::fiber::{Fail, Outcome};
+use crate::fiber::Fail;
 use crate::fs::Kind;
-use crate::glob::{CompiledGlob, GlobError, GlobOptions};
-use crate::limits::{id_of_index, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
-use crate::mem::{Budget, KBytes, KVec, MemError, MemResult};
+use crate::mem::{Budget, KBytes, KVec, MemResult};
 use crate::regex::{decode_scalar, posix_ranges, CompileLimits, CompiledRegex, RegexError, RegexFlags, RegexMode, SyntaxKind};
 use crate::util::bytes_in;
 
-const BLOCK: usize = 4096;
-
+pub const BLOCK: usize = 4096;
 pub const META_STRIDE: usize = 5;
 pub const SIFT_NONE: usize = usize::MAX;
 
@@ -148,23 +133,6 @@ pub fn accept_file(name: &[u8], inc: &[KBytes], exc: &[KBytes], mut err: Option<
         }
     }
     Ok(false)
-}
-
-struct Level {
-    read: KBytes, display: KBytes, children: KVec<(KBytes, Kind)>,
-    build: usize, sift: Option<usize>, linked: bool,
-}
-
-pub enum Next { Pending(CmdPoll), File { display: KBytes, read: KBytes }, Stdin, End }
-
-enum Stage { Root, RootLstat, Stat, List, Child }
-
-pub struct Walk {
-    stage: Stage, pending: Option<VfsAccess>, stack: KVec<Level>,
-    roots: KVec<(KBytes, KBytes)>, root: usize,
-    cur_display: KBytes, cur_read: KBytes,
-    cur_explicit: bool, cur_linked: bool, cur_literal: Kind,
-entries_left: u64,
 }
 
 pub fn join_path(parent: &[u8], name: &[u8], display: bool, b: &Budget) -> Result<KBytes, Fail> {
