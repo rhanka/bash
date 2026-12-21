@@ -44,6 +44,19 @@ fn fuel_invariance_and_limits() -> T {
         (b"to_entries | from_entries | keys", b"{\"b\":1,\"a\":2}", b"[\"a\",\"b\"]\n"),
         (b"[add,add(1,2),add(empty),add(true),([{\"k\":null,\"v\":1}]|from_entries)]", b"[1,2,3]", b"[6,3,null,null,{\"null\":1}]\n"),
         (b"reverse", b"\"a\xf0\x9f\x98\x80b\"", b"\"b\\ude00\\ud83da\"\n"),
+        (b"sort_by(.k) | unique_by(.k) | length", b"[{\"k\":2},{\"k\":1},{\"k\":2}]", b"2\n"),
+        (b"group_by(.k) | map(length)", b"[{\"k\":2},{\"k\":1},{\"k\":2}]", b"[2,1]\n"),
+        (b"[range(0; 10; 3)] | join(\",\") | split(\",\")", b"null", b"[\"0\",\"3\",\"6\",\"9\"]\n"),
+        (b"[contains([[3,4]]), contains([[3,6]]), contains([1],[3])]", b"[[1,2],[3,4,5]]", b"[true,false,false]\n"),
+        (b"[limit(2; range(10))] | last", b"null", b"1\n"),
+        (b"[nth(1,2; 10,20,30), limit(1,2; 10,20,30)]", b"null", b"[20,30,10,10,20]\n"),
+        (b"map(.+1) | reverse | add", b"[1,2,3]", b"9\n"),
+        (b"map_values(.+1) | with_entries(.value *= 2)", b"{\"a\":1,\"b\":2}", b"{\"a\":4,\"b\":6}\n"),
+        (b"[recurse(.a?; . != null)] | length", b"{\"a\":{\"a\":1}}", b"3\n"),
+        (b"[paths(numbers)]", b"{\"a\":[1,{\"b\":2,\"c\":\"x\"}]}", b"[[\"a\",0],[\"a\",1,\"b\"]]\n"),
+        (b"[leaf_paths]", b"{\"a\":[],\"b\":[1,{\"c\":2}]}", b"[[\"b\",0],[\"b\",1,\"c\"]]\n"),
+        (b"any(. > 2) and all(. < 10)", b"[1,2,3]", b"true\n"),
+        (b"nth(2; range(10))", b"null", b"2\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
@@ -53,9 +66,13 @@ fn fuel_invariance_and_limits() -> T {
                 String::from_utf8_lossy(filter), fast, slow, want));
         }
     }
-    let lim = render_all(b"flatten", b"[[[[[[[[[[1]]]]]]]]]]", 0, &[("maxQueryDepth", 4)]);
-    if !matches!(lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))) {
-        return Err("expected maxQueryDepth limit on flatten".into());
+    let lim = render_all(b"[range(100)]", b"null", 0, &[("maxJqIterations", 10)]);
+    if !matches!(lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxJqIterations", .. }))) {
+        return Err("expected maxJqIterations limit on range(100)".into());
+    }
+    let sort_lim = render_all(b"sort", b"[1,2,3,4,5,6,7,8]", 0, &[("maxWorkUnits", 5)]);
+    if !matches!(sort_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) {
+        return Err("expected maxWorkUnits limit on sort".into());
     }
     Ok(())
 }

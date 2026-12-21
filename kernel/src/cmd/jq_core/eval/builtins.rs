@@ -5,9 +5,14 @@ use super::super::query::{Args, Program};
 use super::super::value::{ObjectId, TextId, Value, Values};
 use super::{kind, Eval, Meter, QueryFail};
 
+mod cmp;
+mod contains;
 mod conv;
 mod dispatch;
+mod hof;
 mod simple;
+mod stream;
+mod walk;
 #[cfg(test)]
 mod tests;
 
@@ -17,9 +22,9 @@ pub(super) enum Builtin {
     Length, Utf8ByteLen, Keys, KeysUnsorted, Has, In,
     ToString, ToNumber, ToJson, FromJson, Reverse,
     Join, Split, Downcase, Upcase, StartsWith, EndsWith, LTrimStr, RTrimStr,
-    Flatten,
-    ToEntries, FromEntries,
-    Add,
+    Flatten, Sort, SortBy, GroupBy, Unique, UniqueBy, Min, Max, MinBy, MaxBy, Contains, Inside,
+    ToEntries, FromEntries, WithEntries,
+    Map, MapValues, Add, Any, All, Range, First, Last, Nth, Limit, Recurse, Paths, LeafPaths,
 }
 
 impl Builtin {
@@ -37,9 +42,16 @@ impl Builtin {
             b"join" => Join, b"split" => Split, b"ascii_downcase" => Downcase,
             b"ascii_upcase" => Upcase, b"startswith" => StartsWith, b"endswith" => EndsWith,
             b"ltrimstr" => LTrimStr, b"rtrimstr" => RTrimStr,
-            b"flatten" => Flatten,
+            b"flatten" => Flatten, b"sort" => Sort, b"sort_by" => SortBy,
+            b"group_by" => GroupBy, b"unique" => Unique, b"unique_by" => UniqueBy,
+            b"min" => Min, b"max" => Max, b"min_by" => MinBy, b"max_by" => MaxBy,
+            b"contains" => Contains, b"inside" => Inside,
             b"to_entries" => ToEntries, b"from_entries" => FromEntries,
-            b"add" => Add,
+            b"with_entries" => WithEntries,
+            b"map" => Map, b"map_values" => MapValues, b"add" => Add,
+            b"any" => Any, b"all" => All, b"range" => Range,
+            b"first" => First, b"last" => Last, b"nth" => Nth, b"limit" => Limit,
+            b"recurse" => Recurse, b"paths" => Paths, b"leaf_paths" => LeafPaths,
             _ => return None,
         })
     }

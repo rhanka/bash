@@ -1,0 +1,95 @@
+{
+  "id": "jqb1/04-hof-walk-a",
+  "title": "jq PR 1 HOF, stream, recurse, and paths builtins (a)",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map(.+1)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map(select(. > 1))'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map(.+1)'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map_values(.+1)'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map_values(., .+10)'",
+      "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'map_values(., .+10)'",
+      "stdin": "[1,2]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c add",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c add",
+      "stdin": "[\"a\",\"b\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c add",
+      "stdin": "[{\"a\":1},{\"b\":2,\"a\":3}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c add",
+      "stdin": "[]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'any, all'",
+      "stdin": "[true,false]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'any(. > 2), all(. > 0)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'any(.[]; . > 2), all(.[]; . > 0)'",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[any(.[]; error(\"boom\")), all(.[]; error(\"boom\")), (any(.[]; error(\"boom\")) // \"caught\"), (try any(.[]; error(\"boom\")) catch \"caught\"), any(1,2; if .==1 then error(\"boom\") else true end), all(1,2; if .==1 then error(\"boom\") else false end), any(error(\"boom\"); true), all(error(\"boom\"); false)]'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'any(error(\"boom\"))'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[([1,-2]|all(.[];select(.>0))),([-2,-3]|all(.[];select(.>0))),([0]|all(.[];select(.>0))),all(1;empty),([[1],[]]|all(.[];.[]?)),([1,20,3]|all(.[];.>0,.<10)),all(1;true,false),all(1,2;.==1,.==2),all(1;false,false),any(1;empty),([-2,-3]|any(select(.>0))),([1,2]|any(empty)),([1,2]|any(if .==1 then false else empty end)),([1]|any(.==2,.==1)),([1]|all(.==1,.==2)),([2]|all(.==2,.==1)),([1,2]|all(empty)),([1,2]|all(if .==1 then false else empty end)),([1,2]|all(if .==1 then empty else false end))]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c -n '[range(4)], [range(2; 5)], [range(0; 10; 3)], [range(5; 0; -2)], [range(0; 5; 0)]'",
+      "stdin": ""
+    }
+  ]
+}
