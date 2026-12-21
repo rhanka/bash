@@ -1,0 +1,60 @@
+{
+  "case": "jqb1/03-collections-entries-a",
+  "caseHash": "7ba6e12031e4da1558c80b3d8c1ea12e26396a2c90f6634af70a9eaadea2a090",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[1,2,3,4],[1,2,[3],4],[1,[2,[3]],4]]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: flatten depth must not be negative\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[null,false,true,-1,0,1,\"a\",\"b\"],[[1],[1,2],[2],{\"a\":1},{\"a\":1,\"b\":2},{\"b\":1}],[{\"a\":1,\"b\":2},{\"a\":1,\"b\":3},{\"a\":2,\"b\":1}],[[{\"a\":2},{\"a\":2,\"v\":\"y\"}],[{\"a\":1,\"v\":\"x\"},{\"a\":1,\"v\":\"z\"}]],[3,1,2],[{\"a\":1,\"v\":2},{\"a\":2,\"v\":1}],1,3,null,null,{\"k\":1,\"v\":\"c\"},{\"k\":2,\"v\":\"d\"},{\"k\":2,\"v\":\"d\"},2,2]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[true,false,false,true,true,false,false,true,null,null,false,false,null,null,null,null,20,30,[20,30],[],[10],[],[],[],[10,10,20],[],[0,0,1],[0,1,0,1,2],[0,2,4,0,3],[]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null,null,20,null,20,[null,null,null,20,20],[],[10],[10,20],[],[10,20],[10],[],[0],[0,1,2],[],[0,1,2]]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot convert object to primitive value\n",
+      "stdout": ""
+    }
+  ]
+}

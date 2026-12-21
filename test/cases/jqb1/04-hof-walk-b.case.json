@@ -1,0 +1,75 @@
+{
+  "id": "jqb1/04-hof-walk-b",
+  "title": "jq PR 1 HOF, stream, recurse, and paths builtins (b)",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'first, last'",
+      "stdin": "[10,20,30]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c -n 'first(1,2,3), last(1,2,3), nth(1; 10,20,30)'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'nth(1), nth(5)'",
+      "stdin": "[10,20]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'nth(-1)'",
+      "stdin": "[10,20]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c -n '[limit(2; 1,2,3,4)]'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c -n '[limit(-1; 1,2)]'",
+      "stdin": ""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[recurse]'",
+      "stdin": "{\"a\":[1,2]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[recurse(.a?)]'",
+      "stdin": "{\"a\":{\"a\":1}}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[recurse(. + 1; . < 4)]'",
+      "stdin": "1"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[paths]'",
+      "stdin": "{\"a\":[1,{\"b\":2}]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[paths(numbers)]'",
+      "stdin": "{\"a\":[1,{\"b\":2,\"c\":\"x\"}]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[leaf_paths]'",
+      "stdin": "{\"a\":[],\"b\":[1,{\"c\":2}]}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[paths], [leaf_paths]'",
+      "stdin": "42"
+    }
+  ]
+}

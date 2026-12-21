@@ -8,6 +8,7 @@ use super::value::{scalar, text_cmp, unit_of, Cursor, ArrayId, ObjectId, TextId,
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
+mod builtins;
 mod update;
 
 /// The phase of a frame whose value is complete.
@@ -21,6 +22,7 @@ struct Frame {
     calls: u64,
     input: Value,
     phase: u8,
+    swallow: u8,
     cur: Value,
     start: f64,
     i: usize,
@@ -36,7 +38,7 @@ struct Frame {
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
-        Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, cur: Value::Null, start: 0.0,
+        Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, swallow: 0, cur: Value::Null, start: 0.0,
             pending: KVec::new_in(budget),
             i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget), path: KVec::new_in(budget) }
     }
@@ -576,7 +578,7 @@ impl Eval {
 
     /// Appends one text payload, joining the trail surrogate it starts with to the lead surrogate the
     /// buffer already ends with: the reference keeps a split pair as one scalar (§5.3).
-    fn append(&mut self, bytes: &[u8]) -> Result<(), QueryFail> {
+    pub(super) fn append(&mut self, bytes: &[u8]) -> Result<(), QueryFail> {
         let end = self.text.len();
         let head = self.text.as_slice().get(end.saturating_sub(3)..end).unwrap_or_default();
         let (hi, _) = scalar(head, 0);
@@ -792,7 +794,10 @@ impl Eval {
                 Some(_) => self.current.i = self.current.i.saturating_add(1),
                 None => self.phase(DONE),
             },
-            _ => return self.user_call(name, args, prog, values, meter),
+            _ => {
+                if self.builtin(name, args, prog, values, meter)? { return Ok(()); }
+                return self.user_call(name, args, prog, values, meter);
+            }
         }
         Ok(())
     }
@@ -1555,6 +1560,15 @@ impl Eval {
         let Some((fail, payload, target)) = self.unwind.take() else { return Ok(()) };
         if let Some(mut frame) = self.stack.pop() {
             let node = prog.nodes.as_slice().get(frame.node as usize).copied();
+            if frame.swallow != 0 && target.is_none() {
+                let val = Value::Bool(frame.swallow == 2);
+                self.current = frame;
+                self.current.lists.clear();
+                self.current.acc.clear();
+                self.current.swallow = 0;
+                self.emit(val)?;
+                return Ok(());
+            }
             if let Some(Node::Bind { .. }) = node {
                 self.locals.truncate(frame.j);
                 self.staged.truncate(frame.mark);

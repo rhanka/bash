@@ -1,0 +1,65 @@
+{
+  "id": "jqb1/02-conv-strings-b",
+  "title": "jq PR 1 conversion and string builtins (b)",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'join(\"-\")'",
+      "stdin": "[\"a\",1,true,null,\"b\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'join(\"-\")'",
+      "stdin": "[{\"a\":1}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'join(123)'",
+      "stdin": "[\"a\",\"b\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'split(\",\")'",
+      "stdin": "\"a,b,c\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'split(\"\")'",
+      "stdin": "\"ab\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'split(123)'",
+      "stdin": "\"a123b\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'ascii_downcase, ascii_upcase'",
+      "stdin": "\"HeLLo\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'ascii_downcase'",
+      "stdin": "42"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'startswith(\"he\"), endswith(\"lo\"), startswith(\"xx\")'",
+      "stdin": "\"hello\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'ltrimstr(\"he\"), rtrimstr(\"lo\"), ltrimstr(\"xx\")'",
+      "stdin": "\"hello\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'ltrimstr(\"x\"), rtrimstr(\"x\")'",
+      "stdin": "42"
+    }
+  ]
+}
