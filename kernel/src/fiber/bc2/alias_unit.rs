@@ -43,11 +43,15 @@ impl Fiber {
 
     pub(super) fn bc_unit_span(&self, unit: u32, body_pc: u32) -> Option<(u32, u32)> {
         let m = &self.vm.bc;
-        let spans = if unit == m.cur_unit { &m.fn_spans }
-            else if let Some(f) = m.aliases.iter().find(|f| f.unit == unit) { &f.fn_spans }
-            else { &m.kept_units.iter().find(|u| u.id == unit)?.fn_spans };
-        spans.iter().find(|&&(pc, _, _)| pc == body_pc).map(|&(_, s, e)| (s, e))
+        span_in(&m.fn_spans, m.cur_unit, &m.aliases, &m.kept_units, unit, body_pc)
     }
+}
+
+pub(super) fn span_in(fn_spans: &[(u32, u32, u32)], cur: u32, aliases: &[AliasFrame], kept: &[KeptUnit], unit: u32, body_pc: u32) -> Option<(u32, u32)> {
+    let spans = if unit == cur { fn_spans }
+        else if let Some(f) = aliases.iter().find(|f| f.unit == unit) { &f.fn_spans }
+        else { &kept.iter().find(|u| u.id == unit)?.fn_spans };
+    spans.iter().find(|&&(pc, _, _)| pc == body_pc).map(|&(_, s, e)| (s, e))
 }
 
 pub(super) fn slice_in<'a>(pool: &'a Pool, cur: u32, aliases: &'a [AliasFrame], kept: &'a [KeptUnit], unit: u32, s: u32, e: u32) -> Option<&'a [u8]> {

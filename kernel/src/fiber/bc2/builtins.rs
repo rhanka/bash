@@ -9,8 +9,8 @@ pub(in crate::fiber) fn is_io_builtin(name: &[u8]) -> bool {
         b":" | b"true" | b"false" | b"[" | b"test" | b"set" | b"exit" | b"unset" | b"return"
             | b"shopt" | b"cd" | b"shift" | b"wait" | b"dirs" | b"pushd" | b"popd"
             | b"let" | b"getopts" | b"read" | b"mapfile" | b"readarray" | b"type"
-            | b"declare" | b"typeset" | b"local" | b"export" | b"readonly"
-            | b"alias" | b"unalias" | b"trap"
+            | b"declare" | b"typeset" | b"local" | b"export" | b"readonly" | b"trap"
+            | b"alias" | b"unalias" | b"compgen" | b"complete" | b"compopt" | b"history"
     )
 }
 
@@ -38,9 +38,21 @@ impl Fiber {
 
     /// Formats a `bc2`-defined function body for `type <name>`.
     pub(in crate::fiber) fn bc_fn_source(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
-        let Some((body_pc, unit)) = self.bc_fn_entry(name).map(|e| (e.2, e.3)) else { return Ok(None); };
-        let Some((s, e)) = self.bc_unit_span(unit, body_pc) else { return Ok(None); };
-        let raw = self.bc_unit_slice(unit, s, e).unwrap_or(b"").trim_ascii();
+        let Some(((_, _, body_pc, unit), swap)) = self.bc_fn_entry_loc(name) else { return Ok(None); };
+        let m = &self.vm.bc;
+        let (sp, p) = match swap.and_then(|i| m.traps.get(i)) {
+            Some(tf) => (
+                alias_unit::span_in(&tf.fn_spans, tf.cur_unit, &tf.aliases, &tf.kept_units, unit, body_pc),
+                alias_unit::span_in(&tf.fn_spans, tf.cur_unit, &tf.aliases, &tf.kept_units, unit, body_pc)
+                    .and_then(|(s, e)| alias_unit::slice_in(&tf.pool, tf.cur_unit, &tf.aliases, &tf.kept_units, unit, s, e)),
+            ),
+            None => {
+                let se = self.bc_unit_span(unit, body_pc);
+                (se, se.and_then(|(s, e)| self.bc_unit_slice(unit, s, e)))
+            }
+        };
+        if sp.is_none() { return Ok(None); }
+        let raw = p.unwrap_or(b"").trim_ascii();
         let mut out = KBytes::new_in(&self.live);
         let mut first = true;
         for line in raw.split(|&b| b == b'\n') {

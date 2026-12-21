@@ -24,7 +24,8 @@ struct StagePrep { env: Env, left: usize, state_ticks: u64, copied: bool }
 // Saved parent scope for one active isolated pipeline stage.
 pub(super) struct Stage {
     env: Env, state: vm::ShellState, prev_exit: i32, exit: i32, end_pc: u32, has_next: bool,
-    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, aliases: usize, tearing: bool, left: usize, pub(super) shell: bool, fns: KVec<(u32, u32, u32, u32)>, cond_depth: u32,
+    vals: usize, marks: usize, loops: usize, cundo: usize, calls: usize, aliases: usize, tearing: bool, left: usize, pub(super) shell: bool, fns: KVec<(u32, u32, u32, u32)>,
+    comps: Option<(KVec<KBytes>, KBytes)>, cond_depth: u32,
 }
 
 // One active multi-stage pipeline and its buffered hand-off between stages.
@@ -103,6 +104,15 @@ impl Run {
 }
 
 impl Run {
+    pub(super) fn take_last(&mut self) -> Option<KRc<KBytes>> { self.last.take() }
+    pub(super) fn set_call_comp(&mut self, c: KBox<vm::CompgenCollect>) {
+        if let Some(f) = self.calls.last_mut() { f.comp = Some(c); }
+        self.phase = Phase::Ready;
+    }
+    pub(super) fn set_comp_word_flags(&mut self) { (self.started, self.cond) = (true, true); }
+    pub(super) fn take_values(&mut self, live: &Budget) -> KVec<KBytes> {
+        core::mem::replace(&mut self.values, KVec::new_in(live))
+    }
     // `<` and `>` skip their common prefix one chunk per tick, by whole UTF-16
     // decoder steps whose lookahead both operands share. True while a chunk remains.
     fn skip_prefix(&mut self) -> bool {
@@ -156,7 +166,7 @@ impl Fiber {
         let cov_bounds = core::mem::replace(&mut self.vm.bc.run.cov_bounds, KVec::new_in(&self.live));
         if alias_cmd && self.bc_try_alias(&name, &args, alias_arg0, cov_mark, &cov_bounds)? { return Ok(()); }
         self.bc_alias_mark_dispatch();
-        if let Some((entry, swap)) = self.bc_fn_entry_loc(&name) { return self.bc_enter_entry(entry, swap, &name, args, last); }
+        if let Some(((_, _, body, unit), swap)) = self.bc_fn_entry_loc(&name) { return self.bc_enter(body, unit, swap, &name, args, last); }
         self.vm.bc.run.ret = name.as_slice() == b"return" && (!self.vm.bc.run.calls.is_empty() || self.bc_in_fn_trap()) && func::ret_ok(&args);
         if !is_wrapper(&name) { self.bc_builtin_hit(&name)?; }
         self.vm.bc.run.last = last;
@@ -300,7 +310,7 @@ impl Fiber {
                 self.bc_end_io();
                 if self.vm.bc.run.pipes.last().is_some_and(|p| p.stage.is_some()) {
                     if self.bc_stage_exit_trap()? { self.vm.exit_script = false; continue; }
-                    if self.bc_stage_unwind() { self.vm.exit_script = false; continue; }
+                    if self.bc_stage_unwind() { self.vm.exit_script = false; self.vm.bc.comp_exit = false; continue; }
                 }
                 if !self.vm.bc.traps.is_empty() {
                     if !self.bc_trap_finish(true, false)? && !self.bc_pop_script() { return Ok(None); }
@@ -324,7 +334,8 @@ impl Fiber {
                 }
                 self.bc_alias_unwind(0);
                 self.bc_unwind_fds(0, 0);
-                self.update_status()?;
+                if self.bc_comp_drop_child() { continue; }
+                if self.vm.bc.comp_exit && !self.bc_in_nested() { self.vm.report_initial_env = true; } else { self.update_status()?; }
                 if self.traps.can_fire_exit() && self.bc_trap_enter(false, false, traps::TF_TOP)? {
                     self.vm.exit_script = false;
                     continue;
@@ -460,6 +471,7 @@ impl Fiber {
                 MARK => self.bc_mark(i.a)?,
                 REDIRECT => if let Some(step) = self.bc_redirect(&i)? { return Ok(Some(step)); },
                 INVOKE if matches!(r.phase, Phase::Waiting) => {
+                    if self.bc_comp_dispatch()? { continue; }
                     self.bc_end_lease();
                     self.bc_restore_fds();
                     if self.bc_proc_drain(self.last_exit)? { continue; }
@@ -476,6 +488,7 @@ impl Fiber {
                     }
                 }
                 INVOKE => {
+                    if r.parent.is_none() && self.bc_comp_in_word() { self.bc_comp_finish_child(true)?; continue; }
                     self.start_call(&i)?;
                     continue;
                 }
@@ -532,6 +545,7 @@ r.cov_bounds.clear();
                         if !self.bc_trap_finish(false, false)? && !self.bc_pop_script() { return Ok(None); }
                         continue;
                     }
+                    if !self.vm.bc.comp_stack.is_empty() { self.bc_comp_finish_child(false)?; continue; }
                     if self.traps.can_fire_exit() && self.bc_trap_enter(false, false, traps::TF_TOP)? { continue; }
                     if self.bc_pop_script() { continue; }
                     return Ok(None);
@@ -724,7 +738,8 @@ impl Fiber {
             None => {
                 let mut env = Env::new_in(&self.live);
                 env.reserve_entries(self.env.len())?;
-                StagePrep { env, left: 0, state_ticks: self.state_cost(), copied: false }
+                let ticks = self.state_cost().saturating_add(if i.a == 2 { self.comp_cost() } else { 0 });
+                StagePrep { env, left: 0, state_ticks: ticks, copied: false }
             }
         };
         while !self.bc_spent() {
@@ -747,6 +762,11 @@ impl Fiber {
                 let sub = self.vm.bc.run.parent.is_some() && self.vm.bc.run.pipes.len() == 1;
                 let input = self.vm.bc.run.pipes.last_mut().ok_or(Invalid)?.input.take();
                 let state = self.bc_save_stage_state(i.a == 2)?;
+                let comps = if i.a == 2 {
+                    let (mut cs, mut def) = (KVec::new_in(&self.live), KBytes::new_in(&self.live));
+                    self.save_comps(&mut cs, &mut def)?;
+                    Some((cs, def))
+                } else { None };
                 let mut fns = KVec::new_in(&self.live);
                 fns.try_extend_from_slice(&self.vm.bc.fns)?;
                 self.bc_setup_stage(input, has_next, sub)?;
@@ -754,7 +774,7 @@ impl Fiber {
                 let r = &mut self.vm.bc.run;
                 let stage = Stage {
                     env: prior_env, state, prev_exit: self.last_exit, exit: 0, end_pc: i.b, has_next,
-                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), aliases: self.vm.bc.aliases.len(), tearing: false, left: 0, shell: i.a == 2, fns, cond_depth: r.cond_depth,
+                    vals: r.values.len(), marks: r.marks.len(), loops: r.loops.len(), cundo: r.cundo.len(), calls: r.calls.len(), aliases: self.vm.bc.aliases.len(), tearing: false, left: 0, shell: i.a == 2, fns, comps, cond_depth: r.cond_depth,
                 };
                 let stage = KBox::try_new_in(stage, &self.live).map_err(|(_, e)| e)?;
                 r.pipes.last_mut().ok_or(Invalid)?.stage = Some(stage);
@@ -781,8 +801,9 @@ impl Fiber {
         while !self.bc_spent() {
             if stage.left == 0 {
                 let Some(pos) = self.env.len().checked_sub(1) else {
-                    let Stage { env, state, prev_exit, exit, has_next, shell, fns, cond_depth, .. } = KBox::into_inner(stage);
+                    let Stage { env, state, prev_exit, exit, has_next, shell, fns, comps, cond_depth, .. } = KBox::into_inner(stage);
                     (self.env, self.vm.bc.fns, self.vm.bc.run.cond_depth, self.vm.bc.run.err_safe) = (env, fns, cond_depth, false);
+                    if let Some((cs, def)) = comps { (self.vm.comps, self.vm.comp_default) = (cs, def); }
                     self.restore_state(state);
                     // A subshell keeps its status and drops its own pipe entry.
                     if shell { self.vm.bc.run.pipes.pop(); return Ok(false); }
@@ -883,7 +904,7 @@ r.word_kind = match r.arr {
                             || (matches!(nx.op, VAR | QVAR) && self.vm.bc.pool.slice(nx.a as usize, nx.b as usize)
                                 .is_some_and(|n| matches!(n, b"@" | b"*" | b"$@" | b"$*") || (n.first() != Some(&b'#') && arr_list(n).is_some())))
                     });
-                    if !skip_ws && self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
+                    if !self.vm.bc.run.cond && !skip_ws && self.env.get(b"IFS").is_none_or(|e| !e.value.is_empty()) { self.hit_coverage("bash:expansion:word_split")?; }
                     return Ok(false);
                 }
             }

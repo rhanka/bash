@@ -102,9 +102,10 @@ impl Fiber {
                         if in_trap { if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue; }
                         if self.vm.bc.cap_nest.is_some() { self.last_exit = 0; self.vm.bc.blank_done = true; return Ok(None); }
                         if self.bc_in_nested() { self.last_exit = 0; self.bc_pop_script(); continue; }
+                        if !self.vm.bc.comp_stack.is_empty() { self.bc_comp_finish_child(false)?; return Ok(None); }
                         self.finish_early(0, Status::Completed, None, None); return Ok(Some(self.done_step()));
                     }
-                    let fast = (self.raw_script && m.cur_nested.is_none()) || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
+                    let fast = (self.raw_script && m.cur_nested.is_none() && m.comp_stack.is_empty()) || (m.front.ascii && !m.front.has_nl && m.pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' ')));
                     let units = m.front.units;
                     if !fast { m.front.begin_norm(); } else if units > 1_000_000 {
                         if m.cur_nested.is_some() { return Ok(Some(self.unsupported())); }
@@ -290,7 +291,7 @@ pub(super) struct Front {
     pub(super) stage: u8, at: usize, pub(super) units: u64, pub(super) blank: bool, pub(super) ascii: bool, pub(super) has_nl: bool,
     line_start: bool, norm_q: u8, norm_esc: bool, norm_cmt: bool, norm_lt: bool, pub(super) norm_hd: bool, pub(super) norm: KBytes, nh: NormHd,
     pub(super) lex: lex::Lex, pub(super) pending: Option<lex::Tok>,
-    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, trap_st: u8, pub(super) trap_depth: u8, pub(super) trap_acts: KVec<KBytes>, unset_args: bool, wrap_st: u8, nested_st: u8, xargs_repl: bool, shopt_st: u8, pub(super) cwd_chg: bool, pub(super) has_rel_redir: bool,
+    frames: KVec<u8>, word: usize, had_cmd: bool, set_st: u8, trap_st: u8, pub(super) trap_depth: u8, pub(super) trap_acts: KVec<KBytes>, unset_args: bool, wrap_st: u8, nested_st: u8, xargs_repl: bool, shopt_st: u8, comp_st: u8, pub(super) cwd_chg: bool, pub(super) has_rel_redir: bool,
     pub(super) nested_srcs: KVec<KBytes>,
     opens: KVec<Open>, ends: KVec<Patch>, sc: Option<Patch>, scan: Option<Scan>, pipe: PipeState, pub(super) err: Option<End>,
     child: Option<KBox<Front>>, capture: bool, eof: bool, pub(super) wd: KBytes, nest: u8, csite: Option<Patch>, cond: u8, cmd_buf: KBytes,
@@ -307,6 +308,7 @@ pub(super) struct Front {
     cok: bool, cskip: Option<Patch>, cent: u32,
     // Pending EOF-terminated here-doc newline position (`nl - 1` is `\n`), last emitted line, and deferred root `}`/`)`.
     hd_nl: u32, last_line: u32, deferred: Option<End>,
+    pub(super) word_only: u8,
     // Exec-time alias tracking for compile-time validation (SZ-BC2 S7b).
     pub(super) in_alias: bool, pub(super) expand_aliases: bool, alias_st: bool, pub(super) alias_bad: bool, pub(super) alias_depth: u8, pub(super) dyn_cmd: bool,
 }
@@ -477,7 +479,7 @@ impl Front {
             stage: 0, at: 0, units: 0, blank: true, ascii: true, has_nl: false, line_start: true, norm_q: 0,
             norm_esc: false, norm_cmt: false, norm_lt: false, norm_hd: false, norm: KBytes::new_in(live),
             nh: NormHd { q: KVec::new_in(live), head: 0, line: false, tabs: 0, k: 0, dead: false, skip: 0, out: true }, lex: lex::Lex::new(live),
-            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, trap_st: 0, trap_depth: 0, trap_acts: KVec::new_in(live), unset_args: false, wrap_st: 0, nested_st: 0, xargs_repl: false, shopt_st: 0, cwd_chg: false, has_rel_redir: false,
+            pending: None, frames: KVec::new_in(live), word: 0, had_cmd: false, set_st: 0, trap_st: 0, trap_depth: 0, trap_acts: KVec::new_in(live), unset_args: false, wrap_st: 0, nested_st: 0, xargs_repl: false, shopt_st: 0, comp_st: 0, cwd_chg: false, has_rel_redir: false,
             nested_srcs: KVec::new_in(live),
             opens: KVec::new_in(live), ends: KVec::new_in(live), sc: None, scan: None, pipe: PipeState::default(), err: None,
             child: None, capture: false, eof: false, wd: KBytes::new_in(live), nest: 0, csite: None, cond: 0, cmd_buf: KBytes::new_in(live),
@@ -487,7 +489,7 @@ impl Front {
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
             fdef: 0, fname: (0, 0), fdepth: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
-            hd_nl: 0, last_line: 0, deferred: None,
+            hd_nl: 0, last_line: 0, deferred: None, word_only: 0,
             in_alias: false, expand_aliases: false, alias_st: false, alias_bad: false, alias_depth: 0, dyn_cmd: false,
         }
     }
@@ -688,7 +690,7 @@ impl Front {
             }
         }
         if matches!(self.nested_st & !N_FIND_BIT, N_SH_OPT | N_SH_SRC) { return Ok(Some(End::Unsupported)); }
-        (self.word, self.set_st, self.trap_st, self.unset_args, self.wrap_st, self.nested_st, self.xargs_repl, self.shopt_st, self.alias_st, self.asg, self.has_redir) = (0, 0, 0, false, 0, 0, false, 0, false, false, false); Ok(None)
+        (self.word, self.set_st, self.trap_st, self.unset_args, self.wrap_st, self.nested_st, self.xargs_repl, self.shopt_st, self.comp_st, self.alias_st, self.asg, self.has_redir) = (0, 0, 0, false, 0, 0, false, 0, 0, false, false, false); Ok(None)
     }
     fn end_pipe(&mut self, and_or: bool, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if let Some(e) = self.flush_cmd(code)? { return Ok(Some(e)); }
@@ -753,12 +755,13 @@ impl Front {
         self.trap_st = u8::from(!custom && text == b"trap");
         self.unset_args = text == b"unset";
         self.shopt_st = u8::from(text == b"shopt");
+        self.comp_st = if !custom && text == b"compgen" { 9 } else { u8::from(!custom && text == b"complete") };
         self.alias_st = !custom && text == b"alias";
         if !custom && (matches!(text, b"declare" | b"typeset" | b"readonly" | b"export" | b"local")
-            || (self.in_alias && matches!(text, b"alias" | b"command" | b"builtin" | b"set" | b"shopt" | b"unset" | b"trap"))
+            || (self.in_alias && matches!(text, b"alias" | b"command" | b"builtin" | b"set" | b"shopt" | b"unset" | b"trap" | b"compgen" | b"complete" | b"compopt" | b"history"))
             || ((self.wrap_st != 0 || self.nested_st != 0) && text == b"alias"))
         { self.alias_bad = true; }
-        self.wrap_st = if text == b"command" { 1 } else if text == b"builtin" { 2 } else { 0 };
+        self.wrap_st = if !custom && text == b"command" { 1 } else if !custom && text == b"builtin" { 2 } else { 0 };
         self.nested_st = if custom { 0 } else { match text {
             b"env" => N_ENV,
             b"timeout" => N_TO_OPT,
@@ -767,7 +770,7 @@ impl Front {
             b"find" => N_FIND | N_FIND_BIT,
             _ => 0,
         }};
-        self.cwd_chg |= matches!(text, b"cd" | b"pushd" | b"popd");
+        self.cwd_chg |= !custom && matches!(text, b"cd" | b"pushd" | b"popd");
         let bad_builtin = Fiber::bc_is_builtin(text)
             && !builtins::is_admitted(text)
             && !(custom && Fiber::bc_is_ext_builtin(text));
@@ -888,6 +891,132 @@ impl Front {
         }
         if st & 2 != 0 && text == b"expand_aliases" { self.expand_aliases = true; }
         true
+    }
+    fn match_paren(s: &[u8]) -> Option<usize> {
+        let (mut d, mut q, mut i) = (1u32, 0u8, 0usize);
+        while let Some(&b) = s.get(i) {
+            if q == b'\'' { if b == b'\'' { q = 0; } i += 1; continue; }
+            if b == b'\\' { i += 2; continue; }
+            if b == b'"' { q ^= b'"'; }
+            else if b == b'\'' && q == 0 { q = b'\''; }
+            else if q == 0 {
+                if b == b'(' { d += 1; }
+                else if b == b')' { d -= 1; if d == 0 { return Some(i); } }
+            }
+            i += 1;
+        }
+        None
+    }
+    fn front_admits(&self, src: &[u8], shell: &Shell, is_c: bool) -> Result<bool, Fail> {
+        if self.nest >= 3 { return Ok(false); }
+        let live = self.frames.budget();
+        if is_c {
+            let max_hd = crate::limits::index_of("maxHeredocSize").and_then(|i| shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
+            match Ast::parse(src, max_hd, live, &mut |_| Ok(())) {
+                Ok(_) => {}
+                Err(syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
+                Err(syntax::Error::Work) => return Err(Fail::Work),
+                Err(_) => return Ok(true),
+            }
+        }
+        let mut pool = Pool::new(live);
+        pool.src = bytes_in(src, live)?;
+        let (mut f, mut em) = (Front::new(live), Emitter::new(live));
+        (f.nest, f.nounset, f.cwd_chg) = (self.nest + 1, self.nounset, self.cwd_chg);
+        loop {
+            match f.stage {
+                0 => if f.step_scan(&pool.src)? { if f.blank { return Ok(true); } f.begin_norm(); },
+                1 => if f.step_norm(&pool.src)? {
+                    if f.norm_hd { return Ok(false); }
+                    pool.src = core::mem::replace(&mut f.norm, KBytes::new_in(live));
+                    pool.src_len = pool.src.len();
+                    (f.lex.end, f.stage) = (pool.src_len, 2);
+                },
+                2 => if let Some(tok) = f.pending.take() {
+                    if let Some(end) = f.step_tok(tok, &mut pool, shell, &mut em)? {
+                        return Ok(!matches!(end, End::Unsupported));
+                    }
+                    if f.stage == 3 { return Ok(true); }
+                } else {
+                    match f.lex.step(&mut pool) {
+                        Ok(tok) => f.pending = tok,
+                        Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                        Err(lex::LexErr::Unsupported) => return Ok(false),
+                        Err(lex::LexErr::Syntax { .. }) => return Ok(true),
+                    }
+                },
+                _ => return Ok(true),
+            }
+        }
+    }
+    fn has_case_kw(s: &[u8]) -> bool {
+        let (mut i, mut q, mut cmd) = (0usize, 0u8, true);
+        while let Some(&b) = s.get(i) {
+            if q == b'\'' { if b == b'\'' { q = 0; } i += 1; continue; }
+            if b == b'\\' { i += 2; continue; }
+            if b == b'"' { q ^= b'"'; cmd = false; i += 1; continue; }
+            if q == 0 && b == b'\'' { q = b'\''; cmd = false; i += 1; continue; }
+            if q != 0 { i += 1; continue; }
+            if b";\n|&(){}".contains(&b) { cmd = true; i += 1; continue; }
+            if b.is_ascii_whitespace() { i += 1; continue; }
+            if b == b'#' { while s.get(i).is_some_and(|&c| c != b'\n') { i += 1; } continue; }
+            let a = i;
+            while s.get(i).is_some_and(|&c| !c.is_ascii_whitespace() && !b";\n|&(){}'\"\\#".contains(&c)) { i += 1; }
+            let w = s.get(a..i).unwrap_or(b"");
+            if cmd && w == b"case" && !matches!(s.get(i), Some(b'\'' | b'"' | b'\\')) { return true; }
+            cmd = matches!(w, b"then" | b"do" | b"else" | b"elif" | b"if" | b"while" | b"until" | b"!");
+        }
+        false
+    }
+    fn comp_word_admits(&self, s: &[u8], shell: &Shell) -> Result<bool, Fail> {
+        let mut i = 0;
+        while let Some(&b) = s.get(i) {
+            if matches!(b, b'$' | b'<' | b'>') && s.get(i + 1) == Some(&b'(') {
+                if b == b'$' && s.get(i + 2) == Some(&b'(') {
+                    let Some(used) = arith(s.get(i + 1..).unwrap_or(b"")) else { return Ok(false); };
+                    let body = s.get(i + 2..i + 1 + used).unwrap_or(b"");
+                    if body.windows(2).any(|w| w == b"$(") || body.contains(&b'`') { return Ok(false); }
+                    i += 1 + used;
+                    continue;
+                }
+                let rest = s.get(i + 2..).unwrap_or(b"");
+                let Some(end) = Self::match_paren(rest) else { return Ok(false); };
+                let body = rest.get(..end).unwrap_or(b"");
+                if Self::has_case_kw(body) { return Ok(false); }
+                if !self.front_admits(body, shell, false)? { return Ok(false); }
+                i += 3 + end;
+                continue;
+            }
+            if b == b'`' {
+                let rest = s.get(i + 1..).unwrap_or(b"");
+                let Some(rel) = rest.iter().position(|&c| c == b'`') else { return Ok(false); };
+                let body = rest.get(..rel).unwrap_or(b"");
+                if body.contains(&b'\\') || !self.front_admits(body, shell, false)? { return Ok(false); }
+                i += 2 + rel;
+                continue;
+            }
+            i += 1;
+        }
+        Ok(true)
+    }
+    fn check_comp_arg(&mut self, text: &[u8], flags: u8, shell: &Shell) -> Result<bool, Fail> {
+        let (is_gen, st) = (self.comp_st & 8 != 0, self.comp_st & 7);
+        if st == 6 { return Ok(decode_lit_arg(text, flags, self.frames.budget())?.is_some()); }
+        if st == 1 {
+            if flags & lex::W_SPECIAL != 0 { return Ok(false); }
+            let next = match text { b"-C" => 2, b"-W" => 4, b"-F" => 5, b"-A" | b"-G" | b"-X" | b"-P" | b"-S" | b"-o" => 3, b"--" => 6, _ => 1 };
+            self.comp_st = next | (self.comp_st & 8);
+            return Ok(true);
+        }
+        self.comp_st = 1 | (self.comp_st & 8);
+        if !matches!(st, 2 | 4 | 5) { return Ok(true); }
+        let Some(inner) = decode_lit_arg(text, flags, self.frames.budget())? else { return Ok(false); };
+        if !is_gen { return Ok(true); }
+        match st {
+            2 => self.front_admits(&inner, shell, true),
+            4 => self.comp_word_admits(&inner, shell),
+            _ => Ok(true),
+        }
     }
     fn fin(&mut self, kind: u8, name: (u32, u32), shell: &Shell, code: &mut Emitter) -> Result<Option<End>, Fail> {
         if kind == K_CMD {
@@ -1589,6 +1718,21 @@ impl Front {
             t => (t, false),
         };
         // Inside `name=(...)`: words are element values, `[k]=v` sets a key.
+        if self.word_only != 0 {
+            return match tok {
+                Tok::Word { start, end, flags, .. } if self.word_only == 1 => {
+                    self.word_only = 2;
+                    self.word(tok, (start, end, flags), K_ARG, (0, 0), src, shell, code)
+                }
+                Tok::Eof(..) if self.word_only == 2 => {
+                    code.emit(INVOKE, &[0, 1])?;
+                    code.emit(RETURN, &[EXIT])?;
+                    self.stage = 3;
+                    Ok(None)
+                }
+                _ => Ok(Some(End::Unsupported)),
+            };
+        }
         if self.arr.is_some() {
             return match tok {
                 Tok::Op { kind: OP_LP, .. } => Ok(None),
@@ -1754,7 +1898,7 @@ impl Front {
                         if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                         self.close(code)?;
                     }
-                    OP_LP => return Ok(Some(if start > 0 && src.byte(start as usize - 1) == Some(b'=') { End::Unsupported } else { End::Unexpected(line, col, start, end) })),
+                    OP_LP => return Ok(Some(if start > 0 && matches!(src.byte(start as usize - 1), Some(b'=' | b'@' | b'+' | b'*' | b'?')) { End::Unsupported } else { End::Unexpected(line, col, start, end) })),
                     _ => return Ok(Some(End::Unexpected(line, col, start, end))),
                 }
             }
@@ -1892,6 +2036,8 @@ impl Front {
                     } else if !self.check_nested_arg(text, flags, shell) { return Ok(Some(End::Unsupported)); }
                 } else if self.shopt_st != 0 {
                     if !self.check_shopt_arg(text, flags) { return Ok(Some(End::Unsupported)); }
+                } else if self.comp_st != 0 {
+                    if !self.check_comp_arg(text, flags, shell)? { return Ok(Some(End::Unsupported)); }
                 } else if self.alias_st {
                     if flags & (lex::W_VAR | lex::W_ARITH | lex::W_GLOB | lex::W_BRACE) != 0 {
                         self.alias_bad = true;
