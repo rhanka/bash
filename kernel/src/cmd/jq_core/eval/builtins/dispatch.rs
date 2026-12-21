@@ -128,6 +128,9 @@ impl Eval {
             return self.spawn(node, self.current.input);
         }
         if matches!(b, Builtin::Join | Builtin::Flatten) {
+            if self.last_len() == 0 && !matches!(self.current.input, Value::Array(_)) {
+                return self.emit(Value::Null);
+            }
             for i in 0..self.last_len() {
                 if let Some(arg) = self.last(i) {
                     let v = self.str_arg_op(b, arg, values, meter)?;
@@ -136,9 +139,19 @@ impl Eval {
                 }
             }
             self.phase(DONE);
-        } else {
-            let arg = self.last(0).unwrap_or(Value::Null);
+        } else if let Some(arg) = self.last(0) {
             let v = self.str_arg_op(b, arg, values, meter)?;
+            self.emit(v)?;
+        } else {
+            let inp = self.current.input;
+            let v = match b {
+                Builtin::LTrimStr | Builtin::RTrimStr => inp,
+                Builtin::Split if matches!(inp, Value::Text(_)) => {
+                    let id = values.try_array()?; values.try_push(id, inp)?; Value::Array(id)
+                }
+                Builtin::Split => Value::Null,
+                _ => Value::Bool(false),
+            };
             self.emit(v)?;
         }
         Ok(())
