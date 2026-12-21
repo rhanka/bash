@@ -3,7 +3,7 @@ import { bytesOutput } from "../shared/bytes.js";
 import { err, out } from "../shared/opts.js";
 import { readLimit } from "../shared/proc.js";
 import { displayPath, normalizePath } from "./paths.js";
-import { ensureDir, fail, globToRe, joinAbs, lstatOr, openArchive, parseUnzipArgs, safeParts } from "./unzip-fs.js";
+import { ensureDest, ensureDir, fail, globToRe, joinAbs, lstatOr, openArchive, parseUnzipArgs, safeParts } from "./unzip-fs.js";
 import { formatDosDate, parseZip, readEntryData } from "./unzip-zip.js";
 
 const VERSION = "0.0.0";
@@ -81,11 +81,9 @@ async function extractEntries(ctx, arch, sel, o, caps, unmatched) {
   const fmt = (p) => displayPath(ctx, p);
   const logs = o.quiet ? [] : [`Archive:  ${arch.name}\n`];
   const errs = [];
-  const rootLst = await lstatOr(ctx, destRoot);
-  if (rootLst && !rootLst.error && rootLst.isSymbolicLink) throw fail(`refusing to extract into symlink '${destRoot}'`, 2);
-  if (!rootLst || rootLst.error) await ensureDir(ctx, "/", destRoot.slice(1).split("/").filter(Boolean), null, fmt);
-  else if (!rootLst.isDirectory) throw fail(`'${destRoot}': Not a directory`, 2);
-  let used = 0, warned = false;
+  const destErr = await ensureDest(ctx, destRoot, (o.dest ?? ".").replace(/\/+$/, "") || "/");
+  if (destErr) return out(logs.join(""), destErr, 2);
+  let used = 0, warned = false, dirErr = false;
   for (const e of sel) {
     if (e.isSymlink) throw fail(`refusing symlink entry '${e.name}'`, 2);
     const parts = safeParts(e.name, o.junk);
@@ -96,9 +94,9 @@ async function extractEntries(ctx, arch, sel, o, caps, unmatched) {
     const tLst = await lstatOr(ctx, target);
     if (tLst && !tLst.error) {
       if (tLst.isSymbolicLink) throw fail(`refusing to extract through symlink '${target}'`, 2);
-      if (tLst.isDirectory) throw fail(`cannot overwrite directory '${target}'`, 2);
       if (o.never) continue;
       if (!o.overwrite) { warned = true; errs.push(`unzip: '${e.name}' exists; use -o to overwrite or -n to skip\n`); continue; }
+      if (tLst.isDirectory) { dirErr = true; errs.push(`error:  cannot delete old ${fmt(target)}\n        Is a directory\n`); continue; }
     }
     const data = await readEntryData(arch.bytes, e, { ...caps, maxRemaining: caps.maxBytes - used });
     used += data.length;
@@ -107,7 +105,7 @@ async function extractEntries(ctx, arch, sel, o, caps, unmatched) {
     if (!o.quiet) logs.push(`${e.method === 8 ? "  inflating" : " extracting"}: ${fmt(target).padEnd(22)}  \n`);
   }
   if (unmatched.length) errs.push(cautionLines(unmatched));
-  const code = unmatched.length ? 11 : warned ? 1 : !sel.length ? 11 : 0;
+  const code = dirErr ? 50 : unmatched.length ? 11 : warned ? 1 : !sel.length ? 11 : 0;
   return out(logs.join(""), errs.join(""), code);
 }
 
@@ -129,6 +127,11 @@ export async function execUnzip(args, ctx) {
     arch = await openArchive(ctx, o.files[0], caps.maxComp);
     const incRes = o.include.map(globToRe), excRes = o.exclude.map(globToRe);
     const entries = parseZip(arch.bytes, caps.maxEntries);
+    if (!entries.length) {
+      const warn = `warning [${arch.name}]:  zipfile is empty\n`;
+      const hdr = o.quiet || o.pipe ? "" : `Archive:  ${arch.name}\n`;
+      return o.test ? out(hdr + warn, "", 1) : out(hdr, warn, 1);
+    }
     const sel = entries.filter((e) => (!incRes.length || incRes.some((r) => r.test(e.name))) && !excRes.some((r) => r.test(e.name)));
     const unmatched = o.include.filter((_, i) => !entries.some((e) => incRes[i].test(e.name)));
     if (o.list) return listEntries(arch, sel, o.quiet);

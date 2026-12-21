@@ -84,6 +84,24 @@ export function safeParts(rawName, junk) {
 export const lstatOr = (ctx, path) => ctx.fs.lstat(path).then((v) => v ?? null, (e) => ({ error: e }));
 export const joinAbs = (root, parts) => `${root === "/" ? "" : root}/${parts.join("/")}`;
 
+/** Ensures `destRoot` exists without creating missing parents; refuses symlinks. */
+export async function ensureDest(ctx, destRoot, rawDest) {
+  const errMsg = (reason) => `checkdir:  cannot create extraction directory: ${rawDest}\n           ${reason}\n`;
+  const parts = destRoot.slice(1).split("/").filter(Boolean);
+  for (let i = 0, cur = ""; i < parts.length - 1; i++) {
+    cur += "/" + parts[i];
+    const st = await lstatOr(ctx, cur);
+    if (st && !st.error && st.isSymbolicLink) throw fail(`refusing to extract through symlink '${cur}'`, 2);
+    if (!st || st.error) return errMsg("No such file or directory");
+    if (!st.isDirectory) return errMsg("Not a directory");
+  }
+  const rootLst = await lstatOr(ctx, destRoot);
+  if (rootLst && !rootLst.error && rootLst.isSymbolicLink) throw fail(`refusing to extract into symlink '${destRoot}'`, 2);
+  if (rootLst && !rootLst.error) return rootLst.isDirectory ? null : errMsg("File exists");
+  const e = await ctx.fs.mkdir(destRoot).then(() => null, (er) => er);
+  return e && e.code !== "EEXIST" ? errMsg(errnoText(e)) : null;
+}
+
 /** Walks `parts` below `root`, creating missing dirs while refusing symlinks. */
 export async function ensureDir(ctx, root, parts, createLog, fmt) {
   let cur = root;
