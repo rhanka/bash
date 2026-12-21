@@ -1,0 +1,52 @@
+{
+  "case": "jqb2/04-regex-sub-edges",
+  "caseHash": "5646c2d48abb99a4f18127ac0628d8e83cffc3bf0f4dad2a0ec758f679ec67b4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"Xbac\",\"XbXc\",\"Xbac\",\"[hi:hi] there\",\"[]c\",\"$$[$&]bc\",null,\"abc\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"XbXc\",\"XbXc\",\"abac\",\"[hi] [there]\",\"XbX\",null,\"abc\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[42,\"23\",\"12\",\"123\",\"123\",\"\\\"a\\\\nbu0000\\\"\",\"0\",0,16,1,null,12]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: \"NaN\" cannot be parsed as a number\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,{\"a\":1},null,null,[],[],[[\"a\"]],[[\"a\"]],{\"a\":1,\"b\":2,\"c\":3},[1,2],[1,2,3,4]]\n"
+    }
+  ]
+}
