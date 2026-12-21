@@ -15,6 +15,7 @@ mod fmt_seq;
 mod helpers;
 mod hof;
 mod loops;
+mod math;
 mod pick;
 mod re_stream;
 mod regex;
@@ -39,6 +40,7 @@ pub(super) enum Builtin {
     Index, RIndex, Indices, Test, Match, Capture, Scan, Splits, Sub, Gsub,
     ToBoolean, Trim, LTrim, RTrim, BSearch, Combinations, Transpose,
     InStream, IndexMap, IsEmpty, IsValid, Skip, Until, While, Repeat, RecurseDown, Walk, Pick,
+    Floor, Sqrt, Pow, Log, Infinite, Nan, IsInfinite, IsNan, IsNormal, Frexp, Ldexp, Significand,
 }
 
 impl Builtin {
@@ -78,6 +80,10 @@ impl Builtin {
             (b"isempty", IsEmpty), (b"isvalid", IsValid), (b"skip", Skip),
             (b"until", Until), (b"while", While), (b"repeat", Repeat),
             (b"recurse_down", RecurseDown), (b"walk", Walk), (b"pick", Pick),
+            (b"floor", Floor), (b"sqrt", Sqrt), (b"pow", Pow), (b"log", Log),
+            (b"infinite", Infinite), (b"nan", Nan), (b"isinfinite", IsInfinite),
+            (b"isnan", IsNan), (b"isnormal", IsNormal), (b"frexp", Frexp),
+            (b"ldexp", Ldexp), (b"significand", Significand),
         ];
         for &(name, b) in TABLE {
             if name == s { return Some(b); }

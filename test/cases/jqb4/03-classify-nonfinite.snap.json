@@ -1,0 +1,52 @@
+{
+  "case": "jqb4/03-classify-nonfinite",
+  "caseHash": "fec7225ac932b97749ab41374b88b741e473c59c523aa3f2e8ff5525a88ce022",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null,null,\"number\",\"number\",\"null\",\"null\",\"null\",\"null\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[true,true,true,true,false,false,false,false]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[false,false,false,false,false,true,true,true,true,true,true]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[false,false,false],[false,false,false],[false,false,false],[false,false,false],[false,false,false],[false,false,false],[false,false,false]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[true,true,true,true,false,false,true,true,true,true,0,0]\n"
+    }
+  ]
+}
