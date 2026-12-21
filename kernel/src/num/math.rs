@@ -77,63 +77,46 @@ fn dd_exp(t: (f64, f64)) -> f64 {
 
 pub(crate) fn exp_f64(x: f64) -> f64 { dd_exp((x, 0.0)) }
 
-fn split_f64(x: f64) -> (f64, i32) {
-    let bits = x.to_bits();
-    let e = (((bits >> 52) & 0x7ff) as i32) - 1023;
-    (f64::from_bits((bits & !(0x7ffu64 << 52)) | (1023u64 << 52)), e)
-}
-
-fn pow_neg_scaled(base: f64, orig_n: u64) -> f64 {
-    let zero = if base < 0.0 && (orig_n & 1) != 0 { -0.0 } else { 0.0 };
-    let (mut n, mut b, mut be, mut acc, mut ae) = (orig_n, base, 0i32, 1.0f64, 0i32);
-    while n > 0 {
-        let (bm, e) = split_f64(b);
-        b = bm;
-        be = be.saturating_add(e);
-        if be > 2100 { return zero; }
-        if n & 1 != 0 {
-            let (am, e) = split_f64(acc * b);
-            acc = am;
-            ae = ae.saturating_add(be).saturating_add(e);
-            if ae > 2100 { return zero; }
-        }
-        n >>= 1;
-        if n > 0 {
-            b *= b;
-            be = be.saturating_mul(2);
+fn pow_pos(base: f64, exp: f64, is_int: bool) -> f64 {
+    if is_int {
+        let bits = base.to_bits();
+        let be = ((bits >> 52) & 0x7ff) as i32;
+        if be != 0 && (bits & ((1u64 << 52) - 1)) == 0 {
+            return ldexp_f64(1.0, ((be - 1023) as f64) * exp);
         }
     }
-    ldexp_f64(1.0 / acc, -ae as f64)
+    if exp.abs() > 1e20 {
+        return if (base > 1.0) == (exp > 0.0) { f64::INFINITY } else { 0.0 };
+    }
+    if exp.abs() < 1e-20 { return 1.0; }
+    dd_exp(dd_mul((exp, 0.0), dd_ln(base)))
 }
 
 pub(crate) fn pow_f64(base: f64, exp: f64) -> f64 {
     if exp == 0.0 { return 1.0; }
     if base.is_nan() || exp.is_nan() || (base.abs() == 1.0 && exp.is_infinite()) { return f64::NAN; }
     if base == 1.0 { return 1.0; }
-    if exp == f64_trunc(exp) && exp.abs() <= (u64::MAX as f64) {
-        let orig_n = exp.abs() as u64;
-        let (mut n, mut b, mut acc) = (orig_n, base, 1.0f64);
-        while n > 0 {
-            if n & 1 != 0 { acc *= b; }
-            n >>= 1;
-            if n > 0 { b *= b; }
-        }
-        if exp < 0.0 && base.is_finite() && acc.is_infinite() {
-            return pow_neg_scaled(base, orig_n);
-        }
-        return if exp < 0.0 { 1.0 / acc } else { acc };
-    }
+    if exp == 1.0 { return base; }
+    if exp == -1.0 { return 1.0 / base; }
     if base == 0.0 { return if exp > 0.0 { 0.0 } else { f64::INFINITY }; }
-    if base < 0.0 { return if base.is_infinite() && exp > 0.0 { f64::INFINITY } else if base.is_infinite() { 0.0 } else { f64::NAN }; }
+    let is_int = exp == f64_trunc(exp);
+    if base < 0.0 {
+        if !base.is_finite() {
+            let neg = is_int && exp.abs() < 9_007_199_254_740_992.0 && (exp.abs() as u64 & 1) != 0;
+            let mag = if exp > 0.0 { f64::INFINITY } else { 0.0 };
+            return if neg { -mag } else { mag };
+        }
+        if !is_int { return f64::NAN; }
+        let neg = exp.abs() < 9_007_199_254_740_992.0 && (exp.abs() as u64 & 1) != 0;
+        let mag = pow_pos(-base, exp, is_int);
+        return if neg { -mag } else { mag };
+    }
     if base.is_infinite() { return if exp > 0.0 { f64::INFINITY } else { 0.0 }; }
     if exp.is_infinite() { return if (base > 1.0) == (exp > 0.0) { f64::INFINITY } else { 0.0 }; }
     if exp == 0.5 { return sqrt_f64(base); }
     if exp == -0.5 { return 1.0 / sqrt_f64(base); }
-    exp_f64(exp * ln_f64(base))
+    pow_pos(base, exp, is_int)
 }
-
-const LN2_TOP: f64 = 0.6931471805599453;
-const LN2_RES: f64 = 2.3190468138462996e-17;
 
 pub(crate) fn log2_f64(x: f64) -> f64 {
     let (k, s) = dd_ln_parts(x);
@@ -144,10 +127,7 @@ fn exp2_frac(r: f64) -> f64 {
     if r == 0.0 { return 1.0; }
     if r == 0.5 { return core::f64::consts::SQRT_2; }
     if r == -0.5 { return 1.0 / core::f64::consts::SQRT_2; }
-    let x = r * LN2_TOP;
-    let mut sum = 1.0;
-    for d in (1..=16).rev() { sum = 1.0 + x * sum / (d as f64); }
-    sum + sum * (r * LN2_RES)
+    dd_exp(dd_mul((r, 0.0), LN2_DD))
 }
 
 /// Computes `x * 2^exp` with exact binary scaling across subnormal and overflow boundaries.
