@@ -23,6 +23,7 @@ pub(super) enum Builtin {
 }
 
 impl Builtin {
+    #[inline(never)]
     fn from_bytes(s: &[u8]) -> Option<Builtin> {
         use Builtin::*;
         Some(match s {
@@ -89,9 +90,9 @@ impl Eval {
         message(values.budget(), &[kind(v), b" (", shown.as_slice(), b")", suffix])
     }
 
-    fn key_array(&mut self, values: &mut Values, id: ObjectId, sorted: bool, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    #[inline(never)]
+    pub(super) fn key_array(&mut self, values: &mut Values, id: ObjectId, sorted: bool, meter: &mut Meter)
+        -> Result<Value, QueryFail> {
         values.keys_view(id, sorted, &mut self.keys, meter)?;
         let out = values.try_array()?;
         let mut at = 0;
@@ -103,9 +104,7 @@ impl Eval {
         Ok(Value::Array(out))
     }
 
-    fn index_array(&self, values: &mut Values, len: usize, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    fn index_array(&self, values: &mut Values, len: usize, meter: &mut Meter) -> Result<Value, QueryFail> {
         let out = values.try_array()?;
         for i in 0..len {
             meter.member(true, i)?;
@@ -114,9 +113,9 @@ impl Eval {
         Ok(Value::Array(out))
     }
 
+    #[inline(never)]
     pub(super) fn builtin(&mut self, name: TextId, args: Args, prog: &Program,
-        values: &mut Values, meter: &mut Meter) -> Result<bool, QueryFail>
-    {
+        values: &mut Values, meter: &mut Meter) -> Result<bool, QueryFail> {
         let Some(b) = Builtin::from_bytes(values.text(name)) else { return Ok(false); };
         self.dispatch(b, args, prog, values, meter)?;
         Ok(true)
