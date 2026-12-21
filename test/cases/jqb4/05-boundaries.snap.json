@@ -1,0 +1,36 @@
+{
+  "case": "jqb4/05-boundaries",
+  "caseHash": "bd1392261545f8f70d9531037b836b341c14437e27adfcd0d6021e3259a18346",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[5e-324,1e-323,0,8.289046e-317,8.095e-320,8e-323,5e-324,5e-324,1e-323,0,8e-323,5e-324,5e-324,-1e-323,true,\"5e-324\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[true,true,true,true,true,true,true,true,true,8.987842662939943e+307]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[0,0,0,1.5e-323,true,0,1e-323,5e-324,5e-324,true,true]\n"
+    }
+  ]
+}
