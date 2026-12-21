@@ -231,6 +231,9 @@ impl Fiber {
                 Some(i) => (&display[..i], &display[i + 1..]),
                 None => (b"".as_slice(), display),
             };
+            if name.is_empty() || name == b"." || name == b".." {
+                return Ok(self.glob_readdir(display)?.map(|_| Kind::Dir));
+            }
             let Some(list) = self.glob_readdir(parent)? else { return Ok(None) };
             let kind = list.iter().find(|(n, _)| n.as_slice() == name).map(|(_, k)| *k);
             return Ok(kind.map(|k| if k == Kind::Symlink && !lstat { Kind::Dir } else { k }));

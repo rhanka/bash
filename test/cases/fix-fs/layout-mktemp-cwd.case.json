@@ -1,0 +1,16 @@
+{
+  "id": "fix-fs/layout-mktemp-cwd",
+  "title": "Default layout (/tmp, /home/user) and mktemp with explicit cwd and files",
+  "tags": ["fix-fs"],
+  "capture": { "fs": false },
+  "cwd": "/workspace",
+  "files": {
+    "/workspace/README.md": "# hi\n"
+  },
+  "steps": [
+    { "script": "[ -d /tmp ] && echo yes || echo no" },
+    { "script": "[ -d /home/user ] && echo yes || echo no" },
+    { "script": "(x=$(mktemp -d); rc=$?; echo \"rc=$rc prefix=${x%??????????} len=${#x} dir=$(test -n \"$x\" && test -d \"$x\" && echo yes || echo no)\")" },
+    { "script": "(x=$(mktemp -d -p /workspace); echo \"${x%??????????} ${#x} $(test -d \"$x\"; echo $?)\")" }
+  ]
+}
