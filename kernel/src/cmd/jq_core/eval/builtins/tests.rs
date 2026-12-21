@@ -81,6 +81,18 @@ fn fuel_invariance_and_limits() -> T {
         (b"[(\"a\"|gsub(\"(?<x>a)\";\"${x}\")),(\"ab\"|gsub(\"(?<x>a)(?<y>b)\";\"${y}${x}\")),(\"aba\"|sub(\"(?<x>a)\";\"${x}\")),(\"a\"|gsub(\"(?<x>a)(?<y>b)?\";\"${x}:${y}\")),(\"a\"|gsub(\"(?<x>a)\";\"${y}\")),(\"a\"|gsub(\"(?<x>a)\";\"${x\")),(\"a\"|gsub(\"(?<x>a)\";\"${}\"))]", b"null", b"[\"a\",\"ba\",\"aba\",\"a:\",\"${y}\",\"${x\",\"${}\"]\n"),
         (b"[(\"aa\"|[scan(\"(a*)*\")]),(\"aa\"|[scan(\"(a*)+\")]),(\"b\"|[scan(\"(a*)*\")]),(\"aa\"|[scan(\"(a|aa)*\")]),(\"aa\"|[scan(\"((a)*)*\")]),(\"b\"|capture(\"(?<x>a*)*\"))]", b"null", b"[[[\"aa\"],[\"\"]],[[\"aa\"],[\"\"]],[[\"\"],[\"\"]],[[\"a\"],[null]],[[\"aa\",\"a\"],[\"\",null]],{\"x\":\"\"}]\n"),
         (b"[(\"\"|index(\"\")),(\"\"|rindex(\"\")),(\"a\"|index(\"\"))]", b"null", b"[null,0,0]\n"),
+        (b"[(\"true\"|toboolean),(\"  a  \"|trim),(\"  a  \"|ltrim),(\"  a  \"|rtrim),([1,2,4]|bsearch(2),bsearch(3))]", b"null", b"[true,\"a\",\"a  \",\"  a\",1,-3]\n"),
+        (b"[([[1,2],[3]]|combinations),([0,1]|combinations(2)),([[1,2],[3,4]]|transpose)]", b"null", b"[[1,3],[2,3],[0,0],[0,1],[1,0],[1,1],[[1,3],[2,4]]]\n"),
+        (b"[(2|IN(1,2,3)),IN(1,2;2,3),INDEX(range(2);.+10),isempty(empty),isvalid(.a.b),skip(1;1,2,3)]", b"{\"a\":1}", b"[true,true,{\"10\":0,\"11\":1},true,false,2,3]\n"),
+        (b"[(1|until(.>=8;.*2)),(1|while(.<8;.*2)),(0|repeat(if .<2 then .+1 else empty end)),([1,null]|recurse_down)]", b"null", b"[8,1,2,4,0,1,2,[1,null],1,null]\n"),
+        (b"[([[3,1],[2]]|walk(if type==\"array\" then sort else . end)),pick(.a,.b.c)]", b"{\"a\":1,\"b\":{\"c\":2,\"d\":3}}", b"[[[1,3],[2]],{\"a\":1,\"b\":{\"c\":2}}]\n"),
+        (b"[try pick(.[0],.a) catch .,try pick(.a,.[0]) catch .,try pick(.a.b,.a[0]) catch .,try pick(.a[0],.a.b) catch .]", b"{\"a\":1}", b"[\"Cannot index array with string\",\"Cannot index object with number\",\"Cannot index object with number\",\"Cannot index array with string\"]\n"),
+        (b"[pick(.[1.5]),pick(.[2.7]),pick(.[0.1]),pick(.[1.0])]", b"[10,20,30]", b"[[10,20,30],[10,20,30],[10,20,30],[null,20]]\n"),
+        (b"pick(.a[1.5])", b"{\"a\":[10,20]}", b"{\"a\":[10,20]}\n"),
+        (b"[[combinations(2,3)],[combinations(0,2)],(try combinations(empty) catch .),(1|combinations(empty))]", b"[1,2]", b"[[[1,1],[1,2],[2,1],[2,2]],[[]],\"combinations length must be a finite non-negative integer\"]\n"),
+        (b"[pick(.),pick(empty),pick(empty,.a),pick(.a,.),[.,pick(.,.a.b)]]", b"{\"a\":{\"c\":1}}", b"[{\"a\":{\"c\":1}},null,{\"a\":{\"c\":1}},{\"a\":{\"c\":1}},[{\"a\":{\"c\":1}},{\"a\":{\"c\":1,\"b\":null}}]]\n"),
+        (b"[try walk(if type==\"number\" then error(\"n\") else . end) catch .,walk(if type==\"number\" then .+1 else . end)]", b"{\"a\":[1]}", b"[\"n\",{\"a\":[1]}]\n"),
+        (b"[(0|while(.;empty)),(1|while(.;empty)),(0|until(.;.+1)),(\"a\"|while(.;.+1)),([]|while(.;.+1))]", b"null", b"[0,1,0,\"a\",[]]\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
@@ -105,6 +117,14 @@ fn fuel_invariance_and_limits() -> T {
     let b64_lim = render_all(b"@base64", b"\"aaaaaaaaaaaaaaaa\"", 0, &[("maxStringLength", 10)]);
     if !matches!(b64_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxStringLength", .. }))) {
         return Err("expected maxStringLength limit on @base64".into());
+    }
+    let until_lim = render_all(b"until(false; . + 1)", b"0", 0, &[("maxJqIterations", 10)]);
+    if !matches!(until_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxJqIterations", .. }))) {
+        return Err("expected maxJqIterations limit on until".into());
+    }
+    let rep_lim = render_all(b"repeat(1)", b"0", 0, &[("maxJqIterations", 10)]);
+    if !matches!(rep_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxJqIterations", .. }))) {
+        return Err("expected maxJqIterations limit on repeat".into());
     }
     Ok(())
 }

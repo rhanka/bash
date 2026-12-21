@@ -8,16 +8,21 @@ use super::{kind, Eval, Meter, QueryFail};
 mod cmp;
 mod contains;
 mod conv;
+mod ctrl;
 mod dispatch;
 mod fmt;
 mod fmt_seq;
+mod helpers;
 mod hof;
+mod loops;
+mod pick;
 mod re_stream;
 mod regex;
 mod search;
 mod simple;
 mod stream;
 mod walk;
+mod walk_op;
 #[cfg(test)]
 mod tests;
 
@@ -32,41 +37,52 @@ pub(super) enum Builtin {
     Map, MapValues, Add, Any, All, Range, First, Last, Nth, Limit, Recurse, Paths, LeafPaths,
     AtBase64, AtBase64d, AtUri, AtCsv, AtTsv, AtSh, AtHtml, AtText, Ascii, Explode, Implode,
     Index, RIndex, Indices, Test, Match, Capture, Scan, Splits, Sub, Gsub,
+    ToBoolean, Trim, LTrim, RTrim, BSearch, Combinations, Transpose,
+    InStream, IndexMap, IsEmpty, IsValid, Skip, Until, While, Repeat, RecurseDown, Walk, Pick,
 }
 
 impl Builtin {
     #[inline(never)]
     fn from_bytes(s: &[u8]) -> Option<Builtin> {
         use Builtin::*;
-        Some(match s {
-            b"type" => Type, b"values" => Values, b"nulls" => Nulls, b"arrays" => Arrays,
-            b"objects" => Objects, b"iterables" => Iterables, b"booleans" => Booleans,
-            b"numbers" => Numbers, b"strings" => Strings, b"scalars" => Scalars,
-            b"length" => Length, b"utf8bytelength" => Utf8ByteLen,
-            b"keys" => Keys, b"keys_unsorted" => KeysUnsorted, b"has" => Has, b"in" => In,
-            b"tostring" => ToString, b"tonumber" => ToNumber, b"tojson" | b"@json" => ToJson,
-            b"fromjson" => FromJson, b"reverse" => Reverse,
-            b"join" => Join, b"split" => Split, b"ascii_downcase" => Downcase,
-            b"ascii_upcase" => Upcase, b"startswith" => StartsWith, b"endswith" => EndsWith,
-            b"ltrimstr" => LTrimStr, b"rtrimstr" => RTrimStr,
-            b"flatten" => Flatten, b"sort" => Sort, b"sort_by" => SortBy,
-            b"group_by" => GroupBy, b"unique" => Unique, b"unique_by" => UniqueBy,
-            b"min" => Min, b"max" => Max, b"min_by" => MinBy, b"max_by" => MaxBy,
-            b"contains" => Contains, b"inside" => Inside,
-            b"to_entries" => ToEntries, b"from_entries" => FromEntries,
-            b"with_entries" => WithEntries,
-            b"map" => Map, b"map_values" => MapValues, b"add" => Add,
-            b"any" => Any, b"all" => All, b"range" => Range,
-            b"first" => First, b"last" => Last, b"nth" => Nth, b"limit" => Limit,
-            b"recurse" => Recurse, b"paths" => Paths, b"leaf_paths" => LeafPaths,
-            b"@base64" => AtBase64, b"@base64d" => AtBase64d, b"@uri" => AtUri,
-            b"@csv" => AtCsv, b"@tsv" => AtTsv, b"@sh" => AtSh, b"@html" => AtHtml,
-            b"@text" => AtText, b"ascii" => Ascii, b"explode" => Explode, b"implode" => Implode,
-            b"index" => Index, b"rindex" => RIndex, b"indices" => Indices,
-            b"test" => Test, b"match" => Match, b"capture" => Capture, b"scan" => Scan,
-            b"splits" => Splits, b"sub" => Sub, b"gsub" => Gsub,
-            _ => return None,
-        })
+        const TABLE: &[(&[u8], Builtin)] = &[
+            (b"type", Type), (b"values", Values), (b"nulls", Nulls), (b"arrays", Arrays),
+            (b"objects", Objects), (b"iterables", Iterables), (b"booleans", Booleans),
+            (b"numbers", Numbers), (b"strings", Strings), (b"scalars", Scalars),
+            (b"length", Length), (b"utf8bytelength", Utf8ByteLen),
+            (b"keys", Keys), (b"keys_unsorted", KeysUnsorted), (b"has", Has), (b"in", In),
+            (b"tostring", ToString), (b"tonumber", ToNumber), (b"tojson", ToJson),
+            (b"@json", ToJson), (b"fromjson", FromJson), (b"reverse", Reverse),
+            (b"join", Join), (b"split", Split), (b"ascii_downcase", Downcase),
+            (b"ascii_upcase", Upcase), (b"startswith", StartsWith), (b"endswith", EndsWith),
+            (b"ltrimstr", LTrimStr), (b"rtrimstr", RTrimStr),
+            (b"flatten", Flatten), (b"sort", Sort), (b"sort_by", SortBy),
+            (b"group_by", GroupBy), (b"unique", Unique), (b"unique_by", UniqueBy),
+            (b"min", Min), (b"max", Max), (b"min_by", MinBy), (b"max_by", MaxBy),
+            (b"contains", Contains), (b"inside", Inside),
+            (b"to_entries", ToEntries), (b"from_entries", FromEntries),
+            (b"with_entries", WithEntries),
+            (b"map", Map), (b"map_values", MapValues), (b"add", Add),
+            (b"any", Any), (b"all", All), (b"range", Range),
+            (b"first", First), (b"last", Last), (b"nth", Nth), (b"limit", Limit),
+            (b"recurse", Recurse), (b"paths", Paths), (b"leaf_paths", LeafPaths),
+            (b"@base64", AtBase64), (b"@base64d", AtBase64d), (b"@uri", AtUri),
+            (b"@csv", AtCsv), (b"@tsv", AtTsv), (b"@sh", AtSh), (b"@html", AtHtml),
+            (b"@text", AtText), (b"ascii", Ascii), (b"explode", Explode), (b"implode", Implode),
+            (b"index", Index), (b"rindex", RIndex), (b"indices", Indices),
+            (b"test", Test), (b"match", Match), (b"capture", Capture), (b"scan", Scan),
+            (b"splits", Splits), (b"sub", Sub), (b"gsub", Gsub),
+            (b"toboolean", ToBoolean), (b"trim", Trim), (b"ltrim", LTrim),
+            (b"rtrim", RTrim), (b"bsearch", BSearch), (b"combinations", Combinations),
+            (b"transpose", Transpose), (b"IN", InStream), (b"INDEX", IndexMap),
+            (b"isempty", IsEmpty), (b"isvalid", IsValid), (b"skip", Skip),
+            (b"until", Until), (b"while", While), (b"repeat", Repeat),
+            (b"recurse_down", RecurseDown), (b"walk", Walk), (b"pick", Pick),
+        ];
+        for &(name, b) in TABLE {
+            if name == s { return Some(b); }
+        }
+        None
     }
 }
 

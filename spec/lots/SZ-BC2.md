@@ -645,3 +645,16 @@ checks. Switch the pilot pair together so the first release pays the fixed cost.
   `P_cold ≤ 87,500 B` and `P_total ≤ 176,000 B` with the reserve, named rules,
   sandbox, memory and §4 speed gates on the same release. Until then report
   component savings, outstanding balances and open rows separately.
+
+### Known report divergences under bc2
+
+Report-only divergences on malformed or edge inputs (no `admitAgentScript` flip relative to shipped analysis, tracked from PR #383 round 4):
+
+| Probe | Shipped report | `bc2` report | Oracle (just-bash 3.6.0) |
+|---|---|---|---|
+| `function (( 1 + 2 ))` (also `time `, `! `, `pwd; `, `a=1 `, `a=(1) `) | `complete:false, reason:"syntax", sites:[]` | `complete:true, reason:null, sites:[]` | exit 2, `Expected function name` |
+| `(( 1+2 )) 2>&1 time pwd` (also `[[ a == b ]]`, `{ pwd; }`, trailing `time`) | `complete:true, sites:[pwd determinate]` | `complete:false, reason:"opaque", sites:[time indeterminate]` | exit 0, stdout `/home/user\n` |
+| `a[0]=(1 2) echo hi` | `opaque`, span `0..18` + `echo hi` | `opaque`, span `0..10` + `echo hi` | exit 1, `cannot assign list to array member` |
+| `a=(1\|2)\|cat` | `complete:true, sites:[cat]` | `complete:false, reason:"syntax", sites:[]` | exit 2, `unexpected token '|'` |
+| `a=(1\|2)(pwd)` | `complete:false, reason:"syntax", sites:[]` | `complete:true, sites:[pwd]` | exit 2, `unexpected token '|'` |
+| `echo $(( 16#16#f ))` | `opaque`, `echo` + opaque `5..19` | `complete:true`, `echo` dynamic | exit 1, `invalid arithmetic operator` |

@@ -1,0 +1,68 @@
+{
+  "case": "jqb3/04-walk-pick",
+  "caseHash": "758ff89a903a9885f01d74bd215f61051f8385a4c08e461362e7ae40754d4d09",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[3,[1,4,7],[2,5,8]],{\"A\":[{\"B\":1},2],\"C\":{\"D\":3}}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[1,{\"a\":2}],[1,{\"a\":2}],{\"a\":{\"x\":1},\"x\":1},null,20,99,\"n\",{\"a\":[1]}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":1,\"b\":{\"c\":2}},{\"a\":1,\"missing\":null},{\"a\":1}]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[10,null,30],[10,20,30,40],[10,20,30,40]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":[null,1,null,null]},{\"a\":{\"b\":null}},[null],null,{\"a\":null},{\"a\":1},null,{\"a\":1},[10,20],[10,20],[{\"a\":{\"c\":1}},{\"a\":{\"c\":1,\"b\":null}}]]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot index array with string\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"Cannot index object with number\",\"Cannot index object with number\",\"Cannot index array with string\",{\"a\":[null]},{\"a\":{\"b\":1,\"c\":2}},[10,20]]\n"
+    }
+  ]
+}
