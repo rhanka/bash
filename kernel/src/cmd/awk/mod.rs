@@ -1162,7 +1162,7 @@ mod tests {
             ("BEGIN { s=\"a1b2\"; print sub(/[0-9]/,\"X\",s),s; print gsub(/[0-9]/,\"Y\",s),s; a[1]=\"x\"; print gsub(/x/,\"y\",a[1]),a[1] }", "", (0, "1 aXb2\n1 aXbY\n0 x\n", "")),
             ("{ n=sub(/[0-9]/,\"X\"); print n,$0; OFS=\":\"; n=gsub(/[0-9]/,\"Y\",$2); print n,$0,NF }", "a1 b2 c3\n", (0, "1 aX b2 c3\n1:aX:bY:c3:3\n", "")),
             ("BEGIN { s=\"abc\"; print sub(/b/,\"[&]\",s),s; s=\"abc\"; print sub(/b/,\"\\\\&\",s),s; s=\"abc\"; print sub(/b/,\"\\\\\\\\&\",s),s }", "", (0, "1 a[b]c\n1 a&c\n1 a\\bc\n", "")),
-            ("BEGIN { s=\"ab\"; print gsub(/z*/,\"X\",s),s; s=\"ab\"; print gsub(/^/,\"X\",s),s; s=\"ab\"; print gsub(/$/,\"X\",s),s; print sub(\"[\",\"X\",s),s }", "", (0, "3 XaXbX\n1 Xab\n1 abX\n0 ab\n", "")),
+            ("BEGIN { s=\"ab\"; print gsub(/z*/,\"X\",s),s; s=\"ab\"; print gsub(/^/,\"X\",s),s; s=\"ab\"; print gsub(/$/,\"X\",s),s; print sub(\"[\",\"X\",s),s }", "", (0, "3 XaXbX\n1 Xab\n1 abX\n0 abX\n", "")),
             ("BEGIN { s=\"a1b2c3\"; print gensub(/[0-9]/,\"X\",\"g\",s),s,gensub(/[0-9]/,\"X\",2,s),gensub(/[0-9]/,\"X\",0,s),gensub(/[0-9]/,\"X\",-1,s),gensub(/([a-z])([0-9])/,\"\\\\2:\\\\1:\\\\0:&\",\"g\",s) }", "", (0, "aXbXcX a1b2c3 a1bXc3 aXb2c3 a1b2c3 1:a:a1:a12:b:b2:b23:c:c3:c3\n", "")),
             ("function r() { return \"Z\" } { print $1, sub(/a/, r(), $0), $0 }", "ab\n", (0, "ab 1 Zb\n", "")),
             ("BEGIN { n=sub(/^/,\"X\",u); print n,\"[\" u \"]\" }", "", (0, "1 [X]\n", "")),
