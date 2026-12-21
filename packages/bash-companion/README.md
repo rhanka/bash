@@ -116,6 +116,15 @@ Intentional divergences from GNU bc 1.07.1:
 - Symlinked and non-regular target files are refused without modifying the
   target, matching GNU patch 2.8 (`File <name> is not a regular file -- refusing
   to patch`, exit `1`).
+- Default `.rej` files unlink and replace a pre-existing symlink leaf (never
+  writing through it, matching GNU patch 2.8). Explicit `-r FILE` rejects and
+  `.orig` backups refuse symlink leaves with exit `2` (`Too many levels of
+  symbolic links`), and all three refuse directory leaves (`Is a directory`) or
+  escaping parent directory symlinks.
+- Create patches targeting an existing non-empty file fail the `@@ -0,0` hunk
+  under `-f` and assume `-R` (attempt delete) under `-t`. Delete patches
+  targeting a missing file prompt/skip by default or `-N`, fail with an empty
+  `.orig` and `.rej` under `-f`, and assume `-R` (create the file) under `-t`.
 
 Intentional divergences from GNU patch 2.8:
 
@@ -125,6 +134,19 @@ Intentional divergences from GNU patch 2.8:
    absolute `-o`/`-r`, `-d ..`, or `-i /abs`).
 2. `--version` prints a deterministic one-line string
    (`GNU patch 2.8 (companion 0.0.0)`).
+3. `.orig` backups refuse symlink leaves with exit `2` even on offset-only
+   successes or missing-target deletes (GNU replaces `.orig` in those two
+   sub-cases), preventing any pre-planted symlink target from being clobbered.
+
+Known parity gaps vs GNU patch 2.8 (not yet implemented):
+
+- `-o FILE` on a multi-file diff overwrites `FILE` with the last result instead
+  of appending each patched file.
+- Context-only hunks whose counts match the body lines are accepted instead of
+  being rejected with `malformed patch`.
+- `malformed patch` diagnostic text differs on truncated huge hunk counts.
+- `formatReject` preserves the input hunk header verbatim instead of dropping a
+  redundant `,1` count.
 
 ## Known differences vs in-kernel wrappers
 
