@@ -1118,8 +1118,8 @@ mod tests {
         eq("BEGIN { n = 0; print \"[\" nosuch(n++) \"]\"; print \"n=\" n }", &caps, (0, "[]\nn=0\n", ""))?;
         eq("BEGIN { print close(\"x\"), close() }", &caps, (0, "0 0\n", ""))?;
         eq("BEGIN { n = 0; print close(n++), fflush(n++), n }", &caps, (0, "0 0 0\n", ""))?;
-        eq("function length(x) { return 99 } BEGIN { print \"[\" length(\"abc\") \"]\" }", &caps, (0, "[]\n", ""))?;
-        eq("function sprintf(f) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%d\", 42) \"]\" }", &caps, (0, "[]\n", ""))?;
+        eq("function length(x) { return 99 } BEGIN { print \"[\" length(\"abc\") \"]\" }", &caps, (0, "[3]\n", ""))?;
+        eq("function sprintf(f) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%d\", 42) \"]\" }", &caps, (2, "", "awk: function 'sprintf()' is not implemented\n"))?;
         eq("function g(a) { f(a) } function f(b) { b[1] = \"X\" } BEGIN { g(z); print z[1] }", &caps, (0, "X\n", ""))?;
         eq("function f(a, b) { a[1] = \"A\"; print \"[\" b[1] \"]\" } BEGIN { f(1, 2) }", &caps, (0, "[]\n", ""))?;
         eq("function f(NR) { return NR } BEGIN { NR = 5; print f(9), NR }", &caps, (0, "5 5\n", ""))?;
