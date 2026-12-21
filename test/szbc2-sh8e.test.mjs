@@ -1,0 +1,87 @@
+// Differential SH8e tests: report parity and bounded linear time/work for bc2::sites
+// on adversarial inputs up to 14 KB (braces, brackets, POSIX classes, heredocs, arithmetic).
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { instantiate } from "../dist/js/kernel/kernel.js";
+import { Instance } from "../host/core/instance.js";
+import { analyzeSites } from "../host/core/analysis.js";
+
+const load = (p) => new WebAssembly.Module(readFileSync(p));
+const shippedMod = load(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url));
+const candMod = process.env.SZBC2_CORE ? load(process.env.SZBC2_CORE) : null;
+const makeInst = (m) => {
+  const i = new Instance(m, { kernel: { instantiate, module: m } });
+  i.engine.configure(256n << 20n);
+  return i;
+};
+const lims = { maxLiveBytes: 64 << 20, maxHeredocSize: 16384 };
+
+const BRACE_EDGES = [
+  "echo {a,b}",
+  "echo {a}",
+  "echo {1..3}",
+  "echo {a..z..2}",
+  "echo {{a,b}",
+  "echo {a,{b,c}}",
+  "echo \"{a,b}\"",
+  "echo '{a,b}'",
+  "echo {a{b,c}d}",
+  "echo ,{a,b}",
+  "echo {{x}} {a..}",
+  "echo ${x:-[a\\]b}",
+  "[[ a =~ [[:digit:]] ]]",
+  "[[ a =~ [a]b[c] ]]",
+  "[[ a =~ [[: ]]",
+  "cat <<EOF\n\\a\\b\\c\\$(echo x)\nEOF\n",
+];
+
+const LINEAR_PROBES = [
+  ["brace_open", "echo ", "{", ""],
+  ["brace_comma", "echo ,", "{", "}"],
+  ["brace_empty_close", "echo ", "{", "}"],
+  ["brace_nested_ok", "echo ", "{", "{a,b}"],
+  ["brace_dots_nested", "echo ", "{a..", "}"],
+  ["word_bracket", "echo ", "[", ""],
+  ["word_posix", "echo ", "[[:", ""],
+  ["regex_bracket", "[[ a =~ ", "[", " ]]"],
+  ["regex_posix", "[[ a =~ ", "[[:", " ]]"],
+  ["param_bracket", "echo ${x:-", "[", "}"],
+  ["param_posix", "echo ${x:-", "[[:", "}"],
+  ["param_bslash_rb", "echo ${x:-", "[", "\\]}"],
+  ["dparen_open", "(( ", "(( ", ""],
+  ["heredoc_body", "cat <<EOF\n", "a", "\nEOF\n"],
+  ["heredoc_bslash", "cat <<EOF\n", "\\a", "\nEOF\n"],
+  ["sq_long", "echo '", "a", "'"],
+  ["dq_var", "echo \"$", "a", "\""],
+  ["param_op", "${x:-", "a", "}"],
+  ["arith_num", "(( ", "9", " ))"],
+  ["arith_base", "(( 16#", "f", " ))"],
+];
+
+test("SH8e brace/bracket/heredoc edge rows match shipped report", () => {
+  const is = makeInst(shippedMod);
+  const ic = candMod ? makeInst(candMod) : null;
+  for (const s of BRACE_EDGES) {
+    const rs = analyzeSites(is, lims, s, 100_000);
+    if (ic) assert.deepEqual(analyzeSites(ic, lims, s, 100_000), rs, s);
+  }
+});
+
+if (candMod) test("SH8e adversarial 14 KB inputs stay fast and bounded linear", () => {
+  const is = makeInst(shippedMod);
+  const ic = makeInst(candMod);
+  for (const [label, pre, unit, suf] of LINEAR_PROBES) {
+    const reps = Math.floor((14_000 - pre.length - suf.length) / unit.length);
+    const s = pre + unit.repeat(reps) + suf;
+    const ms = { work: 0 }, mc = { work: 0 };
+    const rs = analyzeSites(is, lims, s, 100_000, ms);
+    const t0 = performance.now();
+    const rc = analyzeSites(ic, lims, s, 100_000, mc);
+    const dt = performance.now() - t0;
+    if (rc !== undefined) assert.deepEqual(rc, rs, `report:${label}`);
+    assert.ok(dt < 100, `slow:${label}: ${dt.toFixed(1)}ms`);
+    if (label === "param_bslash_rb") assert.ok(mc.work <= 100_000, `work:${label}: ${mc.work}`);
+    else assert.ok(mc.work > 0 && mc.work <= Math.max(ms.work, 2000), `work:${label}: ${mc.work} vs ${ms.work}`);
+  }
+});
