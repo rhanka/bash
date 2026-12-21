@@ -54,7 +54,7 @@ impl Eval {
         self.current.pending.try_push(root)?;
         while let Some(mut nid) = self.current.pending.pop() {
             meter.iteration()?;
-            self.current.acc.clear();
+            self.items.clear();
             let mut skip = false;
             loop {
                 match prog.nodes.as_slice().get(nid as usize).copied() {
@@ -67,7 +67,7 @@ impl Eval {
                     Some(Node::Group(inner)) => nid = inner,
                     Some(Node::Empty) => { skip = true; break; }
                     Some(Node::Identity) => break,
-                    Some(Node::Field { base, name }) => { self.acc(Value::Text(name))?; nid = base; }
+                    Some(Node::Field { base, name }) => { self.items.try_push(Value::Text(name))?; nid = base; }
                     Some(Node::Index { base, index }) => {
                         let k = match prog.nodes.as_slice().get(index as usize).copied() {
                             Some(Node::Literal(Value::Num(n)))
@@ -75,17 +75,17 @@ impl Eval {
                             Some(Node::Literal(Value::Text(t))) => Value::Text(t),
                             _ => return self.emit(input),
                         };
-                        self.acc(k)?;
+                        self.items.try_push(k)?;
                         nid = base;
                     }
                     _ => return self.emit(input),
                 }
             }
             if skip { continue; }
-            self.current.acc.as_mut_slice().reverse();
+            self.items.as_mut_slice().reverse();
             let mut val = input;
-            for &k in self.current.acc.as_slice() { val = get(values, val, k); }
-            set_in(&mut out, self.current.acc.as_slice(), val, values, meter)?;
+            for &k in self.items.as_slice() { val = get(values, val, k); }
+            set_in(&mut out, self.items.as_slice(), val, values, meter)?;
         }
         self.emit(out)
     }
