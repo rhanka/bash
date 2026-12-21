@@ -51,8 +51,9 @@ async function runCoreChecks(makeBash, base, checkSymlink = false) {
   await eq("cd src && echo ../*.md", 0, "../README.md ../notes.md\n");
   await eq("echo src/../*.md", 0, "src/../README.md src/../notes.md\n");
   await eq("echo src/./*", 0, "src/./app.js\n");
-  await eq("echo missing/../*.md", 0, "missing/../*.md\n");
-  await eq("echo README.md/../*.md", 0, "README.md/../*.md\n");
+  await eq("echo missing/../*.md", 0, "missing/../*.md\n"); // Known divergence V111 (matches GNU bash; just-bash expands lexically)
+  await eq("echo README.md/../*.md", 0, "README.md/../*.md\n"); // Known divergence V111 (matches GNU bash; just-bash expands lexically)
+  await eq(`CDPATH=:${base} cd src && pwd`, 0, `${sep}/src\n`); // Known divergence V112 (matches GNU bash; just-bash prints on empty CDPATH entry)
   await eq(`echo *.md && echo ${sep}/*.md`, 0, `README.md notes.md\n${sep}/README.md ${sep}/notes.md\n`);
   await eq('echo "$(cd src && pwd)|$(echo ./*.md)"', 0, `${sep}/src|./README.md ./notes.md\n`);
   await eq("[ -d /tmp ] && echo yes || echo no", 0, "no\n");
@@ -93,6 +94,7 @@ test("fs-option-cwd: ReadWriteFs + cwd", () => withFixture((root) => runCoreChec
 
 test("fs-option-cwd: OverlayFs edges (closed stdout, globstar, loop, overlay layer)", () => withFixture(async (root) => {
   const b = new Bash({ fs: new OverlayFs({ root, mountPoint: "/workspace" }), cwd: "/workspace" });
+  // Known divergence V23 (matches GNU bash; just-bash exits 0 silently on closed stdout).
   const closed = await b.exec("cd src && cd - >&-");
   assert.equal(closed.exitCode, 1);
   assert.match(closed.stderr, /cd: write error/);
