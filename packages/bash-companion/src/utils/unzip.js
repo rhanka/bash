@@ -7,11 +7,11 @@ import { ensureDest, ensureDir, fail, globToRe, joinAbs, lstatOr, openArchive, p
 import { formatDosDate, parseZip, readEntryData } from "./unzip-zip.js";
 
 const VERSION = "0.0.0";
-const HELP = "Usage: unzip [-l|-t|-p] [-qonj] [-d DIR] file[.zip] [list...] [-x xlist...]\n  -l  list archive files\n  -t  test compressed archive data\n  -p  extract files to stdout, no messages\n  -q  quiet mode\n  -o  overwrite existing files\n  -n  never overwrite existing files\n  -j  junk paths (do not make directories)\n  -d  extract files into DIR\n  -x  exclude files matching patterns\n      --help     display this help and exit\n      --version  output version information and exit\n";
+const HELP = "Usage: unzip [-l|-t|-p|-z] [-qonj] [-d DIR] file[.zip] [list...] [-x xlist...]\n  -l  list archive files\n  -t  test compressed archive data\n  -p  extract files to stdout, no messages\n  -z  display archive comment only\n  -q  quiet mode\n  -o  overwrite existing files\n  -n  never overwrite existing files\n  -j  junk paths (do not make directories)\n  -d  extract files into DIR\n  -x  exclude files matching patterns\n      --help     display this help and exit\n      --version  output version information and exit\n";
 const DEF_MAX_ENTRIES = 1000, DEF_MAX_BYTES = 64 * 1024 * 1024, DEF_MAX_ENTRY = 16 * 1024 * 1024, DEF_MAX_COMP = 16 * 1024 * 1024;
 
-function listEntries(arch, sel, quiet) {
-  const lines = quiet ? [] : [`Archive:  ${arch.name}\n`];
+function listEntries(arch, sel, hdr) {
+  const lines = hdr ? [hdr] : [];
   lines.push("  Length      Date    Time    Name\n---------  ---------- -----   ----\n");
   let total = 0;
   for (const e of sel) {
@@ -35,8 +35,8 @@ function cautionLines(unmatched) {
   return unmatched.map((p) => `caution: filename not matched:  ${p}\n`).join("");
 }
 
-async function testEntries(arch, sel, caps, o, unmatched) {
-  const lines = o.quiet ? [] : [`Archive:  ${arch.name}\n`];
+async function testEntries(arch, sel, caps, o, unmatched, hdr) {
+  const lines = hdr ? [hdr] : [];
   let tested = 0, used = 0;
   for (const e of sel) {
     if (e.isSymlink) throw fail(`refusing symlink entry '${e.name}'`, 2);
@@ -75,11 +75,11 @@ async function pipeEntries(arch, sel, caps, unmatched) {
   return bytesOutput(joined, cautionLines(unmatched), unmatched.length ? 11 : 0);
 }
 
-async function extractEntries(ctx, arch, sel, o, caps, unmatched) {
+async function extractEntries(ctx, arch, sel, o, caps, unmatched, hdr) {
   const destRoot = normalizePath(ctx.cwd, o.dest ?? ".");
   if (!destRoot) return err("unzip", "invalid destination directory", 10);
   const fmt = (p) => displayPath(ctx, p);
-  const logs = o.quiet ? [] : [`Archive:  ${arch.name}\n`];
+  const logs = hdr ? [hdr] : [];
   const errs = [];
   const destErr = await ensureDest(ctx, destRoot, (o.dest ?? ".").replace(/\/+$/, "") || "/");
   if (destErr) return out(logs.join(""), destErr, 2);
@@ -126,21 +126,22 @@ export async function execUnzip(args, ctx) {
   try {
     arch = await openArchive(ctx, o.files[0], caps.maxComp);
     const incRes = o.include.map(globToRe), excRes = o.exclude.map(globToRe);
-    const entries = parseZip(arch.bytes, caps.maxEntries);
+    const { entries, comment } = parseZip(arch.bytes, caps.maxEntries);
+    const hdr = o.quiet || o.pipe ? "" : `Archive:  ${arch.name}\n${comment}`;
+    if (o.comment) return out((o.quiet || o.pipe ? "" : `Archive:  ${arch.name}\n`) + comment, "", 0);
     if (!entries.length) {
       const warn = `warning [${arch.name}]:  zipfile is empty\n`;
-      const hdr = o.quiet || o.pipe ? "" : `Archive:  ${arch.name}\n`;
       return o.test ? out(hdr + warn, "", 1) : out(hdr, warn, 1);
     }
     const sel = entries.filter((e) => (!incRes.length || incRes.some((r) => r.test(e.name))) && !excRes.some((r) => r.test(e.name)));
     const unmatched = o.include.filter((_, i) => !entries.some((e) => incRes[i].test(e.name)));
-    if (o.list) return listEntries(arch, sel, o.quiet);
-    if (o.test) return await testEntries(arch, sel, caps, o, unmatched);
+    if (o.list) return listEntries(arch, sel, hdr);
+    if (o.test) return await testEntries(arch, sel, caps, o, unmatched, hdr);
     if (o.pipe) return await pipeEntries(arch, sel, caps, unmatched);
-    return await extractEntries(ctx, arch, sel, o, caps, unmatched);
+    return await extractEntries(ctx, arch, sel, o, caps, unmatched, hdr);
   } catch (e) {
     if (e?.eocdMissing && arch) return eocdError(arch, o);
-    if (e?.rawErr) return out("", e.rawErr, e.exitCode ?? 9);
+    if (e?.rawErr) return o.pipe ? out("", "", e.exitCode ?? 9) : o.test ? out(e.rawErr, "", e.exitCode ?? 9) : out("", e.rawErr, e.exitCode ?? 9);
     return err("unzip", e?.message ?? "extraction failed", e?.exitCode ?? 2);
   }
 }

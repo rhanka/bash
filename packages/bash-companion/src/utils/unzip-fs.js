@@ -5,7 +5,7 @@ import { statOr } from "./install-help.js";
 export const fail = (message, exitCode = 2) => Object.assign(new Error(message), { exitCode });
 
 export function parseUnzipArgs(args) {
-  const o = { list: false, test: false, pipe: false, quiet: false, overwrite: false, never: false, junk: false, dest: null, files: [], include: [], exclude: [] };
+  const o = { list: false, test: false, pipe: false, comment: false, quiet: false, overwrite: false, never: false, junk: false, dest: null, files: [], include: [], exclude: [] };
   let inExcl = false, endOpts = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -30,6 +30,7 @@ export function parseUnzipArgs(args) {
         if (c === "l") o.list = true;
         else if (c === "t") o.test = true;
         else if (c === "p") o.pipe = true;
+        else if (c === "z") o.comment = true;
         else if (c === "q") o.quiet = true;
         else if (c === "o") { o.overwrite = true; o.never = false; }
         else if (c === "n") { o.never = true; o.overwrite = false; }

@@ -98,7 +98,7 @@ Intentional divergences from GNU bc 1.07.1:
 
 ## Commands in PR 9 (archive utility: unzip)
 
-- `unzip` — `-l`, `-t`, `-p`, `-q`, `-o`, `-n`, `-j`, `-d DIR`, `-x PAT...`,
+- `unzip` — `-l`, `-t`, `-p`, `-z`, `-q`, `-o`, `-n`, `-j`, `-d DIR`, `-x PAT...`,
   `[PAT...]`, `--help`, `--version`; central directory parsing, store and
   deflate (`DecompressionStream("deflate-raw")` with pure-JS RFC 1951 fallback),
   CRC-32 verification, Zip Slip and symlink-escape guards, zip-bomb caps

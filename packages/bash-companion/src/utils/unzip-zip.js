@@ -61,7 +61,10 @@ export function parseZip(bytes, maxEntries) {
     });
     p += 46 + nameLen + extraLen + commentLen;
   }
-  return entries;
+  const cmtLen = dv.getUint16(eocd + 20, true);
+  const rawCmt = cmtLen ? UTF8.decode(bytes.subarray(eocd + 22, eocd + 22 + cmtLen)).replace(/\r/g, "") : "";
+  const comment = rawCmt ? (rawCmt.endsWith("\n") ? rawCmt : rawCmt + "\n") : "";
+  return { entries, comment };
 }
 
 async function inflateStream(slice, maxBytes) {
