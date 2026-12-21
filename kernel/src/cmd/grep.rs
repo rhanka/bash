@@ -183,11 +183,15 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
                     _ => quiet = true,
                 },
                 None => {
-                    if let Some(v) = arg.strip_prefix(b"--file=") { pattern_files.try_push(bytes_in(v, &b)?)?; }
-                    else if let Some(v) = arg.strip_prefix(b"--max-count=") { max_count = parse_max_count(v); }
-                    else if let Some(v) = arg.strip_prefix(b"--include=") { includes.try_push(bytes_in(v, &b)?)?; }
-                    else if let Some(v) = arg.strip_prefix(b"--exclude-dir=") { exclude_dirs.try_push(bytes_in(v, &b)?)?; }
-                    else if let Some(v) = arg.strip_prefix(b"--exclude=") { excludes.try_push(bytes_in(v, &b)?)?; }
+                    if let Some(v) = arg.strip_prefix(b"--max-count=") { max_count = parse_max_count(v); }
+                    else if let Some((v, dst)) = [
+                        (b"--file=".as_slice(), &mut pattern_files),
+                        (b"--include=".as_slice(), &mut includes),
+                        (b"--exclude-dir=".as_slice(), &mut exclude_dirs),
+                        (b"--exclude=".as_slice(), &mut excludes),
+                    ].into_iter().find_map(|(p, dst)| arg.strip_prefix(p).map(|v| (v, dst))) {
+                        dst.try_push(bytes_in(v, &b)?)?;
+                    }
                     else { return Ok(Err(support::unknown_option(ctx, "grep", arg)?)); }
                 }
             }
@@ -676,6 +680,7 @@ impl GrepFrame {
         Ok(())
     }
 
+    #[inline(never)]
     fn walk_poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         let b = ctx.live_budget().clone();
         loop {
