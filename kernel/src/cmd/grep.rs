@@ -517,7 +517,7 @@ struct GrepFrame {
     walking: bool, walk_stage: u8, walk_pending: Option<VfsAccess>,
     walk_read_stk: KVec<KBytes>, walk_disp_stk: KVec<KBytes>,
     walk_names: KVec<KBytes>, walk_kinds: KVec<u8>, walk_meta: KVec<usize>,
-    walk_roots: KVec<KBytes>, walk_root: usize,
+    walk_root: usize,
     walk_cur_display: KBytes, walk_cur_read: KBytes,
     walk_cur_explicit: bool, walk_cur_linked: bool, walk_cur_literal: Kind, walk_entries_left: u64,
     stdin_cache: Option<KChunks>,
@@ -540,7 +540,7 @@ impl GrepFrame {
             matcher: Matcher::empty(b), walking: false, walk_stage: 0, walk_pending: None,
             walk_read_stk: KVec::new_in(b), walk_disp_stk: KVec::new_in(b),
             walk_names: KVec::new_in(b), walk_kinds: KVec::new_in(b),
-            walk_meta: KVec::new_in(b), walk_roots: KVec::new_in(b), walk_root: 0,
+            walk_meta: KVec::new_in(b), walk_root: 0,
             walk_cur_display: KBytes::new_in(b), walk_cur_read: KBytes::new_in(b),
             walk_cur_explicit: false, walk_cur_linked: false, walk_cur_literal: Kind::File,
             walk_entries_left: 0,
@@ -678,7 +678,6 @@ impl GrepFrame {
 
     fn walk_poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         let b = ctx.live_budget().clone();
-        let charge = |c: &mut CmdCtx<'_>, u: u64| c.charge_work(u).map_err(|_| ());
         loop {
             if let Some(mut io) = self.walk_pending.take() {
                 match io.poll(ctx, outcome.take())? {
@@ -697,13 +696,12 @@ impl GrepFrame {
                                 let name = self.walk_cur_display.rsplit(|&c| c == b'/').next().unwrap_or(b"");
                                 let hidden = !self.walk_cur_explicit && name.starts_with(b".");
                                 let disc_link = !self.walk_cur_explicit && self.walk_cur_literal == Kind::Symlink;
-                                let mut w = |u| charge(ctx, u);
                                 match info.kind {
-                                    Kind::Dir if !hidden && accept_file(name, &[], self.exclude_dirs.as_slice(), None, &b, &mut w)? => {
+                                    Kind::Dir if !hidden && accept_file(ctx, name, &[], self.exclude_dirs.as_slice(), None)? => {
                                         self.walk_pending = Some(VfsAccess::read_dir(ctx, &self.walk_cur_read, false)?);
                                         self.walk_stage = 3;
                                     }
-                                    Kind::File if !disc_link && !hidden && accept_file(name, self.includes.as_slice(), self.excludes.as_slice(), None, &b, &mut w)? => {
+                                    Kind::File if !disc_link && !hidden && accept_file(ctx, name, self.includes.as_slice(), self.excludes.as_slice(), None)? => {
                                         self.walk_read_cur(ctx)?;
                                         return Ok(None);
                                     }
@@ -722,8 +720,7 @@ impl GrepFrame {
                                 self.walk_disp_stk.try_push(d)?;
                                 self.walk_meta.try_extend_from_slice(&[start, len, len / 2, SIFT_NONE, usize::from(self.walk_cur_linked)])?;
                             }
-                            (1 | 2 | 3, _) => {}
-                            _ => self.walk_stage = st,
+                            _ => {}
                         }
                         continue;
                     }
@@ -733,20 +730,30 @@ impl GrepFrame {
             ctx.charge_work(1)?;
             match self.walk_stage {
                 0 => {
-                    let (Some(d), Some(r)) = (self.walk_roots.get(self.walk_root), self.walk_roots.get(self.walk_root + 1)) else {
-                        self.walking = false; self.phase = self.done_phase(); return Ok(None);
+                    let (display, read) = {
+                        let Some(op) = self.operands.get(self.walk_root) else {
+                            self.walking = false; self.phase = self.done_phase(); return Ok(None);
+                        };
+                        let raw = op.as_slice();
+                        if raw.is_empty() || raw.contains(&0) { self.walk_root += 1; continue; }
+                        if raw == b"-" { (None, KBytes::new_in(&b)) }
+                        else {
+                            let r = ctx.vfs().resolve(ctx.cwd(), raw).map_err(|_| MemError::Ceiling)?;
+                            (Some(bytes_in(raw, &b)?), bytes_in(&r, &b)?)
+                        }
                     };
-                    let (display, read) = (bytes_in(d.as_slice(), &b)?, bytes_in(r.as_slice(), &b)?);
-                    self.walk_root += 2;
-                    self.walk_count(ctx)?;
-                    ctx.charge_work(1 + display.len() as u64 + read.len() as u64)?;
-                    if display.as_slice() == b"-" {
-                        if !self.ensure_stdin(ctx)? { self.walk_root -= 2; return Ok(Some(CmdPoll::Yield)); }
+                    self.walk_root += 1;
+                    let Some(display) = display else {
+                        if !self.ensure_stdin(ctx)? { self.walk_root -= 1; return Ok(Some(CmdPoll::Yield)); }
+                        self.walk_count(ctx)?;
+                        ctx.charge_work(2)?;
                         self.stdin_used_by_operand = true;
                         let data = self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b));
                         self.phase = Phase::Scan(self.start_scan(ctx, 0, bytes_in(b"(standard input)", &b)?, data)?);
                         return Ok(None);
-                    }
+                    };
+                    self.walk_count(ctx)?;
+                    ctx.charge_work(1 + (display.len() + read.len()) as u64)?;
                     self.walk_cur_display = display; self.walk_cur_read = read;
                     self.walk_cur_explicit = true; self.walk_cur_linked = false; self.walk_cur_literal = Kind::File;
                     self.walk_pending = Some(VfsAccess::stat(ctx, &self.walk_cur_read, false)?);
@@ -755,15 +762,16 @@ impl GrepFrame {
                 4 => {
                     let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { self.walk_stage = 0; continue; };
                     if !heap_step(&mut self.walk_names, &mut self.walk_kinds, &mut self.walk_meta)? { return Ok(Some(CmdPoll::Yield)); }
-                    let (start, len, linked_p) = (self.walk_meta[base], self.walk_meta[base + 1], self.walk_meta[base + 4] != 0);
-                    if len == 0 { self.walk_meta.truncate(base); self.walk_read_stk.pop(); self.walk_disp_stk.pop(); continue; }
+                    let [start, len, _, sift, linked_p] = self.walk_meta.as_mut_slice().get_mut(base..).ok_or(Fail::Work)? else { return Err(Fail::Work); };
+                    let (start, prev_len, linked_p) = (*start, *len, *linked_p != 0);
+                    if prev_len == 0 { self.walk_meta.truncate(base); self.walk_read_stk.pop(); self.walk_disp_stk.pop(); continue; }
+                    *len = prev_len - 1;
+                    if prev_len > 1 { *sift = 0; }
                     let (Some(ln), Some(lk)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
-                    let (name, ktag) = if len == 1 { (ln, lk) } else {
-                        self.walk_meta[base + 3] = 0;
+                    let (name, ktag) = if prev_len == 1 { (ln, lk) } else {
                         let (tn, tk) = (self.walk_names.as_mut_slice().get_mut(start).ok_or(Fail::Work)?, self.walk_kinds.as_mut_slice().get_mut(start).ok_or(Fail::Work)?);
                         (core::mem::replace(tn, ln), core::mem::replace(tk, lk))
                     };
-                    self.walk_meta[base + 1] = len - 1;
                     self.walk_count(ctx)?;
                     let (rp, dp) = (self.walk_read_stk.last().ok_or(Fail::Work)?, self.walk_disp_stk.last().ok_or(Fail::Work)?);
                     let (read, display) = (join_path(rp, &name, false, &b)?, join_path(dp, &name, true, &b)?);
@@ -774,8 +782,7 @@ impl GrepFrame {
                     self.walk_cur_explicit = false; self.walk_cur_literal = kind; self.walk_cur_linked = linked_p || kind == Kind::Symlink;
                     if kind == Kind::File {
                         let bn = name.as_slice();
-                        let mut w = |u| charge(ctx, u);
-                        if bn.starts_with(b".") || !accept_file(bn, self.includes.as_slice(), self.excludes.as_slice(), None, &b, &mut w)? { continue; }
+                        if bn.starts_with(b".") || !accept_file(ctx, bn, self.includes.as_slice(), self.excludes.as_slice(), None)? { continue; }
                         self.walk_read_cur(ctx)?;
                         return Ok(None);
                     }
@@ -877,21 +884,9 @@ impl CmdFrame for GrepFrame {
                         return Err(support::limit(ctx, "grep", "array element", max_arr, false, "maxArrayElements"));
                     }
                     if self.opts.recursive && !self.operands.is_empty() {
-                        for op in self.operands.as_slice() {
-                            let raw = op.as_slice();
-                            if raw.is_empty() || raw.contains(&0) { continue; }
-                            let display = bytes_in(raw, &b)?;
-                            let read = if raw == b"-" {
-                                KBytes::new_in(&b)
-                            } else {
-                                let r = ctx.vfs().resolve(ctx.cwd(), raw).map_err(|_| MemError::Ceiling)?;
-                                bytes_in(&r, &b)?
-                            };
-                            self.walk_roots.try_push(display)?;
-                            self.walk_roots.try_push(read)?;
-                        }
                         self.walking = true;
                         self.walk_stage = 0;
+                        self.walk_root = 0;
                         self.walk_entries_left = ctx.limits().vals[I_TRAVERSAL_ENTRIES];
                         self.phase = Phase::Walk;
                         continue;
@@ -925,8 +920,7 @@ impl CmdFrame for GrepFrame {
                     if !self.includes.is_empty() || !self.excludes.is_empty() {
                         let base = op_bytes.rsplit(|&c| c == b'/').next().unwrap_or(b"");
                         let mut err = KBytes::new_in(&b);
-                        let mut charge = |u| ctx.charge_work(u).map_err(|_| ());
-                        let ok = accept_file(base, self.includes.as_slice(), self.excludes.as_slice(), Some(&mut err), &b, &mut charge)?;
+                        let ok = accept_file(ctx, base, self.includes.as_slice(), self.excludes.as_slice(), Some(&mut err))?;
                         if !err.is_empty() { return diag_usage(ctx, &[&err], 1); }
                         if !ok { self.phase = Phase::NextInput { idx: idx + 1 }; continue; }
                     }

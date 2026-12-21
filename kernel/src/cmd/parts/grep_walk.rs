@@ -1,7 +1,7 @@
 //! Filter glob matching and path helpers for `grep` (lot grep-r), aligned black-box with just-bash 3.6.0.
 //! No owned wrapper structs live here so recursive grep adds no `drop_in_place` monomorphizations.
 
-use super::super::cmd_ls::name_cmp;
+use super::super::{cmd_ls::name_cmp, CmdCtx};
 use crate::fiber::Fail;
 use crate::fs::Kind;
 use crate::mem::{Budget, KBytes, KVec, MemResult};
@@ -16,7 +16,14 @@ pub fn kind_to_u8(k: Kind) -> u8 { match k { Kind::File => 0, Kind::Dir => 1, Ki
 pub fn u8_to_kind(t: u8) -> Kind { match t { 0 => Kind::File, 1 => Kind::Dir, _ => Kind::Symlink } }
 
 fn colon_end(s: &[u8]) -> Option<usize> {
-    (0..s.len().saturating_sub(1)).take_while(|&i| !matches!(s[i], b'[' | b']')).find(|&i| s[i] == b':' && s[i + 1] == b']')
+    let mut i = 0;
+    while let Some(&c) = s.get(i) {
+        if matches!(c, b'[' | b']') { return None; }
+        let Some(&n) = s.get(i + 1) else { return None; };
+        if c == b':' && n == b']' { return Some(i); }
+        i += 1;
+    }
+    None
 }
 
 /// Converts glob `raw` into `^...$` regex bytes. When `!for_disp`, escapes leading `!`/`]` inside
@@ -96,40 +103,43 @@ fn class_err(raw: &[u8], want_posix: bool, b: &Budget) -> MemResult<KBytes> {
     Ok(KBytes::new_in(b))
 }
 
-fn match_filter(raw: &[u8], name: &[u8], b: &Budget, err: Option<&mut KBytes>, charge: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<bool>, Fail> {
+fn match_filter(raw: &[u8], name: &[u8], err: Option<&mut KBytes>, ctx: &mut CmdCtx<'_>) -> Result<Option<bool>, Fail> {
     if raw.len() > BLOCK { return Err(Fail::Work); }
-    let mut re = KBytes::new_in(b);
+    let b = ctx.live_budget().clone();
+    let mut re = KBytes::new_in(&b);
     if let Some(st) = write_glob_re(raw, &mut re, false)? {
         if let Some(dst) = err {
-            let mut tail = KBytes::new_in(b);
+            let mut tail = KBytes::new_in(&b);
             for &c in raw.get(st..).unwrap_or(b"") { if c == b'/' { tail.try_extend_from_slice(b"\\/")?; } else { tail.try_push(c)?; } }
             tail.try_push(b'$')?;
-            *dst = fmt_err(raw, b"missing closing ]", &tail, b)?;
+            *dst = fmt_err(raw, b"missing closing ]", &tail, &b)?;
         }
         return Ok(None);
     }
-    let mut compiled = match CompiledRegex::compile(&re, RegexMode::Extended, RegexFlags::default(), CompileLimits::default(), b) {
+    let mut compiled = match CompiledRegex::compile(&re, RegexMode::Extended, RegexFlags::default(), CompileLimits::default(), &b) {
         Ok(c) => c,
         Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
         Err(RegexError::Syntax(k @ (SyntaxKind::InvalidCharacterRange | SyntaxKind::UnknownPosixClass))) => {
-            if let Some(dst) = err { *dst = fmt_err(raw, b"invalid character class range", &class_err(raw, k == SyntaxKind::UnknownPosixClass, b)?, b)?; }
+            if let Some(dst) = err { *dst = fmt_err(raw, b"invalid character class range", &class_err(raw, k == SyntaxKind::UnknownPosixClass, &b)?, &b)?; }
             return Ok(None);
         }
         Err(_) => return Ok(None),
     };
-    compiled.is_match(name, b, charge).map(Some).map_err(|_| Fail::Work)
+    let mut charge = |u| ctx.charge_work(u).map_err(|_| ());
+    compiled.is_match(name, &b, &mut charge).map(Some).map_err(|_| Fail::Work)
 }
 
-pub fn accept_file(name: &[u8], inc: &[KBytes], exc: &[KBytes], mut err: Option<&mut KBytes>, b: &Budget, charge: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, Fail> {
-    for pat in exc {
-        charge(1).map_err(|_| Fail::Work)?;
-        if !matches!(match_filter(pat, name, b, err.as_deref_mut(), charge)?, Some(false)) { return Ok(false); }
-    }
-    if inc.is_empty() { return Ok(true); }
-    for pat in inc {
-        charge(1).map_err(|_| Fail::Work)?;
-        match match_filter(pat, name, b, err.as_deref_mut(), charge)? {
-            None => return Ok(false), Some(true) => return Ok(true), Some(false) => {}
+pub fn accept_file(ctx: &mut CmdCtx<'_>, name: &[u8], inc: &[KBytes], exc: &[KBytes], mut err: Option<&mut KBytes>) -> Result<bool, Fail> {
+    for (is_inc, list) in [(false, exc), (true, inc)] {
+        if is_inc && list.is_empty() { return Ok(true); }
+        for pat in list {
+            ctx.charge_work(1)?;
+            let matched = match_filter(pat, name, err.as_deref_mut(), ctx)?;
+            if is_inc {
+                match matched { None => return Ok(false), Some(true) => return Ok(true), Some(false) => {} }
+            } else if !matches!(matched, Some(false)) {
+                return Ok(false);
+            }
         }
     }
     Ok(false)
@@ -148,20 +158,24 @@ pub fn join_path(parent: &[u8], name: &[u8], display: bool, b: &Budget) -> Resul
 /// Advances the incremental min-heap over the top directory's flat slice `names[start..start+len]`.
 pub fn heap_step(names: &mut KVec<KBytes>, kinds: &mut KVec<u8>, meta: &mut KVec<usize>) -> Result<bool, Fail> {
     let base = meta.len().checked_sub(META_STRIDE).ok_or(Fail::Work)?;
-    let (start, len, build, sift) = (meta[base], meta[base + 1], meta[base + 2], meta[base + 3]);
-    if sift == SIFT_NONE {
-        if build == 0 { return Ok(true); }
-        meta[base + 2] = build - 1; meta[base + 3] = build - 1; return Ok(false);
+    let [start, len, build, sift, ..] = meta.as_mut_slice().get_mut(base..).ok_or(Fail::Work)? else { return Err(Fail::Work); };
+    let (start, len) = (*start, *len);
+    if *sift == SIFT_NONE {
+        if *build == 0 { return Ok(true); }
+        *build -= 1;
+        *sift = *build;
+        return Ok(false);
     }
-    meta[base + 3] = SIFT_NONE;
-    let left = sift * 2 + 1;
+    let cur = *sift;
+    *sift = SIFT_NONE;
+    let left = cur * 2 + 1;
     if left >= len { return Ok(false); }
     let a = names.get(start + left).ok_or(Fail::Work)?;
     let child = left + usize::from(left + 1 < len && names.get(start + left + 1).is_some_and(|b| name_cmp(b, a).is_lt()));
-    if name_cmp(names.get(start + child).ok_or(Fail::Work)?, names.get(start + sift).ok_or(Fail::Work)?).is_lt() {
-        names.as_mut_slice().swap(start + sift, start + child);
-        kinds.as_mut_slice().swap(start + sift, start + child);
-        meta[base + 3] = child;
+    if name_cmp(names.get(start + child).ok_or(Fail::Work)?, names.get(start + cur).ok_or(Fail::Work)?).is_lt() {
+        names.as_mut_slice().swap(start + cur, start + child);
+        kinds.as_mut_slice().swap(start + cur, start + child);
+        *sift = child;
     }
     Ok(false)
 }
