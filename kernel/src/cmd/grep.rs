@@ -495,6 +495,7 @@ fn map_match_err(e: MatchError) -> Fail {
 enum Phase {
     LoadPatternFile { pf_idx: usize, vfs: Option<VfsAccess> },
     Compile,
+    AfterExpand,
     /// Recursive mode: the walk yields the next file to search.
     Walk,
     NextInput { idx: usize },
@@ -566,6 +567,7 @@ struct GrepFrame {
     walk_root: usize,
     walk_cur_display: KBytes, walk_cur_read: KBytes,
     walk_cur_explicit: bool, walk_cur_linked: bool, walk_cur_literal: Kind, walk_entries_left: u64,
+    glob_ops: u64, glob_cap: u64, walk_files: u64, exp_out: KVec<KBytes>, expanded: bool,
     stdin_cache: Option<KChunks>,
     stdin_loaded: bool,
     stdin_used_by_pfile: bool,
@@ -589,7 +591,8 @@ impl GrepFrame {
             walk_meta: KVec::new_in(b), walk_root: 0,
             walk_cur_display: KBytes::new_in(b), walk_cur_read: KBytes::new_in(b),
             walk_cur_explicit: false, walk_cur_linked: false, walk_cur_literal: Kind::File,
-            walk_entries_left: 0,
+            walk_entries_left: 0, glob_ops: 0, glob_cap: u64::MAX, walk_files: 0,
+            exp_out: KVec::new_in(b), expanded: false,
             stdin_cache: None, stdin_loaded: false,
             stdin_used_by_pfile: false, stdin_used_by_operand: false,
             any_selected: false, had_error: false, out_buf: KChunks::new_in(b), err_buf: KBytes::new_in(b), phase,
@@ -608,6 +611,23 @@ impl GrepFrame {
         let max_arr = self.max_array(ctx);
         let max_loop = limits::index_of("maxLoopIterations").and_then(|i| ctx.limits().vals.get(i).copied()).unwrap_or(u64::MAX);
         max_loop.max(max_arr.min(max_loop.saturating_mul(10)))
+    }
+
+    fn glob_tick(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        self.glob_ops = self.glob_ops.saturating_add(1);
+        if self.glob_ops > self.glob_cap {
+            return Err(support::limit(ctx, "grep", "glob operation", self.glob_cap, false, "maxGlobOperations"));
+        }
+        Ok(())
+    }
+
+    fn count_walk_file(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        self.walk_files = self.walk_files.saturating_add(1);
+        let cap = self.max_array(ctx);
+        if self.walk_files > cap {
+            return Err(support::limit(ctx, "grep", "array element", cap, false, "maxArrayElements"));
+        }
+        Ok(())
     }
 
     fn append_out(&mut self, ctx: &CmdCtx<'_>, data: &[u8]) -> Result<(), Fail> {
@@ -717,6 +737,7 @@ impl GrepFrame {
     }
 
     fn walk_read_cur(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.count_walk_file(ctx)?;
         let b = ctx.live_budget().clone();
         let display = core::mem::replace(&mut self.walk_cur_display, KBytes::new_in(&b));
         let read = core::mem::replace(&mut self.walk_cur_read, KBytes::new_in(&b));
@@ -748,6 +769,7 @@ impl GrepFrame {
                                 let disc_link = !self.walk_cur_explicit && self.walk_cur_literal == Kind::Symlink;
                                 match info.kind {
                                     Kind::Dir if !hidden && accept_file(ctx, name, &[], self.exclude_dirs.as_slice(), None)? => {
+                                        self.glob_tick(ctx)?;
                                         self.walk_pending = Some(VfsAccess::read_dir(ctx, &self.walk_cur_read, false)?);
                                         self.walk_stage = 3;
                                     }
@@ -796,6 +818,7 @@ impl GrepFrame {
                     let Some(display) = display else {
                         if !self.ensure_stdin(ctx)? { self.walk_root -= 1; return Ok(Some(CmdPoll::Yield)); }
                         self.walk_count(ctx)?;
+                        self.count_walk_file(ctx)?;
                         ctx.charge_work(2)?;
                         self.stdin_used_by_operand = true;
                         let data = self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b));
@@ -803,6 +826,7 @@ impl GrepFrame {
                         return Ok(None);
                     };
                     self.walk_count(ctx)?;
+                    self.glob_tick(ctx)?;
                     ctx.charge_work(1 + (display.len() + read.len()) as u64)?;
                     self.walk_cur_display = display; self.walk_cur_read = read;
                     self.walk_cur_explicit = true; self.walk_cur_linked = false; self.walk_cur_literal = Kind::File;
@@ -823,6 +847,7 @@ impl GrepFrame {
                         (core::mem::replace(tn, ln), core::mem::replace(tk, lk))
                     };
                     self.walk_count(ctx)?;
+                    self.glob_tick(ctx)?;
                     let (rp, dp) = (self.walk_read_stk.last().ok_or(Fail::Work)?, self.walk_disp_stk.last().ok_or(Fail::Work)?);
                     let (read, display) = (join_path(rp, &name, false, &b)?, join_path(dp, &name, true, &b)?);
                     ctx.charge_work((read.len() + display.len()) as u64)?;
@@ -930,6 +955,15 @@ impl CmdFrame for GrepFrame {
                         Ok(m) => self.matcher = m,
                         Err(bad) => return diag_usage(ctx, &[b"invalid regular expression: ", &bad], 2),
                     }
+                    self.glob_cap = limits::index_of("maxGlobOperations")
+                        .and_then(|i| ctx.limits().vals.get(i).copied()).unwrap_or(u64::MAX);
+                    self.phase = Phase::AfterExpand;
+                }
+                Phase::AfterExpand => {
+                    let had_operands = !self.operands.is_empty();
+                    if self.expanded {
+                        self.operands = core::mem::replace(&mut self.exp_out, KVec::new_in(&b));
+                    }
                     let max_arr = self.max_array(ctx);
                     if self.operands.len() as u64 > max_arr {
                         return Err(support::limit(ctx, "grep", "array element", max_arr, false, "maxArrayElements"));
@@ -940,6 +974,10 @@ impl CmdFrame for GrepFrame {
                         self.walk_root = 0;
                         self.walk_entries_left = ctx.limits().vals[I_TRAVERSAL_ENTRIES];
                         self.phase = Phase::Walk;
+                        continue;
+                    }
+                    if self.operands.is_empty() && had_operands {
+                        self.phase = self.done_phase();
                         continue;
                     }
                     self.phase = Phase::NextInput { idx: 0 };
