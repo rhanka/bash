@@ -96,7 +96,7 @@ parsing a prelude on every invocation).
 - `sort`: `null < bool < number < string < array < object`; objects compare sorted keys then values.
 - `group_by` and `unique` preserve first-seen order; `unique_by` sorts by key.
 - `map` on non-array -> `null`; `map_values` on object keeps first output, on array keeps all.
-- `from_entries`: accepts `key`/`name`/`Name`/`k` (stringified) and `value`/`Value`/`v` (default `null`).
+- `from_entries`: accepts `key`/`Key`/`name`/`Name`/`k` (stringified) and `value`/`Value`/`v` (default `null`), skipping null/missing candidates.
 - `range`: `step == 0` -> empty; `recurse(f)` stops on `null`; `recurse(f; cond)` checks `cond` first.
 - `leaf_paths`: empty containers emit nothing; scalars emit `[[]]`.
 - `reverse` on strings reverses UTF-16 code units (lone surrogates render escaped per `V-L15a1-1`).
