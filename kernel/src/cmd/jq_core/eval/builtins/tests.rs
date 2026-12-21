@@ -93,6 +93,11 @@ fn fuel_invariance_and_limits() -> T {
         (b"[pick(.),pick(empty),pick(empty,.a),pick(.a,.),[.,pick(.,.a.b)]]", b"{\"a\":{\"c\":1}}", b"[{\"a\":{\"c\":1}},null,{\"a\":{\"c\":1}},{\"a\":{\"c\":1}},[{\"a\":{\"c\":1}},{\"a\":{\"c\":1,\"b\":null}}]]\n"),
         (b"[try walk(if type==\"number\" then error(\"n\") else . end) catch .,walk(if type==\"number\" then .+1 else . end)]", b"{\"a\":[1]}", b"[\"n\",{\"a\":[1]}]\n"),
         (b"[(0|while(.;empty)),(1|while(.;empty)),(0|until(.;.+1)),(\"a\"|while(.;.+1)),([]|while(.;.+1))]", b"null", b"[0,1,0,\"a\",[]]\n"),
+        (b"[(-1.2|floor),(4|sqrt),(1|log),(2|log),(10|log),(pow(2;3)),(pow(2;-0.5)),(pow(10;-2))]", b"null", b"[-2,2,0,0.6931471805599453,2.302585092994046,8,0.7071067811865475,0.01]\n"),
+        (b"[(infinite|isinfinite),(-infinite|isinfinite),(nan|isinfinite),(nan|isnan),(5e-324|isnormal),(0|isnormal)]", b"null", b"[true,true,true,true,true,false]\n"),
+        (b"[(5e-324|frexp),(1.7976931348623157e308|frexp),(5e-324|significand),(1.7976931348623157e308|significand)]", b"null", b"[[0.5,-1073],[0,1025],1,0]\n"),
+        (b"[(1|ldexp(1023)),(1|ldexp(1024)|isinfinite),(1|ldexp(-1074)),(1|ldexp(-1075)),(1|ldexp(1.9)),(1|ldexp(-1.9))]", b"null", b"[8.98846567431158e+307,true,5e-324,0,3.7321319661472296,0.2679433656340733]\n"),
+        (b"[(0.5|ldexp(0.5;2)),(pow(2,3;2,3)),(pow(nan;0)),(pow(1;infinite)|isnan),(infinite|frexp|map(isinfinite)),(nan|frexp|map(isnan))]", b"null", b"[0.7071067811865476,4,1,true,[true,true],[true,true]]\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
