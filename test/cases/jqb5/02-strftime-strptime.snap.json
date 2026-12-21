@@ -1,0 +1,100 @@
+{
+  "case": "jqb5/02-strftime-strptime",
+  "caseHash": "5ddadd1bf45dfdaf22b3bce09939b21fb3c8b765b6330adc780ba0b72a9b6ed8",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"2023-11-14T22:13:20Z Tuesday November UTC % %a %b %j %w %u %z %s %\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"Thursday\",\"Friday\",\"Saturday\",\"Sunday\",\"Monday\",\"Tuesday\",\"Wednesday\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"January\",\"February\",\"March\",\"April\",\"May\",\"June\",\"July\",\"August\",\"September\",\"October\",\"November\",\"December\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"2023-11-14 22:13:20 Tuesday November\",\"2023-11-14 00:00:00 Tuesday November\",\"1900-01-01 00:00:00 Monday January\",\"1950-06-15 00:00:00 Thursday June\",\"1999-12-31 00:00:00 Friday December\",\"100-01-01 00:00:00 Friday January\",\"-1-01-01 00:00:00 Friday January\",\"NaN-NaN-NaN NaN:NaN:NaN undefined undefined\",\"NaN-NaN-NaN NaN:NaN:NaN undefined undefined\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"strftime/1 requires parsed datetime inputs\",\"strftime/1 requires parsed datetime inputs\",\"strftime/1 requires parsed datetime inputs\",\"strftime/1 requires parsed datetime inputs\",\"strftime/1 requires parsed datetime inputs\",\"strftime/1 requires parsed datetime inputs\",\"strftime timestamp is outside the supported range\",\"strftime timestamp is outside the supported range\",\"strftime timestamp is outside the supported range\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"2023\",\"strftime/1 requires a string format\",\"strftime/1 requires a string format\",\"strftime/1 requires a string format\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[2023,10,14,22,13,20,2,317],[2024,1,29,0,0,0,4,59],[1970,0,1,0,0,0,4,0],[1969,11,31,23,59,59,3,364],[100,0,1,0,0,0,5,0]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"Cannot parse date: 2023-02-30T00:00:00Z\",\"Cannot parse date: 2023-13-01T00:00:00Z\",\"Cannot parse date: 2023-01-01T00:00:00\",\"Cannot parse date: 0099-12-31T23:59:59Z\",\"strptime/1 requires a string input\",\"strptime/1 requires a string input\",\"strptime/1 requires a string input\",\"strptime/1 requires a string input\",\"strptime/1 requires a string input\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"strptime/1 requires a string format\",\"strptime format is not supported: %Y\",\"strptime format is not supported: %Y-%m-%d\",\"strptime/1 requires a string format\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[1970,0,1,0,0,0,4,0],[2019,11,20,0,0,0,5,353],[2068,11,7,0,0,0,5,341]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"0-01-01\",\"100-01-01\"]\n"
+    }
+  ]
+}
