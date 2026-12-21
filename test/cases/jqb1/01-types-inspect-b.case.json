@@ -45,6 +45,11 @@
       "replaceEnv": true,
       "script": "jq -c 'startswith({\"a\":1})'",
       "stdin": "\"abc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[(\"😀\"|reverse|reverse),((\"😀\"|reverse|reverse)==\"😀\"),((\"ab😀\"|reverse|reverse)==\"ab😀\"),((\"😀😀\"|reverse|reverse)==\"😀😀\"),(\"😀\"|split(\"\")|join(\"\")),((\"😀\"|split(\"\")|join(\"\"))==\"😀\"),((\"a😀b\"|split(\"\")|join(\"\"))==\"a😀b\"),(\"a😀b\"|split(\"\")|join(\"\")),(join(\"\")==\"😀\")]'",
+      "stdin": "[\"\\ud83d\",\"\\ude00\"]"
     }
   ]
 }
