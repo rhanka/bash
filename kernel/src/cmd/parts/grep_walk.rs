@@ -150,64 +150,6 @@ pub fn accept_file(name: &[u8], inc: &[KBytes], exc: &[KBytes], mut err: Option<
     Ok(false)
 }
 
-pub struct Filters {
-    files: KVec<(Option<CompiledGlob>, bool)>,
-    dirs: KVec<Option<CompiledGlob>>,
-    positives: usize,
-}
-
-impl Filters {
-    pub fn new(b: &Budget) -> Self {
-        Self { files: KVec::new_in(b), dirs: KVec::new_in(b), positives: 0 }
-    }
-
-    pub fn push(&mut self, raw: &[u8], dirs: bool, include: bool, b: &Budget) -> Result<(), Fail> {
-        if raw.len() > BLOCK { return Err(Fail::Work); }
-        let opts = GlobOptions { pathname: false, dotglob: true, ..GlobOptions::default() };
-        let glob = match CompiledGlob::compile(raw, opts, b) {
-            Ok(g) => Some(g),
-            Err(GlobError::Mem(e)) => return Err(e.into()),
-            Err(_) => None,
-        };
-        if dirs {
-            self.dirs.try_push(glob)?;
-        } else {
-            if include { self.positives += 1; }
-            self.files.try_push((glob, include))?;
-        }
-        Ok(())
-    }
-
-    fn hit(glob: &Option<CompiledGlob>, name: &[u8], b: &Budget, charge: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, Fail> {
-        let Some(g) = glob else { return Ok(false); };
-        match g.is_match(name, b, charge) {
-            Ok(h) => Ok(h),
-            Err(GlobError::Mem(e)) => Err(e.into()),
-            Err(_) => Err(Fail::Work),
-        }
-    }
-
-    pub fn accept_file(&self, name: &[u8], b: &Budget, charge: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, Fail> {
-        let mut included = self.positives == 0;
-        for (glob, include) in self.files.iter() {
-            charge(1).map_err(|_| Fail::Work)?;
-            if Self::hit(glob, name, b, charge)? {
-                if !*include { return Ok(false); }
-                included = true;
-            }
-        }
-        Ok(included)
-    }
-
-    pub fn accept_dir(&self, name: &[u8], b: &Budget, charge: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, Fail> {
-        for glob in self.dirs.iter() {
-            charge(1).map_err(|_| Fail::Work)?;
-            if Self::hit(glob, name, b, charge)? { return Ok(false); }
-        }
-        Ok(true)
-    }
-}
-
 struct Level {
     read: KBytes, display: KBytes, children: KVec<(KBytes, Kind)>,
     build: usize, sift: Option<usize>, linked: bool,
@@ -222,17 +164,16 @@ pub struct Walk {
     roots: KVec<(KBytes, KBytes)>, root: usize,
     cur_display: KBytes, cur_read: KBytes,
     cur_explicit: bool, cur_linked: bool, cur_literal: Kind,
-    filters: Filters, entries_left: u64,
+entries_left: u64,
 }
 
 impl Walk {
-    pub fn new(ctx: &CmdCtx<'_>, roots: KVec<(KBytes, KBytes)>, filters: Filters) -> Self {
+    pub fn new(ctx: &CmdCtx<'_>, roots: KVec<(KBytes, KBytes)>) -> Self {
         let b = ctx.live_budget();
         Self {
             stage: Stage::Root, pending: None, stack: KVec::new_in(b), roots, root: 0,
             cur_display: KBytes::new_in(b), cur_read: KBytes::new_in(b),
-            cur_explicit: false, cur_linked: false, cur_literal: Kind::File, filters,
-            entries_left: ctx.limits().vals[I_TRAVERSAL_ENTRIES],
+            cur_explicit: false, cur_linked: false, cur_literal: Kind::File,             entries_left: ctx.limits().vals[I_TRAVERSAL_ENTRIES],
         }
     }
 
@@ -313,16 +254,15 @@ impl Walk {
         let name = self.cur_display.rsplit(|&c| c == b'/').next().unwrap_or(b"");
         let hidden = !self.cur_explicit && name.starts_with(b".");
         let discovered_link = !self.cur_explicit && self.cur_literal == Kind::Symlink;
-        let mut charge = |u| ctx.charge_work(u).map_err(|_| ());
         match kind {
             Kind::Dir => {
-                let excluded = !self.filters.accept_dir(name, &b, &mut charge)?;
+                let excluded = false;
                 if hidden || excluded { self.stage = Stage::Child; return Ok(None); }
                 self.pending = Some(VfsAccess::read_dir(ctx, &self.cur_read, false)?);
                 self.stage = Stage::List;
                 Ok(None)
             }
-            Kind::File if !discovered_link && !hidden && self.filters.accept_file(name, &b, &mut charge)? => {
+            Kind::File if !discovered_link && !hidden && true => {
                 Ok(Some(self.take_file(ctx)))
             }
             _ => { self.stage = Stage::Child; Ok(None) }
@@ -367,7 +307,7 @@ impl Walk {
                 let base = name.as_slice();
                 if base.starts_with(b".") { continue; }
                 let mut charge = |u| ctx.charge_work(u).map_err(|_| ());
-                if !self.filters.accept_file(base, &b, &mut charge)? { continue; }
+                
                 return Ok(Some(self.take_file(ctx)));
             }
             self.pending = Some(VfsAccess::stat(ctx, &self.cur_read, true)?);
