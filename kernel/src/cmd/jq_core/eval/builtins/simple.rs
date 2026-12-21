@@ -1,5 +1,5 @@
 //! Zero-arg, type-predicate, inspection, and entry builtins (JQB PR 1).
-use super::super::super::value::{Value, Values};
+use super::super::super::value::{ArrayId, Value, Values};
 use super::super::{Eval, Meter, QueryFail};
 use super::Builtin;
 
@@ -55,17 +55,18 @@ impl Eval {
         }
     }
 
-    pub(super) fn add_arr(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
+    pub(super) fn add_fold(&mut self, values: &mut Values, arr: Option<ArrayId>, meter: &mut Meter)
         -> Result<Value, QueryFail>
     {
-        let Value::Array(id) = v else { return Ok(Value::Null) };
-        let len = values.array(id).len();
-        if len == 0 { return Ok(Value::Null); }
-        let mut acc = values.array(id).first().copied().unwrap_or(Value::Null);
-        for i in 1..len {
-            meter.iteration()?;
-            let item = values.array(id).get(i).copied().unwrap_or(Value::Null);
-            acc = self.add(values, acc, item, meter)?;
+        let len = arr.map_or_else(|| self.last_len(), |id| values.array(id).len());
+        let mut acc = Value::Null;
+        for i in 0..len {
+            if i > 0 { meter.iteration()?; }
+            let item = arr.map_or_else(|| self.last(i), |id| values.array(id).get(i).copied()).unwrap_or(Value::Null);
+            if matches!(item, Value::Bool(_)) { return Ok(Value::Null); }
+            let next = self.add(values, acc, item, meter)?;
+            if matches!(next, Value::Null) && !matches!(item, Value::Null | Value::Missing) { return Ok(Value::Null); }
+            acc = next;
         }
         Ok(acc)
     }
@@ -119,7 +120,7 @@ impl Eval {
             let mut key = None;
             for &kn in &key_names {
                 let kid = values.try_text(kn, kn.len() as u32)?;
-                if let Some(kv) = values.object_get(entry, kid).filter(|v| !matches!(v, Value::Null | Value::Missing)) { key = Some(kv); break; }
+                if let Some(kv) = values.object_get(entry, kid).filter(|v| !matches!(v, Value::Missing) && (kn == b"k" || !matches!(v, Value::Null))) { key = Some(kv); break; }
             }
             let Some(kv) = key else { continue };
             let k_id = self.js_string(values, kv, meter)?;

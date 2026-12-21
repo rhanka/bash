@@ -45,7 +45,10 @@ impl Eval {
             FromJson => { let v = self.fromjson(values, input, meter)?; self.emit(v)?; }
             Reverse => { let v = self.reverse_val(values, input, meter)?; self.emit(v)?; }
             Downcase | Upcase => { let v = ascii_map(values, input, b == Upcase, meter)?; self.emit(v)?; }
-            Add => { let v = self.add_arr(values, input, meter)?; self.emit(v)?; }
+            Add if args.len == 0 => match input {
+                Value::Array(id) => { let v = self.add_fold(values, Some(id), meter)?; self.emit(v)?; }
+                _ => self.emit(Value::Null)?,
+            },
             ToEntries => { let v = self.to_entries(values, input, meter)?; self.emit(v)?; }
             FromEntries => { let v = self.from_entries(values, input, meter)?; self.emit(v)?; }
             Flatten if args.len == 0 => {
@@ -53,7 +56,7 @@ impl Eval {
                 self.emit(v)?;
             }
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
-            | Flatten => self.arg_op(b, args, prog, values, meter)?,
+            | Flatten | Add => self.arg_op(b, args, prog, values, meter)?,
         }
         Ok(())
     }
@@ -112,6 +115,7 @@ impl Eval {
             let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(node, self.current.input);
         }
+        if b == Builtin::Add { let v = self.add_fold(values, None, meter)?; return self.emit(v); }
         if matches!(b, Builtin::Join | Builtin::Flatten) {
             if self.last_len() == 0 && !matches!(self.current.input, Value::Array(_)) {
                 return self.emit(Value::Null);
