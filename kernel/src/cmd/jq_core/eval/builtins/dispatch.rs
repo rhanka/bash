@@ -67,6 +67,8 @@ impl Eval {
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
             | Contains | Inside | Flatten | Add | Index | RIndex | Indices | BSearch => self.arg_op(b, args, prog, values, meter)?,
             ToBoolean | Trim | LTrim | RTrim => { let v = self.helper_op(b, input, values, meter)?; self.emit(v)?; }
+            Combinations => self.combinations_op(args, prog, values, meter)?,
+            Transpose => { let v = self.transpose_val(input, values, meter)?; self.emit(v)?; }
             AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
             | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
             Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,
