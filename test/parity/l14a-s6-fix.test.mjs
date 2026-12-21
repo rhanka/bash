@@ -10,14 +10,11 @@ import { loadCases } from "../../harness/parity/validate.mjs";
 const path = (r) => fileURLToPath(new URL(r, import.meta.url));
 const casesDir = path("../cases/l14a-s6-fix");
 const CASE_ID = "l14a-s6-fix/01-reserved-dispatch";
-const EXCLUSIONS = {
-  divergences: { "S-awk-str-1": "sprintf fails loudly until feat/awk-builtins-sprintf-math implements it" },
-  cases: { [CASE_ID]: "S-awk-str-1: step 1 calls sprintf which now errors instead of returning empty" },
-};
+const exclusionsPath = path("./exclusions.json");
 if (existsSync(casesDir)) {
   const { cases, invalid } = loadCases(casesDir); const outcomes = [];
   for (const entry of cases) test(entry.id, async (t) => {
-    const o = await evaluateCase({ adapter: sentropic, entry, snapshotsDir: casesDir, exclusions: EXCLUSIONS });
+    const o = await evaluateCase({ adapter: sentropic, entry, snapshotsDir: casesDir, exclusions: exclusionsPath });
     outcomes.push(o); if (o.status === "failed") throw new Error(o.message); if (o.status === "excluded") t.skip(`excluded: ${o.reason}`);
   });
   test("01-reserved-dispatch matches except sprintf fails loudly", async () => {
