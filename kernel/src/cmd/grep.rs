@@ -1174,9 +1174,12 @@ mod tests {
             ("grep -f", 2, "", "grep: option requires an argument -- 'f'\n"),
             ("grep --file", 2, "", "grep: option '--file' requires an argument\n"),
             ("grep --bogus a", 1, "", "grep: unrecognized option '--bogus'\n"),
-            ("grep -r a", 1, "", "grep: invalid option -- 'r'\n"),
+            // `-r` is now accepted: the missing operand `a` is silent in recursive mode.
+            ("grep -r a", 1, "", ""),
             ("grep -A 1 a", 1, "", "grep: invalid option -- 'A'\n"),
-            ("grep --include=*.txt a", 1, "", "grep: unrecognized option '--include=*.txt'\n"),
+            // Non-recursive `--include` is accepted but has no effect; `a` is the pattern and
+            // the input is stdin.
+            ("grep --include=*.txt a", 1, "", ""),
             ("grep -i --help", 0, HELP, ""),
         ] {
             let (r, o, e, _) = run(&sh, cmd, b"--help\n", 100_000);
@@ -1235,6 +1238,140 @@ mod tests {
         }
         let (r, out, err, _) = run(&sh, "grep --help", b"", 100_000);
         assert_eq!((r.exit, err.as_slice(), out.len()), (0, b"".as_slice(), 1687));
+    }
+
+    fn make_tree(dirs: &[&[u8]], files: &[(&[u8], &[u8])], links: &[(&[u8], &[u8])]) -> Result<KRc<Shell>, &'static str> {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "budget")?;
+        let vfs = Vfs::create(8 << 20, LimitId(30)).map_err(|_| "vfs")?;
+        vfs.op(Op::Mkdir { path: b"/w", recursive: true, mode: None }).map_err(|_| "mkdir /w")?;
+        for d in dirs {
+            vfs.op(Op::Mkdir { path: d, recursive: true, mode: None }).map_err(|_| "mkdir")?;
+        }
+        for &(p, data) in files {
+            vfs.op(Op::WriteFile { path: p, data, offset: Some(0), truncate: true, mode: None, mtime_ms: None }).map_err(|_| "write")?;
+        }
+        for &(source, target) in links {
+            vfs.op(Op::Symlink { source, target }).map_err(|_| "symlink")?;
+        }
+        let vfs = KRc::try_new_in(vfs, &meta).map_err(|_| "rc vfs")?;
+        let cfg = Config { profile: 1, cwd: Some(b"/w"), ..Config::default() };
+        let sh = Shell::create(vfs, &cfg, CEIL).map_err(|_| "shell")?;
+        KRc::try_new_in(sh, &meta).map_err(|_| "rc shell")
+    }
+
+    fn check_cases(sh: &KRc<Shell>, cases: &[(&str, &[u8], i32, &str)]) -> Result<(), String> {
+        for &(cmd, stdin, code, out) in cases {
+            let (r, o, e, _) = run(sh, cmd, stdin, 100_000);
+            if r.exit != code || o.as_slice() != out.as_bytes() || !e.is_empty() {
+                return Err(format!("{cmd}: got ({}, {:?}, {:?}), want ({code}, {out:?}, \"\")", r.exit, String::from_utf8_lossy(&o), String::from_utf8_lossy(&e)));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recursive_walk_order_and_display_paths() -> Result<(), String> {
+        let sh = make_tree(
+            &[b"/w/sub", b"/w/sub/deep", b"/w/.hidden"],
+            &[
+                (b"/w/a.txt", b"foo\n"), (b"/w/b.md", b"foo\n"),
+                (b"/w/sub/c.txt", b"foo\n"), (b"/w/sub/deep/d.txt", b"foo\n"),
+                (b"/w/.hidden/h.txt", b"foo\n"), (b"/w/.dot", b"foo\n"),
+                (b"/w/bin.dat", b"foo\0bar\n"),
+            ],
+            &[],
+        )?;
+        check_cases(&sh, &[
+            ("grep -r foo .", b"", 0, "a.txt:foo\nb.md:foo\nbin.dat:foo\0bar\nsub/c.txt:foo\nsub/deep/d.txt:foo\n"),
+            ("grep -R foo sub", b"", 0, "sub/c.txt:foo\nsub/deep/d.txt:foo\n"),
+            ("grep --recursive foo sub", b"", 0, "sub/c.txt:foo\nsub/deep/d.txt:foo\n"),
+            ("egrep -r foo sub", b"", 0, "sub/c.txt:foo\nsub/deep/d.txt:foo\n"),
+            ("fgrep -r foo sub", b"", 0, "sub/c.txt:foo\nsub/deep/d.txt:foo\n"),
+            ("grep -r foo ./", b"", 0, ".//a.txt:foo\n.//b.md:foo\n.//bin.dat:foo\0bar\n.//sub/c.txt:foo\n.//sub/deep/d.txt:foo\n"),
+            ("grep -r foo sub/", b"", 0, "sub//c.txt:foo\nsub//deep/d.txt:foo\n"),
+            ("grep -r foo ./sub", b"", 0, "./sub/c.txt:foo\n./sub/deep/d.txt:foo\n"),
+            ("grep -r foo .hidden", b"", 0, ".hidden/h.txt:foo\n"),
+            ("grep -r foo .dot", b"", 0, ".dot:foo\n"),
+            ("grep -r foo a.txt", b"", 0, "a.txt:foo\n"),
+            ("grep -r -h foo sub", b"", 0, "foo\nfoo\n"),
+            ("grep -r foo missing", b"", 1, ""),
+            ("grep -r foo missing a.txt", b"", 0, "a.txt:foo\n"),
+            ("grep -r foo ''", b"", 1, ""),
+            ("grep -r -l foo sub", b"", 0, "sub/c.txt\nsub/deep/d.txt\n"),
+            ("grep -r -L foo sub", b"", 0, ""),
+            ("grep -r -L zzz sub", b"", 1, "sub/c.txt\nsub/deep/d.txt\n"),
+            ("grep -r -c foo sub", b"", 0, "sub/c.txt:1\nsub/deep/d.txt:1\n"),
+            ("grep -r -n foo a.txt", b"", 0, "a.txt:1:foo\n"),
+            ("grep -r -q foo sub", b"", 0, ""),
+            ("grep -r foo", b"foo\n", 0, "foo\n"),
+        ])
+    }
+
+    #[test]
+    fn recursive_stdin_operand_prefix() -> Result<(), String> {
+        let sh = make_tree(&[], &[(b"/w/a.txt", b"foo\n")], &[])?;
+        check_cases(&sh, &[
+            ("grep -r foo -", b"foo\n", 0, "foo\n"),
+            ("grep -r foo - a.txt", b"foo\n", 0, "(standard input):foo\na.txt:foo\n"),
+            ("grep -r foo a.txt -", b"foo\n", 0, "a.txt:foo\n(standard input):foo\n"),
+            ("grep -r -l foo - a.txt", b"foo\n", 0, "(standard input)\na.txt\n"),
+            ("grep -r -L zzz -", b"foo\n", 1, "(standard input)\n"),
+            ("grep -r -c zzz -", b"foo\n", 1, "0\n"),
+            ("grep -r -h foo - a.txt", b"foo\n", 0, "foo\nfoo\n"),
+            ("grep -r foo - -", b"foo\n", 0, "(standard input):foo\n"),
+        ])
+    }
+
+    #[test]
+    fn recursive_symlink_semantics() -> Result<(), String> {
+        let sh = make_tree(
+            &[b"/w/sub", b"/w/sub/deep", b"/w/real"],
+            &[
+                (b"/w/real.txt", b"foo\n"), (b"/w/sub/c.txt", b"foo\n"),
+                (b"/w/sub/deep/d.txt", b"foo\n"), (b"/w/real/f.txt", b"foo\n"),
+                (b"/w/z.txt", b"foo\n"),
+            ],
+            &[
+                (b"real.txt", b"/w/alink"), (b"sub", b"/w/dirlink"),
+                (b"/nonexistent", b"/w/m_dangling"), (b"/w", b"/w/loop"),
+                (b"../real.txt", b"/w/sub/innerlink"), (b"../real", b"/w/sub/targetlink"),
+            ],
+        )?;
+        check_cases(&sh, &[
+            ("grep -r foo .", b"", 0, "dirlink/c.txt:foo\nloop/real.txt:foo\nloop/z.txt:foo\nreal/f.txt:foo\nreal.txt:foo\nsub/c.txt:foo\nsub/deep/d.txt:foo\nsub/targetlink/f.txt:foo\nz.txt:foo\n"),
+            ("grep -r foo alink", b"", 0, "alink:foo\n"),
+            ("grep -r foo dirlink", b"", 0, "dirlink/c.txt:foo\n"),
+            ("grep -r foo loop", b"", 0, "loop/real.txt:foo\nloop/z.txt:foo\n"),
+            ("grep -r foo m_dangling", b"", 1, ""),
+            ("grep -r foo sub", b"", 0, "sub/c.txt:foo\nsub/deep/d.txt:foo\nsub/targetlink/f.txt:foo\n"),
+            ("grep -r foo dirlink/deep", b"", 1, ""),
+        ])
+    }
+
+    #[test]
+    fn recursive_include_exclude_filters() -> Result<(), String> {
+        let sh = make_tree(
+            &[b"/w/sub", b"/w/other"],
+            &[
+                (b"/w/a.txt", b"foo\n"), (b"/w/b.md", b"foo\n"),
+                (b"/w/sub/c.txt", b"foo\n"), (b"/w/other/d.md", b"foo\n"),
+            ],
+            &[],
+        )?;
+        check_cases(&sh, &[
+            ("grep -r --include=*.txt foo .", b"", 0, "a.txt:foo\nsub/c.txt:foo\n"),
+            ("grep -r --exclude=*.txt foo .", b"", 0, "b.md:foo\nother/d.md:foo\n"),
+            ("grep -r --exclude-dir=sub foo .", b"", 0, "a.txt:foo\nb.md:foo\nother/d.md:foo\n"),
+            ("grep -r --exclude-dir=sub foo sub", b"", 1, ""),
+            ("grep -r --exclude-dir=sub foo sub/", b"", 0, "sub//c.txt:foo\n"),
+            ("grep -r --include=*.txt --exclude=a* foo .", b"", 0, "sub/c.txt:foo\n"),
+            ("grep -r --exclude=a* --include=*.txt foo .", b"", 0, "sub/c.txt:foo\n"),
+            ("grep -r --include=[ foo .", b"", 1, ""),
+            ("grep -r --include= foo .", b"", 1, ""),
+            ("grep -r --include=*.md foo a.txt b.md", b"", 0, "b.md:foo\n"),
+            ("grep --include=*.txt foo a.txt", b"", 0, "foo\n"),
+        ])
     }
 
     #[test]
