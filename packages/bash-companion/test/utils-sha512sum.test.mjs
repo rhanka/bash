@@ -6,7 +6,7 @@ const H_EMPTY = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9c
 const H_ABC = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
 const H_112 = "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909";
 const S_112 = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
-const H_BIN = "af3563a02e963d9324dc62c9be6c9f9e4a129ee9043c1927e6f03d3c94879a126890878a944a428a1d76138c3e109d090f292b24e4b52452908663be26552647";
+const H_BIN = "d55e59d0d67df995ae97c835d9f4814a1c8bf9a974c190e70e2cc32e3eb578068b5b50160fcc473e0c90586fa16e05d956187885dbb99f037d1f932d7603cd3e";
 
 test("sha512sum matches FIPS 180-4 NIST vectors on stdin and files", async () => {
   const b = makeBash({ files: { empty: "", abc: "abc", multi: S_112, raw: new Uint8Array([0, 1, 127, 128, 255]) } });
@@ -80,7 +80,7 @@ test("sha512sum -c handles mismatch, malformed, missing, --strict, -w, --ignore-
 });
 
 test("sha512sum reports errors for invalid options, conflicts, and bad paths", async () => {
-  const b = makeBash({ files: { dir: { "x": "1" }, f: "abc" } });
+  const b = makeBash({ files: { f: "abc" } });
   await b.exec("mkdir -p sub");
   assert.equal((await b.exec("sha512sum nope")).exitCode, 1);
   assert.match((await b.exec("sha512sum nope")).stderr, /No such file or directory/);

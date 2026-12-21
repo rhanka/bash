@@ -36,7 +36,7 @@ test("PR 4 registers cmp, realpath, unlink, install as lazy untrusted descriptor
     assert.equal("execute" in cmd, false);
   }
   assert.deepEqual(utilCommands({ include: ["cmp", "install"] }).map((c) => c.name), ["cmp", "install"]);
-  assert.deepEqual(utilCommands({ exclude: ["unlink"] }).map((c) => c.name), ["cmp", "realpath", "install"]);
+  assert.deepEqual(utilCommands({ exclude: ["unlink"] }).map((c) => c.name), ["cmp", "realpath", "install", "sha512sum", "bc"]);
   const eager = utilCommands({ include: ["cmp"], eager: true });
   assert.equal(eager[0].trusted, false);
   assert.equal(typeof eager[0].execute, "function");

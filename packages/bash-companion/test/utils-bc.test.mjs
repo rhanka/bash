@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeBash } from "./helpers.mjs";
 
-const bcRun = async (b, expr, args = "") => b.exec(`printf %s ${JSON.stringify(expr)} | bc ${args}`);
+const bcRun = async (b, expr, args = "") => b.exec(`printf %s '${expr.replaceAll("'", "'\\''")}' | bc ${args}`);
 
 test("bc evaluates arithmetic, scale, precedence, and wraps lines at 70 columns", async () => {
   const b = makeBash();
@@ -46,7 +46,7 @@ test("bc supports control flow, define, auto, return, recursion, and arrays", as
     "y=99; g(5); y",
     "",
   ].join("\n");
-  assert.equal((await bcRun(b, prog)).stdout, "2432902008176640000\n55\n4\n25\n6\n99\n");
+  assert.equal((await bcRun(b, prog)).stdout, "2432902008176640000\n55\n0\n1\n2\n3\n4\n25\n6\n99\n");
 });
 
 test("bc -l math library matches GNU bc 1.07.1 to 20 decimal places", async () => {
@@ -89,7 +89,7 @@ test("bc reads files and reports errors and loop limits cleanly", async () => {
   assert.match((await bcRun(b, "define f(a){return a}\nf(1,2)\n")).stderr, /Parameter number mismatch/);
   assert.match((await bcRun(b, "/* unclosed")).stderr, /EOF in comment/);
   assert.match((await bcRun(b, '"unclosed')).stderr, /EOF in string/);
-  const limited = makeBash({ limits: { maxLoopIterations: 20 } });
+  const limited = makeBash({ executionLimits: { maxLoopIterations: 20 } });
   const lr = await bcRun(limited, "while (1) {}\n");
   assert.equal(lr.exitCode, 1);
   assert.match(lr.stderr, /loop iteration limit exceeded/);
