@@ -61,3 +61,40 @@ pub(crate) fn pow_f64(base: f64, exp: f64) -> f64 {
     if exp == -0.5 { return 1.0 / base.sqrt(); }
     exp_f64(exp * ln_f64(base))
 }
+
+const LN2_TOP: f64 = 0.6931471805599453;
+const LN2_RES: f64 = 2.3190468138462996e-17;
+
+pub(crate) fn log2_f64(x: f64) -> f64 {
+    let (k, s) = ln_parts(x);
+    (k as f64) + s * core::f64::consts::LOG2_E
+}
+
+fn exp2_frac(r: f64) -> f64 {
+    if r == 0.0 { return 1.0; }
+    if r == 0.5 { return core::f64::consts::SQRT_2; }
+    if r == -0.5 { return 1.0 / core::f64::consts::SQRT_2; }
+    let x = r * LN2_TOP;
+    let mut sum = 1.0;
+    for d in (1..=16).rev() { sum = 1.0 + x * sum / (d as f64); }
+    sum + sum * (r * LN2_RES)
+}
+
+/// Computes `x * 2^exp` with exact binary scaling across subnormal and overflow boundaries.
+pub(crate) fn ldexp_f64(mut x: f64, exp: f64) -> f64 {
+    if exp.is_nan() { return f64::NAN; }
+    if !exp.is_finite() { return x * if exp > 0.0 { f64::INFINITY } else { 0.0 }; }
+    let k = f64_trunc(exp);
+    let frac = exp2_frac(exp - k);
+    if k >= 0.0 {
+        x *= frac;
+        if k > 2100.0 { return x * f64::INFINITY; }
+        let mut n = k as i32;
+        while n > 1022 { x *= f64::from_bits((1022 + 1023) << 52); n -= 1022; }
+        return x * f64::from_bits(((n + 1023) as u64) << 52);
+    }
+    if k < -2100.0 { return x * 0.0; }
+    let mut n = k as i32;
+    while n < -1022 { x *= f64::from_bits(((-1022 + 1023) as u64) << 52); n += 1022; }
+    x * f64::from_bits(((n + 1023) as u64) << 52) * frac
+}
