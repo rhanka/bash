@@ -14,7 +14,17 @@ const HELP = {
   uptime: "Usage: uptime [OPTION]\nTell how long the sandbox has been running.\n\n  -p, --pretty   show uptime in pretty format\n      --help     display this help and exit\n      --version  output version information and exit\n",
   df: "Usage: df [OPTION]... [FILE]...\nShow virtual filesystem space usage.\n\n  -h   print sizes in powers of 1024 (e.g., 1023M)\n  -k   like --block-size=1K\n  -P   use the POSIX output format\n      --help     display this help and exit\n      --version  output version information and exit\n",
   free: "Usage: free [OPTION]\nDisplay amount of virtual free and used memory.\n\n  -b   show output in bytes\n  -h   show human-readable output\n  -k   show output in kibibytes (default)\n  -m   show output in mebibytes\n      --help     display this help and exit\n      --version  output version information and exit\n",
+  ps: "Usage: ps [OPTION] | aux\nReport a snapshot of the virtual sandbox process.\n\n  -e      select all processes\n  -f      full-format listing\n  -o FMT  user-defined format (pid,ppid,user,uid,gid,stat,time,comm,args)\n  aux     BSD-style listing\n      --help     display this help and exit\n      --version  output version information and exit\n",
+  pgrep: "Usage: pgrep [OPTION]... [PATTERN]\nLook up the virtual sandbox process.\n\n  -f        match against full command line\n  -l        list PID and process name\n  -x        match exactly with the command name\n  -u USER   match effective user ID or name (comma-separated)\n      --help     display this help and exit\n      --version  output version information and exit\n",
+  pkill: "Usage: pkill [OPTION]... [PATTERN]\nSignal the virtual sandbox process (no-op; never kills the sandbox).\n\n  -f        match against full command line\n  -x        match exactly with the command name\n  -u USER   match effective user ID or name (comma-separated)\n      --help     display this help and exit\n      --version  output version information and exit\n",
 };
+
+const PS_FIELDS = {
+  pid: ["PID", true], ppid: ["PPID", true], user: ["USER", false], uid: ["UID", true],
+  gid: ["GID", true], stat: ["STAT", false], time: ["TIME", false],
+  comm: ["COMMAND", false], args: ["COMMAND", false], cmd: ["COMMAND", false], command: ["COMMAND", false],
+};
+const MAX_PATTERN_LEN = 256;
 
 function normalizeConfig(raw) {
   const vs = raw?.virtualSystem ?? {};
@@ -206,11 +216,101 @@ async function execFree(args, ctx, cfg) {
   return out(`${hdr}\nMem:    ${cols(total, 0, total, 0, 0, total)}\nSwap:   ${cols(0, 0, 0)}\n`);
 }
 
+async function execPs(args, ctx, cfg) {
+  const parsed = parsePrefixArgs(args, { short: { e: false, f: false, o: true }, long: { help: false, version: false } });
+  if (parsed.error) return err("ps", parsed.error, 1, true);
+  let full = false;
+  let fmtSpec = null;
+  for (const [k, v] of parsed.opts) {
+    if (k === "help") return out(HELP.ps);
+    if (k === "version") return out(versionText("ps"));
+    if (k === "f") full = true;
+    else if (k === "o") fmtSpec = v;
+  }
+  const bsdAux = parsed.operands.length === 1 && parsed.operands[0] === "aux";
+  if (parsed.operands.length > 0 && !bsdAux) return err("ps", `unsupported option '${parsed.operands[0]}'`, 1, true);
+  const p = await readVirtualProc(ctx, cfg);
+  const row = {
+    pid: String(p.pid), ppid: String(p.ppid), user: p.user, uid: String(p.uid),
+    gid: String(p.gid), stat: "R", time: "00:00:00", comm: p.comm, args: p.args, cmd: p.args, command: p.args,
+  };
+  if (fmtSpec !== null) {
+    const items = fmtSpec.split(/[\s,]+/).filter(Boolean);
+    if (items.length === 0) return err("ps", "format specification cannot be empty", 1);
+    const cols = [];
+    for (const item of items) {
+      const eq = item.indexOf("=");
+      const key = (eq === -1 ? item : item.slice(0, eq)).toLowerCase();
+      if (!(key in PS_FIELDS)) return err("ps", `unknown user-defined format specifier '${key}'`, 1);
+      const [defHdr, right] = PS_FIELDS[key];
+      const hdr = eq === -1 ? defHdr : item.slice(eq + 1);
+      cols.push({ hdr, val: row[key], right, width: Math.max(hdr.length, row[key].length) });
+    }
+    const pad = (text, c, last) => (last && !c.right ? text : c.right ? text.padStart(c.width) : text.padEnd(c.width));
+    const lines = [];
+    if (cols.some((c) => c.hdr.length > 0)) lines.push(cols.map((c, i) => pad(c.hdr, c, i === cols.length - 1)).join(" "));
+    lines.push(cols.map((c, i) => pad(c.val, c, i === cols.length - 1)).join(" "));
+    return out(`${lines.join("\n")}\n`);
+  }
+  if (bsdAux) {
+    const hdr = "USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND";
+    return out(`${hdr}\n${p.user.padEnd(10)} ${row.pid.padStart(3)}  0.0  0.0      0     0 ?        R    00:00   0:00 ${p.args}\n`);
+  }
+  if (full) {
+    const hdr = "UID          PID    PPID  C STIME TTY          TIME CMD";
+    return out(`${hdr}\n${p.user.padEnd(8)} ${row.pid.padStart(7)} ${row.ppid.padStart(7)}  0 00:00 ?        00:00:00 ${p.args}\n`);
+  }
+  return out(`    PID TTY          TIME CMD\n${row.pid.padStart(7)} ?        00:00:00 ${p.comm}\n`);
+}
+
+async function execMatch(name, args, ctx, cfg) {
+  const isPgrep = name === "pgrep";
+  const short = isPgrep ? { f: false, l: false, x: false, u: true } : { f: false, x: false, u: true };
+  const parsed = parsePrefixArgs(args, { short, long: { help: false, version: false } });
+  if (parsed.error) return err(name, parsed.error, 2, true);
+  let full = false;
+  let list = false;
+  let exact = false;
+  let users = null;
+  for (const [k, v] of parsed.opts) {
+    if (k === "help") return out(HELP[name]);
+    if (k === "version") return out(versionText(name));
+    if (k === "f") full = true;
+    else if (k === "l") list = true;
+    else if (k === "x") exact = true;
+    else if (k === "u") {
+      const parts = v.split(",").map((s) => s.trim()).filter(Boolean);
+      if (parts.length === 0) return err(name, `invalid user name: '${v}'`, 2);
+      users = parts;
+    }
+  }
+  if (parsed.operands.length > 1) return err(name, "only one pattern can be provided", 2, true);
+  const pattern = parsed.operands[0] ?? null;
+  if (pattern === null && users === null) return err(name, "no matching criteria specified", 2, true);
+  let re = null;
+  if (pattern !== null) {
+    if (pattern.length > MAX_PATTERN_LEN) return err(name, "pattern too long", 2);
+    try {
+      re = new RegExp(exact ? `^(?:${pattern})$` : pattern);
+    } catch (e) {
+      return err(name, `invalid regular expression: ${e.message}`, 2);
+    }
+  }
+  const p = await readVirtualProc(ctx, cfg);
+  if (users !== null && !users.some((u) => u === p.user || u === String(p.uid))) return out("", "", 1);
+  const target = full ? p.args : p.comm;
+  if (re !== null && !re.test(target)) return out("", "", 1);
+  return isPgrep ? out(list ? `${p.pid} ${target}\n` : `${p.pid}\n`) : out("");
+}
+
 const EXECUTORS = Object.freeze({
+  pgrep: (args, ctx, cfg) => execMatch("pgrep", args, ctx, cfg),
+  ps: execPs,
   df: execDf,
   uptime: execUptime,
   id: execId,
   nproc: execNproc,
+  pkill: (args, ctx, cfg) => execMatch("pkill", args, ctx, cfg),
   free: execFree,
 });
 
