@@ -18,6 +18,7 @@ impl Eval {
                 let (hay, nd) = (values.text(hid), values.text(nid));
                 if nd.is_empty() {
                     if all { return Err(message(values.budget(), &[b"Invalid array length"])); }
+                    if !rev && hay.is_empty() { return Ok(Value::Null); }
                     return Ok(Value::Num(if rev { values.units(hid) as f64 } else { 0.0 }));
                 }
                 let (mut hcopy, mut ncopy) = (KBytes::new_in(values.budget()), KBytes::new_in(values.budget()));
