@@ -11,6 +11,7 @@ test("PR 2 registers all 8 virtual system commands as lazy untrusted descriptors
   assert.deepEqual(getCompanionCommandNames(), [
     "nice", "nohup", "ionice", "setsid",
     "cmp", "realpath", "unlink", "install", "dd", "xxd", "shuf", "sha512sum", "bc",
+    "zstd", "unzstd", "zstdcat",
     ...SYS,
   ]);
   const cmds = sysCommands();

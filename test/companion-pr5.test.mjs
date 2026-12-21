@@ -9,7 +9,7 @@ import { UTIL_COMMAND_NAMES } from "../packages/bash-companion/src/utils/index.j
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC_DIR = join(ROOT, "packages/bash-companion/src");
-const UTILS = ["cmp", "realpath", "unlink", "install", "dd", "xxd", "shuf", "sha512sum", "bc"];
+const UTILS = ["cmp", "realpath", "unlink", "install", "dd", "xxd", "shuf", "sha512sum", "bc", "zstd", "unzstd", "zstdcat"];
 
 function listJsFiles(dir) {
   const files = [];
@@ -36,7 +36,7 @@ test("PR 5 registers dd, xxd, shuf as lazy untrusted descriptors", () => {
     assert.equal("execute" in cmd, false);
   }
   assert.deepEqual(utilCommands({ include: ["dd", "shuf"] }).map((c) => c.name), ["dd", "shuf"]);
-  assert.deepEqual(utilCommands({ exclude: ["xxd"] }).map((c) => c.name), ["cmp", "realpath", "unlink", "install", "dd", "shuf", "sha512sum", "bc"]);
+  assert.deepEqual(utilCommands({ exclude: ["xxd"] }).map((c) => c.name), ["cmp", "realpath", "unlink", "install", "dd", "shuf", "sha512sum", "bc", "zstd", "unzstd", "zstdcat"]);
   const eager = utilCommands({ include: ["dd"], eager: true });
   assert.equal(eager[0].trusted, false);
   assert.equal(typeof eager[0].execute, "function");

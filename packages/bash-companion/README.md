@@ -96,6 +96,17 @@ Intentional divergences from GNU bc 1.07.1:
    toward zero and emits a `Runtime warning` on stderr instead of failing,
    matching GNU bc's warning path.
 
+## Commands in PR 10a (zstd decoder core and CLI)
+
+- `zstd`, `unzstd`, `zstdcat` — `-d`/`--decompress`, `-c`/`--stdout`, `-o FILE`,
+  `-f`/`--force`, `-k`/`--keep`, `--rm`, `-q`/`--quiet`, `-t`/`--test`,
+  `-h`/`-H`/`--help`, `-V`/`--version`. Pure JS RFC 8878 entropy/bitstream core
+  (reverse bit reader, FSE, Huffman 1/4-stream, XXH64), frame headers, skippable
+  and multi-frame streams, raw and RLE blocks, checksum check, output byte cap,
+  and window-size cap. Compression without `-d`/`-t` exits `1` before side effects.
+- Remaining for PR 10b: compressed blocks (literals, sequence FSE decoding,
+  repeat offsets, match copy across window history) and compressed host vectors.
+
 ## Known differences vs in-kernel wrappers
 
 Because prefix wrappers re-enter the shell through `ctx.exec`:
