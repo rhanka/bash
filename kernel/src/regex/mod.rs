@@ -56,6 +56,9 @@ pub struct RegexFlags {
     /// `sed` only (`sed` BRE `\{,m\}` and `sed -E` `{,m}`): a comma-first interval
     /// means `{0,m}`. Everywhere else `{,m}` is literal text.
     pub comma_first_interval: bool,
+    /// `jq` (JS `RegExp` Annex B): reject stacked postfix quantifiers (`a**`, `a*+`)
+    /// and allow quantifying assertions (`^*`, `$+`, `\b*`).
+    pub js_quantifiers: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

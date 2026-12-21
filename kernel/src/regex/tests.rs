@@ -547,6 +547,7 @@ fn native_seeded_fuzz_regex_dfa_pikevm_equivalence() {
             line_regexp: (next_u32() & 3) == 0,
             allow_backrefs: false,
             comma_first_interval: (next_u32() & 1) != 0,
+            js_quantifiers: false,
         };
         let Ok(mut compiled) = CompiledRegex::compile(
             pat.as_slice(),

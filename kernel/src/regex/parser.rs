@@ -88,6 +88,7 @@ struct Parser<'a> {
     allow_backrefs: bool,
     comma_first: bool,
     perl: bool,
+    js_quantifiers: bool,
     strict_postfix: bool,
     /// True when `*` is a literal character in `Grep`/`Sed` BRE (at start, after `^`, `\(`, `\|`).
     star_lit: bool,
@@ -134,7 +135,9 @@ pub(crate) fn parse(
         allow_backrefs: flags.allow_backrefs,
         comma_first,
         perl: matches!(mode, RegexMode::Perl | RegexMode::Rg),
-        strict_postfix: matches!(mode, RegexMode::Basic(BreDialect::Expr) | RegexMode::Rg),
+        js_quantifiers: flags.js_quantifiers,
+        strict_postfix: flags.js_quantifiers
+            || matches!(mode, RegexMode::Basic(BreDialect::Expr) | RegexMode::Rg),
         star_lit: true,
         caret: false,
         depth: 0,
@@ -493,10 +496,11 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let atom = self.parse_atom(first, branch_idx)?;
-            let quantifiable = !matches!(
-                self.nodes.as_slice()[atom as usize],
-                AstNode::Assert(_) | AstNode::Keep | AstNode::Empty
-            );
+            let quantifiable = match self.nodes.as_slice()[atom as usize] {
+                AstNode::Assert(_) => self.js_quantifiers,
+                AstNode::Keep | AstNode::Empty => false,
+                _ => true,
+            };
             let atom = if quantifiable {
                 self.parse_suffix(atom)?
             } else {
@@ -1247,6 +1251,7 @@ impl<'a> Parser<'a> {
             b'r' => Ok(Some(0x0D)),
             b'f' if self.perl => Ok(Some(0x0C)),
             b'v' if self.perl => Ok(Some(0x0B)),
+            b'p' | b'P' if self.perl => self.err(SyntaxKind::InvalidEscape),
             b'd' | b'w' | b's' => {
                 if let Some((_, set)) = shorthand_ranges(nc) {
                     ranges.try_extend_from_slice(set)?;
