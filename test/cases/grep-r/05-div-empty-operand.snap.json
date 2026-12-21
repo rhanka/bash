@@ -1,0 +1,33 @@
+{
+  "case": "grep-r/05-div-empty-operand",
+  "caseHash": "59611c950dc480b49d15c271d61c4f4feef59c18108ba5678e15c29cca1fda2e",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "2",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 2,
+      "stderr": "grep: /a.txt: No such file or directory\n",
+      "stdout": ""
+    }
+  ]
+}

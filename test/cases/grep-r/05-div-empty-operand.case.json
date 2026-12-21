@@ -1,0 +1,1 @@
+{"id":"grep-r/05-div-empty-operand","title":"Empty operand divergence in recursive grep","divergence":"V111","env":{"TZ":"UTC"},"cwd":"/w","files":{"/w/a.txt":"foo\n"},"steps":[{"script":"grep -r foo ''"}]}

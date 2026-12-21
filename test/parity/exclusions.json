@@ -107,6 +107,8 @@
     "V106": "kernel-divergence",
     "V107": "sandbox",
     "V108": "kernel-divergence",
-    "V109": "upstream-defect"
+    "V109": "upstream-defect",
+    "V111": "upstream-defect",
+    "V112": "sandbox"
   }
 }
