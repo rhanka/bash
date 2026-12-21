@@ -4,6 +4,7 @@
 //! `declare -g` hidden-global update (V31) and the transactional
 //! declaration caps (V33) are in `tmp/declare-g-caps-followup.patch`.
 use super::array::MAX_SAFE_INT;
+use super::xform::{quote_shell_word, quote_single};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,13 +51,26 @@ pub(super) struct DeclFlags {
     pub(super) global: bool,
     /// A trailing `+x` clears EXPORTED and suppresses `set -a` for this command.
     pub(super) no_export: bool,
+    /// Listing modes: `-p` (1) prints variables, `-f` (2) checks function existence,
+    /// `-F` (3) prints function names. Precedence is `F` over `f` over `p`.
+    pub(super) print: bool,
+    pub(super) func: bool,
+    pub(super) func_names: bool,
+    /// Minus-form attribute letters seen (`r`/`x`/`n` filters of a `-p` listing);
+    /// sticky across later plus forms.
+    pub(super) seen: u8,
     /// First invalid option char as `(plus, char)` (declare/typeset).
     pub(super) err: Option<(bool, u8)>,
 }
 
 impl DeclFlags {
     fn blank() -> Self {
-        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, err: None }
+        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, print: false, func: false, func_names: false, seen: 0, err: None }
+    }
+
+    /// Listing mode: 3 (`-F`) over 2 (`-f`) over 1 (`-p`); 0 assigns.
+    pub(super) fn print_mode(&self) -> u8 {
+        if self.func_names { 3 } else if self.func { 2 } else if self.print { 1 } else { 0 }
     }
 
     pub(super) fn local_effective(&self, kind: DeclKind, call_depth: u64) -> bool {
@@ -104,18 +118,16 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
                         (true, b'i') => {}
                         (false, b'l') => { flags.set |= VarAttrs::LOWER; flags.set &= !VarAttrs::UPPER; flags.clear |= VarAttrs::UPPER; flags.clear &= !VarAttrs::LOWER; }
                         (false, b'u') => { flags.set |= VarAttrs::UPPER; flags.set &= !VarAttrs::LOWER; flags.clear |= VarAttrs::LOWER; flags.clear &= !VarAttrs::UPPER; }
-                        (false, b'r') => flags.set |= VarAttrs::READONLY,
+                        (false, b'r') => { flags.set |= VarAttrs::READONLY; flags.seen |= VarAttrs::READONLY; }
                         (true, b'r') => {}
-                        (false, b'x') => { flags.set |= VarAttrs::EXPORTED; flags.clear &= !VarAttrs::EXPORTED; flags.no_export = false; }
+                        (false, b'x') => { flags.set |= VarAttrs::EXPORTED; flags.clear &= !VarAttrs::EXPORTED; flags.no_export = false; flags.seen |= VarAttrs::EXPORTED; }
                         (true, b'x') => { flags.clear |= VarAttrs::EXPORTED; flags.set &= !VarAttrs::EXPORTED; flags.no_export = true; }
-                        (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; }
+                        (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; flags.seen |= VarAttrs::NAMEREF; }
                         (true, b'n') => { flags.clear |= VarAttrs::NAMEREF | VarAttrs::INERT_NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
-                        // `-p` listing formatters deferred to L6a-1b (V37): reject as unknown.
-                        (false, b'p') => { flags.err = Some((false, b'p')); break; }
-                        // `-f`/`-F` listing formatters deferred to L6a-1b (V35): reject as unknown, no side effects.
-                        (false, b'f') => { flags.err = Some((false, b'f')); break; }
+                        (false, b'p') => flags.print = true,
+                        (false, b'f') => flags.func = true,
                         (true, b'f') => {}
-                        (false, b'F') => { flags.err = Some((false, b'F')); break; }
+                        (false, b'F') => flags.func_names = true,
                         (true, b'F') => {}
                         (false, b'g') => flags.global = true,
                         _ => { flags.err = Some((plus, c)); break; }
@@ -142,6 +154,39 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
         }
     }
     (flags, i)
+}
+
+/// `declare -p` scalar quoting: `"..."` with `\\`, `\"`, `\$` and `` \` `` escapes,
+/// or `$'...'` ANSI-C quoting when a control byte is present.
+fn decl_quote(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if !s.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        out.try_push(b'"')?;
+        for &b in s {
+            if matches!(b, b'\\' | b'"' | b'$' | b'`') {
+                out.try_push(b'\\')?;
+            }
+            out.try_push(b)?;
+        }
+        return Ok(out.try_push(b'"')?);
+    }
+    out.try_extend_from_slice(b"$'")?;
+    for &b in s {
+        match b {
+            7 => out.try_extend_from_slice(b"\\a")?,
+            8 => out.try_extend_from_slice(b"\\b")?,
+            b'\t' => out.try_extend_from_slice(b"\\t")?,
+            b'\n' => out.try_extend_from_slice(b"\\n")?,
+            0x0b => out.try_extend_from_slice(b"\\v")?,
+            0x0c => out.try_extend_from_slice(b"\\f")?,
+            b'\r' => out.try_extend_from_slice(b"\\r")?,
+            0x1b => out.try_extend_from_slice(b"\\e")?,
+            b'\'' => out.try_extend_from_slice(b"\\'")?,
+            b'\\' => out.try_extend_from_slice(b"\\\\")?,
+            b if b < 0x20 || b == 0x7f => out.try_extend_from_slice(&[b'\\', b'0' + (b >> 6), b'0' + ((b >> 3) & 7), b'0' + (b & 7)])?,
+            b => out.try_push(b)?,
+        }
+    }
+    Ok(out.try_push(b'\'')?)
 }
 
 fn valid_ref_target(s: &[u8]) -> bool {
@@ -308,6 +353,12 @@ impl Fiber {
             self.ident_diag(prefix, shown)?;
             return Ok(false);
         }
+        // Valueless subscript operands (`declare a[0]`) are not valid identifiers (V110).
+        if rhs.is_none() && sub.is_some() {
+            let prefix: &[u8] = if kind == DeclKind::Local { b"local" } else { b"typeset" };
+            self.ident_diag(prefix, lhs)?;
+            return Ok(false);
+        }
         let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && (kind.is_declare() || kind == DeclKind::Local);
         if rebinding_n {
             if let Some(t) = rhs.filter(|t| !t.is_empty()) {
@@ -470,11 +521,7 @@ impl Fiber {
         if local_eff {
             return Ok(());
         }
-        if kind.is_declare() && flags.set & VarAttrs::EXPORTED != 0 {
-            self.env.set(target, b"", true)?;
-            return Ok(());
-        }
-        if self.env.get(target).is_none() {
+        if self.env.get(target).is_none() && flags.clear == 0 {
             self.arrays.set_attr(target, VarAttrs::DECLARED, &self.live)?;
         }
         Ok(())
