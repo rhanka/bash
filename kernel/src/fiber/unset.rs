@@ -240,7 +240,7 @@ impl Fiber {
             return self.diag(&[b"unset: `", a, b"': not a valid identifier"], 1);
         }
         if !explicit && sub.is_none() && !self.unset_known(base) {
-            drop(self.vm.functions.remove(base)); #[cfg(feature = "bc2")] self.bc_unset_fn(base);
+            drop(self.vm.functions.remove(base)); #[cfg(feature = "bc2")] if self.vm.bc.active() { self.bc_unset_fn(base); }
             return Ok(());
         }
         // §5.5.1: a circular chain unsets `a` itself; a chain end that is not a name (an element
@@ -281,7 +281,7 @@ impl Fiber {
                 mode = if f { 2 } else { 1 };
                 nself = nself && f || a.contains(&b'n');
             } else if mode == 2 {
-                drop(self.vm.functions.remove(a)); #[cfg(feature = "bc2")] self.bc_unset_fn(a);
+                drop(self.vm.functions.remove(a)); #[cfg(feature = "bc2")] if self.vm.bc.active() { self.bc_unset_fn(a); }
             } else {
                 self.unset_operand(a, mode == 1, nself)?;
             }

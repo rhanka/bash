@@ -1,0 +1,11 @@
+{
+  "id": "fix-fs/layout-mktemp-default",
+  "title": "Default layout (/tmp, /home/user) and mktemp with no files or cwd",
+  "tags": ["fix-fs"],
+  "capture": { "fs": false },
+  "steps": [
+    { "script": "pwd; [ -d /tmp ] && echo yes || echo no" },
+    { "script": "[ -d /home/user ] && echo yes || echo no" },
+    { "script": "(x=$(mktemp -d); echo \"${x%??????????} ${#x} $(test -d \"$x\"; echo $?)\")" }
+  ]
+}

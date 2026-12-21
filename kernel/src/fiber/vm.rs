@@ -2705,10 +2705,10 @@ impl Fiber {
             b"complete" | b"compopt" => return self.exec_complete_builtin(args, name == b"compopt").map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
-            b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
+            b"cd" => return self.exec_cd_builtin(args).map(Some),
             b"shift" => return self.exec_shift(args).map(|()| Some(Flow::Next)),
             b"wait" => 0,
-            b"dirs" | b"pushd" | b"popd" => return self.exec_dir_stack(name, args).map(|()| Some(Flow::Next)),
+            b"dirs" | b"pushd" | b"popd" => return self.exec_dir_stack(name, args).map(Some),
             b"type" => return self.exec_type(args).map(|()| Some(Flow::Next)),
             b"export" | b"readonly" => {
                 let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
@@ -3023,13 +3023,13 @@ impl Fiber {
         Ok(self.env.set(b"@", &all, false)?)
     }
 
-    fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+    fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
         let (idx, _, last) = opts::scan_flags(args, b"PL");
         let physical = last == Some(b'P');
         let arg = args.get(idx).map(KBytes::as_slice);
         if arg == Some(b"") {
             self.last_exit = 0;
-            return Ok(());
+            return Ok(Flow::Next);
         }
         let mut print = false;
         let target: &[u8] = match arg {
@@ -3052,7 +3052,7 @@ impl Fiber {
             || target == b"..".as_slice()
             || target.starts_with(b"./")
             || target.starts_with(b"../");
-        let mut resolved: Option<KBytes> = None;
+        let mut cands = KVec::new_in(&self.live);
         if explicit && !skip_cdpath {
             if let Some(cp) = self.env.get(b"CDPATH").map(|e| e.value.as_slice()) {
                 for entry in cp.split(|&b| b == b':') {
@@ -3062,29 +3062,14 @@ impl Fiber {
                         let base = self.resolve_path(&self.cwd, entry)?;
                         self.resolve_path(&base, target)?
                     };
-                    if self.dir_exists(&cand) {
-                        print = print || !entry.is_empty();
-                        resolved = Some(cand);
-                        break;
-                    }
+                    simple::push_cd_cand(&self.live, &mut cands, &cand, !entry.is_empty())?;
                 }
             }
         }
-        let resolved = match resolved {
-            Some(r) => r,
-            None => {
-                let cand = self.resolve_path(&self.cwd, target)?;
-                if !self.dir_exists(&cand) {
-                    let mut msg = bytes_in(target, &self.scratch)?;
-                    msg.try_extend_from_slice(b": No such file or directory")?;
-                    self.last_exit = 1;
-                    return self.write_error(b"cd", &msg);
-                }
-                cand
-            }
-        };
-        let resolved = if physical { self.real_path(&resolved)? } else { resolved };
-        self.apply_cwd(&resolved, print)
+        let cand = self.resolve_path(&self.cwd, target)?;
+        simple::push_cd_cand(&self.live, &mut cands, &cand, false)?;
+        let target = bytes_in(target, &self.scratch)?;
+        self.cd_check(b"cd", &target, cands, print, physical, false)
     }
 
     /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n` (§5.4).
@@ -4982,6 +4967,8 @@ pub(super) mod bc_redir;
 #[cfg(feature = "bc2")]
 #[path = "bc2/nested.rs"]
 mod bc_nested;
+#[cfg(feature = "bc2")]
+pub(super) use compgen::CompgenCollect;
 
 #[cfg(all(feature = "bc2", feature = "test-commands"))]
 impl Fiber {
