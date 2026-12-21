@@ -28,13 +28,13 @@ test("l6a/44-div-nameref-readonly-and-cycles (V32): readonly referent fatal via 
   );
 });
 
-test("l6a/04b-declare-f-listings-deferred (V35): -f/-F rejected as unknown, no side effects", async () => {
+test("l6a/04b-declare-f-listings (V35 retired): -f lists bodies, -F names, operands check existence", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
-    "alpha(){ :; }; declare -f alpha missing; echo \"m:$?|[${alpha-u}|${missing-u}]\"; declare -F alpha; echo \"f:$?|[${alpha-u}]\"; declare +f +F >/dev/null; echo done:$?",
+    "alpha(){ echo a; }; beta(){ :; }; declare -f; echo ---; declare -F; echo ---; declare -f alpha; echo a:$?; declare -f alpha missing; echo m:$?; declare -F alpha missing; echo n:$?",
   );
   assert.deepEqual(
     [r.stdout, r.stderr, r.exitCode],
-    ["m:2|[u|u]\nf:2|[u]\ndone:0\n", "bash: typeset: -f: invalid option\nbash: typeset: -F: invalid option\n", 0],
+    ["alpha ()\n{\n    # function body\n}\nbeta ()\n{\n    # function body\n}\n---\ndeclare -f alpha\ndeclare -f beta\n---\na:0\nm:1\nalpha\nn:1\n", "", 0],
   );
 });
 
@@ -45,16 +45,16 @@ test("l6a/05b-assoc-decl-subscript (V36): associative declaration subscripts kee
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["kk:vv|none\napp:vvtail\nn:nv\nidx:iv\nisum:3\n", "", 0]);
 });
 
-test("l6a/02-declare-print-arrays-filters (V37): declare -p rejected, bare -a/-A listings deferred", async () => {
+test("l6a/02-declare-print-arrays-filters (V37 retired): declare -p formats, bare -a/-A list arrays", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "declare -a pi=([0]=a [5]='b c'); echo \"pi:${pi[0]}|${pi[5]}\"; declare -p pi; echo \"p:$?\"; declare -a; echo \"a:$?\"; declare -A; echo \"A:$?\"",
   );
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["pi:a|b c\np:2\na:0\nA:0\n", "bash: typeset: -p: invalid option\n", 0]);
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["pi:a|b c\ndeclare -a pi=([0]=\"a\" [5]=\"b c\")\np:0\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -a pi=([0]=\"a\" [5]=\"b c\")\na:0\nA:0\n", "", 0]);
 });
 
-test("l6a/01-declare-print-scalars (V38): bare declare listings deferred", async () => {
-  const r = await new Bash({ executionLimitProfile: "normal" }).exec("s1=x; declare; echo \"d:$?|$s1\"");
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["d:0|x\n", "", 0]);
+test("l6a/01-declare-print-scalars (V38 retired): bare declare lists scalars", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec("s1=x; declare > /f; grep -c '^s1=x$' /f; echo \"d:$?|$s1\"");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\nd:0|x\n", "", 0]);
 });
 
 test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subscript rejected", async () => {
