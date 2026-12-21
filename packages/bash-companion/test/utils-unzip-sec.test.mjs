@@ -127,7 +127,11 @@ test("unzip refuses encrypted, multi-disk, unsupported, corrupt, missing, and ba
   assert.match((await b.exec("unzip enc.zip")).stderr, /encrypted/);
   const rCrc = await b.exec("unzip -d out badcrc.zip");
   assert.equal(rCrc.exitCode, 2);
-  assert.match(rCrc.stderr, /bad CRC/);
+  assert.match(rCrc.stderr, /bad CRC 3610a686  \(should be deadbeef\)/);
+  const rCrcPipe = await b.exec("unzip -p badcrc.zip");
+  assert.equal(rCrcPipe.exitCode, 2);
+  assert.equal(rCrcPipe.stdout, "");
+  assert.match(rCrcPipe.stderr, /bad CRC 3610a686  \(should be deadbeef\)/);
   assert.equal((await b.exec("unzip multi.zip")).exitCode, 3);
   assert.equal((await b.exec("unzip method99.zip")).exitCode, 81);
   assert.equal((await b.exec("unzip notzip.zip")).exitCode, 9);
