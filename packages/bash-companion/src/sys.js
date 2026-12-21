@@ -12,6 +12,8 @@ const HELP = {
   id: "Usage: id [OPTION]... [USER]\nPrint sandbox user and group information.\n\n  -g   print only the effective group ID\n  -n   print a name instead of a number, for -ug\n  -u   print only the effective user ID\n      --help     display this help and exit\n      --version  output version information and exit\n",
   nproc: "Usage: nproc [OPTION]...\nPrint the number of virtual processing units.\n\n      --all       print the number of installed processors\n      --ignore=N  exclude N processing units if possible\n      --help      display this help and exit\n      --version   output version information and exit\n",
   uptime: "Usage: uptime [OPTION]\nTell how long the sandbox has been running.\n\n  -p, --pretty   show uptime in pretty format\n      --help     display this help and exit\n      --version  output version information and exit\n",
+  df: "Usage: df [OPTION]... [FILE]...\nShow virtual filesystem space usage.\n\n  -h   print sizes in powers of 1024 (e.g., 1023M)\n  -k   like --block-size=1K\n  -P   use the POSIX output format\n      --help     display this help and exit\n      --version  output version information and exit\n",
+  free: "Usage: free [OPTION]\nDisplay amount of virtual free and used memory.\n\n  -b   show output in bytes\n  -h   show human-readable output\n  -k   show output in kibibytes (default)\n  -m   show output in mebibytes\n      --help     display this help and exit\n      --version  output version information and exit\n",
 };
 
 function normalizeConfig(raw) {
@@ -118,10 +120,98 @@ async function execUptime(args, _ctx, cfg) {
   return out(` ${clock} up ${up},  1 user,  load average: 0.00, 0.00, 0.00\n`);
 }
 
+async function computeVfsUsed(ctx) {
+  if (typeof ctx.fs?.getAllPaths !== "function" || typeof ctx.fs?.stat !== "function") return 0;
+  let used = 0;
+  for (const path of ctx.fs.getAllPaths()) {
+    try {
+      const st = await ctx.fs.stat(path);
+      if (st?.isFile && Number.isFinite(st.size) && st.size > 0) used += st.size;
+    } catch {
+      // Ignore unreadable or transient entries inside the virtual filesystem.
+    }
+  }
+  return used;
+}
+
+async function execDf(args, ctx) {
+  const parsed = parsePrefixArgs(args, { short: { h: false, k: false, P: false }, long: { help: false, version: false } });
+  if (parsed.error) return err("df", parsed.error, 1, true);
+  let human = false;
+  let posix = false;
+  for (const [k] of parsed.opts) {
+    if (k === "help") return out(HELP.df);
+    if (k === "version") return out(versionText("df"));
+    if (k === "h") human = true;
+    else if (k === "k") human = false;
+    else if (k === "P") posix = true;
+  }
+  const total = readLimit(ctx, "maxFileSystemBytes", DEFAULT_FS_BYTES);
+  const used = Math.min(await computeVfsUsed(ctx), total);
+  const avail = Math.max(0, total - used);
+  const pct = total === 0 ? 0 : Math.ceil((used * 100) / total);
+  const fmt = (n) => (human ? fmtHuman(n, false) : String(Math.ceil(n / 1024)));
+  const hdr = human
+    ? "Filesystem      Size  Used Avail Use% Mounted on"
+    : posix
+      ? "Filesystem     1024-blocks      Used Available Capacity Mounted on"
+      : "Filesystem     1K-blocks      Used Available Use% Mounted on";
+  const rows = [];
+  let stderr = "";
+  let exitCode = 0;
+  const targets = parsed.operands.length > 0 ? parsed.operands : ["/"];
+  for (const raw of targets) {
+    if (parsed.operands.length > 0) {
+      if (raw.length === 0) {
+        stderr += "df: '': No such file or directory\n";
+        exitCode = 1;
+        continue;
+      }
+      const abs = typeof ctx.fs?.resolvePath === "function" ? ctx.fs.resolvePath(ctx.cwd, raw) : raw;
+      try {
+        await ctx.fs.stat(abs);
+      } catch {
+        stderr += `df: ${raw}: No such file or directory\n`;
+        exitCode = 1;
+        continue;
+      }
+    }
+    const line = human
+      ? `${"sentropic-vfs".padEnd(14)} ${fmt(total).padStart(5)} ${fmt(used).padStart(5)} ${fmt(avail).padStart(5)} ${`${pct}%`.padStart(4)} /`
+      : `${"sentropic-vfs".padEnd(14)} ${fmt(total).padStart(11)} ${fmt(used).padStart(9)} ${fmt(avail).padStart(9)} ${`${pct}%`.padStart(posix ? 8 : 4)} /`;
+    rows.push(line);
+  }
+  return out(rows.length > 0 ? `${hdr}\n${rows.join("\n")}\n` : "", stderr, exitCode);
+}
+
+async function execFree(args, ctx, cfg) {
+  const parsed = parsePrefixArgs(args, { short: { h: false, m: false, b: false, k: false }, long: { help: false, version: false } });
+  if (parsed.error) return err("free", parsed.error, 1, true);
+  let unit = "k";
+  for (const [k] of parsed.opts) {
+    if (k === "help") return out(HELP.free);
+    if (k === "version") return out(versionText("free"));
+    if (k === "h" || k === "m" || k === "b" || k === "k") unit = k;
+  }
+  if (parsed.operands.length > 0) return err("free", `extra operand '${parsed.operands[0]}'`, 1, true);
+  const total = cfg.memTotalBytes ?? readLimit(ctx, "maxLiveBytes", DEFAULT_MEM_BYTES);
+  const fmt = (n) => {
+    if (unit === "h") return fmtHuman(n, true);
+    if (unit === "b") return String(Math.floor(n));
+    if (unit === "m") return String(Math.floor(n / (1024 * 1024)));
+    return String(Math.floor(n / 1024));
+  };
+  const cols = (...vals) => vals.map((v) => fmt(v).padStart(11)).join(" ");
+  const hdr = "               total        used        free      shared  buff/cache   available";
+  return out(`${hdr}\nMem:    ${cols(total, 0, total, 0, 0, total)}\nSwap:   ${cols(0, 0, 0)}\n`);
+}
+
 const EXECUTORS = Object.freeze({
+  df: execDf,
+  uptime: execUptime,
   id: execId,
   nproc: execNproc,
-  uptime: execUptime,
+  free: execFree,
 });
 
 export const SYS_COMMAND_NAMES = Object.freeze(Object.keys(EXECUTORS));
