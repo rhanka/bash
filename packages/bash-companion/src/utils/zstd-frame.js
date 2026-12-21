@@ -6,7 +6,7 @@ export const SKIPPABLE_MAGIC_BASE = 0x184d2a50;
 export const SKIPPABLE_MAGIC_MASK = 0xfffffff0;
 export const MAX_BLOCK_SIZE = 128 * 1024;
 export const DEFAULT_MAX_OUTPUT = 64 * 1024 * 1024;
-export const DEFAULT_MAX_WINDOW = 8 * 1024 * 1024;
+export const DEFAULT_MAX_WINDOW = 128 * 1024 * 1024;
 
 export class ZstdError extends Error {
   constructor(message, kind = "corrupt") {
@@ -27,7 +27,6 @@ export function parseFrameHeader(src, start, end, maxWindow = DEFAULT_MAX_WINDOW
   const fcsFlag = (fhd >>> 6) & 3;
   const singleSegment = ((fhd >>> 5) & 1) === 1;
   if (((fhd >>> 3) & 1) !== 0) throw new ZstdError("reserved frame header bit set");
-  if (((fhd >>> 4) & 1) !== 0) throw new ZstdError("unused frame header bit set");
   const hasChecksum = ((fhd >>> 2) & 1) === 1;
   const dictIdSize = DICT_ID_SIZES[fhd & 3];
 

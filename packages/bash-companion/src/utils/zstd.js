@@ -2,7 +2,7 @@
 import { bytesOutput, latin1ToBytes } from "../shared/bytes.js";
 import { err, out } from "../shared/opts.js";
 import { errnoText, normalizePath } from "./paths.js";
-import { DEFAULT_MAX_OUTPUT, DEFAULT_MAX_WINDOW, decodeZstd } from "./zstd-frame.js";
+import { DEFAULT_MAX_OUTPUT, decodeZstd } from "./zstd-frame.js";
 
 const VERSION = "zstd command line interface 0.0.0 (decoder PR 10a)\n";
 const helpText = (n) =>
@@ -95,7 +95,6 @@ async function runZstd(name, defDecomp, defStdout, args, ctx) {
   const inputs = files.length > 0 ? files : ["-"];
   const toStdout = !f.test && f.outFile === null && (f.stdout || (inputs.length === 1 && inputs[0] === "-"));
   const maxOutput = outputLimit(ctx, toStdout);
-  const maxWindow = ctx.limits?.maxZstdWindowBytes ?? DEFAULT_MAX_WINDOW;
   const combined = [];
   const rmAfter = [];
   let stderr = "", exitCode = 0, totalOut = 0;
@@ -113,7 +112,7 @@ async function runZstd(name, defDecomp, defStdout, args, ctx) {
     let data, decoded;
     try { data = isStdin ? latin1ToBytes(ctx.stdin ?? "") : await readBytes(ctx, srcPath); }
     catch (e) { fail(`can't stat ${input} : ${errnoText(e)}`); continue; }
-    try { decoded = decodeZstd(data, { maxOutput: maxOutput - totalOut, maxWindow }); }
+    try { decoded = decodeZstd(data, { maxOutput: maxOutput - totalOut }); }
     catch (e) { fail(`${isStdin ? "/*stdin*\\" : input}: ${e.message}`); continue; }
     if (f.test) continue;
     if (toStdout || f.outFile !== null) {

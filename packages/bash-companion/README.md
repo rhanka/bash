@@ -103,7 +103,7 @@ Intentional divergences from GNU bc 1.07.1:
   `-h`/`-H`/`--help`, `-V`/`--version`. Pure JS RFC 8878 entropy/bitstream core
   (reverse bit reader, FSE, Huffman 1/4-stream, XXH64), frame headers, skippable
   and multi-frame streams, raw and RLE blocks, checksum check, output byte cap,
-  and window-size cap. Compression without `-d`/`-t` exits `1` before side effects.
+  and 128 MiB window-size cap (matching host zstd). Compression without `-d`/`-t` exits `1` before side effects.
 - Remaining for PR 10b: compressed blocks (literals, sequence FSE decoding,
   repeat offsets, match copy across window history) and compressed host vectors.
 
