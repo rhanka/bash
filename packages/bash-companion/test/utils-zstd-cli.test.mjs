@@ -82,7 +82,8 @@ test("zstd CLI enforces output cap and interoperates with host zstd", async () =
   const uZ = execFileSync("zstd", ["--ultra", "-22", "-c"], { input: uIn });
   assert.equal(uZ[5], 0x88);
   assert.deepEqual(latin1ToBytes((await b.exec("zstdcat", { stdin: bytesToLatin1(new Uint8Array(uZ)), stdinKind: "bytes" })).stdout), new Uint8Array(uIn));
-  // Compressed block from host zstd fails clearly until PR 10b
-  const compZ = execFileSync("zstd", ["-1", "-c"], { input: Buffer.from("A".repeat(200)) });
-  assert.throws(() => decodeZstd(new Uint8Array(compZ)), /PR 10b/);
+  // Compressed block from host zstd decodes byte-for-byte (PR 10b)
+  const compIn = Buffer.from("A".repeat(200));
+  const compZ = execFileSync("zstd", ["-1", "-c"], { input: compIn });
+  assert.deepEqual(decodeZstd(new Uint8Array(compZ)), new Uint8Array(compIn));
 });

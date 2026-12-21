@@ -127,7 +127,7 @@ test("decodeZstd handles raw, RLE, skippable, multi-frame, errors, and bomb caps
   assert.throws(() => decodeZstd(new Uint8Array(0)), /unsupported format/);
   assert.throws(() => decodeZstd(makeFrame([{ type: 0, size: 1, data: [1] }], { badChecksum: true })), /checksum/);
   assert.throws(() => decodeZstd(makeFrame([{ type: 0, size: 1, data: [1] }], { single: true, fcs: 2 })), /content size/);
-  assert.throws(() => decodeZstd(makeFrame([{ type: 2, size: 1, data: [0] }], { checksum: false })), /PR 10b/);
+  assert.throws(() => decodeZstd(makeFrame([{ type: 2, size: 1, data: [0] }], { checksum: false })), /truncated sequence/);
   assert.throws(() => decodeZstd(makeFrame([{ type: 3, size: 0 }], { checksum: false })), /reserved/);
   assert.throws(() => decodeZstd(makeFrame([{ type: 0, size: 1, data: [1] }], { dictId: 7 })), /dictionaries/);
   assert.throws(() => decodeZstd(makeFrame([{ type: 1, size: 4096, byte: 0 }], { checksum: false }), { maxOutput: 100 }), /limit/);

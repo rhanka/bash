@@ -1,4 +1,5 @@
-// RFC 8878 frame parser and raw/RLE block decoder (PR 10a). Pure JS, browser-safe.
+// RFC 8878 frame parser and raw/RLE/compressed block decoder. Pure JS, browser-safe.
+import { createBlockState, decodeCompressedBlock } from "./zstd-block.js";
 import { xxh64Low32 } from "./zstd-xxh64.js";
 
 export const ZSTD_MAGIC = 0xfd2fb528;
@@ -75,10 +76,7 @@ function concatChunks(chunks, totalLen) {
   return out;
 }
 
-/**
- * Decodes one or more RFC 8878 frames (raw and RLE blocks plus skippable frames).
- * Compressed blocks throw `ZstdError` with `kind === "unsupported"` (PR 10b).
- */
+/** Decodes one or more RFC 8878 frames (raw, RLE, compressed blocks, and skippable frames). */
 export function decodeZstd(src, opts = {}) {
   const maxOutput = opts.maxOutput ?? DEFAULT_MAX_OUTPUT;
   const maxWindow = opts.maxWindow ?? DEFAULT_MAX_WINDOW;
@@ -100,10 +98,23 @@ export function decodeZstd(src, opts = {}) {
       continue;
     }
     if (magic !== ZSTD_MAGIC) throw new ZstdError("unsupported format", "format");
-    const hdr = parseFrameHeader(src, pos, src.length, maxWindow, maxOutput - totalBytes);
+    const outRem = maxOutput - totalBytes;
+    const hdr = parseFrameHeader(src, pos, src.length, maxWindow, outRem);
     pos = hdr.nextPos;
-    const frameChunks = [];
-    let frameBytes = 0;
+    const frameCap = hdr.contentSize !== null ? Math.min(outRem, Number(hdr.contentSize)) : outRem;
+    const state = createBlockState();
+    const frame = {
+      buf: new Uint8Array(0),
+      len: 0,
+      ensureCap(needed, used = this.len) {
+        if (needed <= this.buf.length) return this.buf;
+        const cap = Math.min(frameCap, Math.max(needed, this.buf.length * 2, 4096));
+        const next = new Uint8Array(cap);
+        next.set(this.buf.subarray(0, used));
+        this.buf = next;
+        return next;
+      },
+    };
     let last = 0;
     while (!last) {
       if (pos + 3 > src.length) throw new ZstdError("truncated block header");
@@ -114,24 +125,36 @@ export function decodeZstd(src, opts = {}) {
       const bsize = bh >>> 3;
       if (bsize > MAX_BLOCK_SIZE) throw new ZstdError("block size exceeds 128 KiB");
       if (btype === 3) throw new ZstdError("reserved block type");
-      if (btype === 2) throw new ZstdError("compressed blocks are not yet supported (PR 10b)", "unsupported");
-      if (totalBytes + frameBytes + bsize > maxOutput) {
+      if (btype === 2) {
+        if (pos + bsize > src.length) throw new ZstdError("truncated compressed block");
+        const blockCap = Math.min(frameCap, frame.len + MAX_BLOCK_SIZE);
+        const limitKind = frameCap === outRem && frame.len + MAX_BLOCK_SIZE >= outRem ? "limit" : "corrupt";
+        try {
+          decodeCompressedBlock(src, pos, pos + bsize, state, frame, hdr.windowSize, blockCap, limitKind);
+        } catch (e) {
+          throw e instanceof ZstdError ? e : new ZstdError(e.message, e.kind ?? "corrupt");
+        }
+        pos += bsize;
+        continue;
+      }
+      if (totalBytes + frame.len + bsize > maxOutput) {
         throw new ZstdError(`decompressed size exceeds limit ${maxOutput}`, "limit");
       }
+      if (frame.len + bsize > frameCap) throw new ZstdError("content size mismatch");
       if (btype === 0) {
         if (pos + bsize > src.length) throw new ZstdError("truncated raw block");
-        frameChunks.push(src.subarray(pos, pos + bsize));
+        frame.ensureCap(frame.len + bsize).set(src.subarray(pos, pos + bsize), frame.len);
         pos += bsize;
       } else {
         if (pos + 1 > src.length) throw new ZstdError("truncated RLE block");
-        frameChunks.push(new Uint8Array(bsize).fill(src[pos++]));
+        frame.ensureCap(frame.len + bsize).fill(src[pos++], frame.len, frame.len + bsize);
       }
-      frameBytes += bsize;
+      frame.len += bsize;
     }
-    if (hdr.contentSize !== null && BigInt(frameBytes) !== hdr.contentSize) {
+    if (hdr.contentSize !== null && BigInt(frame.len) !== hdr.contentSize) {
       throw new ZstdError("content size mismatch");
     }
-    const frameOut = concatChunks(frameChunks, frameBytes);
+    const frameOut = frame.buf.subarray(0, frame.len);
     if (hdr.hasChecksum) {
       if (pos + 4 > src.length) throw new ZstdError("truncated content checksum");
       const expected = u32le(src, pos);
@@ -139,7 +162,7 @@ export function decodeZstd(src, opts = {}) {
       if (xxh64Low32(frameOut) !== expected) throw new ZstdError("checksum mismatch");
     }
     allChunks.push(frameOut);
-    totalBytes += frameBytes;
+    totalBytes += frame.len;
   }
   return concatChunks(allChunks, totalBytes);
 }

@@ -1,10 +1,10 @@
-// zstd, unzstd, zstdcat - RFC 8878 decompressor CLI (PR 10a: raw/RLE/skippable).
+// zstd, unzstd, zstdcat - RFC 8878 decompressor CLI (raw/RLE/compressed/skippable).
 import { bytesOutput, latin1ToBytes } from "../shared/bytes.js";
 import { err, out } from "../shared/opts.js";
 import { errnoText, normalizePath } from "./paths.js";
 import { DEFAULT_MAX_OUTPUT, decodeZstd } from "./zstd-frame.js";
 
-const VERSION = "zstd command line interface 0.0.0 (decoder PR 10a)\n";
+const VERSION = "zstd command line interface 0.0.0 (decoder PR 10b)\n";
 const helpText = (n) =>
   `Usage: ${n} [OPTIONS...] [INPUT... | -] [-o OUTPUT]\n` +
   "Decompress zstd streams (compression is not supported in this build).\n" +

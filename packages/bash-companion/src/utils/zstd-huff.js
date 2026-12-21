@@ -92,6 +92,7 @@ export function decodeHuffman4Streams(table, src, start, end, out, outStart, out
   const p4 = p3 + s3;
   if (p4 >= end) throw new Error("corrupt Huffman 4-stream jump table");
   const chunk = (outLen + 3) >> 2;
+  if (outLen < 4 || outLen - chunk * 3 < 0) throw new Error("Huffman 4-stream output too short");
   decodeHuffman1Stream(table, src, p1, p2, out, outStart, chunk);
   decodeHuffman1Stream(table, src, p2, p3, out, outStart + chunk, chunk);
   decodeHuffman1Stream(table, src, p3, p4, out, outStart + chunk * 2, chunk);
