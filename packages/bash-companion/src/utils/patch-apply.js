@@ -74,9 +74,11 @@ function applyAllHunks(lines, noEol, hunks, opts, headerOut) {
     const baseStart = sides.oldLines.length === 0 ? hunk.oldStart : (hunk.oldStart > 0 ? hunk.oldStart - 1 : 0);
     const expected = Math.max(0, baseStart + delta);
     const center = Math.max(0, expected + lastOffset);
-    const m = findHunkMatch(work, sides, expected, center, opts.maxFuzz);
+    const m = (opts.isCreate && sides.oldLines.length === 0 && hunk.oldStart === 0 && work.length > 0)
+      ? null
+      : findHunkMatch(work, sides, expected, center, opts.maxFuzz);
     if (!m) {
-      const failLine = (hunk.newStart > 0 ? hunk.newStart : 1) + lastOffset;
+      const failLine = (sides.oldLines.length === 0 && hunk.oldStart === 0) ? 1 : (hunk.newStart > 0 ? hunk.newStart : 1) + lastOffset;
       if (!opts.silent) stdout += `Hunk #${idx + 1} FAILED at ${failLine}.\n`;
       failed.push(hunk);
       hadMismatch = true;

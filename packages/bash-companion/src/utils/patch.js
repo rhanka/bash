@@ -80,6 +80,15 @@ async function escapesViaSymlink(fs, base, absPath) {
   return false;
 }
 
+function modeMsg(kind, target, opts) {
+  const rev = opts.reverse;
+  const pre = `The next patch${rev ? ", when reversed," : ""} would ${kind === "create" ? `create the file ${target},\nwhich already exists!` : `delete the file ${target},\nwhich does not exist!`}  `;
+  if (opts.batch) return { act: "rev", msg: `${pre}${rev ? "Ignoring -R." : "Assuming -R."}\n` };
+  if (opts.force) return { act: "apply", msg: opts.silent ? "" : `${pre}Applying it anyway.\n` };
+  if (opts.forward) return { act: "skip", msg: `${pre}Skipping patch.\n` };
+  return { act: "skip", msg: `${pre}${rev ? "Ignore -R?" : "Assume -R?"} [n] \nApply anyway? [n] \n${opts.silent ? "" : "Skipping patch.\n"}` };
+}
+
 function missingMsg(fp, strip, target, opts) {
   const hint = strip === null ? "Perhaps you should have used the -p or --strip option?" : "Perhaps you used the wrong -p or --strip option?";
   const skip = opts.force || opts.batch ? "No file to patch.  Skipping patch.\n" : "File to patch: \nSkip this patch? [y] \nSkipping patch.\n";
@@ -170,42 +179,52 @@ export async function execPatch(args, ctx) {
       exitCode = Math.max(exitCode, 1); continue;
     }
     const cur = await readOpt(ctx.fs, absTarget);
-    if (!isCreate && !cur.ok) { stdout += missingMsg(fp, opts.strip, target, opts); exitCode = Math.max(exitCode, 1); continue; }
-    if (isCreate && cur.ok && !opts.force) {
-      const msg = opts.forward ? "Skipping patch." : "Assume -R? [n] \nApply anyway? [n] \nSkipping patch.";
-      stdout += `The next patch would create the file ${target},\nwhich already exists!  ${msg}\n${formatSummary(fp.hunks.length, fp.hunks.length, true, null)}`;
-      exitCode = Math.max(exitCode, 1); continue;
+    let curFp = fp, curCreate = isCreate, curDelete = isDelete, extra = "", forcedRev = false;
+    if (!isCreate && !cur.ok) {
+      if (!isDelete) { stdout += missingMsg(fp, opts.strip, target, opts); exitCode = Math.max(exitCode, 1); continue; }
+      const d = modeMsg("delete", target, opts);
+      if (d.act === "skip") { stdout += `${d.msg}${formatSummary(fp.hunks.length, fp.hunks.length, true, null)}`; exitCode = Math.max(exitCode, 1); continue; }
+      extra = d.msg;
+      if (d.act === "rev") { curFp = reverseFilePatch(fp); curCreate = true; curDelete = false; forcedRev = true; }
+    } else if (isCreate && cur.ok && cur.text.length > 0) {
+      const d = modeMsg("create", target, opts);
+      if (d.act === "skip") { stdout += `${d.msg}${formatSummary(fp.hunks.length, fp.hunks.length, true, null)}`; exitCode = Math.max(exitCode, 1); continue; }
+      extra = d.msg;
+      if (d.act === "rev") { curFp = reverseFilePatch(fp); curCreate = false; curDelete = true; forcedRev = true; }
     }
-    const extra = isCreate && cur.ok && opts.force ? `The next patch would create the file ${target},\nwhich already exists!  Applying it anyway.\n` : "";
     const headerOut = opts.silent ? extra : `${extra}${opts.dryRun ? "checking" : "patching"} file ${outName}${opts.output ? ` (read from ${target})` : ""}\n`;
-    const res = applyFilePatch(cur.ok ? cur.text : "", fp, { ...opts, reversed: opts.reverse, headerOut });
+    const res = applyFilePatch(cur.ok ? cur.text : "", curFp, { ...opts, isCreate: curCreate, force: opts.force || forcedRev, reversed: opts.reverse, headerOut });
     stdout += res.stdout;
+    if (curDelete && !opts.output && res.content.length > 0) {
+      if (!opts.silent) stdout += `Not deleting file ${target} as content differs from patch\n`;
+      exitCode = Math.max(exitCode, 1);
+    }
     const saveRej = res.failed.length > 0 && !opts.dryRun && opts.reject !== "-";
     const rejDisplay = saveRej ? (opts.reject ?? `${outName}.rej`) : null;
     if (!opts.dryRun) {
       if (saveRej && (badPath(baseDir, rejDisplay) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, rejDisplay))))) {
         return fatal(`Can't create file ${rejDisplay} : Invalid cross-device link`);
       }
-      if (res.hadMismatch && !opts.output && cur.ok) {
+      if (res.hadMismatch && !opts.output && (cur.ok || curDelete)) {
         if (await escapesViaSymlink(ctx.fs, baseDir, `${absTarget}.orig`)) {
           return fatal(`Can't create file ${target}.orig : Invalid cross-device link`);
         }
-        await ctx.fs.writeFile(`${absTarget}.orig`, latin1ToBytes(cur.text));
+        await ctx.fs.writeFile(`${absTarget}.orig`, latin1ToBytes(cur.ok ? cur.text : ""));
       }
-      if (isDelete && res.failed.length === 0 && !opts.output) {
+      if (curDelete && res.failed.length === 0 && !opts.output) {
         if (res.content.length === 0) await ctx.fs.rm(absTarget);
-        else { stdout += `Not deleting file ${target} as content differs from patch\n`; exitCode = Math.max(exitCode, 1); await ctx.fs.writeFile(absOut, latin1ToBytes(res.content)); }
-      } else if (!res.ignored || opts.output) {
+        else await ctx.fs.writeFile(absOut, latin1ToBytes(res.content));
+      } else if ((!res.ignored && !(curDelete && !cur.ok)) || opts.output) {
         await ensureParent(ctx.fs, absOut);
         await ctx.fs.writeFile(absOut, latin1ToBytes(res.content));
       }
       if (saveRej) {
         const rejAbs = normalizePath(baseDir, rejDisplay);
         await ensureParent(ctx.fs, rejAbs);
-        await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, res.failed, isCreate ? "/dev/null" : target, isDelete ? "/dev/null" : target)));
+        await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, res.failed, curCreate ? "/dev/null" : target, curDelete ? "/dev/null" : target)));
       }
     }
-    if (res.failed.length > 0) { stdout += formatSummary(res.failed.length, fp.hunks.length, res.ignored, rejDisplay); exitCode = Math.max(exitCode, 1); }
+    if (res.failed.length > 0) { stdout += formatSummary(res.failed.length, curFp.hunks.length, res.ignored, rejDisplay); exitCode = Math.max(exitCode, 1); }
   }
   return out(stdout, "", exitCode);
 }
