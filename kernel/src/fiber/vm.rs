@@ -3062,11 +3062,12 @@ impl Fiber {
                         let base = self.resolve_path(&self.cwd, entry)?;
                         self.resolve_path(&base, target)?
                     };
-                    cands.try_push((cand, !entry.is_empty()))?;
+                    simple::push_cd_cand(&self.live, &mut cands, &cand, !entry.is_empty())?;
                 }
             }
         }
-        cands.try_push((self.resolve_path(&self.cwd, target)?, false))?;
+        let cand = self.resolve_path(&self.cwd, target)?;
+        simple::push_cd_cand(&self.live, &mut cands, &cand, false)?;
         let target = bytes_in(target, &self.scratch)?;
         self.cd_check(b"cd", &target, cands, print, physical, false)
     }

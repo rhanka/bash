@@ -138,7 +138,7 @@ impl Fiber {
         let Some(target) = first.and_then(|i| args.get(i)).map(KBytes::as_slice) else { return Ok(Flow::Next); };
         let resolved = self.resolve_path(&self.cwd, target)?;
         let mut cands = KVec::new_in(&self.live);
-        cands.try_push((resolved, false))?;
+        super::simple::push_cd_cand(&self.live, &mut cands, &resolved, false)?;
         self.cd_check(b"pushd", target, cands, false, false, true)
     }
 

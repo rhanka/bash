@@ -1,18 +1,36 @@
 //! Simple builtins (L6b-2): `shift` plus the `cd` helpers shared with `vm.rs`. Behaviour follows the recorded oracle cases.
 use super::*;
-use crate::cmd::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply};
+use crate::cmd::{finish_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply};
 use crate::fs::{Ok_, Op};
+use core::mem::ManuallyDrop;
 
 struct CdFrame {
     cmd: &'static [u8],
     target: KBytes,
-    cands: KVec<(KBytes, bool)>,
+    /// Each entry stores a 1-byte print flag (`b'1'`/`b'0'`) followed by the normalized path,
+    /// avoiding a `KVec<(KBytes, bool)>` monomorphization in drop glue.
+    cands: KVec<KBytes>,
     idx: usize,
     print: bool,
     physical: bool,
     pushd: bool,
     realpath: bool,
     access: Option<VfsAccess>,
+}
+
+pub(super) fn push_cd_cand(budget: &Budget, cands: &mut KVec<KBytes>, path: &[u8], print: bool) -> Result<(), Fail> {
+    let mut entry = KBytes::new_in(budget);
+    entry.try_push(if print { b'1' } else { b'0' })?;
+    entry.try_extend_from_slice(path)?;
+    cands.try_push(entry)?;
+    Ok(())
+}
+
+fn split_cand(entry: &KBytes) -> (bool, &[u8]) {
+    match entry.split_first() {
+        Some((&flag, path)) => (flag == b'1', path),
+        None => (false, b""),
+    }
 }
 
 impl CdFrame {
@@ -23,8 +41,7 @@ impl CdFrame {
                     VfsPoll::Pending(p) => { self.access = Some(access); return Ok(p); }
                     VfsPoll::Ready(reply) => {
                         if self.realpath {
-                            let fallback = self.cands.get(self.idx).map_or(b"".as_slice(), |(p, _)| p.as_slice());
-                            let extra = self.cands.get(self.idx).is_some_and(|(_, e)| *e);
+                            let (extra, fallback) = self.cands.get(self.idx).map_or((false, b"".as_slice()), split_cand);
                             let owned;
                             let resolved = match reply {
                                 Ok(VfsReply::Path(p)) if !p.is_empty() => { owned = p; owned.as_slice() }
@@ -35,7 +52,7 @@ impl CdFrame {
                         }
                         match reply {
                             Ok(VfsReply::Info(st)) if st.kind == Kind::Dir => {
-                                let Some((cand, extra)) = self.cands.get(self.idx) else {
+                                let Some((extra, cand)) = self.cands.get(self.idx).map(split_cand) else {
                                     return Ok(CmdPoll::Done(ctx.fiber.cd_fail(self.cmd, &self.target, false)?));
                                 };
                                 if self.physical {
@@ -44,7 +61,7 @@ impl CdFrame {
                                     continue;
                                 }
                                 let resolved = bytes_in(cand, ctx.live_budget())?;
-                                let print = self.print || *extra;
+                                let print = self.print || extra;
                                 ctx.fiber.finish_cd(&resolved, print, self.pushd)?;
                                 return Ok(CmdPoll::Done(0));
                             }
@@ -57,7 +74,7 @@ impl CdFrame {
                 }
                 continue;
             }
-            let Some((cand, _)) = self.cands.get(self.idx) else {
+            let Some((_, cand)) = self.cands.get(self.idx).map(split_cand) else {
                 return Ok(CmdPoll::Done(ctx.fiber.cd_fail(self.cmd, &self.target, false)?));
             };
             if ctx.vfs().resolve_host_mount(cand).is_some() && !ctx.fiber.shell.granted(G_HOST_FS) {
@@ -69,9 +86,18 @@ impl CdFrame {
     }
 }
 
-impl CmdFrame for CdFrame {
+// Keep CdFrame out of R10 drop glue; release runs on completion, error, cancel, and failed boxing.
+impl CmdFrame for ManuallyDrop<CdFrame> {
+    fn release(&mut self) {
+        self.target.release();
+        self.cands.release();
+        self.access = None;
+    }
+
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        self.step(ctx, outcome)
+        let poll = self.step(ctx, outcome);
+        if matches!(poll, Err(_) | Ok(CmdPoll::Done(_))) { self.release(); }
+        poll
     }
 }
 
@@ -100,35 +126,33 @@ impl Fiber {
         &mut self,
         cmd: &'static [u8],
         target: &[u8],
-        cands: KVec<(KBytes, bool)>,
+        cands: KVec<KBytes>,
         print: bool,
         physical: bool,
         pushd: bool,
     ) -> Result<Flow, Fail> {
         let mut idx = 0usize;
-        while let Some((cand, extra)) = cands.get(idx) {
+        while let Some((extra, cand)) = cands.get(idx).map(split_cand) {
             if self.shell.root.resolve_host_mount(cand).is_some() {
                 if !self.shell.granted(G_HOST_FS) {
                     idx = idx.saturating_add(1);
                     continue;
                 }
-                let mut frame = CdFrame {
+                let frame = ManuallyDrop::new(CdFrame {
                     cmd, target: bytes_in(target, &self.live)?, cands, idx,
                     print, physical, pushd, realpath: false, access: None,
-                };
-                let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
+                });
+                let poll = finish_frame(&mut CmdCtx { fiber: self, xpg_echo: false }, frame)?;
                 return Ok(match poll {
                     CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
-                    other => {
-                        self.active = Some(dyn_frame(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?));
-                        match other { CmdPoll::Host(req) => Flow::Host(Pending::Kernel, req), _ => Flow::Yield }
-                    }
+                    CmdPoll::Host(req) => Flow::Host(Pending::Kernel, req),
+                    _ => Flow::Yield,
                 });
             }
             match self.shell.root.stat_normalized(cand) {
                 Ok(st) if st.kind == Kind::Dir => {
                     let resolved = if physical { self.real_path(cand)? } else { bytes_in(cand, &self.live)? };
-                    self.finish_cd(&resolved, print || *extra, pushd)?;
+                    self.finish_cd(&resolved, print || extra, pushd)?;
                     return Ok(Flow::Next);
                 }
                 Ok(_) if idx.saturating_add(1) == cands.len() => {
