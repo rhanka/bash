@@ -19,8 +19,6 @@ defineParityTests({
     divergences: { ...baseExclusions.divergences },
     cases: {
       ...baseExclusions.cases,
-      // Only step 7's `declare -p r` listing is deferred. Assignment is strict in step 6.
-      "l9b-s2/22-printf-v-scope": "V37",
       // Group D (proposed S-L9b-4): §5.32 row 2 gives seq no output CmdLimit.
       // The whole output is built, then Fail::Output ends the exec with the
       // generic pipeline text, where the reference prints its per-command
@@ -61,11 +59,8 @@ async function runGroupD(file, divergent) {
   return { result: r.result, snap };
 }
 
-test("l9b-s2/22-printf-v-scope (V37): nameref assignment precedes the deferred listing", async () => {
-  const { result, snap } = await runGroupD("22-printf-v-scope.case.json", {
-    7: ["[newval][newval]\n", "bash: typeset: -p: invalid option\n", 2],
-  });
-  assert.deepEqual(result.steps[7].env, { ...snap.steps[7].env, "?": "2" });
+test("l9b-s2/22-printf-v-scope: nameref assignment and declare -p listing strict", async () => {
+  await runGroupD("22-printf-v-scope.case.json", {});
 });
 
 test("l9b-s2/33-seq-outputcap (Group D S-L9b-4): steps 0,2 kernel text; 1,3 strict", async () => {
@@ -95,7 +90,6 @@ test("Group D negative controls: strict replay fails only in divergent steps", a
   const casesDir = path("../cases/l9b-s2");
   const { cases } = loadCases(casesDir);
   const rows = [
-    ["l9b-s2/22-printf-v-scope", [7]],
     ["l9b-s2/33-seq-outputcap", [0, 2]],
     ["l9b-s2/32-date-civil-corners", [4]],
     ["l9b-s2/36-date-invalid-forms", [0, 1]],
