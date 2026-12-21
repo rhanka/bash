@@ -78,6 +78,24 @@ Intentional divergences from GNU coreutils / vim `xxd`:
 5. `xxd` with a negative `-s` seek on stdin reads buffered stdin from the end
    instead of exiting `4` (`Sorry, cannot seek.`).
 
+## Commands in PR 6 (text utilities: sha512sum and bc)
+
+- `sha512sum` — `-b`, `-c`, `--tag`, `-t`, `-z`, `--ignore-missing`, `--quiet`,
+  `--status`, `--strict`, `-w`, `--help`, `--version`; pure JS FIPS 180-4
+  SHA-512 core, GNU coreutils digest and check formats.
+- `bc` — `-l`, `-q`, `-s`, `-w`, `--help`, `--version`; arbitrary-precision
+  scaled-decimal evaluator with GNU bc(1) precedence, ibase/obase, `scale`,
+  `last`, `print`, comments, functions, arrays, and line-level error recovery.
+  Output lines wrap at 70 columns with a trailing backslash, as in GNU bc.
+
+Intentional divergences from GNU bc 1.07.1:
+
+1. `bc` reports its version as `bc 0.0.0` and never prints a startup banner,
+   so scripted runs are deterministic (`-q` is accepted and is a no-op).
+2. A non-zero scale in an exponent (`-2^0.5`) truncates the fractional part
+   toward zero and emits a `Runtime warning` on stderr instead of failing,
+   matching GNU bc's warning path.
+
 ## Known differences vs in-kernel wrappers
 
 Because prefix wrappers re-enter the shell through `ctx.exec`:
