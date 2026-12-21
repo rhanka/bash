@@ -995,6 +995,7 @@ impl GrepFrame {
         Ok(())
     }
 
+    #[inline(never)]
     fn expand_poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         let b = ctx.live_budget().clone();
         loop {
