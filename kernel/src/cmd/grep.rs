@@ -487,6 +487,14 @@ fn slice_has_any_needle(haystack: &[u8], needles: &[KBytes], icase: bool) -> boo
 
 fn glob_meta(p: &[u8]) -> bool { p.iter().any(|&c| matches!(c, b'*' | b'?' | b'[')) }
 
+fn join_disp(parent: &[u8], name: &[u8], b: &Budget) -> MemResult<KBytes> {
+    if parent.is_empty() || parent == b"." { return bytes_in(name, b); }
+    let mut out = bytes_in(parent, b)?;
+    if !parent.ends_with(b"/") { out.try_push(b'/')?; }
+    out.try_extend_from_slice(name)?;
+    Ok(out)
+}
+
 fn map_match_err(e: MatchError) -> Fail {
     match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work }
 }
@@ -674,6 +682,13 @@ impl GrepFrame {
             return Err(support::limit(ctx, "grep", "array element", cap, false, "maxArrayElements"));
         }
         Ok(())
+    }
+
+    fn exp_suffix(&self, b: &Budget) -> Result<KBytes, Fail> {
+        let op = self.operands.get(self.walk_root).ok_or(Fail::Work)?;
+        let pos = find_bytes(op.as_slice(), 0, b"**").ok_or(Fail::Work)?;
+        let rest = op.as_slice().get(pos + 2..).unwrap_or(b"");
+        Ok(bytes_in(rest.strip_prefix(b"/").unwrap_or(rest), b)?)
     }
 
     fn exp_store_frame(&mut self, mut entries: KVec<(KBytes, Kind)>, read: &[u8], disp: &[u8], b: &Budget) -> Result<(), Fail> {
@@ -898,8 +913,8 @@ impl GrepFrame {
 
     /// Quoted file-pattern expansion. Reuses the walk scratch stacks (`walk_pending`,
     /// `walk_stage`, `walk_root`, names/kinds/meta frames) because expansion completes
-    /// before the recursive walk starts; `walk_stage` 1/6 are the single-level listing
-    /// and its entry scan here.
+    /// before the recursive walk starts. Stages: 0 classify, 1/6 single-level listing
+    /// and scan, 5/2 `**` listing issue and reply, 3 `**` scan, 4 symlink stat.
     #[inline(never)]
     fn expand_poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         let b = ctx.live_budget().clone();
@@ -920,6 +935,32 @@ impl GrepFrame {
                                 self.walk_stage = 6;
                             }
                             (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
+                            (2, Ok(VfsReply::Entries(entries))) => {
+                                let read = bytes_in(self.walk_cur_read.as_slice(), &b)?;
+                                let disp = bytes_in(self.walk_cur_display.as_slice(), &b)?;
+                                self.exp_store_frame(entries, read.as_slice(), disp.as_slice(), &b)?;
+                                self.walk_stage = 3;
+                            }
+                            (2, _) => {
+                                if self.walk_meta.is_empty() { self.walk_root += 1; self.walk_stage = 0; }
+                                else { self.walk_stage = 3; }
+                            }
+                            (4, Ok(VfsReply::Info(info))) => {
+                                if info.kind == Kind::Dir {
+                                    self.walk_stage = 5;
+                                } else {
+                                    if info.kind == Kind::File {
+                                        let disp = bytes_in(self.walk_cur_display.as_slice(), &b)?;
+                                        let bn = bytes_in(disp.as_slice().rsplit(|&c| c == b'/').next().unwrap_or(b""), &b)?;
+                                        let suf = self.exp_suffix(&b)?;
+                                        if accept_file(ctx, bn.as_slice(), &[suf], &[], None)? {
+                                            self.exp_push(ctx, disp)?;
+                                        }
+                                    }
+                                    self.walk_stage = 3;
+                                }
+                            }
+                            (4, _) => { self.walk_stage = 3; }
                             _ => return Err(Fail::Work),
                         }
                         continue;
@@ -939,11 +980,80 @@ impl GrepFrame {
                         self.walk_root += 1;
                         continue;
                     }
+                    if let Some(pos) = find_bytes(op.as_slice(), 0, b"**") {
+                        let base = op.as_slice().get(..pos).unwrap_or(b"");
+                        self.walk_cur_read = bytes_in(if base.is_empty() { b".".as_slice() } else { base }, &b)?;
+                        self.walk_cur_display = bytes_in(base, &b)?;
+                        self.walk_stage = 5;
+                        continue;
+                    }
                     self.glob_tick(ctx)?;
                     let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
                     let readp = bytes_in(if cut == 0 { b".".as_slice() } else { op.as_slice().get(..cut).unwrap_or(b"") }, &b)?;
                     self.walk_pending = Some(VfsAccess::read_dir(ctx, &readp, false)?);
                     self.walk_stage = 1;
+                }
+                5 => {
+                    self.glob_tick(ctx)?;
+                    let readp = bytes_in(self.walk_cur_read.as_slice(), &b)?;
+                    self.walk_pending = Some(VfsAccess::read_dir(ctx, &readp, false)?);
+                    self.walk_stage = 2;
+                }
+                3 => {
+                    let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { return Err(Fail::Work); };
+                    let Some(frame) = self.walk_meta.as_slice().get(base..base + META_STRIDE) else { return Err(Fail::Work); };
+                    let (start, len, pos) = (frame[0], frame[1], frame[2]);
+                    if pos >= len {
+                        self.walk_names.truncate(start);
+                        self.walk_kinds.truncate(start);
+                        self.walk_meta.truncate(base);
+                        self.walk_read_stk.pop();
+                        self.walk_disp_stk.pop();
+                        if self.walk_meta.is_empty() { self.walk_root += 1; self.walk_stage = 0; }
+                        continue;
+                    }
+                    if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 2) { *slot = pos + 1; }
+                    let name = match self.walk_names.get(start + pos) {
+                        Some(n) => bytes_in(n.as_slice(), &b)?,
+                        None => return Err(Fail::Work),
+                    };
+                    let kind = match self.walk_kinds.get(start + pos) {
+                        Some(k) => u8_to_kind(*k),
+                        None => return Err(Fail::Work),
+                    };
+                    self.glob_tick(ctx)?;
+                    match kind {
+                        Kind::File => {
+                            let suf = self.exp_suffix(&b)?;
+                            if accept_file(ctx, name.as_slice(), &[suf], &[], None)? {
+                                let dp = match self.walk_disp_stk.last() {
+                                    Some(d) => bytes_in(d.as_slice(), &b)?,
+                                    None => return Err(Fail::Work),
+                                };
+                                let disp = join_disp(dp.as_slice(), name.as_slice(), &b)?;
+                                self.exp_push(ctx, disp)?;
+                            }
+                        }
+                        Kind::Dir | Kind::Symlink => {
+                            let rp = match self.walk_read_stk.last() {
+                                Some(r) => bytes_in(r.as_slice(), &b)?,
+                                None => return Err(Fail::Work),
+                            };
+                            let dp = match self.walk_disp_stk.last() {
+                                Some(d) => bytes_in(d.as_slice(), &b)?,
+                                None => return Err(Fail::Work),
+                            };
+                            self.walk_cur_read = join_path(rp.as_slice(), name.as_slice(), false, &b)?;
+                            self.walk_cur_display = join_disp(dp.as_slice(), name.as_slice(), &b)?;
+                            if kind == Kind::Dir {
+                                self.walk_stage = 5;
+                            } else {
+                                let readp = bytes_in(self.walk_cur_read.as_slice(), &b)?;
+                                self.walk_pending = Some(VfsAccess::stat(ctx, &readp, true)?);
+                                self.walk_stage = 4;
+                            }
+                        }
+                    }
                 }
                 6 => {
                     let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { return Err(Fail::Work); };
