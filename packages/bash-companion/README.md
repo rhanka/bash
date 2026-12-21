@@ -142,9 +142,9 @@ Known parity gaps vs GNU patch 2.8 (not yet implemented):
 
 - `-o FILE` on a multi-file diff overwrites `FILE` with the last result instead of appending each patched file.
 - Context-only hunks with matching counts are accepted instead of `malformed patch`; a `\ No newline` mismatch now fails without dropping the file's trailing newline.
-- `malformed patch` diagnostic text differs on truncated (>3 missing trailing context lines), empty-body, and huge-count hunks (all exit `2`).
+- `malformed patch` diagnostic text differs on truncated (>3 missing trailing context lines), empty-body, unparseable `@@` header (GNU reports garbage with no stdout), and huge-count hunks (all exit `2`).
 - `formatReject` preserves redundant `,1` counts and keeps `\ No newline at end of file` markers (GNU omits them in `.rej`).
-- Failing hunks on CRLF targets omit ` (different line endings)`; `-Z` (`--set-utc`) is rejected as an invalid option.
+- Failing hunks on CRLF targets omit ` (different line endings)`; quoted header names echo unquoted; `-Z` (`--set-utc`) and `-E` (`--remove-empty-files`) are rejected as invalid options.
 
 ## Known differences vs in-kernel wrappers
 
