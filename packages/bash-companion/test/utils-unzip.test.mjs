@@ -63,11 +63,8 @@ test("unzip -p preserves arbitrary binary bytes matching host unzip -p", async (
   const f = buildFixture(t);
   const b = makeBash({ files: { "sample.zip": f.zipBytes } });
   const r = await b.exec("unzip -p sample.zip sub/bin.dat");
-  assert.equal(r.exitCode, 0);
-  assert.equal(r.stderr, "");
-  assert.equal(r.stdoutKind, "bytes");
-  const expected = new Uint8Array(f.hostBuf("-p", f.zipPath, "sub/bin.dat"));
-  assert.deepEqual(latin1ToBytes(r.stdout), expected);
+  assert.equal(r.exitCode, 0); assert.equal(r.stderr, ""); assert.equal(r.stdoutKind, "bytes");
+  assert.deepEqual(latin1ToBytes(r.stdout), new Uint8Array(f.hostBuf("-p", f.zipPath, "sub/bin.dat")));
   assert.deepEqual(latin1ToBytes(r.stdout), f.bin);
 });
 
@@ -97,16 +94,12 @@ test("unzip -o overwrites, -n skips silently, and default warns without overwrit
   const f = buildFixture(t);
   const b = makeBash({ files: { "sample.zip": f.zipBytes, "a.txt": "old\n" } });
   const rDef = await b.exec("unzip -q sample.zip a.txt");
-  assert.equal(rDef.exitCode, 1);
-  assert.match(rDef.stderr, /exists; use -o to overwrite or -n to skip/);
+  assert.equal(rDef.exitCode, 1); assert.match(rDef.stderr, /exists; use -o to overwrite or -n to skip/);
   assert.equal((await b.exec("cat a.txt")).stdout, "old\n");
   const rNever = await b.exec("unzip -qn sample.zip a.txt");
-  assert.equal(rNever.exitCode, 0);
-  assert.equal(rNever.stderr, "");
-  assert.equal((await b.exec("cat a.txt")).stdout, "old\n");
+  assert.equal(rNever.exitCode, 0); assert.equal(rNever.stderr, ""); assert.equal((await b.exec("cat a.txt")).stdout, "old\n");
   const rOver = await b.exec("unzip -qo sample.zip a.txt");
-  assert.equal(rOver.exitCode, 0);
-  assert.equal((await b.exec("cat a.txt")).stdout, "hello\n");
+  assert.equal(rOver.exitCode, 0); assert.equal((await b.exec("cat a.txt")).stdout, "hello\n");
 });
 
 test("pure-JS inflateRaw handles stored, fixed, and dynamic deflate blocks and enforces cap", async (t) => {
@@ -186,13 +179,28 @@ test("unzip B3: file over existing directory matches host for -n, -o, and defaul
 test("unzip -p API edge keeps 200 KiB random binary bytes exact", async (t) => {
   const { randomBytes } = await import("node:crypto");
   const f = buildFixture(t);
-  const rnd = randomBytes(204800);
+  const rnd = randomBytes(204800), zp = join(f.dir, "rnd.zip");
   writeFileSync(join(f.dir, "rnd.bin"), rnd);
-  const zp = join(f.dir, "rnd.zip");
   execFileSync("zip", ["-q", "-9", zp, "rnd.bin"], { cwd: f.dir, env: f.env });
-  const b = makeBash({ files: { "rnd.zip": new Uint8Array(readFileSync(zp)) } });
-  const r = await b.exec("unzip -p rnd.zip");
-  assert.equal(r.exitCode, 0);
-  assert.equal(r.stdoutKind, "bytes");
+  const r = await makeBash({ files: { "rnd.zip": new Uint8Array(readFileSync(zp)) } }).exec("unzip -p rnd.zip");
+  assert.equal(r.exitCode, 0); assert.equal(r.stdoutKind, "bytes");
   assert.deepEqual(latin1ToBytes(r.stdout), new Uint8Array(rnd));
+});
+
+test("unzip R3-B1: missing archive matches host stream routing across all modes", async (t) => {
+  const f = buildFixture(t);
+  const b = makeBash({ files: {} });
+  for (const args of [["nosuch.zip"], ["-q", "nosuch.zip"], ["-l", "nosuch.zip"], ["-lq", "nosuch.zip"], ["-t", "nosuch.zip"], ["-tq", "nosuch.zip"], ["-p", "nosuch.zip"], ["-pq", "nosuch.zip"], ["-z", "nosuch.zip"], ["-zq", "nosuch.zip"], ["-d", "out", "nosuch.zip"], ["-o", "nosuch.zip"], ["-n", "nosuch.zip"], ["-j", "nosuch.zip"]]) await cmpHost(b, f.dir, f.env, args);
+});
+
+test("unzip R3-B2: archive comment display and -z match host across modes and line endings", async (t) => {
+  const f = buildFixture(t);
+  const patchCmt = (src, cmt) => { const cb = Buffer.from(cmt); return new Uint8Array(Buffer.concat([src.subarray(0, src.length - 2), Buffer.from([cb.length, 0]), cb])); };
+  const cZip = join(f.dir, "c.zip"), ec = new Uint8Array(27), notZip = "not a zip";
+  execFileSync("zip", ["-q", "-X", "-0", "-z", cZip, "a.txt"], { cwd: join(f.dir, "src"), env: f.env, input: "my comment\n" });
+  const cBytes = new Uint8Array(readFileSync(cZip)), nc = patchCmt(f.zipBytes, ""), crlf = patchCmt(f.zipBytes, "l1\r\nl2\r"), noNl = patchCmt(f.zipBytes, "abc");
+  new DataView(ec.buffer).setUint32(0, 0x06054b50, true); new DataView(ec.buffer).setUint16(20, 5, true); ec.set(Buffer.from("hello"), 22);
+  for (const [n, d] of [["nc.zip", nc], ["crlf.zip", crlf], ["nonl.zip", noNl], ["ec.zip", ec], ["not.zip", notZip]]) writeFileSync(join(f.dir, n), d);
+  const b = makeBash({ files: { "c.zip": cBytes, "nc.zip": nc, "crlf.zip": crlf, "nonl.zip": noNl, "ec.zip": ec, "not.zip": notZip } });
+  for (const args of [["-l", "c.zip"], ["-lq", "c.zip"], ["-t", "c.zip"], ["-tq", "c.zip"], ["-p", "c.zip"], ["-pq", "c.zip"], ["-z", "c.zip"], ["-zq", "c.zip"], ["-z", "-l", "c.zip"], ["-z", "-p", "c.zip"], ["-d", "co1", "c.zip"], ["-q", "-d", "co2", "c.zip"], ["-z", "c.zip", "nope"], ["-z", "nc.zip"], ["-zq", "nc.zip"], ["-z", "crlf.zip"], ["-l", "crlf.zip"], ["-z", "nonl.zip"], ["-z", "ec.zip"], ["-zq", "ec.zip"], ["-l", "ec.zip"], ["-t", "ec.zip"], ["-z", "not.zip"], ["-zq", "not.zip"]]) await cmpHost(b, f.dir, f.env, args);
 });
