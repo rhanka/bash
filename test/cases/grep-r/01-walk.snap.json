@@ -1,0 +1,122 @@
+{
+  "case": "grep-r/01-walk",
+  "caseHash": "31f88cb5701107cfc2c9f9fc60a6cc032357f6901aaa7e2a4b9f71156532d4cc",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/w/empty": {
+      "kind": "directory",
+      "mode": 493
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.txt:foo\nbin.dat:foo\u0000bar\nord/0:foo\nord/B:foo\nord/Z:foo\nord/_:foo\nord/a:foo\nord/a-b:foo\nord/a.b:foo\nord/a_b:foo\nord/b:foo\nsub/c.txt:foo\nsub/deep/d.txt:foo\n=R=\nsub/c.txt:foo\nsub/deep/d.txt:foo\n=rec=\nsub/c.txt:foo\nsub/deep/d.txt:foo\n=eg=\nsub/c.txt:foo\nsub/deep/d.txt:foo\n=fg=\nsub/c.txt:foo\nsub/deep/d.txt:foo\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".//a.txt:foo\n.//bin.dat:foo\u0000bar\n.//ord/0:foo\n.//ord/B:foo\n.//ord/Z:foo\n.//ord/_:foo\n.//ord/a:foo\n.//ord/a-b:foo\n.//ord/a.b:foo\n.//ord/a_b:foo\n.//ord/b:foo\n.//sub/c.txt:foo\n.//sub/deep/d.txt:foo\n=s/=\nsub//c.txt:foo\nsub//deep/d.txt:foo\n=.s=\n./sub/c.txt:foo\n./sub/deep/d.txt:foo\n=abs=\n/w/a.txt:foo\n/w/bin.dat:foo\u0000bar\n/w/ord/0:foo\n/w/ord/B:foo\n/w/ord/Z:foo\n/w/ord/_:foo\n/w/ord/a:foo\n/w/ord/a-b:foo\n/w/ord/a.b:foo\n/w/ord/a_b:foo\n/w/ord/b:foo\n/w/sub/c.txt:foo\n/w/sub/deep/d.txt:foo\n=abs/=\n/w//a.txt:foo\n/w//bin.dat:foo\u0000bar\n/w//ord/0:foo\n/w//ord/B:foo\n/w//ord/Z:foo\n/w//ord/_:foo\n/w//ord/a:foo\n/w//ord/a-b:foo\n/w//ord/a.b:foo\n/w//ord/a_b:foo\n/w//ord/b:foo\n/w//sub/c.txt:foo\n/w//sub/deep/d.txt:foo\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".hidden/h.txt:foo\n=dot=\n.dot:foo\n=one=\na.txt:foo\n=-h=\nfoo\nfoo\n=ord=\nord/0:foo\nord/B:foo\nord/Z:foo\nord/_:foo\nord/a:foo\nord/a-b:foo\nord/a.b:foo\nord/a_b:foo\nord/b:foo\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "rc=1\nrc=1\na.txt:foo\n=-q=\nrc=0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a.txt\nbin.dat\nord/0\nord/B\nord/Z\nord/_\nord/a\nord/a-b\nord/a.b\nord/a_b\nord/b\nsub/c.txt\nsub/deep/d.txt\n=-L=\nb.md\nsub/e.txt\n=-c=\na.txt:1\nb.md:0\nbin.dat:1\nord/0:1\nord/B:1\nord/Z:1\nord/_:1\nord/a:1\nord/a-b:1\nord/a.b:1\nord/a_b:1\nord/b:1\nsub/c.txt:1\nsub/deep/d.txt:1\nsub/e.txt:0\n=-n=\na.txt:1:foo\n=-o=\na.txt:fo\n=-m=\na.txt:foo\n=-i=\na.txt:foo\n=-v=\nb.md:baz\n"
+    }
+  ]
+}
