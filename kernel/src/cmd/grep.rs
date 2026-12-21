@@ -2,7 +2,9 @@ use super::{
     finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes,
     KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply,
 };
-use super::parts::grep_walk::{accept_file, heap_step, join_path, kind_to_u8, u8_to_kind, Filters, Next, Walk, META_STRIDE, SIFT_NONE};
+use super::parts::grep_walk::{
+    accept_file, heap_step, join_path, kind_to_u8, u8_to_kind, META_STRIDE, SIFT_NONE,
+};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind};
 use crate::limits::{self, id_of_index, I_ARRAY_ELEMENTS, I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
@@ -512,7 +514,6 @@ struct GrepFrame {
     excludes: KVec<KBytes>,
     exclude_dirs: KVec<KBytes>,
     matcher: Matcher,
-    walk: Option<Walk>,
     walking: bool, walk_stage: u8, walk_pending: Option<VfsAccess>,
     walk_read_stk: KVec<KBytes>, walk_disp_stk: KVec<KBytes>,
     walk_names: KVec<KBytes>, walk_kinds: KVec<u8>, walk_meta: KVec<usize>,
@@ -536,13 +537,13 @@ impl GrepFrame {
         Self {
             opts: p.opts, patterns: p.patterns, pattern_files: p.pattern_files, operands: p.operands,
             includes: p.includes, excludes: p.excludes, exclude_dirs: p.exclude_dirs,
-            matcher: Matcher::empty(b), walk: None,
-            walking: false, walk_stage: 0, walk_pending: None,
+            matcher: Matcher::empty(b), walking: false, walk_stage: 0, walk_pending: None,
             walk_read_stk: KVec::new_in(b), walk_disp_stk: KVec::new_in(b),
             walk_names: KVec::new_in(b), walk_kinds: KVec::new_in(b),
             walk_meta: KVec::new_in(b), walk_roots: KVec::new_in(b), walk_root: 0,
             walk_cur_display: KBytes::new_in(b), walk_cur_read: KBytes::new_in(b),
-            walk_cur_explicit: false, walk_cur_linked: false, walk_cur_literal: Kind::File, walk_entries_left: 0,
+            walk_cur_explicit: false, walk_cur_linked: false, walk_cur_literal: Kind::File,
+            walk_entries_left: 0,
             stdin_cache: None, stdin_loaded: false,
             stdin_used_by_pfile: false, stdin_used_by_operand: false,
             any_selected: false, had_error: false, out_buf: KChunks::new_in(b), err_buf: KBytes::new_in(b), phase,
@@ -654,7 +655,7 @@ impl GrepFrame {
     /// After one input, the recursive walk yields the next file; otherwise the operand list
     /// advances. `idx` is only meaningful for the operand list.
     fn next_phase(&self, idx: usize) -> Phase {
-        if self.walk.is_some() { Phase::Walk } else { Phase::NextInput { idx } }
+        if self.walking { Phase::Walk } else { Phase::NextInput { idx } }
     }
 
     fn walk_count(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
@@ -786,7 +787,6 @@ impl GrepFrame {
         }
     }
 
-
     fn done_phase(&self) -> Phase {
         let exit_code = if self.had_error { 2 } else if self.any_selected { 0 } else { 1 };
         Phase::Flush { out_charged: false, err_pos: 0, exit_code }
@@ -877,20 +877,6 @@ impl CmdFrame for GrepFrame {
                         return Err(support::limit(ctx, "grep", "array element", max_arr, false, "maxArrayElements"));
                     }
                     if self.opts.recursive && !self.operands.is_empty() {
-                        // Compile the include/exclude filters and hand every operand to the
-                        // walk, which processes them in command-line order. A `-` operand is
-                        // yielded back as `Next::Stdin` for the frame to read.
-                        let mut filters = Filters::new(&b);
-                        for pat in self.includes.as_slice() {
-                            filters.push(pat.as_slice(), false, true, &b)?;
-                        }
-                        for pat in self.excludes.as_slice() {
-                            filters.push(pat.as_slice(), false, false, &b)?;
-                        }
-                        for pat in self.exclude_dirs.as_slice() {
-                            filters.push(pat.as_slice(), true, false, &b)?;
-                        }
-                        let mut roots = KVec::new_in(&b);
                         for op in self.operands.as_slice() {
                             let raw = op.as_slice();
                             if raw.is_empty() || raw.contains(&0) { continue; }
@@ -901,37 +887,21 @@ impl CmdFrame for GrepFrame {
                                 let r = ctx.vfs().resolve(ctx.cwd(), raw).map_err(|_| MemError::Ceiling)?;
                                 bytes_in(&r, &b)?
                             };
-                            roots.try_push((display, read))?;
+                            self.walk_roots.try_push(display)?;
+                            self.walk_roots.try_push(read)?;
                         }
-                        self.walk = Some(Walk::new(ctx, roots, filters));
+                        self.walking = true;
+                        self.walk_stage = 0;
+                        self.walk_entries_left = ctx.limits().vals[I_TRAVERSAL_ENTRIES];
                         self.phase = Phase::Walk;
                         continue;
                     }
                     self.phase = Phase::NextInput { idx: 0 };
                 }
                 Phase::Walk => {
-                    let Some(walk) = self.walk.as_mut() else { self.phase = self.done_phase(); continue; };
-                    match walk.poll(ctx, outcome.take())? {
-                        Next::Pending(poll) => { self.phase = Phase::Walk; return Ok(poll); }
-                        Next::End => {
-                            self.walk = None;
-                            self.phase = self.done_phase();
-                        }
-                        Next::Stdin => {
-                            if !self.ensure_stdin(ctx)? {
-                                self.phase = Phase::Walk;
-                                return Ok(CmdPoll::Yield);
-                            }
-                            self.stdin_used_by_operand = true;
-                            let data = self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b));
-                            let scan = self.start_scan(ctx, 0, bytes_in(b"(standard input)", &b)?, data)?;
-                            self.phase = Phase::Scan(scan);
-                        }
-                        Next::File { display, read } => {
-                            ctx.charge_work((read.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-                            let vfs = VfsAccess::read_all(ctx, &read, u64::MAX)?;
-                            self.phase = Phase::ReadInput { idx: 0, name: display, vfs };
-                        }
+                    if let Some(poll) = self.walk_poll(ctx, outcome.take())? {
+                        self.phase = Phase::Walk;
+                        return Ok(poll);
                     }
                 }
                 Phase::NextInput { idx } => {
@@ -951,6 +921,14 @@ impl CmdFrame for GrepFrame {
                         let scan = self.start_scan(ctx, idx, bytes_in(b"(standard input)", &b)?, data)?;
                         self.phase = Phase::Scan(scan);
                         continue;
+                    }
+                    if !self.includes.is_empty() || !self.excludes.is_empty() {
+                        let base = op_bytes.rsplit(|&c| c == b'/').next().unwrap_or(b"");
+                        let mut err = KBytes::new_in(&b);
+                        let mut charge = |u| ctx.charge_work(u).map_err(|_| ());
+                        let ok = accept_file(base, self.includes.as_slice(), self.excludes.as_slice(), Some(&mut err), &b, &mut charge)?;
+                        if !err.is_empty() { return diag_usage(ctx, &[&err], 1); }
+                        if !ok { self.phase = Phase::NextInput { idx: idx + 1 }; continue; }
                     }
                     if op_bytes.is_empty() || op_bytes.contains(&0) {
                         self.had_error = true;
@@ -978,7 +956,7 @@ impl CmdFrame for GrepFrame {
                             let is_dir = matches!(res, Err(Code::IsDirectory));
                             // In recursive mode a file that cannot be read is silent, as the
                             // oracle skips unreadable entries without a diagnostic or status.
-                            let recursive = self.walk.is_some();
+                            let recursive = self.walking;
                             if !is_dir && !recursive { self.had_error = true; }
                             if !recursive && !matches!(self.opts.output, OutputMode::Quiet) {
                                 let msg = if is_dir { b": Is a directory".as_slice() } else { b": No such file or directory".as_slice() };
