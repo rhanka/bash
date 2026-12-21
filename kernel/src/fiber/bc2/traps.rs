@@ -122,45 +122,28 @@ impl Fiber {
         Ok(true)
     }
 
-    pub(super) fn bc_trap_diag(&mut self, line: u32, col: u32, msg: &[u8]) -> Result<(), Fail> {
-        let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
-        let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
-        let mut charge = |u: u64| -> Result<(), ()> {
-            let next = work_cell.get().checked_add(u).ok_or(())?;
-            if next > work_cap { return Err(()); }
-            work_cell.set(next);
-            Ok(())
-        };
-        let parsed = syntax::Ast::parse(&self.vm.bc.pool.src, max_hd, &self.live, &mut charge);
+    pub(super) fn bc_trap_diag(&mut self, end: compile::End, is_lex: bool) -> Result<(), Fail> {
         let catch = self.traps.can_fire_exit() || self.vm.bc.traps.iter().any(|t| {
             t.flags & (TF_STAGE | TF_CAP) != 0 || t.run.parent.is_some() || t.run.pipes.iter().any(|p| p.stage.is_some())
         });
-        match parsed {
-            Ok(ast) => {
-                let def = ast.stmt_lists.get(ast.root.range()).and_then(|list| {
-                    list.iter().find_map(|id| ast.stmts.get(id.0 as usize).and_then(|s| s.deferred_error))
-                });
-                let Some(span) = def else {
-                    let (l, c) = (number(i64::from(line)), number(i64::from(col)));
-                    return self.diag(&[b"trap: Parse error at ", l.bytes(), b":", c.bytes(), b": ", msg], 1);
-                };
-                let dmsg = bytes_in(ast.bytes(span), &self.live)?;
-                if !catch { self.stdout.clear(); self.out_total = 0; }
-                if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND | if catch { 0 } else { TF_TOP }; }
-                self.diag(&[b"syntax error: Parse error at 1:1: ", &dmsg], 2)
-            }
-            Err(syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
-            Err(syntax::Error::Work) => Err(Fail::Work),
-            Err(syntax::Error::Lexer { line, message }) => {
-                let l = number(i64::from(line));
-                if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND | if catch { 0 } else { TF_TOP }; }
-                self.diag(&[b"line ", l.bytes(), b": ", &message], 2)
-            }
-            Err(syntax::Error::Parser { line, col, message }) => {
-                let (l, c) = (number(i64::from(line)), number(i64::from(col)));
-                self.diag(&[b"trap: Parse error at ", l.bytes(), b":", c.bytes(), b": ", &message], 1)
-            }
+        let def = self.vm.bc.front.def_err;
+        let (line, col, msg) = match end {
+            compile::End::Syntax(l, c, m) => (l, c, bytes_in(m, &self.live)?),
+            compile::End::Unexpected(l, c, s, e) => (l, c, compile::fmt_unexpected(&self.vm.bc.pool, s, e, &self.live)?),
+            compile::End::Unsupported => return Ok(()),
+        };
+        if def {
+            if !catch { self.stdout.clear(); self.out_total = 0; }
+            if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND | if catch { 0 } else { TF_TOP }; }
+            return self.diag(&[b"syntax error: Parse error at 1:1: ", &msg], 2);
         }
+        if is_lex {
+            let l = number(i64::from(line));
+            if let Some(tf) = self.vm.bc.traps.last_mut() { tf.flags |= TF_UNWIND | if catch { 0 } else { TF_TOP }; }
+            return self.diag(&[b"line ", l.bytes(), b": ", &msg], 2);
+        }
+        let (l, c) = (number(i64::from(line)), number(i64::from(col)));
+        self.diag(&[b"trap: Parse error at ", l.bytes(), b":", c.bytes(), b": ", &msg], 1)
     }
 
     /// Finishes a trap during `prepare_chunk`, finalizing the fiber if it was the top-level trap.

@@ -145,10 +145,8 @@ impl Fiber {
                             return Ok(Some(self.unsupported()));
                         }
                         if in_trap {
-                            match end {
-                                End::Syntax(l, c, msg) => self.bc_trap_diag(l, c, msg)?,
-                                End::Unexpected(l, c, _, _) => self.bc_trap_diag(l, c, b"unexpected token")?,
-                                End::Unsupported => {}
+                            if !matches!(end, End::Unsupported) {
+                                self.bc_trap_diag(end, false)?;
                             }
                             if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); }
                             continue;
@@ -210,7 +208,7 @@ impl Fiber {
                             continue;
                         }
                         Err(lex::LexErr::Syntax { line, col, msg }) if in_trap && m.cur_nested.is_none() => {
-                            self.bc_trap_diag(line, col, msg)?;
+                            self.bc_trap_diag(End::Syntax(line, col, msg), col == u32::MAX)?;
                             if let Some(s) = self.bc_trap_close()? { return Ok(Some(s)); } continue;
                         }
                         Err(lex::LexErr::Syntax { line, col, msg }) => {
@@ -307,7 +305,7 @@ pub(super) struct Front {
     // A closed compound that admits redirects, the pending skip over its redirect entry and that entry.
     cok: bool, cskip: Option<Patch>, cent: u32,
     // Pending EOF-terminated here-doc newline position (`nl - 1` is `\n`), last emitted line, and deferred root `}`/`)`.
-    hd_nl: u32, last_line: u32, deferred: Option<End>,
+    hd_nl: u32, last_line: u32, deferred: Option<End>, pub(super) def_err: bool,
     pub(super) word_only: u8,
     // Exec-time alias tracking for compile-time validation (SZ-BC2 S7b).
     pub(super) in_alias: bool, pub(super) expand_aliases: bool, alias_st: bool, pub(super) alias_bad: bool, pub(super) alias_depth: u8, pub(super) dyn_cmd: bool,
@@ -489,7 +487,7 @@ impl Front {
             cop: 0, pneg: false, cneg: false, cand: KVec::new_in(live), cor: KVec::new_in(live), clev: KVec::new_in(live),
             nounset: false, deep: false, pvar: false, pfatal: false,
             fdef: 0, fname: (0, 0), fdepth: 0, lj: 0, ln: 0, jumps: KVec::new_in(live), gjmp: false, fn_spans: KVec::new_in(live), cok: false, cskip: None, cent: 0,
-            hd_nl: 0, last_line: 0, deferred: None, word_only: 0,
+            hd_nl: 0, last_line: 0, deferred: None, def_err: false, word_only: 0,
             in_alias: false, expand_aliases: false, alias_st: false, alias_bad: false, alias_depth: 0, dyn_cmd: false,
         }
     }
@@ -1454,6 +1452,9 @@ impl Front {
                     None
                 }
                 None => Some(End::Unexpected(1, 1, start, end)),
+                Some(3) if self.opens.last().is_some_and(|o| o.n == self.count) && self.word == 0 && !self.asg && !self.has_redir => {
+                    Some(End::Syntax(line, col, b"syntax error near unexpected token `fi'"))
+                }
                 Some(t) => Some(diag::close_err(t, line, col, b"RBRACE").unwrap_or(End::Unsupported)),
             }));
         }
@@ -1693,7 +1694,7 @@ impl Front {
         let (tok, close_eof) = match tok {
             t @ Tok::Op { kind: OP_RP, .. } if self.cond != 0 || matches!(self.frames.last(), Some(&(0 | 8..=11))) => (t, false),
             Tok::Op { kind: OP_RP, line, col, .. } if self.capture && self.arr.is_none() && !self.eof => (Tok::Eof(line, col), true),
-            Tok::Op { kind: OP_RP, start, end, line, col } if self.arr.is_none() => {
+            Tok::Op { kind: OP_RP, start, end, line, col } if self.arr.is_none() && self.expect_redir.is_none() => {
                 return match self.frames.last().copied() {
                     None if self.sc.is_none() && !self.pipe.active && !self.pipe.neg => {
                         if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
@@ -1819,7 +1820,7 @@ impl Front {
                 }
                 if let Some(e) = self.end_stmt(code)? { return Ok(Some(e)); }
                 if self.sc.is_some() { return Ok(Some(End::Unsupported)); }
-                if let Some(d) = self.deferred.take() { return Ok(Some(d)); }
+                if let Some(d) = self.deferred.take() { self.def_err = true; return Ok(Some(d)); }
                 if (self.deep && self.nounset && !self.capture) || (self.cwd_chg && self.has_rel_redir) || (!self.in_alias && self.expand_aliases && (self.alias_bad || self.dyn_cmd)) { return Ok(Some(End::Unsupported)); }
                 if self.capture { code.emit(MARK, &[M_STAGE_END])?; code.emit(RETURN, &[CAPTURE])?; } else { code.emit(RETURN, &[EXIT])?; }
                 self.stage = 3;
@@ -2131,6 +2132,15 @@ fn decode_lit_arg(raw: &[u8], flags: u8, live: &Budget) -> Result<Option<KBytes>
         }
     }
     Ok((q == 0).then_some(out))
+}
+
+pub(super) fn fmt_unexpected(pool: &Pool, s: u32, e: u32, live: &Budget) -> Result<KBytes, Fail> {
+    let raw = pool.slice(s as usize, e as usize).unwrap_or(b"?");
+    let mut msg = KBytes::with_capacity_in(raw.len() + 36, live)?;
+    msg.try_extend_from_slice(b"syntax error near unexpected token `")?;
+    msg.try_extend_from_slice(raw)?;
+    msg.try_push(b'\'')?;
+    Ok(msg)
 }
 
 // `select` is a plain command name for the shipped parser.
