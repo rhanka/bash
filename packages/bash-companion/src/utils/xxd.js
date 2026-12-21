@@ -94,6 +94,6 @@ export async function execXxd(args, ctx) {
   const body = input.subarray(start, end);
   if (include) return out(cInclude(body, inName, opts.n, upper, cols || 12));
   if (body.length === 0) return out("");
-  if (plain) return out(plainDump(body, cols || 30, upper));
+  if (plain) return out(plainDump(body, cols === null ? 30 : cols, upper));
   return out(normalDump(body, start + off, cols || 16, group ?? 2, upper));
 }

@@ -108,6 +108,7 @@ test("xxd formatting options match host xxd byte for byte", async () => {
     ["-c 3 -g 2", FILES["in.txt"]],
     ["-c 5 -g 3", FILES["in.txt"]],
     ["-p", FILES["alphabet.txt"]],
+    ["-p -c 0", FILES["alphabet.txt"]],
     ["-ps -c 8", FILES["alphabet.txt"]],
     ["-u", FILES["in.txt"]],
     ["-p -u", FILES["in.txt"]],

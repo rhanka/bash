@@ -43,6 +43,7 @@ export function normalDump(body, base, cols, group, upper) {
 }
 
 export function plainDump(body, cols, upper) {
+  if (cols === 0) return Array.from(body, (b) => hexByte(b, upper)).join("") + "\n";
   const lines = [];
   for (let pos = 0; pos < body.length; pos += cols) {
     lines.push(Array.from(body.subarray(pos, pos + cols), (b) => hexByte(b, upper)).join("") + "\n");
