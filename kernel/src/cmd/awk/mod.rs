@@ -1146,4 +1146,43 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn string_and_regex_builtins() -> Result<(), String> {
+        let caps = roomy();
+        check_in(&[
+            ("{ print length(), length($0), length, length + 1 }", "hello\n", (0, "5 5  1\n", "")),
+            ("BEGIN { a[1]=1; print length(\"\"), length(123), length(a), length(\"café\"), length(\"😀\") }", "", (0, "0 3 0 4 2\n", "")),
+            ("BEGIN { print tolower(\"HeLLo!\"), toupper(\"café\"), toupper(\"ß\"), \"[\" tolower() toupper() \"]\" }", "", (0, "hello! CAFÉ SS []\n", "")),
+            ("BEGIN { print \"[\" substr(\"abcdef\",2,3) \"]\", \"[\" substr(\"abcdef\",3) \"]\", \"[\" substr(\"abcdef\",0,2) \"]\", \"[\" substr(\"abcdef\",2,0) \"]\", \"[\" substr(\"abcdef\",9,2) \"]\" }", "", (0, "[bcd] [cdef] [ab] [] []\n", "")),
+            ("BEGIN { print index(\"hello\",\"ll\"), index(\"hello\",\"z\"), index(\"hello\",\"\"), index(\"😀ab\",\"a\"), index(\"hi\") }", "", (0, "3 0 1 3 0\n", "")),
+            ("BEGIN { a[9]=1; n=split(\"a:b\",a,\":\"); print n,(9 in a),a[1],a[2]; print split(\"\",a,\":\"),(1 in a),split(\"\",a,\"\") }", "", (0, "2 0 a b\n1 1 0\n", "")),
+            ("BEGIN { n=split(\"  a  b\\tc  \",a); print n,\"[\" a[1] \"]\",\"[\" a[2] \"]\",\"[\" a[5] \"]\"; print split(\"a1b2c\",a,/[0-9]+/),a[2],split(\"a1b\",a,\"[0-9]+\"),split(\"a.b\",a,\".\"),a[2] }", "", (0, "5 [] [a] []\n3 b 1 2 b\n", "")),
+            ("BEGIN { split(\"a1b\",a,/z*/) }", "", (2, "", "awk: start index out of bounds: 4\n")),
+            ("BEGIN { r=match(\"foo123bar\",/[0-9]+/); print r,RSTART,RLENGTH; r=match(\"😀abc\",/abc/); print r,RSTART,RLENGTH; print match(\"abc\",\"[\"),RSTART,RLENGTH }", "", (0, "4 4 3\n3 3 3\n0 0 -1\n", "")),
+            ("BEGIN { s=\"a1b2\"; print sub(/[0-9]/,\"X\",s),s; print gsub(/[0-9]/,\"Y\",s),s; a[1]=\"x\"; print gsub(/x/,\"y\",a[1]),a[1] }", "", (0, "1 aXb2\n1 aXbY\n0 x\n", "")),
+            ("{ n=sub(/[0-9]/,\"X\"); print n,$0; OFS=\":\"; n=gsub(/[0-9]/,\"Y\",$2); print n,$0,NF }", "a1 b2 c3\n", (0, "1 aX b2 c3\n1:aX:bY:c3:3\n", "")),
+            ("BEGIN { s=\"abc\"; print sub(/b/,\"[&]\",s),s; s=\"abc\"; print sub(/b/,\"\\\\&\",s),s; s=\"abc\"; print sub(/b/,\"\\\\\\\\&\",s),s }", "", (0, "1 a[b]c\n1 a&c\n1 a\\bc\n", "")),
+            ("BEGIN { s=\"ab\"; print gsub(/z*/,\"X\",s),s; s=\"ab\"; print gsub(/^/,\"X\",s),s; s=\"ab\"; print gsub(/$/,\"X\",s),s; print sub(\"[\",\"X\",s),s }", "", (0, "3 XaXbX\n1 Xab\n1 abX\n0 ab\n", "")),
+            ("BEGIN { s=\"a1b2c3\"; print gensub(/[0-9]/,\"X\",\"g\",s),s,gensub(/[0-9]/,\"X\",2,s),gensub(/[0-9]/,\"X\",0,s),gensub(/[0-9]/,\"X\",-1,s),gensub(/([a-z])([0-9])/,\"\\\\2:\\\\1:\\\\0:&\",\"g\",s) }", "", (0, "aXbXcX a1b2c3 a1bXc3 aXb2c3 a1b2c3 1:a:a1:a12:b:b2:b23:c:c3:c3\n", "")),
+            ("function r() { return \"Z\" } { print $1, sub(/a/, r(), $0), $0 }", "ab\n", (0, "ab 1 Zb\n", "")),
+            ("BEGIN { n=sub(/^/,\"X\",u); print n,\"[\" u \"]\" }", "", (0, "1 [X]\n", "")),
+            ("BEGIN { print int(3.9) }", "", (2, "", "awk: function 'int()' is not implemented\n")),
+            ("BEGIN { print sqrt(16) }", "", (2, "", "awk: function 'sqrt()' is not implemented\n")),
+            ("BEGIN { print sprintf(\"%d\", 1) }", "", (2, "", "awk: function 'sprintf()' is not implemented\n")),
+        ])?;
+        for fn_name in ["exp", "log", "sin", "cos", "atan2", "rand", "srand"] {
+            let src = format!("BEGIN {{ print {fn_name}(1) }}");
+            let want = format!("awk: function '{fn_name}()' is not implemented\n");
+            eq(&src, &caps, (2, "", &want))?;
+        }
+        // Pool stays bounded across repeated string builtin calls.
+        let budget = Budget::root(crate::mem::LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
+        let src = b"BEGIN { s=\"a1b2\"; for(i=0;i<500;i++) { t=tolower(toupper(substr(gensub(/[0-9]/,\"X\",\"g\",s),1,4))); n=split(t,a,\"\"); m=match(t,/X/); } print n,m }";
+        let (code, out, err) = run_sources(src, &[], &budget, &caps);
+        if (code, out.as_slice(), err.as_slice()) != (0, b"4 2\n", b"") {
+            return Err(format!("loop failed: {code} {out:?} {err:?}"));
+        }
+        Ok(())
+    }
+
 }
