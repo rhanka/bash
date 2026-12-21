@@ -3,7 +3,7 @@ use super::super::super::query::{Args, Program};
 use super::super::super::value::{Value, Values};
 use super::super::{Eval, Meter, QueryFail};
 use super::{arg_at, Builtin};
-use crate::num::{f64_floor, ldexp_f64, ln_f64, log2_f64, pow_f64};
+use crate::num::{f64_floor, ldexp_f64, ln_f64, log2_f64, pow_f64, sqrt_f64};
 
 fn log_val(n: f64) -> f64 {
     if n.is_nan() || n < 0.0 { f64::NAN }
@@ -48,7 +48,7 @@ impl Eval {
             IsNan => self.emit(Value::Bool(matches!(input, Value::Num(n) if n.is_nan()))),
             IsNormal => self.emit(Value::Bool(matches!(input, Value::Num(n) if n.is_finite() && n != 0.0))),
             Floor => self.emit(match input { Value::Num(n) => Value::Num(f64_floor(n)), _ => Value::Null }),
-            Sqrt => self.emit(match input { Value::Num(n) => Value::Num(n.sqrt()), _ => Value::Null }),
+            Sqrt => self.emit(match input { Value::Num(n) => Value::Num(sqrt_f64(n)), _ => Value::Null }),
             Log => self.emit(match input { Value::Num(n) => Value::Num(log_val(n)), _ => Value::Null }),
             Frexp => {
                 let v = match input { Value::Num(n) => frexp_val(values, n, meter)?, _ => Value::Null };

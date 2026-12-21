@@ -9,7 +9,9 @@ use super::{
 use crate::format::{format_awk_printf, AwkArg, FormatLimitKind};
 use crate::limits::{Resolved, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_FILE_DESC, I_FS_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBytes, KChunks, KVec, MemError};
-use crate::num::{exp_f64, f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict, pow_f64};
+use crate::num::{f64_to_js_text, f64_trunc, next_utf8_recovery, parse_f64_prefix, parse_f64_strict, pow_f64};
+#[cfg(test)]
+use crate::num::exp_f64;
 use crate::regex::{CompiledRegex, MatchError};
 use crate::util::{bytes_in, Env};
 use core::cmp::Ordering;

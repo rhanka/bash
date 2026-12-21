@@ -57,8 +57,8 @@ pub(crate) fn pow_f64(base: f64, exp: f64) -> f64 {
     if base < 0.0 { return if base.is_infinite() && exp > 0.0 { f64::INFINITY } else if base.is_infinite() { 0.0 } else { f64::NAN }; }
     if base.is_infinite() { return if exp > 0.0 { f64::INFINITY } else { 0.0 }; }
     if exp.is_infinite() { return if (base > 1.0) == (exp > 0.0) { f64::INFINITY } else { 0.0 }; }
-    if exp == 0.5 { return base.sqrt(); }
-    if exp == -0.5 { return 1.0 / base.sqrt(); }
+    if exp == 0.5 { return sqrt_f64(base); }
+    if exp == -0.5 { return 1.0 / sqrt_f64(base); }
     exp_f64(exp * ln_f64(base))
 }
 
@@ -97,4 +97,31 @@ pub(crate) fn ldexp_f64(mut x: f64, exp: f64) -> f64 {
     let mut n = k as i32;
     while n < -1022 { x *= f64::from_bits(((-1022 + 1023) as u64) << 52); n += 1022; }
     x * f64::from_bits(((n + 1023) as u64) << 52) * frac
+}
+
+/// Correctly rounded IEEE-754 `f64` square root without `libm`.
+pub(crate) fn sqrt_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 { return f64::NAN; }
+    if x == 0.0 || x.is_infinite() { return x; }
+    let bits = x.to_bits();
+    let mut exp = ((bits >> 52) & 0x7ff) as i32;
+    let mut sig = (bits & ((1u64 << 52) - 1)) as u128;
+    if exp == 0 {
+        exp = 1;
+        while (sig & (1u128 << 52)) == 0 { sig <<= 1; exp -= 1; }
+    } else { sig |= 1u128 << 52; }
+    exp -= 1023;
+    if (exp & 1) != 0 { sig <<= 1; exp -= 1; }
+    let (mut n, mut q, mut bit) = (sig << 54, 0u128, 1u128 << 108);
+    while bit > n { bit >>= 2; }
+    while bit != 0 {
+        if n >= q + bit { n -= q + bit; q = (q >> 1) + bit; } else { q >>= 1; }
+        bit >>= 2;
+    }
+    let round = (q & 1) != 0;
+    let mut mant = q >> 1;
+    if round && (n != 0 || (mant & 1) != 0) { mant += 1; }
+    let mut out_exp = (exp >> 1) + 1023;
+    if mant >= (1u128 << 53) { mant >>= 1; out_exp += 1; }
+    f64::from_bits(((out_exp as u64) << 52) | ((mant as u64) & ((1u64 << 52) - 1)))
 }
