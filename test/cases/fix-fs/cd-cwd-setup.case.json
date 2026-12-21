@@ -1,0 +1,17 @@
+{
+  "id": "fix-fs/cd-cwd-setup",
+  "title": "cd, pwd, OLDPWD, cd -, CDPATH, pushd/popd and Not a directory with explicit cwd",
+  "tags": ["fix-fs"],
+  "capture": { "fs": false },
+  "cwd": "/workspace",
+  "files": {
+    "/workspace/README.md": "# hi\n",
+    "/workspace/src/app.js": "console.log(1);\n"
+  },
+  "steps": [
+    { "script": "mkdir -p foo && cd foo && pwd && cd - && echo \"$PWD|$OLDPWD\"" },
+    { "script": "cd src && cd -P . && pwd && CDPATH=/workspace cd src && pwd" },
+    { "script": "pushd src >/dev/null && pwd && popd >/dev/null && pwd" },
+    { "script": "cd missing; echo \"a=$?\"; pushd missing; echo \"b=$?\"; cd README.md; echo \"c=$?\"; pushd README.md; echo \"d=$?\"" }
+  ]
+}

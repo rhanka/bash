@@ -35,6 +35,9 @@ test("native timing and wasm allocator builds reject an outdated Cargo.lock", ()
   writeFileSync(join(cwd, "kernel", "src", "lib.rs"), "");
   mkdirSync(join(cwd, "kernel", "tests"));
   writeFileSync(join(cwd, "kernel", "tests", "perf.rs"), "");
+  // The manifest declares every test target explicitly; each declared target needs its file to exist
+  // or cargo rejects the manifest before the --locked check runs.
+  writeFileSync(join(cwd, "kernel", "tests", "ceiling.rs"), "");
   const lock = join(cwd, "Cargo.lock");
   const stale = "version = 4\n";
   const commands = [
