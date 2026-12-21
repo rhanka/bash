@@ -729,17 +729,132 @@ impl Fiber {
         Ok(())
     }
 
-    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
+    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, flags: &DeclFlags) -> Result<(), Fail> {
         match kind {
             DeclKind::Local => {
                 self.print_locals()?;
                 self.last_exit = 0;
             }
             DeclKind::Declare | DeclKind::Typeset => {
-                // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
-                self.last_exit = 0;
+                if flags.print_mode() != 0 {
+                    self.exec_print(flags, &[])?;
+                } else if flags.assoc {
+                    self.print_array_kind(true)?;
+                    self.last_exit = 0;
+                } else if flags.indexed {
+                    self.print_array_kind(false)?;
+                    self.last_exit = 0;
+                } else {
+                    self.print_bare_scalars()?;
+                    self.last_exit = 0;
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Bare `export`/`readonly` listing: formatted env scalars with the builtin's attribute.
+    pub(super) fn print_legacy_listing(&mut self, readonly: bool) -> Result<(), Fail> {
+        let names = self.decl_candidates()?;
+        for name in names.iter() {
+            if self.arrays.arrays.contains_key(name.as_slice()) {
+                continue;
+            }
+            let pass = if readonly {
+                self.arrays.has_attr(name, VarAttrs::READONLY)
+            } else {
+                self.env.get(name).is_some_and(|e| e.exported) || self.arrays.has_attr(name, VarAttrs::EXPORTED)
+            };
+            if pass {
+                if let Some(line) = self.fmt_decl(name)? {
+                    self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+                }
+            }
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
+    /// Sorted names of every defined function (shipped table plus bc2 definitions).
+    fn func_names(&mut self) -> Result<KVec<KBytes>, Fail> {
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for name in self.vm.functions.keys() {
+            names.try_push(bytes_in(name, &self.scratch)?)?;
+        }
+        #[cfg(feature = "bc2")]
+        self.bc_fn_names(&mut names)?;
+        self.charge_work(1 + (names.len() as u64 * (1 + u64::from((names.len().max(1) as u64).ilog2()))) / 16)?;
+        Self::sort_kbytes(names.as_mut_slice());
+        let mut uniq: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for name in names.iter() {
+            if uniq.last().is_none_or(|last| last.as_slice() != name.as_slice()) {
+                uniq.try_push(bytes_in(name, &self.scratch)?)?;
+            }
+        }
+        Ok(uniq)
+    }
+
+    fn is_func(&self, name: &[u8]) -> bool {
+        self.vm.functions.contains_key(name)
+            || { #[cfg(feature = "bc2")] { self.bc_fn(name).is_some() } #[cfg(not(feature = "bc2"))] { false } }
+    }
+
+    /// Prints one `-p`/`-f`/`-F` operand; `true` when missing (the `-p` diagnostic is emitted here).
+    pub(super) fn print_operand(&mut self, mode: u8, op: &[u8]) -> Result<bool, Fail> {
+        match mode {
+            3 => {
+                if self.is_func(op) {
+                    self.write_parts(Chan::Stdout, &[op, b"\n"])?;
+                    Ok(false)
+                } else {
+                    Ok(true)
+                }
+            }
+            2 => Ok(!self.is_func(op)),
+            _ => match self.fmt_decl(op)? {
+                Some(line) => {
+                    self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+                    Ok(false)
+                }
+                None => {
+                    self.diag(&[b"declare: ", op, b": not found"], 1)?;
+                    Ok(true)
+                }
+            },
+        }
+    }
+
+    /// `declare -p`/`-f`/`-F` with already-expanded operands (empty: the full listing).
+    pub(super) fn exec_print(&mut self, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
+        let mode = flags.print_mode();
+        if operands.is_empty() {
+            match mode {
+                3 => {
+                    for name in self.func_names()?.iter() {
+                        self.write_parts(Chan::Stdout, &[b"declare -f ", name, b"\n"])?;
+                    }
+                }
+                2 => {
+                    for name in self.func_names()?.iter() {
+                        self.write_parts(Chan::Stdout, &[name, b" ()\n{\n    # function body\n}\n"])?;
+                    }
+                }
+                _ => {
+                    let names = self.decl_candidates()?;
+                    self.print_filtered(flags, &names)?;
+                }
+            }
+            self.last_exit = 0;
+            return Ok(());
+        }
+        let mut sticky = 0;
+        for op in operands {
+            self.last_exit = 0;
+            if self.print_operand(mode, op.as_slice())? {
+                sticky = 1;
+            }
+        }
+        self.last_exit = sticky;
         Ok(())
     }
 
