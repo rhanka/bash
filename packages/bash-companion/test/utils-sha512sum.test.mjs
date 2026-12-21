@@ -35,12 +35,11 @@ test("sha512sum -c verifies standard, binary, BSD tag, and escaped lists", async
   assert.equal(r.exitCode, 0);
   assert.equal(r.stderr, "");
   assert.equal(r.stdout, "abc: OK\nempty: OK\nmulti: OK\na\\b: OK\n");
-  const q = await b.exec("sha512sum -c --quiet sums.txt");
-  assert.equal(q.exitCode, 0);
-  assert.equal(q.stdout, "");
-  const s = await b.exec("sha512sum -c --status sums.txt");
-  assert.equal(s.exitCode, 0);
-  assert.equal(s.stdout, "");
+  for (const flag of ["--quiet", "--status"]) {
+    const q = await b.exec(`sha512sum -c ${flag} sums.txt`);
+    assert.equal(q.exitCode, 0);
+    assert.equal(q.stdout, "");
+  }
 });
 
 test("sha512sum -c handles mismatch, malformed, missing, --strict, -w, --ignore-missing", async () => {
@@ -66,8 +65,7 @@ test("sha512sum -c handles mismatch, malformed, missing, --strict, -w, --ignore-
   assert.equal(w.exitCode, 0);
   assert.match(w.stderr, /bad: 1: improperly formatted SHA512 checksum line/);
   assert.match(w.stderr, /WARNING: 1 line is improperly formatted/);
-  const str = await b.exec("sha512sum -c --strict bad");
-  assert.equal(str.exitCode, 1);
+  assert.equal((await b.exec("sha512sum -c --strict bad")).exitCode, 1);
   const im = await b.exec("sha512sum -c --ignore-missing miss");
   assert.equal(im.exitCode, 0);
   assert.equal(im.stdout, "ok: OK\n");
@@ -85,11 +83,8 @@ test("sha512sum reports errors for invalid options, conflicts, and bad paths", a
   assert.equal((await b.exec("sha512sum nope")).exitCode, 1);
   assert.match((await b.exec("sha512sum nope")).stderr, /No such file or directory/);
   assert.match((await b.exec("sha512sum sub")).stderr, /Is a directory/);
-  assert.equal((await b.exec("sha512sum --unknown")).exitCode, 1);
-  assert.equal((await b.exec("sha512sum -Z")).exitCode, 1);
-  assert.equal((await b.exec("sha512sum --tag -t f")).exitCode, 1);
-  assert.equal((await b.exec("sha512sum --tag -c f")).exitCode, 1);
-  assert.equal((await b.exec("sha512sum -c -b f")).exitCode, 1);
+  for (const args of ["--unknown", "-Z", "--tag -t f", "--tag -c f", "-c -b f"])
+    assert.equal((await b.exec(`sha512sum ${args}`)).exitCode, 1, args);
   for (const flag of ["--quiet", "--status", "--strict", "-w", "--ignore-missing"]) {
     const r = await b.exec(`sha512sum ${flag} f`);
     assert.equal(r.exitCode, 1, flag);

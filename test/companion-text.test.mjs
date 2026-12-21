@@ -13,8 +13,7 @@ test("sha512sum and bc register as lazy untrusted descriptors", () => {
     assert.equal(typeof cmd.load, "function");
     assert.equal("execute" in cmd, false);
   }
-  const eager = utilCommands({ include: TEXT_UTILS, eager: true });
-  for (const cmd of eager) {
+  for (const cmd of utilCommands({ include: TEXT_UTILS, eager: true })) {
     assert.equal(cmd.trusted, false);
     assert.equal(typeof cmd.execute, "function");
   }
@@ -23,14 +22,7 @@ test("sha512sum and bc register as lazy untrusted descriptors", () => {
 test("sha512sum and bc defer load until first execution", async () => {
   const cmds = utilCommands({ include: TEXT_UTILS });
   const loads = { sha512sum: 0, bc: 0 };
-  const spied = cmds.map((c) => ({
-    name: c.name,
-    trusted: c.trusted,
-    load: async () => {
-      loads[c.name]++;
-      return c.load();
-    },
-  }));
+  const spied = cmds.map((c) => ({ name: c.name, trusted: c.trusted, load: async () => (loads[c.name]++, c.load()) }));
   const b = new Bash({ customCommands: spied });
   assert.equal((await b.exec("echo idle")).stdout, "idle\n");
   assert.deepEqual(loads, { sha512sum: 0, bc: 0 });
