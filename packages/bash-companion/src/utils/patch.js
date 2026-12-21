@@ -56,8 +56,29 @@ function parseOpts(args) {
 }
 
 const inside = (base, p) => p === base || p.startsWith(base === "/" ? "/" : `${base}/`);
+const badPath = (base, p) => isDangerousPath(p) || !inside(base, normalizePath(base, p));
 const readOpt = async (fs, p) => fs.readFileBuffer(p).then((b) => ({ ok: true, text: bytesToLatin1(b) }), (e) => ({ ok: false, error: e }));
 const ensureParent = async (fs, p) => { const d = dirname(p); if (d !== "/") await fs.mkdir(d, { recursive: true }).catch(() => {}); };
+
+async function escapesViaSymlink(fs, base, absPath) {
+  if (!inside(base, absPath)) return true;
+  const rel = absPath === base ? "" : absPath.slice(base === "/" ? 1 : base.length + 1);
+  if (!rel) return false;
+  const realBase = await fs.realpath(base).catch(() => base);
+  let cur = base;
+  for (const part of rel.split("/")) {
+    cur = cur === "/" ? `/${part}` : `${cur}/${part}`;
+    const lst = await fs.lstat(cur).catch(() => null);
+    if (!lst) break;
+    if (lst.isSymbolicLink) {
+      const link = await fs.readlink(cur).catch(() => null);
+      if (link === null || !inside(base, normalizePath(dirname(cur), link))) return true;
+      const rp = await fs.realpath(cur).catch(() => null);
+      if (rp !== null && !inside(realBase, rp)) return true;
+    }
+  }
+  return false;
+}
 
 function missingMsg(fp, strip, target, opts) {
   const hint = strip === null ? "Perhaps you should have used the -p or --strip option?" : "Perhaps you used the wrong -p or --strip option?";
@@ -68,11 +89,11 @@ function missingMsg(fp, strip, target, opts) {
 async function resolveTarget(fs, baseDir, fp, opts) {
   const oldS = stripPath(fp.oldName, opts.strip), newS = stripPath(fp.newName, opts.strip);
   const isCreate = oldS === null && newS !== null, isDelete = newS === null && oldS !== null;
-  if (opts.origFile !== null) return { target: opts.origFile, isCreate, isDelete, dangerous: false };
+  if (opts.origFile !== null) return { target: opts.origFile, isCreate, isDelete, dangerous: badPath(baseDir, opts.origFile) };
   if (isCreate) return { target: newS, isCreate, isDelete, dangerous: isDangerousPath(newS) };
   if (isDelete) return { target: oldS, isCreate, isDelete, dangerous: isDangerousPath(oldS) };
-  if (oldS && !isDangerousPath(oldS) && (await fs.exists(normalizePath(baseDir, oldS)).catch(() => false))) return { target: oldS, isCreate, isDelete, dangerous: false };
-  if (newS && !isDangerousPath(newS) && (await fs.exists(normalizePath(baseDir, newS)).catch(() => false))) return { target: newS, isCreate, isDelete, dangerous: false };
+  if (oldS && !isDangerousPath(oldS) && (await fs.lstat(normalizePath(baseDir, oldS)).catch(() => null))) return { target: oldS, isCreate, isDelete, dangerous: false };
+  if (newS && !isDangerousPath(newS) && (await fs.lstat(normalizePath(baseDir, newS)).catch(() => null))) return { target: newS, isCreate, isDelete, dangerous: false };
   const pick = oldS ?? newS ?? "";
   return { target: pick, isCreate, isDelete, dangerous: isDangerousPath(pick) };
 }
@@ -86,13 +107,26 @@ export async function execPatch(args, ctx) {
   opts.origFile = origFile;
   const baseDir = opts.dir === null ? ctx.cwd : normalizePath(ctx.cwd, opts.dir);
   if (opts.dir !== null) {
+    if (badPath(ctx.cwd, opts.dir) || (await escapesViaSymlink(ctx.fs, ctx.cwd, baseDir))) {
+      return fatal(`Can't change to directory ${opts.dir} : Permission denied`);
+    }
     const st = await ctx.fs.stat(baseDir).catch((e) => ({ error: e }));
     if (st.error || !st.isDirectory) return fatal(`Can't change to directory ${opts.dir} : ${st.error ? errnoText(st.error) : "Not a directory"}`);
+  }
+  if (opts.output !== null && (badPath(baseDir, opts.output) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, opts.output))))) {
+    return fatal(`Can't create file ${opts.output} : Invalid cross-device link`);
+  }
+  if (opts.reject !== null && opts.reject !== "-" && (badPath(baseDir, opts.reject) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, opts.reject))))) {
+    return fatal(`Can't create file ${opts.reject} : Invalid cross-device link`);
   }
   const inFile = opts.input ?? patchFile;
   let patchText = ctx.stdin;
   if (inFile !== null && inFile !== "-") {
-    const r = await readOpt(ctx.fs, normalizePath(baseDir, inFile));
+    const absIn = normalizePath(baseDir, inFile);
+    if (badPath(baseDir, inFile) || (await escapesViaSymlink(ctx.fs, baseDir, absIn))) {
+      return fatal(`Can't open patch file ${inFile} : Permission denied`);
+    }
+    const r = await readOpt(ctx.fs, absIn);
     if (!r.ok) return fatal(`Can't open patch file ${inFile} : ${errnoText(r.error)}`);
     patchText = r.text;
   }
@@ -111,8 +145,8 @@ export async function execPatch(args, ctx) {
       if (!opts.silent) stdout += `${opts.dryRun ? "checking" : "patching"} file ${outName}${opts.output ? ` (read from ${target})` : ""}\n`;
       return out(stdout, `patch: **** malformed patch at line ${fp.malformed.lineNo}: ${fp.malformed.text}\n\n`, 2);
     }
-    if (dangerous || (opts.origFile === null && !inside(baseDir, absTarget))) {
-      stdout += `Ignoring potentially dangerous file name ${target}\n${missingMsg(fp, opts.strip, target, opts)}`;
+    if (dangerous || !inside(baseDir, absTarget) || (await escapesViaSymlink(ctx.fs, baseDir, absTarget))) {
+      stdout += `${target ? `Ignoring potentially dangerous file name ${target}\n` : ""}${missingMsg(fp, opts.strip, target, opts)}`;
       exitCode = Math.max(exitCode, 1); continue;
     }
     const cur = await readOpt(ctx.fs, absTarget);
@@ -137,7 +171,14 @@ export async function execPatch(args, ctx) {
         await ensureParent(ctx.fs, absOut);
         await ctx.fs.writeFile(absOut, latin1ToBytes(res.content));
       }
-      if (saveRej) { const rejAbs = normalizePath(baseDir, rejDisplay); await ensureParent(ctx.fs, rejAbs); await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, res.failed, isCreate ? "/dev/null" : target, isDelete ? "/dev/null" : target))); }
+      if (saveRej) {
+        const rejAbs = normalizePath(baseDir, rejDisplay);
+        if (badPath(baseDir, rejDisplay) || (await escapesViaSymlink(ctx.fs, baseDir, rejAbs))) {
+          return fatal(`Can't create file ${rejDisplay} : Invalid cross-device link`);
+        }
+        await ensureParent(ctx.fs, rejAbs);
+        await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, res.failed, isCreate ? "/dev/null" : target, isDelete ? "/dev/null" : target)));
+      }
     }
     if (res.failed.length > 0) { stdout += formatSummary(res.failed.length, fp.hunks.length, res.ignored, rejDisplay); exitCode = Math.max(exitCode, 1); }
   }

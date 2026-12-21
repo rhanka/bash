@@ -102,10 +102,29 @@ Intentional divergences from GNU bc 1.07.1:
   `-u`, `--dry-run`, `-v`, `--help`; multi-file unified diffs, `/dev/null`
   create/delete, fuzz and offset reporting, `.rej` reject files, `.orig`
   backups on mismatch, exit codes `0`/`1`/`2`.
-- Sandbox path-traversal guard: patch headers resolving outside the working
-  directory (or `-d` directory) or containing `..` / leading `/` after `-p`
-  stripping are rejected with `Ignoring potentially dangerous file name` and
-  never read or write outside the sandbox root.
+- Sandbox path-traversal guard: every path — patch headers and operator options
+  (`-d`, `-i`, `-o`, `-r`, positional `ORIGFILE`/`PATCHFILE`) — must be relative,
+  free of `..`, leading `/`, and NUL bytes, and resolve (including symlink
+  components) within the working directory (for `-d`) or the effective
+  `-d`/working directory (for all other paths). Sentinels `-i -`, positional
+  `-`, and `-r -` remain accepted.
+  - Header paths and positional `ORIGFILE` outside the scope are rejected with
+    exit `1` and `Ignoring potentially dangerous file name` (prefix omitted when
+    the stripped name is empty or both headers are `/dev/null`).
+  - `-d`, `-i`/positional `PATCHFILE`, `-o`, and `-r` outside the scope fail
+    immediately with exit `2` (`patch: **** ...`).
+- Symlinked and non-regular target files are refused without modifying the
+  target, matching GNU patch 2.8 (`File <name> is not a regular file -- refusing
+  to patch`, exit `1`).
+
+Intentional divergences from GNU patch 2.8:
+
+1. Operator paths (`-d`, `-i`, `-o`, `-r`, `ORIGFILE`, `PATCHFILE`) that escape
+   the working/`-d` directory via `..`, leading `/`, or symlinks are refused
+   for sandbox containment even where host GNU patch 2.8 permits them (such as
+   absolute `-o`/`-r`, `-d ..`, or `-i /abs`).
+2. `--version` prints a deterministic one-line string
+   (`GNU patch 2.8 (companion 0.0.0)`).
 
 ## Known differences vs in-kernel wrappers
 
