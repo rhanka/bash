@@ -5,6 +5,7 @@ use super::*;
 mod alias;
 mod alias_err;
 mod alias_unit;
+pub(super) mod arith_parse;
 mod arrays;
 mod brace;
 mod builtins;
