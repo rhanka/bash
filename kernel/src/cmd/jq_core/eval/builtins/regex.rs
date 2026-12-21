@@ -7,7 +7,7 @@ use crate::mem::{Budget, KBytes};
 use crate::regex::{Captures, CompileLimits, CompiledRegex, RegexFlags, RegexMode};
 
 fn parse_flags(bytes: &[u8]) -> (RegexFlags, bool) {
-    let mut f = RegexFlags::default();
+    let mut f = RegexFlags { js_quantifiers: true, ..RegexFlags::default() };
     let mut g = false;
     for &b in bytes {
         match b {
