@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
@@ -8,6 +8,14 @@ import { makeBash, latin1ToBytes } from "./helpers.mjs";
 import { inflateRaw } from "../src/utils/inflate.js";
 
 const TMP_BASE = new URL("../../../tmp", import.meta.url).pathname;
+const qArg = (s) => (/^[A-Za-z0-9_./-]+$/.test(s) ? s : `'${s}'`);
+async function cmpHost(b, cwd, env, args) {
+  const r = await b.exec(["unzip", ...args].map(qArg).join(" "));
+  const h = spawnSync("unzip", args, { cwd, env, encoding: "utf8" });
+  assert.equal(r.exitCode, h.status, args.join(" "));
+  assert.equal(r.stdout, h.stdout, `stdout: ${args.join(" ")}`);
+  assert.equal(r.stderr, h.stderr, `stderr: ${args.join(" ")}`);
+}
 
 function buildFixture(t) {
   mkdirSync(TMP_BASE, { recursive: true });
@@ -112,19 +120,10 @@ test("pure-JS inflateRaw handles stored, fixed, and dynamic deflate blocks and e
     globalThis.DecompressionStream = prev;
   }
   const enc = new TextEncoder();
-  const cases = [
-    new Uint8Array(0),
-    enc.encode("hi"),
-    enc.encode("The quick brown fox jumps over the lazy dog. ".repeat(30)),
-    Uint8Array.from({ length: 1024 }, (_, i) => (i * 37) & 0xff),
-  ];
-  for (const data of cases) {
-    const comp = new Uint8Array(deflateRawSync(data));
-    assert.deepEqual(inflateRaw(comp, Math.max(data.length, 16)), data);
+  for (const data of [new Uint8Array(0), enc.encode("hi"), enc.encode("The quick brown fox jumps over the lazy dog. ".repeat(30)), Uint8Array.from({ length: 1024 }, (_, i) => (i * 37) & 0xff)]) {
+    assert.deepEqual(inflateRaw(new Uint8Array(deflateRawSync(data)), Math.max(data.length, 16)), data);
   }
-  const big = new Uint8Array(5000).fill(0x41);
-  const compBig = new Uint8Array(deflateRawSync(big));
-  assert.throws(() => inflateRaw(compBig, 100), (e) => e.exitCode === 50);
+  assert.throws(() => inflateRaw(new Uint8Array(deflateRawSync(new Uint8Array(5000).fill(0x41))), 100), (e) => e.exitCode === 50);
   assert.throws(() => inflateRaw(new Uint8Array([0xff, 0xff]), 100), (e) => e.exitCode === 2);
 });
 
@@ -136,52 +135,52 @@ test("unzip matches host UnZip 6.00 logs, -t/-tq summaries, and error paths byte
   execFileSync("zip", ["-q", "-X", "-9", dirZip, "sub/b.txt"], { cwd: src, env: f.env });
   writeFileSync(join(f.dir, "not.zip"), "not a zip");
   mkdirSync(join(f.dir, "adir.zip"));
-  const b = makeBash({
-    files: {
-      "sample.zip": f.zipBytes,
-      "withdir.zip": new Uint8Array(readFileSync(dirZip)),
-      "not.zip": "not a zip",
-    },
-  });
+  const b = makeBash({ files: { "sample.zip": f.zipBytes, "withdir.zip": new Uint8Array(readFileSync(dirZip)), "not.zip": "not a zip" } });
   await b.exec("mkdir adir.zip");
-  const { spawnSync } = await import("node:child_process");
-  const q = (s) => (/^[A-Za-z0-9_./-]+$/.test(s) ? s : `'${s}'`);
-  const check = async (args) => {
-    const r = await b.exec(["unzip", ...args].map(q).join(" "));
-    const h = spawnSync("unzip", args, { cwd: f.dir, env: f.env, encoding: "utf8" });
-    assert.equal(r.exitCode, h.status, args.join(" "));
-    assert.equal(r.stdout, h.stdout, `stdout: ${args.join(" ")}`);
-    assert.equal(r.stderr, h.stderr, `stderr: ${args.join(" ")}`);
-  };
-  await check(["-d", "o1", "sample.zip"]);
-  await check(["-d", "o2", "withdir.zip"]);
-  await check(["-n", "-d", "o1", "sample.zip", "a.txt"]);
-  await check(["-o", "-d", "o1", "sample.zip", "a.txt"]);
-  await check(["-t", "sample.zip"]);
-  await check(["-t", "sample.zip", "a.txt"]);
-  await check(["-t", "withdir.zip", "sub/", "a.txt"]);
-  await check(["-t", "sample.zip", "-x", "a.txt"]);
-  await check(["-tq", "sample.zip"]);
-  await check(["-tq", "sample.zip", "a.txt"]);
-  await check(["-t", "sample.zip", "*.none"]);
-  await check(["-tq", "sample.zip", "*.none"]);
-  await check(["-t", "sample.zip", "-x", "*"]);
-  await check(["-d", "o1", "sample.zip", "*.none"]);
-  await check(["-qd", "o1", "sample.zip", "*.none"]);
-  await check(["-d", "o3", "sample.zip", "a.txt", "*.none"]);
-  await check(["-d", "o3", "sample.zip", "-x", "*"]);
-  await check(["-p", "sample.zip", "*.none"]);
-  await check(["-l", "sample.zip", "*.none"]);
-  await check(["-lq", "sample.zip", "*.none"]);
-  await check(["nope.zip"]);
-  await check(["adir.zip"]);
-  await check(["-x", "nope"]);
-  await check(["-d"]);
-  await check(["-d", "o4", "not.zip"]);
-  await check(["-q", "not.zip"]);
-  await check(["-t", "not.zip"]);
-  await check(["-p", "not.zip"]);
-  await check(["-l", "sample.zip", "[]a]"]);
+  for (const args of [
+    ["-d", "o1", "sample.zip"], ["-d", "o2", "withdir.zip"], ["-n", "-d", "o1", "sample.zip", "a.txt"], ["-o", "-d", "o1", "sample.zip", "a.txt"],
+    ["-t", "sample.zip"], ["-t", "sample.zip", "a.txt"], ["-t", "withdir.zip", "sub/", "a.txt"], ["-t", "sample.zip", "-x", "a.txt"],
+    ["-tq", "sample.zip"], ["-tq", "sample.zip", "a.txt"], ["-t", "sample.zip", "*.none"], ["-tq", "sample.zip", "*.none"], ["-t", "sample.zip", "-x", "*"],
+    ["-d", "o1", "sample.zip", "*.none"], ["-qd", "o1", "sample.zip", "*.none"], ["-d", "o3", "sample.zip", "a.txt", "*.none"], ["-d", "o3", "sample.zip", "-x", "*"],
+    ["-p", "sample.zip", "*.none"], ["-l", "sample.zip", "*.none"], ["-lq", "sample.zip", "*.none"],
+    ["nope.zip"], ["adir.zip"], ["-x", "nope"], ["-d"], ["-d", "o4", "not.zip"], ["-q", "not.zip"], ["-t", "not.zip"], ["-p", "not.zip"], ["-l", "sample.zip", "[]a]"],
+  ]) await cmpHost(b, f.dir, f.env, args);
+});
+
+test("unzip B1: empty archive matches host warning and exit 1 in all modes", async (t) => {
+  const f = buildFixture(t);
+  const eocd = new Uint8Array(22);
+  new DataView(eocd.buffer).setUint32(0, 0x06054b50, true);
+  writeFileSync(join(f.dir, "empty.zip"), eocd);
+  const b = makeBash({ files: { "empty.zip": eocd } });
+  for (const args of [["-l", "empty.zip"], ["-lq", "empty.zip"], ["-t", "empty.zip"], ["-tq", "empty.zip"], ["-p", "empty.zip"], ["-pq", "empty.zip"], ["empty.zip"], ["-q", "empty.zip"], ["-d", "eout", "empty.zip"], ["-l", "empty.zip", "a"], ["-t", "empty.zip", "a"]]) await cmpHost(b, f.dir, f.env, args);
+  assert.equal((await b.exec("test -e eout")).exitCode, 1);
+});
+
+test("unzip B2: -d refuses missing parents like host and rejects symlink parents", async (t) => {
+  const f = buildFixture(t);
+  writeFileSync(join(f.dir, "afile"), "x");
+  mkdirSync(join(f.dir, "exist"));
+  const b = makeBash({ files: { "sample.zip": f.zipBytes, "afile": "x" } });
+  await b.exec("mkdir exist outside && ln -s outside symp");
+  for (const args of [["-d", "deep/nested/dir", "sample.zip"], ["-q", "-d", "deep/nested/dir", "sample.zip"], ["-d", "deep/nested/dir/", "sample.zip"], ["-d", "exist/child", "sample.zip"], ["-d", "exist/a/b", "sample.zip"], ["-d", "afile", "sample.zip"], ["-d", "afile/child", "sample.zip"]]) await cmpHost(b, f.dir, f.env, args);
+  assert.equal((await b.exec("test -e deep")).exitCode, 1);
+  assert.equal((await b.exec("unzip -d symp/child sample.zip")).exitCode, 2);
+});
+
+test("unzip B3: file over existing directory matches host for -n, -o, and default exit 1", async (t) => {
+  const f = buildFixture(t);
+  const d3 = join(f.dir, "b3");
+  mkdirSync(join(d3, "a.txt"), { recursive: true });
+  writeFileSync(join(d3, "s.zip"), f.zipBytes);
+  const b3 = makeBash({ files: { "s.zip": f.zipBytes } });
+  await b3.exec("mkdir a.txt");
+  for (const args of [["-n", "s.zip", "a.txt"], ["-qn", "s.zip", "a.txt"], ["-o", "s.zip", "a.txt"], ["-qo", "s.zip", "a.txt"], ["-o", "s.zip", "a.txt", "skip.log"]]) await cmpHost(b3, d3, f.env, args);
+  assert.equal((await b3.exec("test -d a.txt && test -f skip.log")).exitCode, 0);
+  const rDef = await b3.exec("unzip s.zip a.txt");
+  assert.equal(rDef.exitCode, 1);
+  assert.match(rDef.stderr, /exists; use -o to overwrite or -n to skip/);
+  assert.equal((await b3.exec("test -d a.txt")).exitCode, 0);
 });
 
 test("unzip -p API edge keeps 200 KiB random binary bytes exact", async (t) => {
