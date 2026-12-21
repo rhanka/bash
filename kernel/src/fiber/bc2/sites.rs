@@ -428,42 +428,132 @@ impl<'a, 'w> Ctx<'a, 'w> {
         while pd > 0 { self.d_pop(); pd -= 1; }
         Ok((closed, bad_k))
     }
-    fn scan_param(&mut self, dq: bool, st: &mut Fold, lim: usize) -> R<()> {
-        let (start, has_len, has_bang) = (self.pos, self.peek() == Some(b'#'), self.peek() == Some(b'!'));
-        let (mut brk_opq, mut bang_arr, mut ne) = (false, false, start);
-        if has_len || has_bang { self.bump(); }
-        let name_start = self.pos;
-        if self.peek().is_some_and(|c| b" \t\n%".contains(&c)) { self.word_opq = true; }
-        while self.pos < lim {
-            self.cp(self.pos)?;
-            let b = self.peek().unwrap_or(0);
-            if b == b'}' { self.bump(); ne = self.pos.saturating_sub(1); return self.finish_param(dq, st, start, ne, brk_opq, false); }
-            if b == b'[' {
-                self.bump(); let (ss, mut bd) = (self.pos, 1u32);
-                while self.pos < lim && bd > 0 { self.cp(self.pos)?; match self.peek().unwrap_or(0) { b'[' => { bd += 1; self.bump(); } b']' => { bd -= 1; self.bump(); } _ => self.bump_u() } }
-                if has_bang && matches!(sl(self.src, ss, self.pos.saturating_sub(1)), b"@" | b"*") { bang_arr = true; } else { brk_opq = true; }
-                continue;
-            }
-            if b":-=?+#%/^,@~".contains(&b) {
-                if bang_arr { brk_opq = true; }
-                if has_len && self.pos > name_start && b == b':' { self.word_opq = true; }
-                else if has_len && self.pos > name_start && b"-=?+/^,%~".contains(&b) { return Err(E_SYN); }
-                ne = self.pos; break;
-            }
-            if b == b'!' && self.pos > name_start { return Err(E_SYN); }
+    fn scan_param_name_at(&mut self, lim: usize) -> R<(usize, bool)> {
+        let start = self.pos;
+        let Some(first) = self.peek() else { return Ok((start, false)); };
+        if ident_start(first) {
             self.bump();
+            while self.peek().is_some_and(is_idb) { self.cp(self.pos)?; self.bump(); }
+            if self.peek() == Some(b'[') {
+                let (sv, mut d) = (self.pos, 1u32);
+                self.bump();
+                while self.pos < lim && d > 0 {
+                    self.cp(self.pos)?;
+                    match self.peek().unwrap_or(0) {
+                        b'\\' if self.pos + 1 < lim => { self.bump(); self.bump(); }
+                        b'[' => { d += 1; self.bump(); }
+                        b']' => { d -= 1; self.bump(); }
+                        _ => self.bump_u(),
+                    }
+                }
+                if d == 0 {
+                    if self.peek() == Some(b'[') { return Ok((self.pos, true)); }
+                } else { self.pos = sv; }
+            }
+            return Ok((self.pos, false));
         }
-        if ne == start { ne = self.pos; }
+        if first.is_ascii_digit() {
+            self.bump();
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) { self.cp(self.pos)?; self.bump(); }
+            return Ok((self.pos, false));
+        }
+        if b"?$!#@*-".contains(&first) { self.bump(); return Ok((self.pos, false)); }
+        Ok((start, false))
+    }
+    fn skip_param_bad(&mut self, lim: usize) -> R<()> {
         let mut d = 1u32;
-        let (mut rb_te, mut rb_last) = (0usize, 0usize);
-        if ne > name_start && !has_bang && self.peek() == Some(b'@') && !(self.peek_at(1).is_some_and(|c| b"QEAaKkUuL".contains(&c)) && self.peek_at(2) == Some(b'}')) { self.word_opq = true; }
         while self.pos < lim && d > 0 {
             self.cp(self.pos)?;
             match self.peek().unwrap_or(0) {
-                b'}' => { self.bump(); d -= 1; } b'{' => { d += 1; self.bump(); } b'\\' => { self.bump(); self.bump(); }
+                b'}' => { self.bump(); d -= 1; }
+                b'{' => { d += 1; self.bump(); }
+                b'\\' => { self.bump(); if self.pos < lim { self.bump(); } }
+                b'\'' => { self.bump(); while self.pos < lim { self.cp(self.pos)?; if self.bump() == Some(b'\'') { break; } } }
+                b'"' => { let q0 = self.pos; self.pos = skip_q(self.src, q0 + 1, lim, b'"'); self.charge((self.pos.saturating_sub(q0) as u64).div_ceil(32))?; self.next_cp = self.next_cp.max(self.pos); }
+                _ => self.bump_u(),
+            }
+        }
+        if d != 0 { return Err(E_SYN); }
+        Ok(())
+    }
+    fn scan_param(&mut self, dq: bool, st: &mut Fold, lim: usize) -> R<()> {
+        let mut bang_d = 0u32;
+        let r = self.scan_param_inner(dq, st, lim, &mut bang_d);
+        while bang_d > 0 { self.d_pop(); bang_d -= 1; }
+        r
+    }
+    fn scan_param_inner(&mut self, dq: bool, st: &mut Fold, lim: usize, bang_d: &mut u32) -> R<()> {
+        let (mut has_len, mut has_bang) = (false, false);
+        loop {
+            let start = self.pos;
+            if self.peek() == Some(b'}') { self.bump(); return self.finish_param(dq, st, start, start, false, has_bang); }
+            if self.peek() == Some(b'#') {
+                self.bump();
+                if self.peek() == Some(b'}') { self.bump(); return self.finish_param(dq, st, start, start + 1, false, has_bang); }
+                has_len = true; break;
+            }
+            if self.peek() == Some(b'!') {
+                self.bump();
+                if self.peek() == Some(b'}') { self.bump(); return self.finish_param(dq, st, start, start + 1, false, has_bang); }
+                let rstart = self.pos;
+                if self.peek().is_some_and(ident_start) {
+                    let mut i = rstart + 1;
+                    while i < lim && self.src.get(i).is_some_and(|&b| is_idb(b)) { i += 1; }
+                    let tail = sl(self.src, i, lim);
+                    let is_keys = matches!(tail, [b'[', b'@' | b'*', b']', b'}', ..]);
+                    let is_pfx = matches!(tail, [b'@' | b'*', b'}', ..]);
+                    if is_keys || is_pfx {
+                        let end = i + if is_keys { 3 } else { 1 };
+                        self.charge((end.saturating_sub(rstart) as u64).div_ceil(32))?;
+                        self.pos = end + 1; self.next_cp = self.next_cp.max(self.pos);
+                        return self.finish_param(dq, st, rstart, end, false, true);
+                    }
+                }
+                self.cp(self.pos)?; self.d_push()?; *bang_d += 1; has_bang = true; continue;
+            }
+            break;
+        }
+        let start = self.pos;
+        let (ne, multi) = self.scan_param_name_at(lim)?;
+        let brk_opq = sl(self.src, start, ne).contains(&b'[');
+        if ne == start || multi { self.skip_param_bad(lim)?; return self.finish_param(dq, st, start, ne, true, true); }
+        let b = self.peek().unwrap_or(0);
+        if b == b'}' { self.bump(); return self.finish_param(dq, st, start, ne, brk_opq, has_len || has_bang); }
+        if has_len {
+            if b == b':' { self.skip_param_bad(lim)?; return self.finish_param(dq, st, start, ne, true, true); }
+            return Err(E_SYN);
+        }
+        if b == b'!' { return Err(E_SYN); }
+        let (mut is_word_op, mut is_repl) = (false, false);
+        match b {
+            b':' if self.peek_at(1).is_some_and(|c| b"-=+?".contains(&c)) => { self.bump(); self.bump(); is_word_op = true; }
+            b'-' | b'=' | b'+' | b'?' => { self.bump(); is_word_op = true; }
+            b'#' | b'%' | b'^' | b',' | b'~' => { self.bump(); if self.peek() == Some(b) { self.bump(); } is_word_op = true; }
+            b':' => { self.bump(); }
+            b'/' => { self.bump(); if self.peek().is_some_and(|c| b"/#%".contains(&c)) { self.bump(); } is_word_op = true; is_repl = true; }
+            b'@' if self.peek_at(1).is_some_and(|c| b"QEAaKkUuLP".contains(&c)) && self.peek_at(2) == Some(b'}') => {
+                let op = self.peek_at(1).unwrap_or(0);
+                self.bump(); self.bump(); self.bump();
+                return self.finish_param(dq, st, start, ne, brk_opq || op == b'P', true);
+            }
+            _ => { self.skip_param_bad(lim)?; return self.finish_param(dq, st, start, ne, true, true); }
+        }
+        let saved_opq = core::mem::take(&mut self.word_opq);
+        let (mut word_s, mut brk_d, mut d) = (self.pos, 0u32, 1u32);
+        let (mut rb_te, mut rb_last) = (0usize, 0usize);
+        while self.pos < lim && d > 0 {
+            self.cp(self.pos)?;
+            match self.peek().unwrap_or(0) {
+                b'}' => { self.bump(); d -= 1; } b'{' => { d += 1; self.bump(); } b'\\' => { self.bump(); if self.pos < lim { self.bump(); } }
+                b'/' if d == 1 && is_repl && brk_d == 0 => {
+                    if core::mem::take(&mut self.word_opq) { self.opaque_site(Span::new(word_s, self.pos))?; }
+                    self.bump(); word_s = self.pos; is_repl = false;
+                }
+                b']' => { brk_d = brk_d.saturating_sub(1); self.bump(); }
                 b'\'' => { self.bump(); while self.pos < lim { self.cp(self.pos)?; if self.bump() == Some(b'\'') { break; } } }
                 b'"' => { self.bump(); self.scan_dq(st, lim)?; } b'$' | b'`' if self.scan_dollar(dq, st, lim)? => {}
                 b'[' => {
+                    brk_d += 1;
                     if self.pos >= rb_te {
                         rb_te = scan_tok_end(self.src, self.pos, self.pos, lim, 0);
                         rb_last = sl(self.src, self.pos, rb_te).iter().rposition(|&c| c == b']').map_or(0, |r| self.pos + r + 1);
@@ -478,6 +568,13 @@ impl<'a, 'w> Ctx<'a, 'w> {
             }
         }
         if d != 0 { return Err(E_SYN); }
+        let we = self.pos.saturating_sub(1);
+        if is_word_op {
+            if core::mem::take(&mut self.word_opq) { self.opaque_site(Span::new(word_s, we))?; }
+            self.word_opq = saved_opq;
+        } else {
+            self.word_opq |= saved_opq;
+        }
         self.finish_param(dq, st, start, ne, brk_opq, true)
     }
     fn finish_param(&mut self, dq: bool, st: &mut Fold, start: usize, ne: usize, brk: bool, has_op: bool) -> R<()> {
