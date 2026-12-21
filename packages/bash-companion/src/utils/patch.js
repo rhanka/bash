@@ -80,6 +80,19 @@ async function escapesViaSymlink(fs, base, absPath) {
   return false;
 }
 
+async function checkWriteTarget(fs, baseDir, absPath, display, unlinkLeaf) {
+  if (badPath(baseDir, display) || (await escapesViaSymlink(fs, baseDir, dirname(absPath)))) {
+    return fatal(`Can't create file ${display} : Invalid cross-device link`);
+  }
+  const st = await fs.lstat(absPath).catch(() => null);
+  if (st?.isDirectory) return fatal(`Can't create file ${display} : Is a directory`);
+  if (st?.isSymbolicLink) {
+    if (!unlinkLeaf) return fatal(`Can't create file ${display} : Too many levels of symbolic links`);
+    await fs.rm(absPath);
+  }
+  return null;
+}
+
 function modeMsg(kind, target, opts) {
   const rev = opts.reverse;
   const pre = `The next patch${rev ? ", when reversed," : ""} would ${kind === "create" ? `create the file ${target},\nwhich already exists!` : `delete the file ${target},\nwhich does not exist!`}  `;
@@ -125,7 +138,7 @@ export async function execPatch(args, ctx) {
   if (opts.output !== null && (badPath(baseDir, opts.output) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, opts.output))))) {
     return fatal(`Can't create file ${opts.output} : Invalid cross-device link`);
   }
-  if (opts.reject !== null && opts.reject !== "-" && (badPath(baseDir, opts.reject) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, opts.reject))))) {
+  if (opts.reject !== null && opts.reject !== "-" && (badPath(baseDir, opts.reject) || (await escapesViaSymlink(ctx.fs, baseDir, dirname(normalizePath(baseDir, opts.reject)))))) {
     return fatal(`Can't create file ${opts.reject} : Invalid cross-device link`);
   }
   const inFile = opts.input ?? patchFile;
@@ -162,19 +175,18 @@ export async function execPatch(args, ctx) {
     if (lst && !lst.isFile) {
       const saveRej = !opts.dryRun && opts.reject !== "-";
       const rejDisplay = saveRej ? (opts.reject ?? `${outName}.rej`) : null;
-      if (saveRej && (badPath(baseDir, rejDisplay) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, rejDisplay))))) {
-        return fatal(`Can't create file ${rejDisplay} : Invalid cross-device link`);
-      }
       stdout += `File ${target} is not a regular file -- refusing to patch\n${formatSummary(fp.hunks.length, fp.hunks.length, true, rejDisplay)}`;
       if (!opts.dryRun) {
-        if (opts.output) { await ensureParent(ctx.fs, absOut); await ctx.fs.writeFile(absOut, latin1ToBytes("")); }
         if (saveRej) {
           const rejAbs = normalizePath(baseDir, rejDisplay);
+          const rejErr = await checkWriteTarget(ctx.fs, baseDir, rejAbs, rejDisplay, opts.reject === null);
+          if (rejErr) return out(stdout, rejErr.stderr, rejErr.exitCode);
           const rejOld = opts.origFile !== null ? (stripPath(fp.oldName, opts.strip) ?? "/dev/null") : (isCreate ? "/dev/null" : target);
           const rejNew = opts.origFile !== null ? (stripPath(fp.newName, opts.strip) ?? "/dev/null") : (isDelete ? "/dev/null" : target);
           await ensureParent(ctx.fs, rejAbs);
           await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, fp.hunks, rejOld, rejNew)));
         }
+        if (opts.output) { await ensureParent(ctx.fs, absOut); await ctx.fs.writeFile(absOut, latin1ToBytes("")); }
       }
       exitCode = Math.max(exitCode, 1); continue;
     }
@@ -202,13 +214,9 @@ export async function execPatch(args, ctx) {
     const saveRej = res.failed.length > 0 && !opts.dryRun && opts.reject !== "-";
     const rejDisplay = saveRej ? (opts.reject ?? `${outName}.rej`) : null;
     if (!opts.dryRun) {
-      if (saveRej && (badPath(baseDir, rejDisplay) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, rejDisplay))))) {
-        return fatal(`Can't create file ${rejDisplay} : Invalid cross-device link`);
-      }
       if (res.hadMismatch && !opts.output && (cur.ok || curDelete)) {
-        if (await escapesViaSymlink(ctx.fs, baseDir, `${absTarget}.orig`)) {
-          return fatal(`Can't create file ${target}.orig : Invalid cross-device link`);
-        }
+        const origErr = await checkWriteTarget(ctx.fs, baseDir, `${absTarget}.orig`, `${target}.orig`, false);
+        if (origErr) return out(stdout, origErr.stderr, origErr.exitCode);
         await ctx.fs.writeFile(`${absTarget}.orig`, latin1ToBytes(cur.ok ? cur.text : ""));
       }
       if (curDelete && res.failed.length === 0 && !opts.output) {
@@ -218,13 +226,18 @@ export async function execPatch(args, ctx) {
         await ensureParent(ctx.fs, absOut);
         await ctx.fs.writeFile(absOut, latin1ToBytes(res.content));
       }
+    }
+    if (res.failed.length > 0) {
+      stdout += formatSummary(res.failed.length, curFp.hunks.length, res.ignored, rejDisplay);
+      exitCode = Math.max(exitCode, 1);
       if (saveRej) {
         const rejAbs = normalizePath(baseDir, rejDisplay);
+        const rejErr = await checkWriteTarget(ctx.fs, baseDir, rejAbs, rejDisplay, opts.reject === null);
+        if (rejErr) return out(stdout, rejErr.stderr, rejErr.exitCode);
         await ensureParent(ctx.fs, rejAbs);
         await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, res.failed, curCreate ? "/dev/null" : target, curDelete ? "/dev/null" : target)));
       }
     }
-    if (res.failed.length > 0) { stdout += formatSummary(res.failed.length, curFp.hunks.length, res.ignored, rejDisplay); exitCode = Math.max(exitCode, 1); }
   }
   return out(stdout, "", exitCode);
 }
