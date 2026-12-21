@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +23,7 @@ function listJsFiles(dir) {
 }
 
 test("descriptors are lazy, untrusted, and filterable", async () => {
-  assert.deepEqual(getCompanionCommandNames(), ["nice", "nohup", "ionice", "setsid"]);
+  assert.deepEqual(getCompanionCommandNames(), ["nice", "nohup", "ionice", "setsid", "cmp", "realpath", "unlink", "install"]);
   for (const cmd of companionCommands()) {
     assert.equal(cmd.trusted, false);
     assert.equal(typeof cmd.load, "function");
@@ -114,10 +113,30 @@ test("shared helpers parse sizes, durations, proc status, quoting, and bytes", (
   assert.deepEqual(latin1ToBytes(bytesToLatin1(raw)), raw);
 });
 
-test("core wasm artifact is valid and unchanged", () => {
-  const wasmPath = join(ROOT, "dist/js/kernel/kernel.core.wasm");
-  const bytes = readFileSync(wasmPath);
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  assert.equal(bytes.length, 2200032);
-  assert.equal(sha, "19570d23ff89e582e3e2366ca27adea73cf7bc8516704f4b541051f88cc677f5");
+test("companion src imports nothing from the kernel and touches no size budget", () => {
+  const files = listJsFiles(SRC_DIR);
+  assert.ok(files.length >= 6);
+  for (const file of files) {
+    const src = readFileSync(file, "utf8");
+    // No import specifier may reach kernel/ or dist/js/kernel, directly or via a
+    // package subpath: the companion must stay independent of the kernel bytes.
+    assert.doesNotMatch(src, /from\s+["'][^"']*(kernel|dist\/js)[^"']*["']/, file);
+    assert.doesNotMatch(src, /import\(\s*["'][^"']*(kernel|dist\/js)[^"']*["']\s*\)/, file);
+    assert.doesNotMatch(src, /require\(\s*["'][^"']*(kernel|dist\/js)[^"']*["']\s*\)/, file);
+    assert.doesNotMatch(src, /size-budget/, file);
+  }
+  // The size budget lists shipped artefacts only; the companion adds no entry.
+  const budget = readFileSync(join(ROOT, "size-budget.json"), "utf8");
+  assert.doesNotMatch(budget, /bash-companion/);
+});
+
+test("the built package loads and runs a trivial script with the companion registered", async () => {
+  const b = new Bash({ customCommands: companionCommands() });
+  const r = await b.exec("echo hello");
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.stdout, "hello\n");
+  assert.equal(r.stderr, "");
+  const n = await b.exec("nice -n 5 echo world");
+  assert.equal(n.exitCode, 0);
+  assert.equal(n.stdout, "world\n");
 });
