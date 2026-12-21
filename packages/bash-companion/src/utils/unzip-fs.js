@@ -13,12 +13,18 @@ export function parseUnzipArgs(args) {
     if (!endOpts && a === "--version") return { version: true };
     if (!endOpts && a === "--") { endOpts = true; continue; }
     if (!endOpts && a.startsWith("-") && a.length > 1) {
-      if (a === "-x") { if (!o.files.length) return { error: "missing archive filename" }; inExcl = true; continue; }
+      if (a === "-x") {
+        if (!o.files.length) {
+          if (i + 1 >= args.length) return { usage: true, exitCode: 10 };
+          o.files.push(args[++i]);
+        } else inExcl = true;
+        continue;
+      }
       for (let j = 1; j < a.length; j++) {
         const c = a[j];
         if (c === "d") {
           const v = j + 1 < a.length ? a.slice(j + 1) : args[++i];
-          if (v === undefined) return { error: "option requires an argument -- 'd'" };
+          if (v === undefined) return { rawErr: "error:  must specify directory to which to extract with -d option\n" };
           o.dest = v; inExcl = false; break;
         }
         if (c === "l") o.list = true;
@@ -46,9 +52,15 @@ export function globToRe(pat) {
     if (c === "*") re += "[\\s\\S]*";
     else if (c === "?") re += "[\\s\\S]";
     else if (c === "[") {
-      const end = pat.indexOf("]", i + 1);
+      const neg = pat[i + 1] === "!" ? 1 : 0;
+      const start = i + 1 + neg;
+      const end = pat.indexOf("]", pat[start] === "]" ? start + 1 : start);
       if (end < 0) re += "\\[";
-      else { re += "[" + pat.slice(i + 1, end).replace(/^!/, "^") + "]"; i = end; }
+      else {
+        const body = pat.slice(start, end).replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
+        re += `[${neg ? "^" : ""}${body}]`;
+        i = end;
+      }
     } else re += c.replace(/[.+^${}()|\\]/g, "\\$&");
   }
   return new RegExp(re + "$");
@@ -95,10 +107,11 @@ export async function openArchive(ctx, rawPath, maxComp) {
     const norm = normalizePath(ctx.cwd, cand);
     if (!norm) continue;
     const st = await statOr(ctx, norm);
-    if (st.error) continue;
-    if (st.isDirectory) throw fail(`'${cand}': Is a directory`, 9);
+    if (st.error || st.isDirectory) continue;
     if (st.size > maxComp) throw fail(`zip bomb limit exceeded: archive size ${st.size} exceeds cap ${maxComp}`, 50);
-    return { name: cand, bytes: await ctx.fs.readFileBuffer(norm) };
+    return { name: cand, raw: rawPath, bytes: await ctx.fs.readFileBuffer(norm) };
   }
-  throw fail(`cannot find or open ${rawPath}, ${rawPath}.zip or ${rawPath}.ZIP.`, 9);
+  throw Object.assign(fail(`cannot find or open ${rawPath}, ${rawPath}.zip or ${rawPath}.ZIP.`, 9), {
+    rawErr: `unzip:  cannot find or open ${rawPath}, ${rawPath}.zip or ${rawPath}.ZIP.\n`,
+  });
 }

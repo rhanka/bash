@@ -22,21 +22,44 @@ function listEntries(arch, sel, quiet) {
   return out(lines.join(""), "", sel.length ? 0 : 11);
 }
 
-async function testEntries(arch, sel, caps, quiet) {
-  const lines = quiet ? [] : [`Archive:  ${arch.name}\n`];
-  let used = 0;
+const EOCD_MSG = "  End-of-central-directory signature not found.  Either this file is not\n  a zipfile, or it constitutes one disk of a multi-part archive.  In the\n  latter case the central directory and zipfile comment will be found on\n  the last disk(s) of this archive.\n";
+
+function eocdError(arch, o) {
+  const dirMsg = o.pipe ? "" : `unzip:  cannot find zipfile directory in one of ${arch.raw} or\n        ${arch.raw}.zip, and cannot find ${arch.raw}.ZIP, period.\n`;
+  if (o.test) return out(`Archive:  ${arch.name}\n${EOCD_MSG}${dirMsg}`, "", 9);
+  if (o.quiet || o.pipe) return out("", `[${arch.name}]\n${EOCD_MSG}${dirMsg}`, 9);
+  return out(`Archive:  ${arch.name}\n`, `${EOCD_MSG}${dirMsg}`, 9);
+}
+
+function cautionLines(unmatched) {
+  return unmatched.map((p) => `caution: filename not matched:  ${p}\n`).join("");
+}
+
+async function testEntries(arch, sel, caps, o, unmatched) {
+  const lines = o.quiet ? [] : [`Archive:  ${arch.name}\n`];
+  let tested = 0, used = 0;
   for (const e of sel) {
     if (e.isSymlink) throw fail(`refusing symlink entry '${e.name}'`, 2);
-    if (e.isDir) continue;
-    const data = await readEntryData(arch.bytes, e, { ...caps, maxRemaining: caps.maxBytes - used });
-    used += data.length;
-    if (!quiet) lines.push(`    testing: ${e.name.padEnd(24)} OK\n`);
+    if (!e.isDir) {
+      const data = await readEntryData(arch.bytes, e, { ...caps, maxRemaining: caps.maxBytes - used });
+      used += data.length;
+    }
+    tested++;
+    if (!o.quiet) lines.push(`    testing: ${e.name.padEnd(22)}   OK\n`);
   }
-  if (!quiet) lines.push(`No errors detected in compressed data of ${arch.name}.\n`);
+  const hasFilter = o.include.length > 0 || o.exclude.length > 0;
+  if (unmatched.length) {
+    lines.push(cautionLines(unmatched), `At least one error was detected in ${arch.name}.\n`);
+    return out(lines.join(""), "", 11);
+  }
+  if (!tested) return out(lines.join("") + `Caution:  zero files tested in ${arch.name}.\n`, "", 11);
+  lines.push(hasFilter
+    ? `No errors detected in ${arch.name} for the ${tested} ${tested === 1 ? "file" : "files"} tested.\n`
+    : `No errors detected in compressed data of ${arch.name}.\n`);
   return out(lines.join(""), "", 0);
 }
 
-async function pipeEntries(arch, sel, caps) {
+async function pipeEntries(arch, sel, caps, unmatched) {
   const chunks = [];
   let used = 0;
   for (const e of sel) {
@@ -49,10 +72,10 @@ async function pipeEntries(arch, sel, caps) {
   const joined = new Uint8Array(used);
   let off = 0;
   for (const c of chunks) { joined.set(c, off); off += c.byteLength; }
-  return bytesOutput(joined, "", 0);
+  return bytesOutput(joined, cautionLines(unmatched), unmatched.length ? 11 : 0);
 }
 
-async function extractEntries(ctx, arch, sel, o, caps) {
+async function extractEntries(ctx, arch, sel, o, caps, unmatched) {
   const destRoot = normalizePath(ctx.cwd, o.dest ?? ".");
   if (!destRoot) return err("unzip", "invalid destination directory", 10);
   const fmt = (p) => displayPath(ctx, p);
@@ -68,7 +91,7 @@ async function extractEntries(ctx, arch, sel, o, caps) {
     const parts = safeParts(e.name, o.junk);
     if (!parts.length) continue;
     if (e.isDir) { if (!o.junk) await ensureDir(ctx, destRoot, parts, o.quiet ? null : logs, fmt); continue; }
-    await ensureDir(ctx, destRoot, parts.slice(0, -1), o.quiet ? null : logs, fmt);
+    await ensureDir(ctx, destRoot, parts.slice(0, -1), null, fmt);
     const target = joinAbs(destRoot, parts);
     const tLst = await lstatOr(ctx, target);
     if (tLst && !tLst.error) {
@@ -81,16 +104,19 @@ async function extractEntries(ctx, arch, sel, o, caps) {
     used += data.length;
     await ctx.fs.writeFile(target, data);
     if (e.mode) await ctx.fs.chmod(target, e.mode).catch(() => {});
-    if (!o.quiet) logs.push(`${e.method === 8 ? "  inflating" : " extracting"}: ${fmt(target)}  \n`);
+    if (!o.quiet) logs.push(`${e.method === 8 ? "  inflating" : " extracting"}: ${fmt(target).padEnd(22)}  \n`);
   }
-  return out(logs.join(""), errs.join(""), warned ? 1 : 0);
+  if (unmatched.length) errs.push(cautionLines(unmatched));
+  const code = unmatched.length ? 11 : warned ? 1 : !sel.length ? 11 : 0;
+  return out(logs.join(""), errs.join(""), code);
 }
 
 export async function execUnzip(args, ctx) {
   const o = parseUnzipArgs(args);
   if (o.help) return out(HELP);
   if (o.version) return out(`unzip (companion) ${VERSION}\n`);
-  if (o.usage) return out(HELP, "", 0);
+  if (o.usage) return out(o.exitCode ? "" : HELP, o.exitCode ? HELP : "", o.exitCode ?? 0);
+  if (o.rawErr) return out("", o.rawErr, 10);
   if (o.error) return err("unzip", o.error, 10, true);
   const caps = {
     maxEntries: readLimit(ctx, "maxArchiveEntries", DEF_MAX_ENTRIES),
@@ -98,17 +124,20 @@ export async function execUnzip(args, ctx) {
     maxEntryBytes: readLimit(ctx, "maxArchiveEntryBytes", DEF_MAX_ENTRY),
     maxComp: readLimit(ctx, "maxArchiveCompressedBytes", DEF_MAX_COMP),
   };
+  let arch;
   try {
-    const arch = await openArchive(ctx, o.files[0], caps.maxComp);
+    arch = await openArchive(ctx, o.files[0], caps.maxComp);
     const incRes = o.include.map(globToRe), excRes = o.exclude.map(globToRe);
-    const sel = parseZip(arch.bytes, caps.maxEntries)
-      .filter((e) => (!incRes.length || incRes.some((r) => r.test(e.name))) && !excRes.some((r) => r.test(e.name)));
+    const entries = parseZip(arch.bytes, caps.maxEntries);
+    const sel = entries.filter((e) => (!incRes.length || incRes.some((r) => r.test(e.name))) && !excRes.some((r) => r.test(e.name)));
+    const unmatched = o.include.filter((_, i) => !entries.some((e) => incRes[i].test(e.name)));
     if (o.list) return listEntries(arch, sel, o.quiet);
-    if (!sel.length) return err("unzip", "filename not matched", 11);
-    if (o.test) return await testEntries(arch, sel, caps, o.quiet);
-    if (o.pipe) return await pipeEntries(arch, sel, caps);
-    return await extractEntries(ctx, arch, sel, o, caps);
+    if (o.test) return await testEntries(arch, sel, caps, o, unmatched);
+    if (o.pipe) return await pipeEntries(arch, sel, caps, unmatched);
+    return await extractEntries(ctx, arch, sel, o, caps, unmatched);
   } catch (e) {
+    if (e?.eocdMissing && arch) return eocdError(arch, o);
+    if (e?.rawErr) return out("", e.rawErr, e.exitCode ?? 9);
     return err("unzip", e?.message ?? "extraction failed", e?.exitCode ?? 2);
   }
 }

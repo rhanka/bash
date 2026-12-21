@@ -27,7 +27,7 @@ function findEocd(bytes, dv) {
 export function parseZip(bytes, maxEntries) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const eocd = findEocd(bytes, dv);
-  if (eocd < 0) throw fail("End-of-central-directory signature not found", 9);
+  if (eocd < 0) throw Object.assign(fail("End-of-central-directory signature not found", 9), { eocdMissing: true });
   if (eocd >= 20 && dv.getUint32(eocd - 20, true) === ZIP64_LOC_SIG) {
     throw fail("ZIP64 archives are not supported", 3);
   }
@@ -124,6 +124,10 @@ export async function readEntryData(bytes, entry, { maxEntryBytes, maxRemaining,
   } else throw fail(`unsupported compression method ${entry.method} for '${entry.name}'`, 81);
   checkRatio(data.length, entry.compSize, maxRatio);
   if (data.length !== entry.uncompSize) throw fail(`corrupt archive: uncompressed size mismatch for '${entry.name}'`, 2);
-  if (crc32(data) !== entry.crc) throw fail(`bad CRC for '${entry.name}'`, 2);
+  const actual = crc32(data);
+  if (actual !== entry.crc) {
+    const hex = (n) => (n >>> 0).toString(16).padStart(8, "0");
+    throw fail(`bad CRC ${hex(actual)}  (should be ${hex(entry.crc)}) for '${entry.name}'`, 2);
+  }
   return data;
 }
