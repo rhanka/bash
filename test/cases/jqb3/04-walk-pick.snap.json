@@ -1,6 +1,6 @@
 {
   "case": "jqb3/04-walk-pick",
-  "caseHash": "cb60825a8fe065fe9804caa8780540ae4df93f3e4d0a05b964e830fcd816c5d0",
+  "caseHash": "758ff89a903a9885f01d74bd215f61051f8385a4c08e461362e7ae40754d4d09",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -22,7 +22,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[[1,{\"a\":2}],[1,{\"a\":2}],{\"a\":{\"x\":1},\"x\":1},null,20,99]\n"
+      "stdout": "[[1,{\"a\":2}],[1,{\"a\":2}],{\"a\":{\"x\":1},\"x\":1},null,20,99,\"n\",{\"a\":[1]}]\n"
     },
     {
       "env": {
@@ -46,7 +46,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[{\"a\":[null,1,null,null]},{\"a\":{\"b\":null}},[null],null,{\"a\":null}]\n"
+      "stdout": "[{\"a\":[null,1,null,null]},{\"a\":{\"b\":null}},[null],null,{\"a\":null},{\"a\":1},null,{\"a\":1},[10,20],[10,20],[{\"a\":{\"c\":1}},{\"a\":{\"c\":1,\"b\":null}}]]\n"
     },
     {
       "env": {

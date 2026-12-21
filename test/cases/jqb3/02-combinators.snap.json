@@ -1,6 +1,6 @@
 {
   "case": "jqb3/02-combinators",
-  "caseHash": "7d9d23487251bb4e8c6edd172bb7ac6a26589832ce853491c87fbd079cd2474b",
+  "caseHash": "005cdc7f649cb98746bbe52cc5600e3abfe03e7024b25fdf0f63c1f5f725e7d0",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -22,7 +22,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[[0,0],[0,1],[1,0],[1,1],[],[]]\n"
+      "stdout": "[[0,0],[0,1],[1,0],[1,1],[],[],[1,1],[1,2],[2,1],[2,2],[],[1,1],[1,2],[2,1],[2,2],[1,1],[1,2],[2,1],[2,2]]\n"
     },
     {
       "env": {
@@ -30,7 +30,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[\"combinations length must be a finite non-negative integer\",\"combinations length must be a finite non-negative integer\",\"combinations length must be a finite non-negative integer\"]\n"
+      "stdout": "[\"combinations length must be a finite non-negative integer\",\"combinations length must be a finite non-negative integer\",\"combinations length must be a finite non-negative integer\",\"combinations length must be a finite non-negative integer\"]\n"
     },
     {
       "env": {

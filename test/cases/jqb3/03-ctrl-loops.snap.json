@@ -1,6 +1,6 @@
 {
   "case": "jqb3/03-ctrl-loops",
-  "caseHash": "a531536bf37481a113809e6aba9550d70234eed9a4adb12c0ce06b4de2bf181e",
+  "caseHash": "76efd71f6a7139b8e1e3ed1129eeba68a645c55c6680ec8b9159b3617009029a",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -46,7 +46,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[128,1,1,3,1,1,2,4,8,0,0,0,2]\n"
+      "stdout": "[128,1,1,3,1,1,2,4,8,0,0,0,2,0,1,0,\"a\",[]]\n"
     },
     {
       "env": {

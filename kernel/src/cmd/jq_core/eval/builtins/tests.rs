@@ -89,6 +89,10 @@ fn fuel_invariance_and_limits() -> T {
         (b"[try pick(.[0],.a) catch .,try pick(.a,.[0]) catch .,try pick(.a.b,.a[0]) catch .,try pick(.a[0],.a.b) catch .]", b"{\"a\":1}", b"[\"Cannot index array with string\",\"Cannot index object with number\",\"Cannot index object with number\",\"Cannot index array with string\"]\n"),
         (b"[pick(.[1.5]),pick(.[2.7]),pick(.[0.1]),pick(.[1.0])]", b"[10,20,30]", b"[[10,20,30],[10,20,30],[10,20,30],[null,20]]\n"),
         (b"pick(.a[1.5])", b"{\"a\":[10,20]}", b"{\"a\":[10,20]}\n"),
+        (b"[[combinations(2,3)],[combinations(0,2)],(try combinations(empty) catch .),(1|combinations(empty))]", b"[1,2]", b"[[[1,1],[1,2],[2,1],[2,2]],[[]],\"combinations length must be a finite non-negative integer\"]\n"),
+        (b"[pick(.),pick(empty),pick(empty,.a),pick(.a,.),[.,pick(.,.a.b)]]", b"{\"a\":{\"c\":1}}", b"[{\"a\":{\"c\":1}},null,{\"a\":{\"c\":1}},{\"a\":{\"c\":1}},[{\"a\":{\"c\":1}},{\"a\":{\"c\":1,\"b\":null}}]]\n"),
+        (b"[try walk(if type==\"number\" then error(\"n\") else . end) catch .,walk(if type==\"number\" then .+1 else . end)]", b"{\"a\":[1]}", b"[\"n\",{\"a\":[1]}]\n"),
+        (b"[(0|while(.;empty)),(1|while(.;empty)),(0|until(.;.+1)),(\"a\"|while(.;.+1)),([]|while(.;.+1))]", b"null", b"[0,1,0,\"a\",[]]\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
