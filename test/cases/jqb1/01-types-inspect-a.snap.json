@@ -1,0 +1,36 @@
+{
+  "case": "jqb1/01-types-inspect-a",
+  "caseHash": "64ced0e99a3843b9804b1cf9ccae565dd4a627c97279d6781fa8a4025754cba3",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"null\",\"boolean\",\"number\",\"string\",\"array\",\"object\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[false,0,\"\",[],{}],[null],[[]],[{}],[[],{}],[false],[0],[\"\"],[null,false,0,\"\"]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[3,5,2,2,0,null,42]\n"
+    }
+  ]
+}

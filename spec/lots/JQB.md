@@ -1,0 +1,103 @@
+# Lot JQB — jq builtins parity
+
+Baseline audit: `tmp/conductor/web/REPORT-jq.md` (core WASM: 894,718 B gzip vs just-bash 353 KB;
+R4 panic sites in `jq_core`: 0).
+Authority: `just-bash` 3.6.0 via black-box oracle adapter runs + jq 1.7 manual.
+
+## yq sharing check
+
+`kernel/src/cmd/yq.rs` imports `super::jq_core` directly (`jq_core::parse`, `Values`, `Meter`,
+`Caps`, `QueryFail`), and `kernel/src/cmd/parts/y_run.rs` executes filters via `jq_core::Eval`.
+Therefore `yq` inherits the exact same missing-builtin gap, and every builtin added to
+`jq_core` automatically becomes available to `yq` without extra code.
+
+## Already supported by both engines (14 names)
+
+`$ENV`, `$__loc__`, `del`, `delpaths`, `empty`, `env`, `env.PATH`, `error`, `getpath`, `not`,
+`null`, `path`, `select`, `setpath`.
+
+Absent from both engines (9 jq 1.7 names; not parity gaps against just-bash 3.6.0):
+`gamma`, `halt`, `halt_error`, `input`, `input_filename`, `inputs`, `localtime`, `modulemeta`,
+`stderr`.
+
+## Size strategy
+
+Keep every builtin compact, iterative (no Rust recursion), and metered (`Meter::charge`,
+`iteration`, `member`, `sort`, `string`). Reuse existing `Eval` helpers (`compact`, `add`,
+`split`, `equal`, `recurse`, `values.keys_view`, `Reader::new(..., Single, ...)`). Use a single
+dispatch table/match with zero duplicated sorting or formatting logic. Avoid `unwrap`/`expect`/
+`assert!` so R4 delta stays 0. Prefer small jq-defined helpers only when smaller than native code
+(for `in`, `inside`, `with_entries`, `values`, etc., native arms are smaller because they avoid
+parsing a prelude on every invocation).
+
+## Ordered PR plan (122 missing builtins)
+
+| PR | Builtins | Count | Est. LOC | Est. gzip delta |
+|---|---|---:|---:|---:|
+| **PR 1 (this PR)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
+| PR 2 | Remaining helpers, search, control & structural combinators | 21 | ~450-650 | ~+3-5 KB |
+| PR 3 | Format strings (`@*`), `ascii`, codepoint conversions | 12 | ~400-550 | ~+3-5 KB |
+| PR 4 | Regex string builtins (`test`, `match`, `capture`, `scan`, `sub`, `gsub`, `splits`) | 7 | ~400-700 | ~+3-6 KB |
+| PR 5 | Math & IEEE-754 classification builtins | 12 | ~250-350 | ~+1.5-3 KB |
+| PR 6 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
+| **Total** | | **122** | | **~+19-33 KB** |
+
+### PR 1 — Core high-usage builtins (57)
+
+- **Type & predicates (10):** `type`, `values`, `nulls`, `arrays`, `objects`, `iterables`,
+  `booleans`, `numbers`, `strings`, `scalars`
+- **Inspection & lookup (6):** `length`, `utf8bytelength`, `keys`, `keys_unsorted`, `has`, `in`
+- **Conversions (5):** `tostring`, `tonumber`, `tojson`, `fromjson`, `reverse`
+- **Strings (8):** `join`, `split`, `ascii_downcase`, `ascii_upcase`, `startswith`, `endswith`,
+  `ltrimstr`, `rtrimstr`
+- **Collections & ordering (12):** `flatten`, `sort`, `sort_by`, `group_by`, `unique`,
+  `unique_by`, `min`, `max`, `min_by`, `max_by`, `contains`, `inside`
+- **Entries (3):** `to_entries`, `from_entries`, `with_entries`
+- **HOF / streams / paths (13):** `map`, `map_values`, `add`, `any`, `all`, `range`, `first`,
+  `last`, `nth`, `limit`, `recurse`, `paths`, `leaf_paths`
+
+### PR 2 — Remaining helpers, search & control (21)
+
+`toboolean`, `trim`, `ltrim`, `rtrim`, `index`, `rindex`, `indices`, `bsearch`, `IN`, `INDEX`,
+`isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`,
+`transpose`, `pick`, `isvalid`.
+
+### PR 3 — Format strings & codepoints (12)
+
+`@base64`, `@base64d`, `@csv`, `@tsv`, `@sh`, `@uri`, `@html`, `@json`, `@text`, `ascii`,
+`explode`, `implode`.
+
+### PR 4 — Regex builtins (7)
+
+`test`, `match`, `capture`, `scan`, `sub`, `gsub`, `splits`.
+
+### PR 5 — Math & float classification (12)
+
+`floor`, `sqrt`, `pow`, `log`, `infinite`, `nan`, `isinfinite`, `isnan`, `isnormal`, `frexp`,
+`ldexp`, `significand`.
+
+### PR 6 — Dates, streams & introspection (13)
+
+`now`, `todate`, `fromdate`, `gmtime`, `mktime`, `strftime`, `strptime`, `tostream`,
+`fromstream`, `truncate_stream`, `builtins`, `debug`, `input_line_number`.
+
+## PR 1 oracle-verified edge semantics
+
+- `length`: array/object size, string UTF-16 units, `null` -> `0`, number -> `abs`, bool -> `null`.
+- `utf8bytelength`: UTF-8 byte length; non-string exits 5 with
+  `jq: parse error: <kind> (<compact>) only strings have UTF-8 byte length`.
+- `keys` sorts object keys by UTF-16 units; `keys_unsorted` keeps `keys_in_order`.
+- `has(k)`: on array accepts numeric index or numeric string `"0"`; on object requires string key.
+- `tonumber`: trims whitespace, rejects `""`, `"Infinity"` -> `null`; non-string errors with
+  `object` for `null`/array/object, `boolean` for bool, `<compact>` for invalid string.
+- `fromjson`: non-string returns input; invalid string exits 5 with `Invalid JSON: <raw>`.
+- `join`: `null` renders as `""`; arrays/objects error with `cannot join: contains arrays or objects`.
+- `flatten(-n)` / `nth(-n)` / `limit(-n)` exit 5 with oracle messages.
+- `sort`: `null < bool < number < string < array < object`; objects compare sorted keys then values.
+- `group_by` and `unique` preserve first-seen order; `unique_by` sorts by key.
+- `map` on non-array -> `null`; `map_values` on object keeps first output, on array keeps all.
+- `from_entries`: accepts `key`/`Key`/`name`/`Name`/`k` (stringified) and `value`/`Value`/`v` (default `null`), skipping null/missing candidates except a present-but-null `k` (key `"null"`). `add(f)` sums outputs of `f` (first arg only).
+- `range`: `step == 0` -> empty; `recurse(f)` stops on `null`; `recurse(f; cond)` checks `cond` first.
+- `leaf_paths`: empty containers emit nothing; scalars emit `[[]]`.
+- `reverse` on strings reverses UTF-16 code units (lone surrogates render escaped per `V-L15a1-1`).
+- Zero-arg user `def`s shadow builtins (parameterized calls dispatch builtins before `user_call`, matching the oracle).

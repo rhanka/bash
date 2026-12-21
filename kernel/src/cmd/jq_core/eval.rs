@@ -8,6 +8,7 @@ use super::value::{scalar, text_cmp, unit_of, Cursor, ArrayId, ObjectId, TextId,
 use super::{Meter, Next, QueryFail};
 use crate::mem::{Budget, KChunks, KVec};
 
+mod builtins;
 mod update;
 
 /// The phase of a frame whose value is complete.
@@ -576,7 +577,7 @@ impl Eval {
 
     /// Appends one text payload, joining the trail surrogate it starts with to the lead surrogate the
     /// buffer already ends with: the reference keeps a split pair as one scalar (§5.3).
-    fn append(&mut self, bytes: &[u8]) -> Result<(), QueryFail> {
+    pub(super) fn append(&mut self, bytes: &[u8]) -> Result<(), QueryFail> {
         let end = self.text.len();
         let head = self.text.as_slice().get(end.saturating_sub(3)..end).unwrap_or_default();
         let (hi, _) = scalar(head, 0);
@@ -792,7 +793,10 @@ impl Eval {
                 Some(_) => self.current.i = self.current.i.saturating_add(1),
                 None => self.phase(DONE),
             },
-            _ => return self.user_call(name, args, prog, values, meter),
+            _ => {
+                if self.builtin(name, args, prog, values, meter)? { return Ok(()); }
+                return self.user_call(name, args, prog, values, meter);
+            }
         }
         Ok(())
     }
