@@ -38,7 +38,10 @@ impl Eval {
             return self.spawn(f, values.object_get(oid, kid).unwrap_or(Value::Null));
         }
         if self.current.phase == 0 {
-            let src = if b == Builtin::WithEntries { self.to_entries(values, input, meter)? } else { input };
+            let src = if b == Builtin::WithEntries {
+                if !matches!(input, Value::Object(_)) { return self.emit(Value::Null); }
+                self.to_entries(values, input, meter)?
+            } else { input };
             let Value::Array(aid) = src else { return self.emit(Value::Null) };
             self.current.cur = Value::Array(aid);
             self.current.mark = values.try_array()?.0 as usize;
@@ -95,6 +98,7 @@ impl Eval {
         }
         let (Some(gen), Some(cond)) = (arg_at(prog, args, 0), arg_at(prog, args, 1))
             else { return self.emit(Value::Bool(!stop)) };
+        self.current.swallow = if stop { 1 } else { 2 };
         if self.current.phase == 0 { return self.spawn(gen, input); }
         if self.current.phase == 3 {
             for j in 0..self.last_len() {

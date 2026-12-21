@@ -22,6 +22,7 @@ struct Frame {
     calls: u64,
     input: Value,
     phase: u8,
+    swallow: u8,
     cur: Value,
     start: f64,
     i: usize,
@@ -37,7 +38,7 @@ struct Frame {
 impl Frame {
     fn new(node: u32, input: Value, budget: &Budget) -> Frame {
         let lists = KVec::new_in(budget);
-        Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, cur: Value::Null, start: 0.0,
+        Frame { node, input, scope: usize::MAX, calls: 0, phase: 0, swallow: 0, cur: Value::Null, start: 0.0,
             pending: KVec::new_in(budget),
             i: 0, j: 0, mark: 0, out: 0, lists, acc: KVec::new_in(budget), path: KVec::new_in(budget) }
     }
@@ -1559,6 +1560,15 @@ impl Eval {
         let Some((fail, payload, target)) = self.unwind.take() else { return Ok(()) };
         if let Some(mut frame) = self.stack.pop() {
             let node = prog.nodes.as_slice().get(frame.node as usize).copied();
+            if frame.swallow != 0 && target.is_none() {
+                let val = Value::Bool(frame.swallow == 2);
+                self.current = frame;
+                self.current.lists.clear();
+                self.current.acc.clear();
+                self.current.swallow = 0;
+                self.emit(val)?;
+                return Ok(());
+            }
             if let Some(Node::Bind { .. }) = node {
                 self.locals.truncate(frame.j);
                 self.staged.truncate(frame.mark);
