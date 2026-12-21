@@ -2717,6 +2717,10 @@ impl Fiber {
                 if !self.local_prelude(&flags, start < args.len())? {
                     return Ok(Some(Flow::Next));
                 }
+                if start >= args.len() {
+                    self.print_legacy_listing(name == b"readonly")?;
+                    return Ok(Some(Flow::Next));
+                }
                 let mut failed = false;
                 for arg in &args[start..] {
                     self.last_exit = 0;
@@ -2794,6 +2798,10 @@ impl Fiber {
             if !self.local_prelude(&flags, i < words.len())? {
                 return Ok(true);
             }
+            if i >= words.len() {
+                self.print_legacy_listing(builtin == b"readonly")?;
+                return Ok(true);
+            }
             s.arg_idx = s.arg_idx.max(i);
             return self.assign_operands(ast, words, s, AssignMode::Legacy(&flags));
         }
@@ -2818,7 +2826,28 @@ impl Fiber {
             }
             return Ok(true);
         }
+        if flags.print_mode() != 0 {
+            return self.print_assign_operands(ast, words, s, &flags);
+        }
         self.assign_operands(ast, words, s, AssignMode::Decl(kind, &flags))
+    }
+
+    /// Runs the operand loop of a `-p`/`-f`/`-F` listing: operands expand as single
+    /// unsplit words (array literals stay literal text); `false` means an operand
+    /// waits on a substitution (resumed by the caller at `s.arg_idx`).
+    #[inline(never)]
+    fn print_assign_operands(&mut self, ast: &Ast, words: &[WordId], s: &mut Simple, flags: &decl::DeclFlags) -> Result<bool, Fail> {
+        let mode = flags.print_mode();
+        while let Some(&w) = words.get(s.arg_idx) {
+            let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
+            s.arg_idx += 1;
+            self.last_exit = 0;
+            if self.print_operand(mode, item.as_slice())? && s.decl_exit == 0 {
+                s.decl_exit = 1;
+            }
+        }
+        self.last_exit = s.decl_exit;
+        Ok(true)
     }
 
     /// Runs the operand loop of an assignment builtin for either dispatch flavour
@@ -2949,6 +2978,9 @@ impl Fiber {
         if !identifier(lhs) {
             if flags.is_local {
                 return self.diag(&[b"local: `", item, b"': not a valid identifier"], 1);
+            }
+            if flags.is_export {
+                return self.diag(&[b"export: `", item, b"': not a valid identifier"], 1);
             }
             return Ok(());
         }
@@ -3907,6 +3939,8 @@ struct DeclareFlags {
     local: bool,
     /// `local`: only `-n` and `-a` act; `-A` gives an indexed array, other flags are ignored.
     is_local: bool,
+    /// `export` (invalid operands are diagnosed; `readonly` rejects them silently).
+    is_export: bool,
 }
 
 impl DeclareFlags {
@@ -3917,7 +3951,7 @@ impl DeclareFlags {
             _ => 0,
         };
         let local = in_function && matches!(builtin, b"local" | b"declare" | b"typeset");
-        Self { set, clear: 0, indexed: false, assoc: false, local, is_local: builtin == b"local" }
+        Self { set, clear: 0, indexed: false, assoc: false, local, is_local: builtin == b"local", is_export: builtin == b"export" }
     }
 
     fn builtin(&self) -> &'static [u8] {

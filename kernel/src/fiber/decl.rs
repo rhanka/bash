@@ -986,6 +986,9 @@ impl Fiber {
             return Ok(());
         }
         let operands = &args[start..];
+        if flags.print_mode() != 0 {
+            return self.exec_print(&flags, operands);
+        }
         if operands.is_empty() {
             return self.listing_no_operands(kind, &flags);
         }
