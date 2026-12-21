@@ -680,6 +680,98 @@ impl Fiber {
         Ok(())
     }
 
+    /// Formatted `declare ...` line for `name` without newline; `None` when unset and not declared.
+    fn fmt_decl(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+        if name == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
+        let mut line = KBytes::new_in(&self.live);
+        if let Some(arr) = self.arrays.arrays.get(name) {
+            let flag: u8 = match arr {
+                ShellArray::Indexed(_) => b'a',
+                ShellArray::Assoc(_) => b'A',
+            };
+            line.try_extend_from_slice(b"declare -")?;
+            line.try_push(flag)?;
+            line.try_push(b' ')?;
+            line.try_extend_from_slice(name)?;
+            line.try_extend_from_slice(b"=(")?;
+            match arr {
+                ShellArray::Indexed(v) => {
+                    for (i, (idx, val)) in v.iter().enumerate() {
+                        if i > 0 {
+                            line.try_push(b' ')?;
+                        }
+                        line.try_push(b'[')?;
+                        line.try_extend_from_slice(super::super::expand::number(*idx as i64).bytes())?;
+                        line.try_extend_from_slice(b"]=")?;
+                        decl_quote(val, &mut line)?;
+                    }
+                }
+                ShellArray::Assoc(v) => {
+                    for (i, (key, val)) in v.iter().enumerate() {
+                        if i > 0 {
+                            line.try_push(b' ')?;
+                        }
+                        line.try_push(b'[')?;
+                        quote_single(key, &mut line)?;
+                        line.try_extend_from_slice(b"]=")?;
+                        quote_shell_word(val, &mut line)?;
+                    }
+                }
+            }
+            line.try_push(b')')?;
+            self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
+            return Ok(Some(line));
+        }
+        let scalar = self.env.get(name).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
+        let declared = scalar.is_none() && self.arrays.has_attr(name, VarAttrs::DECLARED);
+        if scalar.is_none() && !declared {
+            return Ok(None);
+        }
+        let letters = self.decl_letters(name)?;
+        line.try_extend_from_slice(b"declare -")?;
+        if letters.is_empty() {
+            line.try_push(b'-')?;
+        } else {
+            line.try_extend_from_slice(&letters)?;
+        }
+        line.try_push(b' ')?;
+        line.try_extend_from_slice(name)?;
+        if let Some(val) = &scalar {
+            line.try_push(b'=')?;
+            decl_quote(val, &mut line)?;
+        }
+        self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
+        Ok(Some(line))
+    }
+
+    /// Scalar attribute letters: namerefs print only `n` (plus `r`/`x`); others `i`, `l`/`u`, `r`, `x`.
+    fn decl_letters(&self, name: &[u8]) -> Result<KBytes, Fail> {
+        let mut letters = KBytes::new_in(&self.live);
+        let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
+        if flags & VarAttrs::NAMEREF != 0 {
+            letters.try_push(b'n')?;
+        } else {
+            if flags & VarAttrs::INTEGER != 0 {
+                letters.try_push(b'i')?;
+            }
+            if flags & VarAttrs::LOWER != 0 {
+                letters.try_push(b'l')?;
+            }
+            if flags & VarAttrs::UPPER != 0 {
+                letters.try_push(b'u')?;
+            }
+        }
+        if flags & VarAttrs::READONLY != 0 {
+            letters.try_push(b'r')?;
+        }
+        if self.env.get(name).is_some_and(|e| e.exported) || flags & VarAttrs::EXPORTED != 0 {
+            letters.try_push(b'x')?;
+        }
+        Ok(letters)
+    }
+
     /// Entry point for the already-expanded dispatch path (`try_shell_builtin`).
     #[inline(never)]
     pub(super) fn exec_decl_cmd(&mut self, builtin: &[u8], args: &[KBytes]) -> Result<(), Fail> {
