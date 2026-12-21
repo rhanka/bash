@@ -155,6 +155,68 @@ fn find_glob_bracket(raw: &[u8]) -> Option<usize> {
     }
     None
 }
+fn last_unesc_rb(src: &[u8], start: usize, end: usize) -> usize {
+    let mut i = end;
+    while i > start {
+        i -= 1;
+        if src.get(i) == Some(&b']') {
+            let (mut bs, mut k) = (0usize, i);
+            while k > start && src.get(k - 1) == Some(&b'\\') { bs += 1; k -= 1; }
+            if bs % 2 == 0 { return i + 1; }
+            i = k;
+        }
+    }
+    0
+}
+fn build_glob_closes(src: &[u8], base: usize, te: usize, b: &Budget) -> R<KVec<u32>> {
+    let len = te.saturating_sub(base);
+    let mut out = KVec::<u32>::new_in(b);
+    out.try_reserve(len + 1)?;
+    for _ in 0..=len { out.try_push(u32::MAX)?; }
+    let (mut nc, mut nd, mut ne, mut i) = (len, len, len, len);
+    while i > 0 {
+        i -= 1;
+        let k = i + 2;
+        if k + 1 < len && src.get(base + k + 1) == Some(&b']') {
+            match src.get(base + k).copied().unwrap_or(0) { b':' => nc = k + 2, b'.' => nd = k + 2, b'=' => ne = k + 2, _ => {} }
+        }
+        let val = match src.get(base + i).copied().unwrap_or(0) {
+            b']' => i as u32,
+            b'\\' if i + 1 < len => out.get(i + 2).copied().unwrap_or(u32::MAX),
+            b'[' if i + 1 < len && matches!(src.get(base + i + 1), Some(b':' | b'.' | b'=')) => {
+                let nxt = match src.get(base + i + 1).copied().unwrap_or(0) { b':' => nc, b'.' => nd, _ => ne };
+                out.get(nxt).copied().unwrap_or(u32::MAX)
+            }
+            _ => out.get(i + 1).copied().unwrap_or(u32::MAX),
+        };
+        if let Some(slot) = out.get_mut(i) { *slot = val; }
+    }
+    Ok(out)
+}
+struct BrkCache { base: usize, te: usize, last: usize, hits: u8, closes: KVec<u32> }
+impl BrkCache {
+    fn new(b: &Budget) -> Self { Self { base: 0, te: 0, last: 0, hits: 0, closes: KVec::new_in(b) } }
+    fn reset(&mut self, src: &[u8], tok: usize, pos: usize, lim: usize, sub_end: usize) {
+        self.base = pos; self.te = scan_tok_end(src, tok, pos, lim, sub_end);
+        self.last = last_unesc_rb(src, pos, self.te); self.hits = 0; self.closes.clear();
+    }
+    fn close(&mut self, ctx: &mut Ctx<'_, '_>) -> R<Option<usize>> {
+        if ctx.pos >= self.last { return Ok(None); }
+        if self.hits == 0 {
+            self.hits = 1;
+            return Ok(find_glob_bracket(sl(ctx.src, ctx.pos, self.te)).map(|r| ctx.pos + r));
+        }
+        if self.hits == 1 {
+            self.hits = 2;
+            ctx.charge((self.te.saturating_sub(self.base) as u64).div_ceil(32))?;
+            self.closes = build_glob_closes(ctx.src, self.base, self.te, ctx.budget)?;
+        }
+        let mut i = ctx.pos + 1 + usize::from(matches!(ctx.src.get(ctx.pos + 1), Some(b'!' | b'^')));
+        if i < self.te && ctx.src.get(i) == Some(&b']') { i += 1; }
+        let v = self.closes.get(i.saturating_sub(self.base)).copied().unwrap_or(u32::MAX);
+        Ok((v != u32::MAX).then_some(self.base + v as usize))
+    }
+}
 fn sub_assign_end(src: &[u8], start: usize, lim: usize) -> Option<usize> {
     let (mut i, mut d) = (start + 1, 1u32);
     while i < lim && d > 0 { match src.get(i).copied()? { b'\\' => i += 2, q @ (b'\'' | b'"') => i = skip_q(src, i + 1, lim, q), b'[' => { d += 1; i += 1; } b']' => { d -= 1; i += 1; } b'\n' => return None, _ => i += 1 } }
@@ -539,8 +601,8 @@ impl<'a, 'w> Ctx<'a, 'w> {
             _ => { self.skip_param_bad(lim)?; return self.finish_param(dq, st, start, ne, true, true); }
         }
         let saved_opq = core::mem::take(&mut self.word_opq);
-        let (mut word_s, mut brk_d, mut d) = (self.pos, 0u32, 1u32);
-        let (mut rb_te, mut rb_last) = (0usize, 0usize);
+        let (mut word_s, mut brk_d, mut d, mut opq_p) = (self.pos, 0u32, 1u32, 0usize);
+        let mut brk = BrkCache::new(self.budget);
         while self.pos < lim && d > 0 {
             self.cp(self.pos)?;
             match self.peek().unwrap_or(0) {
@@ -554,13 +616,13 @@ impl<'a, 'w> Ctx<'a, 'w> {
                 b'"' => { self.bump(); self.scan_dq(st, lim)?; } b'$' | b'`' if self.scan_dollar(dq, st, lim)? => {}
                 b'[' => {
                     brk_d += 1;
-                    if self.pos >= rb_te {
-                        rb_te = scan_tok_end(self.src, self.pos, self.pos, lim, 0);
-                        rb_last = sl(self.src, self.pos, rb_te).iter().rposition(|&c| c == b']').map_or(0, |r| self.pos + r + 1);
-                    }
-                    if self.pos < rb_last {
-                        if let Some(rel) = find_glob_bracket(sl(self.src, self.pos, rb_te)) { if has_opq(sl(self.src, self.pos, self.pos + rel + 1)) { self.word_opq = true; } }
-                        else { self.charge(((rb_te - self.pos) as u64).div_ceil(32))?; }
+                    if !self.word_opq {
+                        if self.pos >= brk.te { brk.reset(self.src, self.pos, self.pos, lim, 0); }
+                        if let Some(end) = brk.close(self)? {
+                            if opq_p < self.pos { opq_p = self.pos; }
+                            while opq_p <= end && !b"$`<>".contains(&self.src.get(opq_p).copied().unwrap_or(0)) { opq_p += 1; }
+                            if opq_p <= end { self.word_opq = true; }
+                        }
                     }
                     self.bump();
                 }
@@ -631,7 +693,8 @@ impl<'a, 'w> Ctx<'a, 'w> {
         if ok && bad { self.word_opq = true; } Ok(ok)
     }
     fn scan_regex(&mut self, lim: usize) -> R<Span> {
-        let (start, mut pd, mut sub_end, mut rb_te, mut rb_last, mut st) = (self.pos, 0u32, 0usize, 0usize, 0usize, Fold { len: 0, dyn_: true, pilot: false, opaque: false });
+        let (start, mut pd, mut sub_end, mut st) = (self.pos, 0u32, 0usize, Fold { len: 0, dyn_: true, pilot: false, opaque: false });
+        let mut brk = BrkCache::new(self.budget);
         while self.pos < lim {
             let Some(b) = self.peek() else { break };
             if pd == 0 && self.pos >= sub_end && (is_ws(b) || b == b'\n' || b == b')' || (b == b']' && self.peek_at(1) == Some(b']')) || matches!((b, self.peek_at(1)), (b'&', Some(b'&')) | (b'|', Some(b'|')))) { break; }
@@ -640,13 +703,11 @@ impl<'a, 'w> Ctx<'a, 'w> {
                 b'(' => { pd += 1; self.bump(); } b')' if pd > 0 => { pd -= 1; self.bump(); }
                 b'[' if pd == 0 && self.pos >= sub_end => {
                     if identifier(sl(self.src, start, self.pos)) { if let Some(e) = sub_assign_end(self.src, self.pos, lim) { if has_opq(sl(self.src, self.pos, e)) { self.opaque_site(Span::new(start, e))?; } sub_end = e; } }
-                    if self.pos >= rb_te || sub_end > rb_te {
-                        rb_te = scan_tok_end(self.src, start, self.pos, lim, sub_end);
-                        rb_last = sl(self.src, self.pos, rb_te).iter().rposition(|&c| c == b']').map_or(0, |r| self.pos + r + 1);
-                    }
-                    if self.pos < rb_last {
-                        if let Some(rel) = find_glob_bracket(sl(self.src, self.pos, rb_te)) { if has_opq(sl(self.src, self.pos, self.pos + rel + 1)) { self.opaque_site(Span::new(start, rb_te))?; } while self.pos < rb_te.min(self.pos + rel + 1) { self.cp(self.pos)?; self.bump_u(); } }
-                        else { self.charge(((rb_te - self.pos) as u64).div_ceil(32))?; self.bump(); }
+                    if self.pos >= brk.te || sub_end > brk.te { brk.reset(self.src, start, self.pos, lim, sub_end); }
+                    if let Some(end) = brk.close(self)? {
+                        if has_opq(sl(self.src, self.pos, end + 1)) { self.opaque_site(Span::new(start, brk.te))?; }
+                        let target = brk.te.min(end + 1);
+                        while self.pos < target { self.cp(self.pos)?; self.bump_u(); }
                     } else { self.bump(); }
                 }
                 b'\'' => { self.bump(); let mut ok = false; while self.pos < lim { self.cp(self.pos)?; if self.bump() == Some(b'\'') { ok = true; break; } } if !ok { return Err(E_SYN); } }
