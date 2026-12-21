@@ -1,0 +1,145 @@
+// patch - apply unified diffs to sandbox files (GNU patch(1) semantics, clean-room).
+import { bytesToLatin1, latin1ToBytes } from "../shared/bytes.js";
+import { out, parseIntStrict } from "../shared/opts.js";
+import { applyFilePatch, formatSummary } from "./patch-apply.js";
+import { formatReject, isDangerousPath, parsePatch, reverseFilePatch, stripPath } from "./patch-parse.js";
+import { dirname, errnoText, normalizePath } from "./paths.js";
+
+const VERSION = "GNU patch 2.8 (companion 0.0.0)\n";
+const HELP = "Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]\nApply unified diffs.\n  -p NUM, --strip=NUM        strip NUM leading components\n  -F N, --fuzz=N             fuzz factor (default 2)\n  -i FILE, --input=FILE      read patch from FILE\n  -o FILE, --output=FILE     write output to FILE\n  -r FILE, --reject-file=F   write rejects to F ('-' disables)\n  -d DIR, --directory=DIR    change directory to DIR first\n  -R, --reverse              reverse the patch\n  -N, --forward              ignore reversed/applied patches\n  -f, --force                assume unreversed, skip prompts\n  -t, --batch                skip prompts, assume reversed\n  -s, --silent, --quiet      suppress non-error output\n  -u, --unified              unified diff mode\n  --dry-run                  check without modifying files\n  -v, --version              output version info\n  --help                     display this help\n";
+const SHORT_VAL = { p: "strip", F: "fuzz", i: "input", o: "output", r: "reject", d: "dir" };
+const SHORT_FLAG = { R: "reverse", N: "forward", f: "force", t: "batch", s: "silent", u: "unified", v: "version" };
+const LONG_VAL = { strip: "strip", fuzz: "fuzz", input: "input", output: "output", "reject-file": "reject", directory: "dir" };
+const LONG_FLAG = { reverse: "reverse", forward: "forward", force: "force", batch: "batch", silent: "silent", quiet: "silent", unified: "unified", "dry-run": "dryRun", version: "version", help: "help" };
+
+const fatal = (msg) => out("", `patch: **** ${msg}\n`, 2);
+const badOpt = (msg) => out("", `patch: ${msg}\npatch: Try 'patch --help' for more information.\n`, 2);
+
+function parseOpts(args) {
+  const o = { strip: null, maxFuzz: 2, input: null, output: null, reject: null, dir: null, reverse: false, forward: false, force: false, batch: false, silent: false, unified: false, dryRun: false, version: false, help: false };
+  const pos = [];
+  const setNum = (key, raw) => {
+    const n = parseIntStrict(raw);
+    if (n === null) return `${key === "strip" ? "strip count" : "fuzz factor"} ${raw} is not a number`;
+    if (n < 0) return `${key === "strip" ? "strip count" : "fuzz factor"} ${raw} is negative`;
+    o[key === "strip" ? "strip" : "maxFuzz"] = n;
+    return null;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") { pos.push(...args.slice(i + 1)); break; }
+    if (a.length < 2 || a[0] !== "-") { pos.push(a); continue; }
+    if (a[1] === "-") {
+      const eq = a.indexOf("="), k = eq < 0 ? a.slice(2) : a.slice(2, eq);
+      if (k in LONG_FLAG) { o[LONG_FLAG[k]] = true; continue; }
+      if (!(k in LONG_VAL)) return { error: badOpt(`unrecognized option '${a}'`) };
+      const val = eq >= 0 ? a.slice(eq + 1) : args[++i];
+      if (val === undefined) return { error: badOpt(`option '--${k}' requires an argument`) };
+      const dest = LONG_VAL[k];
+      if (dest === "strip" || dest === "fuzz") { const e = setNum(dest, val); if (e) return { error: fatal(e) }; }
+      else o[dest] = val;
+      continue;
+    }
+    for (let j = 1; j < a.length; j++) {
+      const c = a[j];
+      if (c in SHORT_FLAG) { o[SHORT_FLAG[c]] = true; continue; }
+      if (!(c in SHORT_VAL)) return { error: badOpt(`invalid option -- '${c}'`) };
+      const val = j + 1 < a.length ? a.slice(j + 1) : args[++i];
+      if (val === undefined) return { error: badOpt(`option requires an argument -- '${c}'`) };
+      const dest = SHORT_VAL[c];
+      if (dest === "strip" || dest === "fuzz") { const e = setNum(dest, val); if (e) return { error: fatal(e) }; }
+      else o[dest] = val;
+      break;
+    }
+  }
+  return { opts: o, origFile: pos[0] ?? null, patchFile: pos[1] ?? null };
+}
+
+const inside = (base, p) => p === base || p.startsWith(base === "/" ? "/" : `${base}/`);
+const readOpt = async (fs, p) => fs.readFileBuffer(p).then((b) => ({ ok: true, text: bytesToLatin1(b) }), (e) => ({ ok: false, error: e }));
+const ensureParent = async (fs, p) => { const d = dirname(p); if (d !== "/") await fs.mkdir(d, { recursive: true }).catch(() => {}); };
+
+function missingMsg(fp, strip, target, opts) {
+  const hint = strip === null ? "Perhaps you should have used the -p or --strip option?" : "Perhaps you used the wrong -p or --strip option?";
+  const skip = opts.force || opts.batch ? "No file to patch.  Skipping patch.\n" : "File to patch: \nSkip this patch? [y] \nSkipping patch.\n";
+  return `can't find file to patch at input line ${fp.headerLineNo}\n${hint}\nThe text leading up to this was:\n--------------------------\n|${fp.oldLine}\n|${fp.newLine}\n--------------------------\n${skip}${formatSummary(fp.hunks.length, fp.hunks.length, true, null)}`;
+}
+
+async function resolveTarget(fs, baseDir, fp, opts) {
+  const oldS = stripPath(fp.oldName, opts.strip), newS = stripPath(fp.newName, opts.strip);
+  const isCreate = oldS === null && newS !== null, isDelete = newS === null && oldS !== null;
+  if (opts.origFile !== null) return { target: opts.origFile, isCreate, isDelete, dangerous: false };
+  if (isCreate) return { target: newS, isCreate, isDelete, dangerous: isDangerousPath(newS) };
+  if (isDelete) return { target: oldS, isCreate, isDelete, dangerous: isDangerousPath(oldS) };
+  if (oldS && !isDangerousPath(oldS) && (await fs.exists(normalizePath(baseDir, oldS)).catch(() => false))) return { target: oldS, isCreate, isDelete, dangerous: false };
+  if (newS && !isDangerousPath(newS) && (await fs.exists(normalizePath(baseDir, newS)).catch(() => false))) return { target: newS, isCreate, isDelete, dangerous: false };
+  const pick = oldS ?? newS ?? "";
+  return { target: pick, isCreate, isDelete, dangerous: isDangerousPath(pick) };
+}
+
+export async function execPatch(args, ctx) {
+  const parsed = parseOpts(args);
+  if (parsed.error) return parsed.error;
+  const { opts, origFile, patchFile } = parsed;
+  if (opts.help) return out(HELP);
+  if (opts.version) return out(VERSION);
+  opts.origFile = origFile;
+  const baseDir = opts.dir === null ? ctx.cwd : normalizePath(ctx.cwd, opts.dir);
+  if (opts.dir !== null) {
+    const st = await ctx.fs.stat(baseDir).catch((e) => ({ error: e }));
+    if (st.error || !st.isDirectory) return fatal(`Can't change to directory ${opts.dir} : ${st.error ? errnoText(st.error) : "Not a directory"}`);
+  }
+  const inFile = opts.input ?? patchFile;
+  let patchText = ctx.stdin;
+  if (inFile !== null && inFile !== "-") {
+    const r = await readOpt(ctx.fs, normalizePath(baseDir, inFile));
+    if (!r.ok) return fatal(`Can't open patch file ${inFile} : ${errnoText(r.error)}`);
+    patchText = r.text;
+  }
+  const doc = parsePatch(patchText);
+  if (doc.empty) return out("");
+  if (doc.files.length === 0) return fatal("Only garbage was found in the patch input.");
+
+  let stdout = "", exitCode = 0;
+  for (const rawFp of doc.files) {
+    const fp = opts.reverse ? reverseFilePatch(rawFp) : rawFp;
+    const { target, isCreate, isDelete, dangerous } = await resolveTarget(ctx.fs, baseDir, fp, opts);
+    const absTarget = normalizePath(baseDir, target);
+    const outName = opts.output ?? target;
+    const absOut = normalizePath(baseDir, outName);
+    if (fp.malformed) {
+      if (!opts.silent) stdout += `${opts.dryRun ? "checking" : "patching"} file ${outName}${opts.output ? ` (read from ${target})` : ""}\n`;
+      return out(stdout, `patch: **** malformed patch at line ${fp.malformed.lineNo}: ${fp.malformed.text}\n\n`, 2);
+    }
+    if (dangerous || (opts.origFile === null && !inside(baseDir, absTarget))) {
+      stdout += `Ignoring potentially dangerous file name ${target}\n${missingMsg(fp, opts.strip, target, opts)}`;
+      exitCode = Math.max(exitCode, 1); continue;
+    }
+    const cur = await readOpt(ctx.fs, absTarget);
+    if (!isCreate && !cur.ok) { stdout += missingMsg(fp, opts.strip, target, opts); exitCode = Math.max(exitCode, 1); continue; }
+    if (isCreate && cur.ok && !opts.force) {
+      const msg = opts.forward ? "Skipping patch." : "Assume -R? [n] \nApply anyway? [n] \nSkipping patch.";
+      stdout += `The next patch would create the file ${target},\nwhich already exists!  ${msg}\n${formatSummary(fp.hunks.length, fp.hunks.length, true, null)}`;
+      exitCode = Math.max(exitCode, 1); continue;
+    }
+    const extra = isCreate && cur.ok && opts.force ? `The next patch would create the file ${target},\nwhich already exists!  Applying it anyway.\n` : "";
+    const headerOut = opts.silent ? extra : `${extra}${opts.dryRun ? "checking" : "patching"} file ${outName}${opts.output ? ` (read from ${target})` : ""}\n`;
+    const res = applyFilePatch(cur.ok ? cur.text : "", fp, { ...opts, reversed: opts.reverse, headerOut });
+    stdout += res.stdout;
+    const saveRej = res.failed.length > 0 && !opts.dryRun && opts.reject !== "-";
+    const rejDisplay = saveRej ? (opts.reject ?? `${outName}.rej`) : null;
+    if (!opts.dryRun) {
+      if (res.hadMismatch && !opts.output && cur.ok) await ctx.fs.writeFile(`${absTarget}.orig`, latin1ToBytes(cur.text));
+      if (isDelete && res.failed.length === 0 && !opts.output) {
+        if (res.content.length === 0) await ctx.fs.rm(absTarget);
+        else { stdout += `Not deleting file ${target} as content differs from patch\n`; exitCode = Math.max(exitCode, 1); await ctx.fs.writeFile(absOut, latin1ToBytes(res.content)); }
+      } else if (!res.ignored || opts.output) {
+        await ensureParent(ctx.fs, absOut);
+        await ctx.fs.writeFile(absOut, latin1ToBytes(res.content));
+      }
+      if (saveRej) { const rejAbs = normalizePath(baseDir, rejDisplay); await ensureParent(ctx.fs, rejAbs); await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, res.failed, isCreate ? "/dev/null" : target, isDelete ? "/dev/null" : target))); }
+    }
+    if (res.failed.length > 0) { stdout += formatSummary(res.failed.length, fp.hunks.length, res.ignored, rejDisplay); exitCode = Math.max(exitCode, 1); }
+  }
+  return out(stdout, "", exitCode);
+}
