@@ -334,3 +334,37 @@ test("patch clamps huge hunk-header line numbers to target file length", async (
     ["-p1", "a\nb\na\nb\n", "--- a/a.txt\n+++ a/a.txt\n@@ -99999999999,2 +99999999999,2 @@\n a\n-b\n+B\n", 0, "a\nb\na\nB\n", "patching file a.txt\nHunk #1 succeeded at 3 (offset -99999999996 lines).\n"],
   ]) { const b = makeBash({ files: { "a.txt": file } }); const t0 = performance.now(); const r = await b.exec(`patch ${args}`, { stdin: diff }); assert.ok(performance.now() - t0 < 1000); assert.deepEqual([r.exitCode, r.stdout, r.stderr, await read(b, "a.txt")], [code, out, "", want]); }
 });
+test("patch refuses -o and explicit -r when parent directory is missing or not a directory", async () => {
+  const ok = "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n", bad = "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,3 @@\n X\n-Y\n+Z\n W\n";
+  for (const [args, files, diff, code, out, err, want, hasOrig] of [
+    ["-p1 -o sub/out.txt", { "a.txt": "1\n2\n3\n" }, ok, 2, "", "patch: **** Can't create file sub/out.txt : No such file or directory\n", "1\n2\n3\n", false],
+    ["-p1 -o sub/deep/out.txt", { "a.txt": "1\n2\n3\n" }, ok, 2, "", "patch: **** Can't create file sub/deep/out.txt : No such file or directory\n", "1\n2\n3\n", false],
+    ["-p1 --dry-run -o sub/out.txt", { "a.txt": "1\n2\n3\n" }, ok, 2, "", "patch: **** Can't create file sub/out.txt : No such file or directory\n", "1\n2\n3\n", false],
+    ["-p1 -o sub/out.txt", { "a.txt": "1\n2\n3\n", sub: "hi\n" }, ok, 2, "", "patch: **** Can't create file sub/out.txt : Too many levels of symbolic links\n", "1\n2\n3\n", false],
+    ["-p1 -r sub/rej.txt", { "a.txt": "1\n2\n3\n" }, bad, 2, "patching file a.txt\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file sub/rej.txt\n", "patch: **** Can't create file sub/rej.txt : No such file or directory\n", "1\n2\n3\n", true],
+    ["-p1 -r sub/rej.txt", { "a.txt": "1\n2\n3\n", sub: "hi\n" }, bad, 2, "patching file a.txt\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file sub/rej.txt\n", "patch: **** Can't create file sub/rej.txt : Too many levels of symbolic links\n", "1\n2\n3\n", true],
+    ["-p1 -r sub/rej.txt", { "a.txt": "1\n2\n3\n" }, ok, 0, "patching file a.txt\n", "", "1\ntwo\n3\n", false],
+    ["-p1 -o sub/", { "a.txt": "1\n2\n3\n" }, ok, 2, "", "patch: **** Can't create file sub/ : Is a directory\n", "1\n2\n3\n", false],
+    ["-p1 -o sub", { "a.txt": "1\n2\n3\n", "sub/.k": "" }, ok, 2, "", "patch: **** Can't create file sub : Is a directory\n", "1\n2\n3\n", false],
+    ["-p1 -r sub/", { "a.txt": "1\n2\n3\n" }, bad, 2, "patching file a.txt\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file sub/\n", "patch: **** Can't create file sub/ : Is a directory\n", "1\n2\n3\n", true],
+  ]) {
+    const b = makeBash({ files }); const r = await b.exec(`patch ${args}`, { stdin: diff });
+    assert.deepEqual([r.exitCode, r.stdout, r.stderr, await read(b, "a.txt"), await exists(b, "a.txt.orig")], [code, out, err, want, hasOrig], args);
+    if (!("sub" in files) && !("sub/.k" in files)) assert.equal(await exists(b, "sub"), false, args);
+  }
+  const bs = makeBash({ files: { "real.txt": "1\n2\n3\n" } }); await bs.fs.symlink("real.txt", "/home/user/a.txt");
+  const rs = await bs.exec("patch -p1 -r sub/rej.txt", { stdin: bad });
+  assert.deepEqual([rs.exitCode, rs.stdout, rs.stderr, await exists(bs, "sub")], [2, "File a.txt is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file sub/rej.txt\n", "patch: **** Can't create file sub/rej.txt : No such file or directory\n", false]);
+  const bd = makeBash(); const rd = await bd.exec("patch -p1 -f", { stdin: "--- a/miss/sub/file.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n" });
+  assert.deepEqual([rd.exitCode, await exists(bd, "miss/sub/file.txt.rej")], [1, true]);
+});
+test("patch rejects line numbers >= 2^63 and NUL bytes in patch headers", async () => {
+  for (const [stdin, code, out, err] of [
+    ["--- a/a.txt\n+++ a/a.txt\n@@ -9223372036854775808 +9223372036854775808 @@\n-x\n+y\n", 2, "patching file a.txt\n", "patch: **** line number 9223372036854775808 is too large at line 3: @@ -9223372036854775808 +9223372036854775808 @@\n\n"],
+    ["--- a/a.txt\n+++ a/a.txt\n@@ -1,9223372036854775808 +1 @@\n-x\n+y\n", 2, "patching file a.txt\n", "patch: **** line number 9223372036854775808 is too large at line 3: @@ -1,9223372036854775808 +1 @@\n\n"],
+    ["--- a/a.txt\n+++ a/b\0c.txt\n@@ -1 +1 @@\n-x\n+y\n", 2, "", "patch: **** patch line 2 contains NUL byte\n"],
+    ["--- a/b\0c.txt\n+++ a/a.txt\n@@ -1 +1 @@\n-x\n+y\n", 2, "", "patch: **** patch line 1 contains NUL byte\n"],
+    ["--- a/a.txt\n+++ a/a.txt\n@@ -1 +1 @@\0x\n-x\n+y\n", 2, "", "patch: **** patch line 3 contains NUL byte\n"],
+    ["diff --git a/\0a.txt b/a.txt\n--- a/a.txt\n+++ a/a.txt\n@@ -1 +1 @@\n-x\n+y\n", 2, "", "patch: **** patch line 1 contains NUL byte\n"],
+  ]) { const b = makeBash({ files: { "a.txt": "x\n" } }); const r = await b.exec("patch -p1", { stdin }); assert.deepEqual([r.exitCode, r.stdout, r.stderr, await read(b, "a.txt"), await exists(b, "a.txt.orig")], [code, out, err, "x\n", false]); }
+});

@@ -80,10 +80,25 @@ async function escapesViaSymlink(fs, base, absPath) {
   return false;
 }
 
-async function checkWriteTarget(fs, baseDir, absPath, display, unlinkLeaf) {
+async function checkParent(fs, baseDir, absPath, display) {
+  if (display.endsWith("/")) return fatal(`Can't create file ${display} : Is a directory`);
+  const dir = dirname(absPath);
+  if (dir === baseDir || dir === "/") return null;
+  let cur = baseDir;
+  for (const part of dir.slice(baseDir === "/" ? 1 : baseDir.length + 1).split("/")) {
+    cur = cur === "/" ? `/${part}` : `${cur}/${part}`;
+    const st = await fs.stat(cur).catch(() => null);
+    if (!st) return fatal(`Can't create file ${display} : No such file or directory`);
+    if (!st.isDirectory) return fatal(`Can't create file ${display} : Too many levels of symbolic links`);
+  }
+  return null;
+}
+
+async function checkWriteTarget(fs, baseDir, absPath, display, unlinkLeaf, needParent = false) {
   if (badPath(baseDir, display) || (await escapesViaSymlink(fs, baseDir, dirname(absPath)))) {
     return fatal(`Can't create file ${display} : Invalid cross-device link`);
   }
+  if (needParent) { const pe = await checkParent(fs, baseDir, absPath, display); if (pe) return pe; }
   const st = await fs.lstat(absPath).catch(() => null);
   if (st?.isDirectory) return fatal(`Can't create file ${display} : Is a directory`);
   if (st?.isSymbolicLink) {
@@ -135,8 +150,12 @@ export async function execPatch(args, ctx) {
     const st = await ctx.fs.stat(baseDir).catch((e) => ({ error: e }));
     if (st.error || !st.isDirectory) return fatal(`Can't change to directory ${opts.dir} : ${st.error ? errnoText(st.error) : "Not a directory"}`);
   }
-  if (opts.output !== null && (badPath(baseDir, opts.output) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, opts.output))))) {
-    return fatal(`Can't create file ${opts.output} : Invalid cross-device link`);
+  if (opts.output !== null) {
+    const absOut0 = normalizePath(baseDir, opts.output);
+    if (badPath(baseDir, opts.output) || (await escapesViaSymlink(ctx.fs, baseDir, absOut0))) return fatal(`Can't create file ${opts.output} : Invalid cross-device link`);
+    const oe = await checkParent(ctx.fs, baseDir, absOut0, opts.output);
+    if (oe) return oe;
+    if ((await ctx.fs.lstat(absOut0).catch(() => null))?.isDirectory) return fatal(`Can't create file ${opts.output} : Is a directory`);
   }
   if (opts.reject !== null && opts.reject !== "-" && (badPath(baseDir, opts.reject) || (await escapesViaSymlink(ctx.fs, baseDir, dirname(normalizePath(baseDir, opts.reject)))))) {
     return fatal(`Can't create file ${opts.reject} : Invalid cross-device link`);
@@ -158,6 +177,7 @@ export async function execPatch(args, ctx) {
 
   let stdout = "", exitCode = 0;
   for (const rawFp of doc.files) {
+    if (rawFp.malformed?.fatal) return out(stdout, `patch: **** ${rawFp.malformed.fatal}\n`, 2);
     const fp = opts.reverse ? reverseFilePatch(rawFp) : rawFp;
     const { target, isCreate, isDelete, dangerous } = await resolveTarget(ctx.fs, baseDir, fp, opts);
     const absTarget = normalizePath(baseDir, target);
@@ -165,7 +185,7 @@ export async function execPatch(args, ctx) {
     const absOut = normalizePath(baseDir, outName);
     if (fp.malformed) {
       if (!opts.silent) stdout += `${opts.dryRun ? "checking" : "patching"} file ${outName}${opts.output ? ` (read from ${target})` : ""}\n`;
-      return out(stdout, `patch: **** malformed patch at line ${fp.malformed.lineNo}: ${fp.malformed.text}\n\n`, 2);
+      return out(stdout, `patch: **** ${fp.malformed.msg ?? "malformed patch"} at line ${fp.malformed.lineNo}: ${fp.malformed.text}\n\n`, 2);
     }
     if (dangerous || !inside(baseDir, absTarget) || (await escapesViaSymlink(ctx.fs, baseDir, absTarget))) {
       stdout += `${target ? `Ignoring potentially dangerous file name ${target}\n` : ""}${missingMsg(fp, opts.strip, target, opts)}`;
@@ -179,14 +199,14 @@ export async function execPatch(args, ctx) {
       if (!opts.dryRun) {
         if (saveRej) {
           const rejAbs = normalizePath(baseDir, rejDisplay);
-          const rejErr = await checkWriteTarget(ctx.fs, baseDir, rejAbs, rejDisplay, opts.reject === null);
+          const rejErr = await checkWriteTarget(ctx.fs, baseDir, rejAbs, rejDisplay, opts.reject === null, opts.reject !== null);
           if (rejErr) return out(stdout, rejErr.stderr, rejErr.exitCode);
           const rejOld = opts.origFile !== null ? (stripPath(fp.oldName, opts.strip) ?? "/dev/null") : (isCreate ? "/dev/null" : target);
           const rejNew = opts.origFile !== null ? (stripPath(fp.newName, opts.strip) ?? "/dev/null") : (isDelete ? "/dev/null" : target);
-          await ensureParent(ctx.fs, rejAbs);
+          if (opts.reject === null) await ensureParent(ctx.fs, rejAbs);
           await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, fp.hunks, rejOld, rejNew)));
         }
-        if (opts.output) { await ensureParent(ctx.fs, absOut); await ctx.fs.writeFile(absOut, latin1ToBytes("")); }
+        if (opts.output) await ctx.fs.writeFile(absOut, latin1ToBytes(""));
       }
       exitCode = Math.max(exitCode, 1); continue;
     }
@@ -223,7 +243,7 @@ export async function execPatch(args, ctx) {
         if (res.content.length === 0) await ctx.fs.rm(absTarget);
         else await ctx.fs.writeFile(absOut, latin1ToBytes(res.content));
       } else if ((!res.ignored && !(curDelete && !cur.ok)) || opts.output) {
-        await ensureParent(ctx.fs, absOut);
+        if (!opts.output) await ensureParent(ctx.fs, absOut);
         await ctx.fs.writeFile(absOut, latin1ToBytes(res.content));
       }
     }
@@ -232,9 +252,9 @@ export async function execPatch(args, ctx) {
       exitCode = Math.max(exitCode, 1);
       if (saveRej) {
         const rejAbs = normalizePath(baseDir, rejDisplay);
-        const rejErr = await checkWriteTarget(ctx.fs, baseDir, rejAbs, rejDisplay, opts.reject === null);
+        const rejErr = await checkWriteTarget(ctx.fs, baseDir, rejAbs, rejDisplay, opts.reject === null, opts.reject !== null);
         if (rejErr) return out(stdout, rejErr.stderr, rejErr.exitCode);
-        await ensureParent(ctx.fs, rejAbs);
+        if (opts.reject === null) await ensureParent(ctx.fs, rejAbs);
         await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, res.failed, curCreate ? "/dev/null" : target, curDelete ? "/dev/null" : target)));
       }
     }

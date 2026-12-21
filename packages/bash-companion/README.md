@@ -145,6 +145,7 @@ Known parity gaps vs GNU patch 2.8 (not yet implemented):
 - `malformed patch` diagnostic text differs on truncated (>3 missing trailing context lines), empty-body, unparseable `@@` header (GNU reports garbage with no stdout), and huge-count hunks (all exit `2`).
 - `formatReject` preserves redundant `,1` counts and keeps `\ No newline at end of file` markers (GNU omits them in `.rej`).
 - Failing hunks on CRLF targets omit ` (different line endings)`; quoted header names echo unquoted; `-Z` (`--set-utc`) and `-E` (`--remove-empty-files`) are rejected as invalid options.
+- Offsets for `2^63-1` hunk headers lose float64 precision (`>= 2^63` rejected exit `2`); zero-trailing-context mid-file hunks match exactly instead of GNU's leading-context fuzz floor; NUL in non-header garbage reports garbage.
 
 ## Commands in PR 9 (archive utility: unzip)
 

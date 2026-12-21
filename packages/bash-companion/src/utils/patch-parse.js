@@ -51,8 +51,12 @@ export function isDangerousPath(p) {
 
 function parseHunk(rawLines, startIdx) {
   const hdrLine = rawLines[startIdx];
+  if (hdrLine.includes("\0")) return { malformed: { fatal: `patch line ${startIdx + 1} contains NUL byte` } };
   const m = HUNK_RE.exec(hdrLine);
   if (!m) return { malformed: { lineNo: startIdx + 1, text: hdrLine } };
+  for (const v of [m[1], m[2], m[3], m[4]]) {
+    if (v && BigInt(v) > 9223372036854775807n) return { malformed: { lineNo: startIdx + 1, text: hdrLine, msg: `line number ${v} is too large` } };
+  }
   const oldStart = Number(m[1]);
   const oldCount = m[2] === undefined ? 1 : Number(m[2]);
   const newStart = Number(m[3]);
@@ -105,7 +109,13 @@ export function parsePatch(text) {
   const files = [];
   let i = 0;
   while (i < rawLines.length) {
+    if (rawLines[i].includes("\0") && (rawLines[i].startsWith("diff --git ") || (rawLines[i].startsWith("--- ") && rawLines[i + 1]?.startsWith("+++ ")))) {
+      files.push({ oldName: "", newName: "", hunks: [], malformed: { fatal: `patch line ${i + 1} contains NUL byte` } }); break;
+    }
     if (rawLines[i].startsWith("--- ") && i + 1 < rawLines.length && rawLines[i + 1].startsWith("+++ ")) {
+      if (rawLines[i + 1].includes("\0")) {
+        files.push({ oldName: "", newName: "", hunks: [], malformed: { fatal: `patch line ${i + 2} contains NUL byte` } }); break;
+      }
       const oldLine = rawLines[i], newLine = rawLines[i + 1];
       const oldName = parseHeaderPath(oldLine), newName = parseHeaderPath(newLine);
       const headerLineNo = i + 3;
