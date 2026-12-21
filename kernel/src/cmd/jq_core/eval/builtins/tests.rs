@@ -77,6 +77,10 @@ fn fuel_invariance_and_limits() -> T {
         (b"[test(\"^*\"),test(\"$^*\"),test(\"^*b\"),test(\"a^*\"),test(\"$*\"),test(\"^+\"),test(\"$+\"),test(\"\\\\b*\"),test(\"a^+\"),test(\"(^**)\"),[scan(\"^*\")],gsub(\"^*\";\"X\")]", b"\"abc\"", b"[true,true,true,true,true,true,true,true,false,false,[\"\",\"\",\"\",\"\"],\"XaXbXcX\"]\n"),
         (b"[capture(\"(?<x>b)\";\"g\"),capture(\"(?<x>b)\";\"i\")]", b"\"abc\"", b"[{\"x\":\"b\"},{\"x\":\"b\"}]\n"),
         (b"[test(\"(?<1a>x)\"),match(\"(?<1a>x)\"),capture(\"(?<1a>x)\"),[splits(\"(?<1a>x)\")],match(\"(?<a b>x)\")]", b"\"abc\"", b"[false,null,null,[],null]\n"),
+        (b"[(\"abc\"|[splits(\"^\")]),(\"abc\"|[splits(\"\\\\A\")]),(\"a\\nb\"|[splits(\"^\";\"m\")]),(\"\"|[splits(\"^\")]),(\"ab\"|[splits(\"\\\\B\")]),(\"a\\n\"|[splits(\"^\";\"m\")])]", b"null", b"[[\"\",\"abc\"],[\"\",\"abc\"],[\"\",\"a\\n\",\"b\"],[],[\"a\",\"b\"],[]]\n"),
+        (b"[(\"a\"|gsub(\"(?<x>a)\";\"${x}\")),(\"ab\"|gsub(\"(?<x>a)(?<y>b)\";\"${y}${x}\")),(\"aba\"|sub(\"(?<x>a)\";\"${x}\")),(\"a\"|gsub(\"(?<x>a)(?<y>b)?\";\"${x}:${y}\")),(\"a\"|gsub(\"(?<x>a)\";\"${y}\")),(\"a\"|gsub(\"(?<x>a)\";\"${x\")),(\"a\"|gsub(\"(?<x>a)\";\"${}\"))]", b"null", b"[\"a\",\"ba\",\"aba\",\"a:\",\"${y}\",\"${x\",\"${}\"]\n"),
+        (b"[(\"aa\"|[scan(\"(a*)*\")]),(\"aa\"|[scan(\"(a*)+\")]),(\"b\"|[scan(\"(a*)*\")]),(\"aa\"|[scan(\"(a|aa)*\")]),(\"aa\"|[scan(\"((a)*)*\")]),(\"b\"|capture(\"(?<x>a*)*\"))]", b"null", b"[[[\"aa\"],[\"\"]],[[\"aa\"],[\"\"]],[[\"\"],[\"\"]],[[\"a\"],[null]],[[\"aa\",\"a\"],[\"\",null]],{\"x\":\"\"}]\n"),
+        (b"[(\"\"|index(\"\")),(\"\"|rindex(\"\")),(\"a\"|index(\"\"))]", b"null", b"[null,0,0]\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
