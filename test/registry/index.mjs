@@ -23,7 +23,7 @@ const BASE_FLAGS = {
   expand: ["-t", "-i"],
   find: ["-name", "-iname", "-type", "-empty", "-maxdepth", "-mindepth", "-print", "-print0", "-printf", "-delete"],
   fold: ["-w", "-s", "-b"],
-  grep: ["-E", "-F", "-P", "-i", "-v", "-w", "-x", "-c", "-l", "-L", "-n", "-h", "-o", "-q", "-r", "-m", "-A", "-B", "-C", "-e", "-f"],
+  grep: ["-E", "-F", "-P", "-i", "-v", "-w", "-x", "-c", "-l", "-L", "-n", "-h", "-o", "-q", "-r", "-m", "-A", "-B", "-C", "-e", "-f", "-R", "--recursive", "--include", "--exclude", "--exclude-dir"],
   head: ["-n", "-c", "-q", "-v"],
   join: ["-1", "-2", "-t", "-a", "-v", "-e", "-o", "-i"],
   ln: ["-s", "-f", "-n", "-v"],

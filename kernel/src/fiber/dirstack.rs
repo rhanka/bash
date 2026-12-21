@@ -16,7 +16,7 @@ impl Fiber {
         Ok(())
     }
 
-    fn print_dirs(&mut self, verbose: bool, long: bool, per_line: bool) -> Result<(), Fail> {
+    pub(super) fn print_dirs(&mut self, verbose: bool, long: bool, per_line: bool) -> Result<(), Fail> {
         let home_owned: Option<KBytes> = if long { None } else { self.env.get(b"HOME").map(|e| bytes_in(&e.value, &self.scratch)).transpose()? };
         let home: &[u8] = home_owned.as_deref().unwrap_or(b"");
         let mut buf = KBytes::new_in(&self.live);
@@ -46,11 +46,11 @@ impl Fiber {
         Ok(())
     }
 
-    pub(super) fn exec_dir_stack(&mut self, name: &[u8], args: &[KBytes]) -> Result<(), Fail> {
+    pub(super) fn exec_dir_stack(&mut self, name: &[u8], args: &[KBytes]) -> Result<Flow, Fail> {
         match name {
-            b"dirs" => self.exec_dirs(args),
+            b"dirs" => self.exec_dirs(args).map(|()| Flow::Next),
             b"pushd" => self.exec_pushd(args),
-            _ => self.exec_popd(args),
+            _ => self.exec_popd(args).map(|()| Flow::Next),
         }
     }
 
@@ -115,15 +115,15 @@ impl Fiber {
         Ok(Some((count, first)))
     }
 
-    fn exec_pushd(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let Some((nops, first)) = self.stack_ops(b"pushd", args)? else { return Ok(()); };
+    fn exec_pushd(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
+        let Some((nops, first)) = self.stack_ops(b"pushd", args)? else { return Ok(Flow::Next); };
         if nops > 1 {
-            return self.diag(&[b"pushd: too many arguments"], 2);
+            return self.diag(&[b"pushd: too many arguments"], 2).map(|()| Flow::Next);
         }
         self.dirs_sync_top()?;
         if nops == 0 {
             if self.dirs.len() < 3 {
-                return self.diag(&[b"pushd: no other directory"], 1);
+                return self.diag(&[b"pushd: no other directory"], 1).map(|()| Flow::Next);
             }
             let top = bytes_in(&self.dirs[2], &self.live)?;
             let first = bytes_in(&top, &self.live)?;
@@ -133,24 +133,16 @@ impl Fiber {
             self.stack_insert(0, first)?;
             self.stack_insert(2, again)?;
             self.apply_cwd(&top, false)?;
-            return self.print_dirs(false, false, false);
+            return self.print_dirs(false, false, false).map(|()| Flow::Next);
         }
-        let Some(target) = first.map(|i| args[i].as_slice()) else { return Ok(()); };
+        let Some(target) = first.and_then(|i| args.get(i)).map(KBytes::as_slice) else { return Ok(Flow::Next); };
         let resolved = self.resolve_path(&self.cwd, target)?;
-        if !self.dir_exists(&resolved) {
-            let mut msg = bytes_in(target, &self.scratch)?;
-            msg.try_extend_from_slice(b": No such file or directory")?;
-            self.last_exit = 1;
-            return self.write_error(b"pushd", &msg);
-        }
-        let new_cwd = bytes_in(&resolved, &self.live)?;
-        let old_top = bytes_in(&self.dirs[0], &self.live)?;
-        self.stack_insert(0, old_top)?;
-        self.apply_cwd(&new_cwd, false)?;
-        self.print_dirs(false, false, false)
+        let mut cands = KVec::new_in(&self.live);
+        super::simple::push_cd_cand(&self.live, &mut cands, &resolved, false)?;
+        self.cd_check(b"pushd", target, cands, false, false, true)
     }
 
-    fn stack_insert(&mut self, at: usize, val: KBytes) -> Result<(), Fail> {
+    pub(super) fn stack_insert(&mut self, at: usize, val: KBytes) -> Result<(), Fail> {
         self.dirs.try_push(KBytes::new_in(&self.live))?;
         for i in (at..self.dirs.len() - 1).rev() {
             self.dirs.as_mut_slice().swap(i, i + 1);

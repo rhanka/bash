@@ -1,0 +1,17 @@
+{
+  "id": "fix-fs/glob-dot-relative",
+  "title": "Relative dot and dot-dot globbing with explicit cwd",
+  "tags": ["fix-fs"],
+  "capture": { "fs": false },
+  "cwd": "/workspace",
+  "files": {
+    "/workspace/README.md": "# hi\n",
+    "/workspace/notes.md": "n\n",
+    "/workspace/src/app.js": "console.log(1);\n"
+  },
+  "steps": [
+    { "script": "echo ./*.md; echo ./src/*; echo src/../*.md; echo src/./*" },
+    { "script": "cd src && echo ../*.md" },
+    { "script": "echo *.md; echo /workspace/*.md; ls -t ./*.md" }
+  ]
+}

@@ -22,9 +22,9 @@ fn nth_idx(values: &Values, mut v: Value) -> Option<usize> {
 }
 
 impl Eval {
+    #[inline(never)]
     pub(super) fn by_op(&mut self, b: Builtin, args: Args, prog: &Program,
-        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let Some(f) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
         let Value::Array(aid) = self.current.input else { return self.emit(Value::Null) };
         if self.current.phase == 2 {
@@ -46,9 +46,9 @@ impl Eval {
         self.spawn(f, elem)
     }
 
+    #[inline(never)]
     pub(super) fn first_last(&mut self, b: Builtin, args: Args, prog: &Program,
-        values: &Values, _meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        values: &Values, _meter: &mut Meter) -> Result<(), QueryFail> {
         if args.len == 0 {
             let Value::Array(id) = self.current.input else { return self.emit(Value::Null) };
             let arr = values.array(id);
@@ -64,9 +64,9 @@ impl Eval {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn nth_limit(&mut self, b: Builtin, args: Args, prog: &Program,
-        values: &Values, meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         if self.current.phase == 0 {
             let Some(n_node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(n_node, self.current.input);
@@ -118,9 +118,9 @@ impl Eval {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn range_op(&mut self, args: Args, prog: &Program,
-        values: &Values, meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let nargs = (args.len as usize).min(3);
         let p = self.current.phase as usize;
         if p < nargs {

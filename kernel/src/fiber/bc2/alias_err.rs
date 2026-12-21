@@ -54,7 +54,7 @@ impl Fiber {
     fn bc_resume_unexpanded(&mut self, name: KBytes, args: KVec<KBytes>) -> Result<(), Fail> {
         if let Some((f, swap)) = self.bc_fn_entry_loc(&name) {
             let last = self.vm.bc.run.last.take();
-            return self.bc_enter_entry(f, swap, &name, args, last);
+            return self.bc_enter(f.2, f.3, swap, &name, args, last);
         }
         self.vm.bc.run.ret = name.as_slice() == b"return" && !self.vm.bc.run.calls.is_empty() && dispatch::func::ret_ok(&args);
         if !is_wrapper(&name) { self.bc_builtin_hit(&name)?; }
