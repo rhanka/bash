@@ -509,12 +509,14 @@ enum ScanStage {
     Lines,
 }
 
-struct OnlyMatchState { pos: usize, matched_any: bool, line_num: u64 }
+struct OnlyMatchState { pos: usize, matched_any: bool, ctx_flushed: bool, line_num: u64 }
 
 struct InputScan {
     idx: usize, name: KBytes, data: KChunks, stage: ScanStage,
     chunk_idx: usize, chunk_off: usize, line_buf: KBytes, reading_line: bool,
     line_num: u64, selected_count: u64, match_count: u64, records: u64, match_work: u64,
+    before_lines: KVec<KBytes>, before_head: usize, before_first_ln: u64,
+    after_left: u64, last_printed: u64, stop_after_ctx: bool,
     // The window-match fields are plain fields with an active flag rather than an
     // `Option<WindowState>`, so dropping a scan needs no drop for that wrapper type.
     window_active: bool, window_pat: usize, window_search: PikeSearch, window_line: u64,
@@ -613,12 +615,12 @@ impl GrepFrame {
         Ok(())
     }
 
-    fn append_line(&mut self, ctx: &CmdCtx<'_>, name: &[u8], line_num: u64, content: &[u8]) -> Result<(), Fail> {
-        if self.show_filename(name) { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
+    fn append_line(&mut self, ctx: &CmdCtx<'_>, name: &[u8], line_num: u64, content: &[u8], sep: &[u8]) -> Result<(), Fail> {
+        if self.show_filename(name) { self.out_buf.try_append(name)?; self.out_buf.try_append(sep)?; }
         if self.opts.line_number {
             let mut num = [0u8; 20];
             self.out_buf.try_append(support::fmt_u64(line_num, &mut num))?;
-            self.out_buf.try_append(b":")?;
+            self.out_buf.try_append(sep)?;
         }
         self.out_buf.try_append(content)?;
         self.append_out(ctx, b"\n")
@@ -675,7 +677,9 @@ impl GrepFrame {
         Ok(InputScan {
             idx, name, data, stage, chunk_idx: 0, chunk_off: 0, line_buf: KBytes::new_in(b),
             reading_line: false, line_num: 1, selected_count: 0, match_count: 0, records: 0,
-            match_work: 0, window_active: false, window_pat: 0,
+            match_work: 0, before_lines: KVec::new_in(b), before_head: 0, before_first_ln: 0,
+            after_left: 0, last_printed: 0, stop_after_ctx: false,
+            window_active: false, window_pat: 0,
             window_search: PikeSearch::new(0, 0, b)?, window_line: 0, only_match: None,
         })
     }
@@ -843,9 +847,10 @@ impl GrepFrame {
         Phase::Flush { out_charged: false, err_pos: 0, exit_code }
     }
 
-    fn maybe_stop_input(&mut self, scan: &InputScan) {
+    fn maybe_stop_input(&mut self, scan: &mut InputScan) {
         if matches!(self.opts.output, OutputMode::Lines) && self.opts.max_count.is_some_and(|m| scan.selected_count >= m) {
-            self.phase = self.next_phase(scan.idx + 1);
+            if scan.after_left > 0 { scan.stop_after_ctx = true; }
+            else { self.phase = self.next_phase(scan.idx + 1); }
         }
     }
 }
@@ -1108,7 +1113,7 @@ impl GrepFrame {
                 None => Ok(None),
                 Some(true) => {
                     scan.window_active = false;
-                    self.on_line_matched(ctx, scan, scan.window_line, true, max_arr)
+                    self.on_line_matched(ctx, scan, scan.window_line, true, max_arr, b)
                 }
                 Some(false) => {
                     if let Some(re) = self.matcher.regexes.as_slice().get(scan.window_pat + 1) {
@@ -1117,7 +1122,7 @@ impl GrepFrame {
                         Ok(None)
                     } else {
                         scan.window_active = false;
-                        self.on_line_matched(ctx, scan, scan.window_line, false, max_arr)
+                        self.on_line_matched(ctx, scan, scan.window_line, false, max_arr, b)
                     }
                 }
             };
@@ -1160,12 +1165,21 @@ impl GrepFrame {
         ctx.charge_work(1)?;
         scan.bump_work(ctx, 1, work_cap)?;
 
+        if scan.stop_after_ctx {
+            scan.materialize_line(borrowed)?;
+            self.on_line_unselected(ctx, scan, line_num, max_arr, b)?;
+            if scan.after_left == 0 {
+                self.finish_input(ctx, &scan.name, scan.selected_count, scan.match_count, scan.idx)?;
+            }
+            return Ok(None);
+        }
+
         let only_mode = self.opts.only_matching && !self.opts.invert_match && matches!(self.opts.output, OutputMode::Lines | OutputMode::Count);
         let line_len = borrowed.map_or(scan.line_buf.len(), |(_, s, e)| e.saturating_sub(s));
         if only_mode || (line_len > LONG_LINE && !self.matcher.regexes.is_empty()) {
             scan.materialize_line(borrowed)?;
             if only_mode {
-                return self.step_only_matching(ctx, scan, OnlyMatchState { pos: 0, matched_any: false, line_num }, max_arr, work_cap, b);
+                return self.step_only_matching(ctx, scan, OnlyMatchState { pos: 0, matched_any: false, ctx_flushed: false, line_num }, max_arr, work_cap, b);
             }
             if let Some(re) = self.matcher.regexes.first() {
                 scan.window_search = re.start_match(b)?;
@@ -1187,13 +1201,74 @@ impl GrepFrame {
             if matches!(self.opts.output, OutputMode::Lines) && !self.opts.only_matching {
                 scan.materialize_line(borrowed)?;
             }
-            return self.on_line_matched(ctx, scan, line_num, matched, max_arr);
+            return self.on_line_matched(ctx, scan, line_num, matched, max_arr, b);
+        }
+        if self.opts.ctx_active() && (scan.after_left > 0 || self.opts.ctx_before.pos() > 0) {
+            scan.materialize_line(borrowed)?;
+            return self.on_line_unselected(ctx, scan, line_num, max_arr, b);
         }
         Ok(None)
     }
 
-    fn on_line_matched(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, matched: bool, max_arr: u64) -> Result<Option<CmdPoll>, Fail> {
-        if !(matched ^ self.opts.invert_match) { return Ok(None); }
+    fn emit_before_ctx(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, max_arr: u64) -> Result<(), Fail> {
+        if !self.opts.ctx_active() { return Ok(()); }
+        if let Some(b_val) = self.opts.ctx_before.sep_val() {
+            let lead_start = line_num.saturating_sub(b_val).max(1);
+            if scan.last_printed > 0 && lead_start > scan.last_printed.saturating_add(1) {
+                self.append_out(ctx, b"--\n")?;
+            }
+        }
+        let len = scan.before_lines.len();
+        if len > 0 {
+            let mut ln = scan.before_first_ln;
+            for k in 0..len {
+                let idx = if scan.before_head + k < len { scan.before_head + k } else { scan.before_head + k - len };
+                scan.records += 1;
+                if scan.records > max_arr {
+                    return Err(support::limit(ctx, "search", "result", max_arr, false, "maxArrayElements"));
+                }
+                if let Some(line) = scan.before_lines.get(idx) {
+                    self.append_line(ctx, &scan.name, ln, line, b"-")?;
+                }
+                ln += 1;
+            }
+            scan.before_lines.clear();
+            scan.before_head = 0;
+        }
+        scan.last_printed = line_num;
+        Ok(())
+    }
+
+    fn on_line_unselected(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, max_arr: u64, b: &Budget) -> Result<Option<CmdPoll>, Fail> {
+        if !self.opts.ctx_active() { return Ok(None); }
+        if scan.after_left > 0 {
+            scan.after_left -= 1;
+            scan.last_printed = line_num;
+            scan.bump_record(ctx, max_arr)?;
+            return self.append_line(ctx, &scan.name, line_num, &scan.line_buf, b"-").map(|()| None);
+        }
+        let bcap = self.opts.ctx_before.pos();
+        if bcap > 0 {
+            if scan.before_lines.len() < bcap {
+                if scan.before_lines.is_empty() { scan.before_first_ln = line_num; scan.before_head = 0; }
+                scan.before_lines.try_push(bytes_in(&scan.line_buf, b)?)?;
+            } else {
+                if let Some(slot) = scan.before_lines.as_mut_slice().get_mut(scan.before_head) {
+                    slot.clear();
+                    slot.try_extend_from_slice(&scan.line_buf)?;
+                }
+                scan.before_head += 1;
+                if scan.before_head >= bcap { scan.before_head = 0; }
+                scan.before_first_ln += 1;
+            }
+        }
+        Ok(None)
+    }
+
+    fn on_line_matched(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, matched: bool, max_arr: u64, b: &Budget) -> Result<Option<CmdPoll>, Fail> {
+        if !(matched ^ self.opts.invert_match) {
+            return self.on_line_unselected(ctx, scan, line_num, max_arr, b);
+        }
         self.any_selected = true;
         scan.selected_count += 1;
         match self.opts.output {
@@ -1207,8 +1282,10 @@ impl GrepFrame {
             OutputMode::Count => scan.match_count += 1,
             OutputMode::Lines => {
                 if !self.opts.only_matching {
+                    self.emit_before_ctx(ctx, scan, line_num, max_arr)?;
                     scan.bump_record(ctx, max_arr)?;
-                    self.append_line(ctx, &scan.name, line_num, &scan.line_buf)?;
+                    self.append_line(ctx, &scan.name, line_num, &scan.line_buf, b":")?;
+                    if self.opts.ctx_active() { scan.after_left = self.opts.ctx_after.pos() as u64; }
                 }
                 self.maybe_stop_input(scan);
             }
@@ -1235,8 +1312,12 @@ impl GrepFrame {
                 match self.opts.output {
                     OutputMode::Count => scan.match_count += 1,
                     OutputMode::Lines => {
+                        if !om.ctx_flushed {
+                            self.emit_before_ctx(ctx, scan, om.line_num, max_arr)?;
+                            om.ctx_flushed = true;
+                        }
                         scan.bump_record(ctx, max_arr)?;
-                        self.append_line(ctx, &scan.name, om.line_num, scan.line_buf.get(span.start..span.end).unwrap_or(b""))?;
+                        self.append_line(ctx, &scan.name, om.line_num, scan.line_buf.get(span.start..span.end).unwrap_or(b""), b":")?;
                     }
                     _ => {}
                 }
@@ -1246,9 +1327,15 @@ impl GrepFrame {
             else { om.pos += decode_scalar(&scan.line_buf, om.pos).1; }
         }
         if om.matched_any {
+            if self.opts.ctx_active() {
+                if !om.ctx_flushed { self.emit_before_ctx(ctx, scan, om.line_num, max_arr)?; }
+                scan.after_left = self.opts.ctx_after.pos() as u64;
+            }
             self.any_selected = true;
             scan.selected_count += 1;
             self.maybe_stop_input(scan);
+        } else {
+            self.on_line_unselected(ctx, scan, om.line_num, max_arr, b)?;
         }
         Ok(None)
     }
