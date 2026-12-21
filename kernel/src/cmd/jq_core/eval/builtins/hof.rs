@@ -6,9 +6,9 @@ use super::{arg_at, Builtin};
 use crate::mem::KVec;
 
 impl Eval {
+    #[inline(never)]
     pub(super) fn map_op(&mut self, b: Builtin, args: Args, prog: &Program,
-        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let Some(f) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
         let input = self.current.input;
         if b == Builtin::MapValues && matches!(input, Value::Object(_)) {
@@ -68,9 +68,9 @@ impl Eval {
         self.spawn(f, elem)
     }
 
+    #[inline(never)]
     pub(super) fn any_all(&mut self, b: Builtin, args: Args, prog: &Program,
-        values: &Values, meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let stop = b == Builtin::Any;
         let input = self.current.input;
         if args.len == 0 {

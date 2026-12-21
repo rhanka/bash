@@ -7,9 +7,9 @@ use super::{arg_at, Builtin};
 use crate::mem::KVec;
 
 impl Eval {
+    #[inline(never)]
     pub(super) fn recurse_op(&mut self, args: Args, prog: &Program,
-        _values: &Values, meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        _values: &Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let Some(f) = arg_at(prog, args, 0) else { self.phase(DONE); return Ok(()) };
         let cond = arg_at(prog, args, 1);
         if self.current.phase == 0 {
@@ -80,9 +80,9 @@ impl Eval {
         Ok(Value::Array(arr))
     }
 
+    #[inline(never)]
     pub(super) fn paths_op(&mut self, b: Builtin, args: Args, prog: &Program,
-        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let filter = if b == Builtin::Paths { arg_at(prog, args, 0) } else { None };
         let leaf_only = b == Builtin::LeafPaths;
         if self.current.phase == 0 {
