@@ -1,4 +1,5 @@
 //! `pick(paths...)` builtin over syntactic field/index chains (JQB PR 3).
+use super::super::super::json::message;
 use super::super::super::query::{Args, Node, Program};
 use super::super::super::value::{Value, Values};
 use super::super::{get, Eval, Meter, QueryFail};
@@ -7,6 +8,10 @@ use super::arg_at;
 fn ensure_box(cur: Value, key: Value, values: &mut Values) -> Result<Value, QueryFail> {
     Ok(match (cur, key) {
         (v @ Value::Object(_), Value::Text(_)) | (v @ Value::Array(_), Value::Num(_)) => v,
+        (Value::Object(_), Value::Num(_)) =>
+            return Err(message(values.budget(), &[b"Cannot index object with number"])),
+        (Value::Array(_), Value::Text(_)) =>
+            return Err(message(values.budget(), &[b"Cannot index array with string"])),
         (_, Value::Text(_)) => Value::Object(values.try_object()?),
         (_, Value::Num(_)) => Value::Array(values.try_array()?),
         _ => cur,

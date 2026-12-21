@@ -86,6 +86,9 @@ fn fuel_invariance_and_limits() -> T {
         (b"[(2|IN(1,2,3)),IN(1,2;2,3),INDEX(range(2);.+10),isempty(empty),isvalid(.a.b),skip(1;1,2,3)]", b"{\"a\":1}", b"[true,true,{\"10\":0,\"11\":1},true,false,2,3]\n"),
         (b"[(1|until(.>=8;.*2)),(1|while(.<8;.*2)),(0|repeat(if .<2 then .+1 else empty end)),([1,null]|recurse_down)]", b"null", b"[8,1,2,4,0,1,2,[1,null],1,null]\n"),
         (b"[([[3,1],[2]]|walk(if type==\"array\" then sort else . end)),pick(.a,.b.c)]", b"{\"a\":1,\"b\":{\"c\":2,\"d\":3}}", b"[[[1,3],[2]],{\"a\":1,\"b\":{\"c\":2}}]\n"),
+        (b"[try pick(.[0],.a) catch .,try pick(.a,.[0]) catch .,try pick(.a.b,.a[0]) catch .,try pick(.a[0],.a.b) catch .]", b"{\"a\":1}", b"[\"Cannot index array with string\",\"Cannot index object with number\",\"Cannot index object with number\",\"Cannot index array with string\"]\n"),
+        (b"[pick(.[1.5]),pick(.[2.7]),pick(.[0.1]),pick(.[1.0])]", b"[10,20,30]", b"[[10,20,30],[10,20,30],[10,20,30],[null,20]]\n"),
+        (b"pick(.a[1.5])", b"{\"a\":[10,20]}", b"{\"a\":[10,20]}\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
