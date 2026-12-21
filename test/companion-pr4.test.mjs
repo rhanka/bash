@@ -9,7 +9,7 @@ import { UTIL_COMMAND_NAMES } from "../packages/bash-companion/src/utils/index.j
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC_DIR = join(ROOT, "packages/bash-companion/src");
-const UTILS = ["cmp", "realpath", "unlink", "install"];
+const UTILS = ["cmp", "realpath", "unlink", "install", "dd", "xxd", "shuf"];
 
 function listJsFiles(dir) {
   const files = [];
@@ -32,7 +32,7 @@ test("PR 4 registers cmp, realpath, unlink, install as lazy untrusted descriptor
     assert.equal("execute" in cmd, false);
   }
   assert.deepEqual(utilCommands({ include: ["cmp", "install"] }).map((c) => c.name), ["cmp", "install"]);
-  assert.deepEqual(utilCommands({ exclude: ["unlink"] }).map((c) => c.name), ["cmp", "realpath", "install"]);
+  assert.deepEqual(utilCommands({ exclude: ["unlink"] }).map((c) => c.name), ["cmp", "realpath", "install", "dd", "xxd", "shuf"]);
   const eager = utilCommands({ include: ["cmp"], eager: true });
   assert.equal(eager[0].trusted, false);
   assert.equal(typeof eager[0].execute, "function");
@@ -42,7 +42,10 @@ test("PR 4 registers cmp, realpath, unlink, install as lazy untrusted descriptor
 test("PR 4 commands execute through the lazy load path", async () => {
   const b = new Bash({ customCommands: companionCommands() });
   assert.throws(() => b.execSync("echo hi"), { name: "AsyncCapabilityError" });
-  for (const name of UTILS) assert.equal((await b.exec(`${name} --version`)).exitCode, 0, name);
+  for (const name of UTILS) {
+    const flag = name === "xxd" ? "-v" : "--version";
+    assert.equal((await b.exec(`${name} ${flag}`)).exitCode, 0, name);
+  }
 });
 
 test("PR 4 adds no kernel import and no size-budget entry", () => {
