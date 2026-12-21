@@ -66,6 +66,31 @@ impl Eval {
             }
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
             | Contains | Inside | Flatten | Add | Index | RIndex | Indices | BSearch => self.arg_op(b, args, prog, values, meter)?,
+            ToBoolean | Trim | LTrim | RTrim | Combinations | Transpose | InStream
+            | IndexMap | IsEmpty | IsValid | Skip | Until | While | Repeat
+            | RecurseDown | Walk | Pick => self.dispatch_pr3(b, args, prog, values, meter)?,
+            AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
+            | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
+            Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,
+            Map | MapValues | WithEntries => self.map_op(b, args, prog, values, meter)?,
+            Any | All => self.any_all(b, args, prog, values, meter)?,
+            First | Last => self.first_last(b, args, prog, values, meter)?,
+            Nth | Limit => self.nth_limit(b, args, prog, values, meter)?,
+            Range => self.range_op(args, prog, values, meter)?,
+            SortBy | GroupBy | UniqueBy | MinBy | MaxBy => self.by_op(b, args, prog, values, meter)?,
+            Recurse if args.len == 0 => self.recurse(input, values, meter)?,
+            Recurse => self.recurse_op(args, prog, values, meter)?,
+            Paths | LeafPaths => self.paths_op(b, args, prog, values, meter)?,
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn dispatch_pr3(&mut self, b: Builtin, args: Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        use Builtin::*;
+        let input = self.current.input;
+        match b {
             ToBoolean | Trim | LTrim | RTrim => { let v = self.helper_op(b, input, values, meter)?; self.emit(v)?; }
             Combinations => self.combinations_op(args, prog, values, meter)?,
             Transpose => { let v = self.transpose_val(input, values, meter)?; self.emit(v)?; }
@@ -79,18 +104,7 @@ impl Eval {
             RecurseDown => self.recurse_op(args, prog, values, meter)?,
             Walk => self.walk_op(args, prog, values, meter)?,
             Pick => self.pick_op(args, prog, values, meter)?,
-            AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
-            | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
-            Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,
-            Map | MapValues | WithEntries => self.map_op(b, args, prog, values, meter)?,
-            Any | All => self.any_all(b, args, prog, values, meter)?,
-            First | Last => self.first_last(b, args, prog, values, meter)?,
-            Nth | Limit => self.nth_limit(b, args, prog, values, meter)?,
-            Range => self.range_op(args, prog, values, meter)?,
-            SortBy | GroupBy | UniqueBy | MinBy | MaxBy => self.by_op(b, args, prog, values, meter)?,
-            Recurse if args.len == 0 => self.recurse(input, values, meter)?,
-            Recurse => self.recurse_op(args, prog, values, meter)?,
-            Paths | LeafPaths => self.paths_op(b, args, prog, values, meter)?,
+            _ => {}
         }
         Ok(())
     }
