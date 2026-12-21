@@ -25,6 +25,11 @@ test("bc handles ibase, obase, last, print, comments, and quit", async () => {
   assert.equal((await bcRun(b, "ibase=16; FF; obase=16; 255\n")).stdout, "255\n 01 05 03\n");
   assert.equal((await bcRun(b, "ibase=16; obase=10; FF; 10\n")).stdout, "FF\n10\n");
   assert.equal((await bcRun(b, "ibase=16; F; G\n")).stdout, "15\n16\n");
+  assert.equal((await bcRun(b, "ibase=17\n10\n1F\nFF\n")).stdout, "17\n32\n270\n");
+  assert.equal((await bcRun(b, "ibase=36\nZ\n10\nZZ\n")).stdout, "35\n36\n1295\n");
+  const bw = await bcRun(b, "ibase=100\n10\nibase=0\nibase=-5\nobase=1\nobase=-5\nscale=-1\n");
+  assert.equal(bw.stdout, "36\n");
+  assert.match(bw.stderr, /ibase too large, set to 36\n.*ibase too small, set to 2\n.*negative ibase, set to 2\n.*obase too small, set to 2\n.*negative obase, set to 2\n.*negative scale, set to 0\n/s);
   assert.equal((await bcRun(b, "obase=100; 12345\n")).stdout, " 01 23 45\n");
   assert.equal((await bcRun(b, "scale=4; obase=16; 1/2\n")).stdout, ".8000\n");
   assert.equal((await bcRun(b, "scale=4; a=1/3; a; (x=5); x=6; last; .\n")).stdout, ".3333\n5\n5\n5\n");
@@ -84,6 +89,9 @@ test("bc reads files and reports errors and loop limits cleanly", async () => {
   assert.equal((await b.exec("bc missing.bc")).exitCode, 1);
   assert.equal((await b.exec("bc -Z")).exitCode, 1);
   assert.match((await bcRun(b, "1/0\n")).stderr, /Divide by zero/);
+  assert.match((await bcRun(b, "1%0\n")).stderr, /Modulo by zero/);
+  assert.match((await bcRun(b, "0^-1\n")).stderr, /divide by zero/);
+  assert.match((await bcRun(b, "2^0.5\n")).stderr, /non-zero scale in exponent/);
   assert.match((await bcRun(b, "sqrt(-1)\n")).stderr, /Square root of a negative number/);
   assert.match((await bcRun(b, "nope(1)\n")).stderr, /not defined/);
   assert.match((await bcRun(b, "define f(a){return a}\nf(1,2)\n")).stderr, /Parameter number mismatch/);

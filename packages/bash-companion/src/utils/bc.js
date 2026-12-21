@@ -29,14 +29,21 @@ function parseArgs(args) {
 
 function createRuntime(maxIters) {
   const vars = new Map(), arrs = new Map(), funcs = new Map();
-  let scale = 0, ibase = 10, obase = 10, last = ZERO, stdout = "", stderr = "", iters = 0, depth = 0;
-  const tick = () => { if (++iters > maxIters) throw new BcError("loop iteration limit exceeded"); };
+  let scale = 0, ibase = 10, obase = 10, last = ZERO, stdout = "", stderr = "", iters = 0, depth = 0, curFunc = "(main)";
+  const rtWarn = (m) => { stderr += `Runtime warning (func=${curFunc}, adr=1): ${m}\n`; };
+  const tick = () => { if (++iters > maxIters) throw new BcError("loop iteration limit exceeded", "lim"); };
   const getArr = (n) => arrs.get(n) ?? (arrs.set(n, new Map()), arrs.get(n));
   const getVar = (n) => (n === "scale" ? bcFromInt(scale) : n === "ibase" ? bcFromInt(ibase) : n === "obase" ? bcFromInt(obase) : n === "last" ? last : vars.get(n) ?? ZERO);
+  const clamp = (name, x, min, max) => {
+    if (x < 0) { rtWarn(`negative ${name}, set to ${min}`); return min; }
+    if (x < min) { rtWarn(`${name} too small, set to ${min}`); return min; }
+    if (max && x > max) { rtWarn(`${name} too large, set to ${max}`); return max; }
+    return x;
+  };
   const setVar = (n, v) => {
-    if (n === "scale") return bcFromInt((scale = Math.max(0, bcToInt(v))));
-    if (n === "ibase") return bcFromInt((ibase = Math.min(16, Math.max(2, bcToInt(v)))));
-    if (n === "obase") return bcFromInt((obase = Math.max(2, bcToInt(v))));
+    if (n === "scale") return bcFromInt((scale = clamp("scale", bcToInt(v), 0, 0)));
+    if (n === "ibase") return bcFromInt((ibase = clamp("ibase", bcToInt(v), 2, 36)));
+    if (n === "obase") return bcFromInt((obase = clamp("obase", bcToInt(v), 2, 0)));
     if (n === "last") return (last = v);
     vars.set(n, v); return v;
   };
@@ -48,7 +55,7 @@ function createRuntime(maxIters) {
     if (op === "*") return bcMul(a, b, scale);
     if (op === "/") return bcDiv(a, b, scale);
     if (op === "%") return bcMod(a, b, scale);
-    if (op === "^") return bcPow(a, b, scale);
+    if (op === "^") return bcPow(a, b, scale, rtWarn);
     const c = bcCmp(a, b);
     return bcFromInt(op === "==" ? c === 0 : op === "!=" ? c !== 0 : op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0);
   };
@@ -61,7 +68,7 @@ function createRuntime(maxIters) {
     const fn = funcs.get(name);
     if (!fn) throw new BcError(`Function ${name} not defined.`);
     if (args.length !== fn.params.length) throw new BcError("Parameter number mismatch");
-    if (++depth > 256) { depth--; throw new BcError("Recursion depth exceeded"); }
+    if (++depth > 256) { depth--; throw new BcError("Recursion depth exceeded", "lim"); }
     const argVals = args.map((a, i) => (fn.params[i].arr && a.t === "id" ? arrs.get(a.v) ?? new Map() : evalExpr(a)));
     const saved = [...fn.params, ...fn.autos].map((sl) => {
       const old = sl.arr ? arrs.get(sl.name) : vars.get(sl.name);
@@ -69,13 +76,17 @@ function createRuntime(maxIters) {
       return [sl.name, sl.arr, old];
     });
     fn.params.forEach((p, i) => (p.arr ? arrs.set(p.name, new Map(argVals[i])) : vars.set(p.name, argVals[i])));
-    const savedIbase = ibase;
+    const savedIbase = ibase, prevFunc = curFunc;
     if (fn.mathlib) ibase = 10;
+    curFunc = name;
     try {
       const sig = execList(fn.body);
       return sig === QUIT ? QUIT : sig && sig.sig === "ret" ? sig.val : ZERO;
+    } catch (e) {
+      if (e instanceof BcError && !e.fn) e.fn = curFunc;
+      throw e;
     } finally {
-      ibase = savedIbase; depth--;
+      ibase = savedIbase; curFunc = prevFunc; depth--;
       for (const [n, isArr, old] of saved) {
         const m = isArr ? arrs : vars;
         old === undefined ? m.delete(n) : m.set(n, old);

@@ -31,7 +31,7 @@ test("sha512sum escapes special filenames unless -z is set", async () => {
 test("sha512sum -c verifies standard, binary, BSD tag, and escaped lists", async () => {
   const list = `# comment\n\n${H_ABC}  abc\n${H_EMPTY} *empty\nSHA512 (multi) = ${H_112}\n\\${H_ABC}  a\\\\b\n`;
   const b = makeBash({ files: { abc: "abc", empty: "", multi: S_112, "a\\b": "abc", "sums.txt": list } });
-  const r = await b.exec("sha512sum -c sums.txt");
+  const r = await b.exec("sha512sum -c --strict -w sums.txt");
   assert.equal(r.exitCode, 0);
   assert.equal(r.stderr, "");
   assert.equal(r.stdout, "abc: OK\nempty: OK\nmulti: OK\na\\b: OK\n");

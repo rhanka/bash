@@ -1,5 +1,5 @@
 // Arbitrary-precision decimal arithmetic (BigInt) for bc (browser-safe, zero deps).
-export class BcError extends Error {}
+export class BcError extends Error { constructor(m, k = "rt") { super(m); this.k = k; } }
 export const ZERO = { v: 0n, s: 0 }, ONE = { v: 1n, s: 0 };
 export const pow10 = (n) => (n <= 0 ? 1n : 10n ** BigInt(n));
 export const bcFromInt = (n) => ({ v: BigInt(Math.trunc(n)), s: 0 });
@@ -24,10 +24,11 @@ export function bcDiv(a, b, scale) {
   return { v: (a.v * pow10(scale + b.s)) / (b.v * pow10(a.s)), s: scale };
 }
 export function bcMod(a, b, scale) {
-  if (b.v === 0n) throw new BcError("Divide by zero");
+  if (b.v === 0n) throw new BcError("Modulo by zero");
   return bcSub(a, { v: bcDiv(a, b, scale).v * b.v, s: scale + b.s });
 }
-export function bcPow(a, b, scale) {
+export function bcPow(a, b, scale, warn) {
+  if (b.s > 0 && warn) warn("non-zero scale in exponent");
   let e = bcToBigInt(b);
   if (e === 0n) return ONE;
   const neg = e < 0n;
@@ -39,6 +40,7 @@ export function bcPow(a, b, scale) {
     e >>= 1n;
     if (e > 0n) base = bcMul(base, base, rs);
   }
+  if (neg && res.v === 0n) throw new BcError("divide by zero");
   return neg ? bcDiv(ONE, res, scale) : bcRescale(res, rs);
 }
 export function bcSqrt(a, scale) {
