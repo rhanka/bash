@@ -49,7 +49,17 @@ test("dd supports size suffixes, /dev/null, seek, and conv=notrunc", async () =>
   let r = await b.exec("printf 'XXXXXXXXXXXXXXXXXXXX' > keep.txt && dd if=five.txt of=keep.txt bs=4 seek=2 conv=notrunc status=none && cat keep.txt");
   assert.equal(r.stdout, "XXXXXXXXabcdeXXXXXXX");
   r = await b.exec("printf 'XXXXXXXXXXXXXXXXXXXX' > trunc.txt && dd if=five.txt of=trunc.txt bs=4 seek=2 status=none && cat trunc.txt");
-  assert.equal(r.stdout, "\0\0\0\0\0\0\0\0abcde");
+  assert.equal(r.stdout, "XXXXXXXXabcde");
+  r = await b.exec("printf 'XXXXXXXXXXXXXXXXXXXX' > beyond.txt && dd if=five.txt of=beyond.txt bs=4 seek=10 status=none && cat beyond.txt");
+  assert.equal(r.stdout, "XXXXXXXXXXXXXXXXXXXX" + "\0".repeat(20) + "abcde");
+  r = await b.exec("printf 'XXXXXXXXXXXXXXXXXXXX' > zero.txt && dd if=five.txt of=zero.txt bs=4 seek=0 status=none && cat zero.txt");
+  assert.equal(r.stdout, "abcde");
+  r = await b.exec("printf 'XXXXXXXXXXXXXXXXXXXX' > emptyseek.txt && dd if=/dev/null of=emptyseek.txt bs=4 seek=2 status=none && cat emptyseek.txt");
+  assert.equal(r.stdout, "XXXXXXXX");
+  r = await b.exec("printf 'XXXXXXXXXXXXXXXXXXXX' > emptybeyond.txt && dd if=/dev/null of=emptybeyond.txt bs=4 seek=10 status=none && cat emptybeyond.txt");
+  assert.equal(r.stdout, "XXXXXXXXXXXXXXXXXXXX" + "\0".repeat(20));
+  r = await b.exec("dd if=five.txt of=fresh.txt bs=4 seek=2 status=none && cat fresh.txt");
+  assert.equal(r.stdout, "\0".repeat(8) + "abcde");
 });
 
 test("dd prints transfer summary unless status=none", async () => {

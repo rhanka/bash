@@ -135,12 +135,16 @@ export async function execDd(args, ctx) {
   const outPath = normalizePath(ctx.cwd, ofName);
   const outStat = await ctx.fs.stat(outPath).catch((e) => ({ error: e }));
   if (!outStat?.error && outStat.isDirectory) return err("dd", `failed to open '${ofName}': Is a directory`);
-  const existing = conv.has("notrunc") && !outStat?.error && outStat.isFile
+  const notrunc = conv.has("notrunc");
+  const existing = (notrunc || seekBytes > 0) && !outStat?.error && outStat.isFile
     ? await ctx.fs.readFileBuffer(outPath).catch(() => null)
     : null;
-  const size = existing ? Math.max(existing.length, seekBytes + data.length) : seekBytes + data.length;
+  const end = seekBytes + data.length;
+  const size = notrunc && existing ? Math.max(existing.length, end) : end;
   const finalBytes = new Uint8Array(size);
-  if (existing) finalBytes.set(existing);
+  if (existing) {
+    finalBytes.set(notrunc ? existing : existing.subarray(0, Math.min(existing.length, seekBytes)));
+  }
   finalBytes.set(data, seekBytes);
   const w = await ctx.fs.writeFile(outPath, finalBytes).then(() => null, (e) => e);
   if (w) return err("dd", `failed to open '${ofName}': ${errnoText(w)}`);
