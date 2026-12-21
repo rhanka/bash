@@ -96,6 +96,57 @@ Intentional divergences from GNU bc 1.07.1:
    toward zero and emits a `Runtime warning` on stderr instead of failing,
    matching GNU bc's warning path.
 
+## Commands in PR 8 (unified patch)
+
+- `patch` — `-p`, `-F`, `-i`, `-o`, `-r`, `-d`, `-R`, `-N`, `-f`, `-t`, `-s`,
+  `-u`, `--dry-run`, `-v`, `--help`; multi-file unified diffs, `/dev/null`
+  create/delete, fuzz and offset reporting, `.rej` reject files, `.orig`
+  backups on mismatch, exit codes `0`/`1`/`2`.
+- Sandbox path-traversal guard: every path — patch headers and operator options
+  (`-d`, `-i`, `-o`, `-r`, positional `ORIGFILE`/`PATCHFILE`) — must be relative,
+  free of `..`, leading `/`, and NUL bytes, and resolve (including symlink
+  components) within the working directory (for `-d`) or the effective
+  `-d`/working directory (for all other paths). Sentinels `-i -`, positional
+  `-`, and `-r -` remain accepted.
+  - Header paths and positional `ORIGFILE` outside the scope are rejected with
+    exit `1` and `Ignoring potentially dangerous file name` (prefix omitted when
+    the stripped name is empty or both headers are `/dev/null`).
+  - `-d`, `-i`/positional `PATCHFILE`, `-o`, and `-r` outside the scope fail
+    immediately with exit `2` (`patch: **** ...`).
+- Symlinked and non-regular target files are refused without modifying the
+  target, matching GNU patch 2.8 (`File <name> is not a regular file -- refusing
+  to patch`, exit `1`).
+- Default `.rej` files unlink and replace a pre-existing symlink leaf (never
+  writing through it, matching GNU patch 2.8). Explicit `-r FILE` rejects and
+  `.orig` backups refuse symlink leaves with exit `2` (`Too many levels of
+  symbolic links`), and all three refuse directory leaves (`Is a directory`) or
+  escaping parent directory symlinks.
+- Create patches targeting an existing non-empty file fail the `@@ -0,0` hunk
+  under `-f` and assume `-R` (attempt delete) under `-t`. Delete patches
+  targeting a missing file prompt/skip by default or `-N`, fail with an empty
+  `.orig` and `.rej` under `-f`, and assume `-R` (create the file) under `-t`.
+
+Intentional divergences from GNU patch 2.8:
+
+1. Operator paths (`-d`, `-i`, `-o`, `-r`, `ORIGFILE`, `PATCHFILE`) that escape
+   the working/`-d` directory via `..`, leading `/`, or symlinks are refused
+   for sandbox containment even where host GNU patch 2.8 permits them (such as
+   absolute `-o`/`-r`, `-d ..`, or `-i /abs`).
+2. `--version` prints a deterministic one-line string
+   (`GNU patch 2.8 (companion 0.0.0)`).
+3. `.orig` backups refuse symlink leaves with exit `2` even on offset-only
+   successes or missing-target deletes (GNU replaces `.orig` in those two
+   sub-cases), preventing any pre-planted symlink target from being clobbered.
+
+Known parity gaps vs GNU patch 2.8 (not yet implemented):
+
+- `-o FILE` on a multi-file diff overwrites `FILE` with the last result instead of appending each patched file.
+- Context-only hunks with matching counts are accepted instead of `malformed patch`; a `\ No newline` mismatch now fails without dropping the file's trailing newline.
+- `malformed patch` diagnostic text differs on truncated (>3 missing trailing context lines), empty-body, unparseable `@@` header (GNU reports garbage with no stdout), and huge-count hunks (all exit `2`).
+- `formatReject` preserves redundant `,1` counts and keeps `\ No newline at end of file` markers (GNU omits them in `.rej`).
+- Failing hunks on CRLF targets omit ` (different line endings)`; quoted header names echo unquoted; `-Z` (`--set-utc`) and `-E` (`--remove-empty-files`) are rejected as invalid options.
+- Offsets for `2^63-1` hunk headers lose float64 precision (`>= 2^63` rejected exit `2`); zero-trailing-context mid-file hunks match exactly instead of GNU's leading-context fuzz floor; NUL in non-header garbage reports garbage.
+
 ## Commands in PR 9 (archive utility: unzip)
 
 - `unzip` — `-l`, `-t`, `-p`, `-z`, `-q`, `-o`, `-n`, `-j`, `-d DIR`, `-x PAT...`,
@@ -132,6 +183,11 @@ Intentional divergences from Info-ZIP UnZip 6.00:
    bad entry with exit `2`, and emits no corrupt bytes under `-p`.
 8. `--help`, `--version` (`0.0.0`), and usage errors on invalid option / no args
    emit compact companion text with matching exit codes (`0` / `10`).
+
+## Commands in PR 10a (zstd decoder core and CLI)
+
+- `zstd`, `unzstd`, `zstdcat` — `-d`/`--decompress`, `-c`/`--stdout`, `-o FILE`, `-f`/`--force`, `-k`/`--keep`, `--rm`, `-q`/`--quiet`, `-t`/`--test`, `-h`/`-H`/`--help`, `-V`/`--version`. Pure JS RFC 8878 core (reverse bits, FSE, Huffman 1/4-stream, XXH64), frame headers, skippable/multi-frame streams, raw/RLE blocks, checksum, output cap, and 128 MiB window cap (matches host zstd). Compression without `-d`/`-t` exits `1` before side effects.
+- Remaining for PR 10b: compressed blocks (literals, sequence FSE, repeat offsets, match copy) and compressed host vectors.
 
 ## Known differences vs in-kernel wrappers
 
