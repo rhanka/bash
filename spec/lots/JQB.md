@@ -101,3 +101,5 @@ parsing a prelude on every invocation).
 - `leaf_paths`: empty containers emit nothing; scalars emit `[[]]`.
 - `reverse` on strings reverses UTF-16 code units (lone surrogates render escaped per `V-L15a1-1`).
 - Zero-arg user `def`s shadow builtins (parameterized calls dispatch builtins before `user_call`, matching the oracle).
+- String collation in `sort`/`sort_by`/`min`/`max`/`min_by`/`max_by`/`unique_by` uses UTF-16 code units (`V115`, sandbox — no host locale tables).
+- `range` coerces non-numeric start/end/step arguments to numbers (`V116`, upstream-defect — JS `+` quirk on raw start/string step).

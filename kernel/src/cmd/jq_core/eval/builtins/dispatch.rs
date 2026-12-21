@@ -51,12 +51,25 @@ impl Eval {
             },
             ToEntries => { let v = self.to_entries(values, input, meter)?; self.emit(v)?; }
             FromEntries => { let v = self.from_entries(values, input, meter)?; self.emit(v)?; }
+            Sort | Unique | Min | Max => match input {
+            Value::Array(id) => {
+                let mut ks = crate::mem::KVec::new_in(values.budget());
+                ks.try_extend_from_slice(values.array(id))?;
+                let v = self.finish_by(b, id, ks.as_slice(), values, meter)?;
+                self.emit(v)?;
+            },
+                _ => self.emit(Value::Null)?,
+            },
             Flatten if args.len == 0 => {
                 let v = self.flatten_arr(values, input, usize::MAX, meter)?;
                 self.emit(v)?;
             }
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
-            | Flatten | Add => self.arg_op(b, args, prog, values, meter)?,
+            | Contains | Inside | Flatten | Add => self.arg_op(b, args, prog, values, meter)?,
+            First | Last => self.first_last(b, args, prog, values, meter)?,
+            Nth | Limit => self.nth_limit(b, args, prog, values, meter)?,
+            Range => self.range_op(args, prog, values, meter)?,
+            SortBy | GroupBy | UniqueBy | MinBy | MaxBy => self.by_op(b, args, prog, values, meter)?,
         }
         Ok(())
     }
@@ -91,6 +104,8 @@ impl Eval {
                 self.split(values, src, sep, meter)
             }
             Builtin::Join => self.join_arr(values, input, arg, meter),
+            Builtin::Contains => Ok(Value::Bool(self.contains_val(values, input, arg, meter)?)),
+            Builtin::Inside => Ok(Value::Bool(self.contains_val(values, arg, input, meter)?)),
             _ => {
                 if !matches!(input, Value::Array(_)) { return Ok(Value::Null); }
                 let n = self.to_num(values, arg, meter)?;

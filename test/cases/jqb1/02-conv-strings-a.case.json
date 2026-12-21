@@ -1,0 +1,70 @@
+{
+  "id": "jqb1/02-conv-strings-a",
+  "title": "jq PR 1 conversion and string builtins (a)",
+  "cwd": "/",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | tostring]'",
+      "stdin": "[\"hi\",42,null,true,[1,2],{\"k\":1}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | tojson]'",
+      "stdin": "[\"hi\",42,null,{\"k\":1}]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | tonumber]'",
+      "stdin": "[\" 42 \",\"1e2\",3.5,\"Infinity\"]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c tonumber",
+      "stdin": "\"abc\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c tonumber",
+      "stdin": "true"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c tonumber",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c tonumber",
+      "stdin": "\"\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[.[] | fromjson]'",
+      "stdin": "[\"[1,2]\",\"{\\\"a\\\":1}\",42,null]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c fromjson",
+      "stdin": "\"bad\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c reverse",
+      "stdin": "[1,2,3]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c reverse",
+      "stdin": "\"héllo\""
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c reverse",
+      "stdin": "42"
+    }
+  ]
+}
