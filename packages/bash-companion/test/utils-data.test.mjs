@@ -143,3 +143,66 @@ test("xxd error paths and help/version", async () => {
   assert.equal((await b.exec("xxd -h")).exitCode, 0);
   assert.match((await b.exec("xxd -v")).stdout, /^xxd /);
 });
+
+// --- shuf ---
+
+test("shuf -e, -i, and -n are deterministic and match bounds", async () => {
+  const b = dataBash();
+  const r1 = await b.exec("shuf -e a b c d e");
+  const r2 = await b.exec("shuf -e a b c d e");
+  assert.deepEqual([r1.exitCode, r1.stdout], [0, r2.stdout]);
+  assert.deepEqual(r1.stdout.trim().split("\n").sort(), ["a", "b", "c", "d", "e"]);
+  assert.equal((await b.exec("shuf -i 1-1")).stdout, host("shuf", ["-i", "1-1"], ""));
+  assert.equal((await b.exec("shuf -i 1-5 -n 3")).stdout.trim().split("\n").length, 3);
+  assert.equal((await b.exec("shuf -i 1-5 -n 4 -n 2")).stdout.trim().split("\n").length, 2);
+  assert.equal((await b.exec("shuf -i 1-3 -n 9")).stdout.trim().split("\n").length, 3);
+  assert.deepEqual((await b.exec("shuf -i 1-3")).stdout.trim().split("\n").sort(), ["1", "2", "3"]);
+  assert.deepEqual((await b.exec("shuf -e -- -a -b")).stdout.trim().split("\n").sort(), ["-a", "-b"]);
+});
+
+test("shuf -r, -z, stdin, file, and -o/--output", async () => {
+  const b = dataBash();
+  const r = await b.exec("shuf -r -n 6 -e a b");
+  assert.equal(r.exitCode, 0);
+  const lines = r.stdout.trim().split("\n");
+  assert.equal(lines.length, 6);
+  for (const l of lines) assert.match(l, /^[ab]$/);
+  assert.equal((await b.exec("shuf -r -n 0 -e")).stdout, "");
+  assert.equal((await b.exec("shuf -r -e")).exitCode, 1);
+  assert.equal((await b.exec("shuf -r -e a b")).stdout.trim().split("\n").length, 2);
+  const z = await b.exec("shuf -z -e a b c");
+  assert.equal(z.exitCode, 0);
+  const parts = z.stdout.split("\0");
+  assert.equal(parts.pop(), "");
+  assert.deepEqual(parts.sort(), ["a", "b", "c"]);
+  assert.deepEqual((await b.exec("shuf", { stdin: "a\nb\nc\n" })).stdout.trim().split("\n").sort(), ["a", "b", "c"]);
+  assert.deepEqual((await b.exec("shuf in.txt")).stdout.trim().split("\n").sort(), ["hello", "world"]);
+  const f1 = await b.exec("shuf -e x y z -o out1.txt && cat out1.txt");
+  const f2 = await b.exec("shuf -e x y z --output=out2.txt && cat out2.txt");
+  assert.deepEqual([f1.exitCode, f1.stdout], [0, f2.stdout]);
+  assert.deepEqual(f1.stdout.trim().split("\n").sort(), ["x", "y", "z"]);
+  assert.equal((await b.exec("shuf -e x y -o -")).stdout.trim().split("\n").length, 2);
+});
+
+test("shuf error paths and help/version", async () => {
+  const b = dataBash();
+  for (const [cmd, re] of [
+    ["shuf -i 5-1", /start exceeds end/],
+    ["shuf -i abc", /invalid input range/],
+    ["shuf -i 1-3 extra", /extra operand/],
+    ["shuf -n x -e a", /invalid line count/],
+    ["shuf --bogus", /unrecognized option/],
+    ["shuf -Z", /invalid option/],
+    ["shuf --random-source=f -e a", /deterministic/],
+    ["shuf -e -i 1-3", /mutually exclusive/],
+    ["shuf nope", /No such file or directory/],
+    ["shuf .", /Is a directory/],
+    ["shuf in.txt five.txt", /extra operand/],
+  ]) {
+    const r = await b.exec(cmd);
+    assert.equal(r.exitCode, 1, cmd);
+    assert.match(r.stderr, re, cmd);
+  }
+  assert.equal((await b.exec("shuf --help")).exitCode, 0);
+  assert.match((await b.exec("shuf --version")).stdout, /^shuf /);
+});
