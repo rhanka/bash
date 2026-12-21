@@ -65,7 +65,10 @@ impl Eval {
                 self.emit(v)?;
             }
             Has | In | StartsWith | EndsWith | LTrimStr | RTrimStr | Split | Join
-            | Contains | Inside | Flatten | Add | Index | RIndex | Indices => self.arg_op(b, args, prog, values, meter)?,
+            | Contains | Inside | Flatten | Add | Index | RIndex | Indices | BSearch => self.arg_op(b, args, prog, values, meter)?,
+            ToBoolean | Trim | LTrim | RTrim | Combinations | Transpose | InStream
+            | IndexMap | IsEmpty | IsValid | Skip | Until | While | Repeat
+            | RecurseDown | Walk | Pick => self.dispatch_pr3(b, args, prog, values, meter)?,
             AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
             | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
             Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,
@@ -78,6 +81,30 @@ impl Eval {
             Recurse if args.len == 0 => self.recurse(input, values, meter)?,
             Recurse => self.recurse_op(args, prog, values, meter)?,
             Paths | LeafPaths => self.paths_op(b, args, prog, values, meter)?,
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn dispatch_pr3(&mut self, b: Builtin, args: Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        use Builtin::*;
+        let input = self.current.input;
+        match b {
+            ToBoolean | Trim | LTrim | RTrim => { let v = self.helper_op(b, input, values, meter)?; self.emit(v)?; }
+            Combinations => self.combinations_op(args, prog, values, meter)?,
+            Transpose => { let v = self.transpose_val(input, values, meter)?; self.emit(v)?; }
+            InStream => self.in_stream_op(args, prog, values, meter)?,
+            IndexMap => self.index_op(args, prog, values, meter)?,
+            IsEmpty | IsValid => self.check_op(b, args, prog)?,
+            Skip => self.skip_op(args, prog, values, meter)?,
+            Until | While => self.loop_op(b, args, prog, meter)?,
+            Repeat => self.repeat_op(args, prog, meter)?,
+            RecurseDown if args.len == 0 => self.recurse(input, values, meter)?,
+            RecurseDown => self.recurse_op(args, prog, values, meter)?,
+            Walk => self.walk_op(args, prog, values, meter)?,
+            Pick => self.pick_op(args, prog, values, meter)?,
+            _ => {}
         }
         Ok(())
     }
@@ -107,6 +134,7 @@ impl Eval {
                 Ok(Value::Text(values.try_text(tmp.as_slice(), units)?))
             }
             Builtin::Index | Builtin::RIndex | Builtin::Indices => self.search_op(b, arg, values, meter),
+            Builtin::BSearch => self.bsearch_val(input, arg, values, meter),
             Builtin::Split => {
                 let Value::Text(src) = input else { return Ok(Value::Null) };
                 let sep = self.js_string(values, arg, meter)?;
@@ -137,8 +165,8 @@ impl Eval {
             return self.spawn(node, self.current.input);
         }
         if b == Builtin::Add { let v = self.add_fold(values, None, meter)?; return self.emit(v); }
-        if matches!(b, Builtin::Join | Builtin::Flatten) {
-            if self.last_len() == 0 && !matches!(self.current.input, Value::Array(_)) {
+        if matches!(b, Builtin::Join | Builtin::Flatten | Builtin::BSearch) {
+            if self.last_len() == 0 && b != Builtin::BSearch && !matches!(self.current.input, Value::Array(_)) {
                 return self.emit(Value::Null);
             }
             for i in 0..self.last_len() {
