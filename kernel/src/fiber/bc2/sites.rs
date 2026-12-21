@@ -1221,4 +1221,58 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn bc2_sites_r2_review_regressions() -> Result<(), &'static str> {
+        let budget = Budget::root(LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
+        let run = |src: &str| Report::analyze(src.as_bytes(), 1 << 20, &budget, &mut |_| Ok(()));
+        // F1: pipeline followed by `!` is syntax error; `time` is a regular opaque command.
+        for bad in ["pwd | ! pwd", "echo } | ! pwd", "pwd | !", "pwd |& ! pwd"] {
+            if !matches!(run(bad), Err(Error::Parser { .. })) { return Err(bad); }
+        }
+        for src in ["echo hi | time pwd", "pwd | time pwd", "pwd | time -p pwd", "pwd |& time pwd"] {
+            let r = run(src).map_err(|_| src)?;
+            if !r.opaque || !r.sites.iter().any(|s| s.name.as_deref() == Some(b"time") && s.indeterminate) { return Err(src); }
+        }
+        // F2: heredoc or group close followed by `[[` / `((` parses them as plain commands.
+        for src in ["cat <<EOF\nhi\nEOF\n [[ a == b ]]", "cat <<EOF\nhi\nEOF\n{ pwd; } [[ a == b ]]", "{ pwd; } [[ a == b ]]"] {
+            let r = run(src).map_err(|_| src)?;
+            if !r.opaque || !r.sites.iter().any(|s| s.name.as_deref() == Some(b"[[") && s.indeterminate) { return Err(src); }
+        }
+        let r = run("cat <<EOF\nhi\nEOF\n(( 1 ))").map_err(|_| "hd_dp")?;
+        if !r.opaque || !r.sites.iter().any(|s| s.name.as_deref() == Some(b"1") && s.indeterminate) { return Err("hd_dp"); }
+        // F3: nested parens inside array assignments keep depth and emit no phantom sites.
+        for src in ["a=((1))", "a=(((1)))", "a=( (1) )", "a=(1 (2) 3)", "a+=((1))"] {
+            let r = run(src).map_err(|_| src)?;
+            if r.opaque || !r.sites.is_empty() { return Err(src); }
+        }
+        let r = run("a[0]=((1))").map_err(|_| "arr_sub")?;
+        if !r.opaque || r.sites.len() != 1 || r.sites.first().map(|s| (s.span.start, s.span.end)) != Some((0, 10)) { return Err("arr_sub"); }
+        if !matches!(run("a=((1)"), Err(Error::Parser { .. })) { return Err("arr_uncl"); }
+        // F4: nested parens in case patterns are rejected; dparen in case body stays allowed.
+        for bad in ["case x in ((a))) ;; esac", "case x in a|(b)) ;; esac", "case x in ((a|b))) ;; esac"] {
+            if !matches!(run(bad), Err(Error::Parser { .. })) { return Err(bad); }
+        }
+        if run("case x in a) (( 1 )) ;; esac").map_err(|_| "case_dp")?.opaque { return Err("case_dp"); }
+        // F5: unclosed `*(` / `?(` extglobs swallow to EOF as dynamic indeterminate words.
+        for src in ["*(", "*(printf", "?(}~done]]", "xin\"\"]]?(", "?(a\n@(a\nforthen"] {
+            let r = run(src).map_err(|_| src)?;
+            if r.opaque || r.sites.len() != 1 || r.sites.first().is_none_or(|s| s.name.is_some() || !s.dynamic || !s.indeterminate) { return Err(src); }
+        }
+        // F6: parameter/double-quote/brace/array nesting enforces ANALYSIS_DEPTH=64.
+        let p64 = ["echo ".into(), "${".repeat(64), "a".into(), "}".repeat(64)].concat();
+        let p65 = ["echo ".into(), "${".repeat(65), "a".into(), "}".repeat(65)].concat();
+        let dq64 = ["echo \"".into(), "${".repeat(64), "a".into(), "}".repeat(64), "\"".into()].concat();
+        let b64 = ["echo ${x:-".into(), "{".repeat(64), "}".repeat(64), "}".into()].concat();
+        let a65 = ["a=".into(), "(".repeat(65), "1".into(), ")".repeat(65)].concat();
+        if run(&p64).is_err() { return Err("p64"); }
+        for lim_src in [p65.as_str(), dq64.as_str(), b64.as_str(), a65.as_str()] {
+            if !matches!(run(lim_src), Err(Error::Work)) { return Err("depth_lim"); }
+        }
+        // Note 7: unclosed POSIX class disables subsequent bracket matching in the word.
+        for src in ["echo ${x:-[[:$a]}", "echo ${x:-[[.$a]}", "echo ${x:-[[=$a]}", "[[ a =~ [[:$a] ]]"] {
+            if run(src).map_err(|_| src)?.opaque { return Err(src); }
+        }
+        Ok(())
+    }
 }

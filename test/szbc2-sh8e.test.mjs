@@ -148,3 +148,32 @@ if (candMod) test("SH8e adversarial 14 KB inputs stay fast and bounded linear", 
     }
   }
 });
+
+const R2_FINDINGS = [
+  ["F1 pipe keyword", ["pwd | ! pwd", "echo } | ! pwd", "pwd | !", "pwd |& ! pwd", "echo hi | time pwd", "pwd | time pwd", "pwd | time -p pwd", "pwd |& time pwd"]],
+  ["F2 heredoc then [[ or ((", ["cat <<EOF\nhi\nEOF\n [[ a == b ]]", "cat <<EOF\nhi\nEOF\n{ pwd; } [[ a == b ]]", "{ pwd; } [[ a == b ]]", "cat <<EOF\nhi\nEOF\n(( 1 ))"]],
+  ["F3 array nested parens", ["a=((1))", "a=(((1)))", "a=( (1) )", "a=(1 (2) 3)", "a+=((1))", "a[0]=((1))", "a=((1)"]],
+  ["F4 case nested parens", ["case x in ((a))) ;; esac", "case x in a|(b)) ;; esac", "case x in ((a|b))) ;; esac", "case x in a) (( 1 )) ;; esac"]],
+  ["F5 unclosed extglob", ["*(", "*(printf", "?(}~done]]", "xin\"\"]]?(", "echo *(printf", "echo *(printf && ?(}~done]]", "?(a\n@(a\nforthen"]],
+  ["F6 param/dq/array depth cap", [
+    "echo " + "${".repeat(64) + "a" + "}".repeat(64),
+    "echo " + "${".repeat(65) + "a" + "}".repeat(65),
+    "echo \"" + "${".repeat(64) + "a" + "}".repeat(64) + "\"",
+    "echo ${x:-" + "${".repeat(64) + "a" + "}".repeat(64) + "}",
+    "echo $(" + "${".repeat(64) + "a" + "}".repeat(64) + ")",
+    "echo ${x:-" + "{".repeat(64) + "}".repeat(64) + "}",
+    "a=" + "(".repeat(65) + "1" + ")".repeat(65),
+  ]],
+  ["Note 7 unclosed POSIX bracket", ["echo ${x:-[[:$a]}", "echo ${x:-[[.$a]}", "echo ${x:-[[=$a]}", "echo ${x:-[[:digit:]$a]}", "[[ a =~ [[:$a] ]]", "[[ a =~ [[:digit:]][b$c] ]]"]],
+];
+
+for (const [label, rows] of R2_FINDINGS) {
+  test(`SH8e R2 ${label} matches shipped report`, () => {
+    const is = makeInst(shippedMod);
+    const ic = candMod ? makeInst(candMod) : null;
+    for (const s of rows) {
+      const rs = analyzeSites(is, lims, s, 100_000);
+      if (ic) assert.deepEqual(analyzeSites(ic, lims, s, 100_000), rs, s);
+    }
+  });
+}
