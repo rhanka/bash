@@ -118,6 +118,10 @@ test("xxd formatting options match host xxd byte for byte", async () => {
     ["-o 16", FILES["five.txt"]],
     ["-i", "ab"],
     ["-i -u", "ab"],
+    ["-i -n my_var", "abcdef"],
+    ["-i -n a-b.c", "abc"],
+    ["-i -n my_empty", ""],
+    ["-i -c 0", FILES["alphabet.txt"]],
   ]) {
     const r = await b.exec(`xxd ${flags}`, { stdin: input });
     assert.equal(r.exitCode, 0, flags);

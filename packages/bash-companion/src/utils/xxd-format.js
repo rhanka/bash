@@ -52,14 +52,15 @@ export function plainDump(body, cols, upper) {
 
 export function cInclude(body, inName, name, upper, cols) {
   const prefix = upper ? "0X" : "0x";
+  const wrap = name !== undefined || inName !== "-";
   const varName = (name ?? (inName === "-" ? "" : inName)).replace(/[^A-Za-z0-9_]/g, "_");
   const lines = [];
-  if (inName !== "-") lines.push(`unsigned char ${varName}[] = {\n`);
+  if (wrap) lines.push(`unsigned char ${varName}[] = {\n`);
   for (let pos = 0; pos < body.length; pos += cols) {
     const items = Array.from(body.subarray(pos, pos + cols), (b) => `${prefix}${hexByte(b, upper)}`).join(", ");
     lines.push(`  ${items}${pos + cols < body.length ? "," : ""}\n`);
   }
-  if (inName !== "-") lines.push("};\n", `unsigned int ${varName}_len = ${body.length};\n`);
+  if (wrap) lines.push("};\n", `unsigned int ${varName}_len = ${body.length};\n`);
   return lines.join("");
 }
 
