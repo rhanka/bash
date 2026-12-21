@@ -1,6 +1,6 @@
 //! AWK string and regex builtins matching `just-bash 3.6.0` semantics.
 use super::super::super::support::{fmt_u64, push_cp_utf8};
-use super::super::{push_u64, regex, Expr, Fail, Res, VAR_FS, VAR_RLENGTH, VAR_RSTART};
+use super::super::{push_u64, Expr, Fail, Res, VAR_FS, VAR_RLENGTH, VAR_RSTART};
 use super::{cached_regex, check_str, is_js_space, to_num, val_slice, Ctx, ERes, Runner, State, Task, Val};
 use crate::mem::{Budget, KBytes, KVec};
 use crate::num::{f64_trunc, next_utf8_recovery, parse_f64_prefix};
@@ -324,4 +324,141 @@ pub(super) fn push_builtin_args(st: &mut Ctx<'_>, tasks: &mut KVec<Task>, bid: u
         if need_eval(bid, j, expr) { st.push_t(tasks, Task::Eval(eid))?; }
     }
     Ok(())
+}
+
+fn arg_expr(st: &Ctx<'_>, pstart: u32, pcount: u16, idx: u16) -> Option<Expr> {
+    if idx < pcount { st.prog.exprs.get(st.prog.print_args[pstart as usize + idx as usize] as usize).copied() } else { None }
+}
+
+fn copy_val(st: &mut State, strs: &[KBytes], v: Val) -> Res<KBytes> {
+    let mut out = KBytes::new_in(&st.budget);
+    let s = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), strs, &st.budget, v, &mut st.tmp_a)?;
+    out.try_extend_from_slice(s).map_err(Fail::Mem)?;
+    Ok(out)
+}
+
+fn slot_val(st: &mut State, bytes: &[u8]) -> Res<Val> { Ok(Val::Str(st.alloc_slot(bytes)?)) }
+
+#[inline(never)]
+fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pcount: u16, av: &[Val]) -> Res<Val> {
+    let strs = st.prog.strs.as_slice();
+    let e0 = arg_expr(st, pstart, pcount, 0);
+    let e1 = arg_expr(st, pstart, pcount, 1);
+    let e2 = arg_expr(st, pstart, pcount, 2);
+    let mut k = 0usize;
+    let mut take = || -> Val { let v = av.get(k).copied().unwrap_or(Val::Uninit); k += 1; v };
+    let pat_of = |cx: &mut Ctx<'_>, e: Option<Expr>, tv: Option<Val>| -> Res<KBytes> {
+        if let Some(Expr::Regex(rid)) = e {
+            let mut out = KBytes::new_in(cx.budget);
+            out.try_extend_from_slice(cx.prog.regexes[rid as usize].as_slice()).map_err(Fail::Mem)?;
+            return Ok(out);
+        }
+        copy_val(cx.st, strs, tv.unwrap_or(Val::Uninit))
+    };
+    match bid {
+        B_LEN => {
+            let n = if pcount == 0 { utf16_len(st.st.rec0.as_slice()) } else {
+                let s = val_slice(st.st.str_pool.as_slice(), st.st.rec0.as_slice(), strs, st.budget, take(), &mut st.st.tmp_a)?;
+                utf16_len(s)
+            };
+            Ok(Val::Num(n as f64))
+        }
+        B_LOWER | B_UPPER => {
+            if pcount == 0 { return Ok(Val::Uninit); }
+            let hay = copy_val(st.st, strs, take())?;
+            let (max_str, b) = (st.st.limits.max_str, st.budget.clone());
+            let mut out = KBytes::new_in(&b);
+            convert_case(hay.as_slice(), bid == B_UPPER, max_str, &b, &mut out, st.runner)?;
+            slot_val(st.st, out.as_slice())
+        }
+        B_SUBSTR => {
+            if pcount < 2 { return Ok(Val::Uninit); }
+            let hay = copy_val(st.st, strs, take())?;
+            let start = to_num(st.st, st.prog, take());
+            let len = if pcount >= 3 { Some(to_num(st.st, st.prog, take())) } else { None };
+            let mut out = KBytes::new_in(st.budget);
+            substr_utf16(hay.as_slice(), start, len, &mut out)?;
+            slot_val(st.st, out.as_slice())
+        }
+        B_INDEX => {
+            if pcount < 2 { return Ok(Val::Num(0.0)); }
+            let hay = copy_val(st.st, strs, take())?;
+            let needle = copy_val(st.st, strs, take())?;
+            Ok(Val::Num(index_utf16(hay.as_slice(), needle.as_slice(), st.runner)?))
+        }
+        B_SPLIT => {
+            if pcount < 2 { return Ok(Val::Num(0.0)); }
+            let hay = copy_val(st.st, strs, take())?;
+            let Some(Expr::Var(vid)) = e1 else { return Ok(Val::Num(0.0)); };
+            let is_re = matches!(e2, Some(Expr::Regex(_)));
+            let sep = if pcount >= 3 {
+                let tv = if is_re { None } else { Some(take()) };
+                pat_of(st, e2, tv)?
+            } else { copy_val(st.st, strs, st.st.vars[VAR_FS])? };
+            let aid = st.st.aid(vid);
+            Ok(Val::Num(do_split(st.st, aid, hay.as_slice(), sep.as_slice(), is_re, st.runner)?))
+        }
+        B_MATCH => {
+            if pcount < 2 { return Ok(Val::Num(0.0)); }
+            let hay = copy_val(st.st, strs, take())?;
+            let tv = if matches!(e1, Some(Expr::Regex(_))) { None } else { Some(take()) };
+            let pat = pat_of(st, e1, tv)?;
+            Ok(Val::Num(do_match(st.st, hay.as_slice(), pat.as_slice(), st.runner)?))
+        }
+        B_SUB | B_GSUB => {
+            if pcount < 2 { return Ok(Val::Num(0.0)); }
+            let tv = if matches!(e0, Some(Expr::Regex(_))) { None } else { Some(take()) };
+            let pat = pat_of(st, e0, tv)?;
+            let repl = copy_val(st.st, strs, take())?;
+            let fidx = if pcount >= 3 && matches!(e2, Some(Expr::Field(_))) { Some(to_num(st.st, st.prog, take())) } else { None };
+            let hay = if pcount < 3 {
+                let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
+            } else if let Some(Expr::Var(vid)) = e2 {
+                copy_val(st.st, strs, st.st.vars[vid as usize])?
+            } else if let Some(idx) = fidx {
+                copy_val(st.st, strs, st.st.read_field(idx))?
+            } else { return Ok(Val::Num(0.0)); };
+            let mode = if bid == B_GSUB { 0 } else { 1 };
+            let (out, count) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
+            if count > 0 {
+                if pcount < 3 || fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
+                let sv = slot_val(st.st, out.as_slice())?;
+                let wr = if pcount < 3 { st.st.write_field(st.prog, 0.0, sv, &mut |u| st.runner.work(u)) }
+                    else if let Some(Expr::Var(vid)) = e2 { st.st.write_var(st.prog, vid as usize, sv) }
+                    else { st.st.write_field(st.prog, fidx.unwrap_or(0.0), sv, &mut |u| st.runner.work(u)) };
+                st.st.drop_val(sv);
+                wr?;
+            }
+            Ok(Val::Num(count as f64))
+        }
+        _ => {
+            if pcount < 3 { return Ok(Val::Uninit); }
+            let tv = if matches!(e0, Some(Expr::Regex(_))) { None } else { Some(take()) };
+            let pat = pat_of(st, e0, tv)?;
+            let repl = copy_val(st.st, strs, take())?;
+            let how = copy_val(st.st, strs, take())?;
+            let hay = if pcount >= 4 { copy_val(st.st, strs, take())? } else {
+                let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
+            };
+            let (out, _) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), gensub_mode(how.as_slice()), true, st.runner)?;
+            slot_val(st.st, out.as_slice())
+        }
+    }
+}
+
+pub(super) fn eval_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pcount: u16) -> ERes<()> {
+    let mut ev = 0usize;
+    for j in 0..pcount.min(4) {
+        if let Some(expr) = arg_expr(st, pstart, pcount, j) {
+            if need_eval(bid, j, expr) || (matches!(bid, B_SUB | B_GSUB) && j == 2 && matches!(expr, Expr::Field(_))) { ev += 1; }
+        }
+    }
+    let mut av = [Val::Uninit; 4];
+    let base = vals.len().saturating_sub(ev);
+    for (i, slot) in av.iter_mut().take(ev).enumerate() { *slot = vals[base + i]; }
+    vals.truncate(base);
+    let r = run_builtin(st, vals, bid, pstart, pcount, &av[..ev]);
+    for &v in &av[..ev] { st.st.drop_val(v); }
+    let out = st.res(r)?;
+    st.push_v(vals, out)
 }
