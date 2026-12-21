@@ -183,7 +183,15 @@ export async function execPatch(args, ctx) {
     const saveRej = res.failed.length > 0 && !opts.dryRun && opts.reject !== "-";
     const rejDisplay = saveRej ? (opts.reject ?? `${outName}.rej`) : null;
     if (!opts.dryRun) {
-      if (res.hadMismatch && !opts.output && cur.ok) await ctx.fs.writeFile(`${absTarget}.orig`, latin1ToBytes(cur.text));
+      if (saveRej && (badPath(baseDir, rejDisplay) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, rejDisplay))))) {
+        return fatal(`Can't create file ${rejDisplay} : Invalid cross-device link`);
+      }
+      if (res.hadMismatch && !opts.output && cur.ok) {
+        if (await escapesViaSymlink(ctx.fs, baseDir, `${absTarget}.orig`)) {
+          return fatal(`Can't create file ${target}.orig : Invalid cross-device link`);
+        }
+        await ctx.fs.writeFile(`${absTarget}.orig`, latin1ToBytes(cur.text));
+      }
       if (isDelete && res.failed.length === 0 && !opts.output) {
         if (res.content.length === 0) await ctx.fs.rm(absTarget);
         else { stdout += `Not deleting file ${target} as content differs from patch\n`; exitCode = Math.max(exitCode, 1); await ctx.fs.writeFile(absOut, latin1ToBytes(res.content)); }
@@ -193,9 +201,6 @@ export async function execPatch(args, ctx) {
       }
       if (saveRej) {
         const rejAbs = normalizePath(baseDir, rejDisplay);
-        if (badPath(baseDir, rejDisplay) || (await escapesViaSymlink(ctx.fs, baseDir, rejAbs))) {
-          return fatal(`Can't create file ${rejDisplay} : Invalid cross-device link`);
-        }
         await ensureParent(ctx.fs, rejAbs);
         await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, res.failed, isCreate ? "/dev/null" : target, isDelete ? "/dev/null" : target)));
       }
