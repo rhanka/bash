@@ -149,6 +149,26 @@ export async function execPatch(args, ctx) {
       stdout += `${target ? `Ignoring potentially dangerous file name ${target}\n` : ""}${missingMsg(fp, opts.strip, target, opts)}`;
       exitCode = Math.max(exitCode, 1); continue;
     }
+    const lst = await ctx.fs.lstat(absTarget).catch(() => null);
+    if (lst && !lst.isFile) {
+      const saveRej = !opts.dryRun && opts.reject !== "-";
+      const rejDisplay = saveRej ? (opts.reject ?? `${outName}.rej`) : null;
+      if (saveRej && (badPath(baseDir, rejDisplay) || (await escapesViaSymlink(ctx.fs, baseDir, normalizePath(baseDir, rejDisplay))))) {
+        return fatal(`Can't create file ${rejDisplay} : Invalid cross-device link`);
+      }
+      stdout += `File ${target} is not a regular file -- refusing to patch\n${formatSummary(fp.hunks.length, fp.hunks.length, true, rejDisplay)}`;
+      if (!opts.dryRun) {
+        if (opts.output) { await ensureParent(ctx.fs, absOut); await ctx.fs.writeFile(absOut, latin1ToBytes("")); }
+        if (saveRej) {
+          const rejAbs = normalizePath(baseDir, rejDisplay);
+          const rejOld = opts.origFile !== null ? (stripPath(fp.oldName, opts.strip) ?? "/dev/null") : (isCreate ? "/dev/null" : target);
+          const rejNew = opts.origFile !== null ? (stripPath(fp.newName, opts.strip) ?? "/dev/null") : (isDelete ? "/dev/null" : target);
+          await ensureParent(ctx.fs, rejAbs);
+          await ctx.fs.writeFile(rejAbs, latin1ToBytes(formatReject(target, fp.hunks, rejOld, rejNew)));
+        }
+      }
+      exitCode = Math.max(exitCode, 1); continue;
+    }
     const cur = await readOpt(ctx.fs, absTarget);
     if (!isCreate && !cur.ok) { stdout += missingMsg(fp, opts.strip, target, opts); exitCode = Math.max(exitCode, 1); continue; }
     if (isCreate && cur.ok && !opts.force) {
