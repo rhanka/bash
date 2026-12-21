@@ -98,6 +98,11 @@ fn fuel_invariance_and_limits() -> T {
         (b"[(5e-324|frexp),(1.7976931348623157e308|frexp),(5e-324|significand),(1.7976931348623157e308|significand)]", b"null", b"[[0.5,-1073],[0,1025],1,0]\n"),
         (b"[(1|ldexp(1023)),(1|ldexp(1024)|isinfinite),(1|ldexp(-1074)),(1|ldexp(-1075)),(1|ldexp(1.9)),(1|ldexp(-1.9))]", b"null", b"[8.98846567431158e+307,true,5e-324,0,3.7321319661472296,0.2679433656340733]\n"),
         (b"[(0.5|ldexp(0.5;2)),(pow(2,3;2,3)),(pow(nan;0)),(pow(1;infinite)|isnan),(infinite|frexp|map(isinfinite)),(nan|frexp|map(isnan))]", b"null", b"[0.7071067811865476,4,1,true,[true,true],[true,true]]\n"),
+        (b"[(0|significand|type),(0|significand|isnan),(0|significand+1),(0|significand|floor),((-0)|significand|type),((-0)|significand|isnan),((-0)|significand+1)]", b"null", b"[\"number\",true,null,null,\"number\",true,null]\n"),
+        (b"[(infinite|significand|isnan),((-infinite)|significand|isnan),(infinite|significand|type),((-infinite)|significand+1)]", b"null", b"[true,true,\"number\",null]\n"),
+        (b"[(1.0000000000000002|log),(3|log),(7|log)]", b"null", b"[2.220446049250313e-16,1.0986122886681098,1.9459101490553135]\n"),
+        (b"[pow(2;1.5),pow(2;3.7),pow(3;0.3333333333333333),pow(100;0.01)]", b"null", b"[2.8284271247461907,12.996038341699766,1.4422495703074085,1.0471285480508994]\n"),
+        (b"[(1|ldexp(1.5)),(3|ldexp(2.5)),(1|ldexp(10.5)),(1|ldexp(\"2.5\"))]", b"null", b"[2.8284271247461903,16.970562748477143,1448.1546878700494,5.656854249492381]\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;

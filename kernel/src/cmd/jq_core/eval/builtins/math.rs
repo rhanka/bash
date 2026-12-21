@@ -28,11 +28,10 @@ fn frexp_val(values: &mut Values, x: f64, meter: &mut Meter) -> Result<Value, Qu
     Ok(Value::Array(out))
 }
 
-fn significand_val(x: f64) -> Value {
-    if x == 0.0 { return Value::Null; }
-    if !x.is_finite() { return Value::Num(x); }
+fn significand_val(x: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 { return f64::NAN; }
     let e = f64_floor(log2_f64(x.abs()));
-    Value::Num(x / ldexp_f64(1.0, e))
+    x / ldexp_f64(1.0, e)
 }
 
 impl Eval {
@@ -54,7 +53,7 @@ impl Eval {
                 let v = match input { Value::Num(n) => frexp_val(values, n, meter)?, _ => Value::Null };
                 self.emit(v)
             }
-            Significand => self.emit(match input { Value::Num(n) => significand_val(n), _ => Value::Null }),
+            Significand => self.emit(match input { Value::Num(n) => Value::Num(significand_val(n)), _ => Value::Null }),
             Pow => self.pow_op(args, prog),
             Ldexp => self.ldexp_op(args, prog, values, meter),
             _ => Ok(()),

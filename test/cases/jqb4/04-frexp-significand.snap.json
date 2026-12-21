@@ -1,6 +1,6 @@
 {
   "case": "jqb4/04-frexp-significand",
-  "caseHash": "c0a214836f8b289e37346cde4fa2c63fbf4aa3bbce178a589cb9a311028ac080",
+  "caseHash": "47ad7389e142363e4bc6c07f016c0f68980d2225fc4160f17529a0527d1719ea",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -55,6 +55,14 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "[true,true,null,null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"number\",true,null,null,\"number\",true,null,true,true,\"number\",null]\n"
     }
   ]
 }
