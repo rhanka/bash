@@ -57,6 +57,30 @@ fn fuel_invariance_and_limits() -> T {
         (b"[leaf_paths]", b"{\"a\":[],\"b\":[1,{\"c\":2}]}", b"[[\"b\",0],[\"b\",1,\"c\"]]\n"),
         (b"any(. > 2) and all(. < 10)", b"[1,2,3]", b"true\n"),
         (b"nth(2; range(10))", b"null", b"2\n"),
+        (b"@base64 | @base64d", b"\"h\xc3\xa9llo\"", b"\"h\xc3\xa9llo\"\n"),
+        (b"@uri", b"\"a b/c\"", b"\"a%20b%2Fc\"\n"),
+        (b"@csv", b"[1,\"a,b\",null]", b"\"1,\\\"a,b\\\",\"\n"),
+        (b"@tsv", b"[\"a\\tb\",null]", b"\"a\\\\tb\\t\"\n"),
+        (b"@sh", b"\"a'b\"", b"\"'a'\\\\''b'\"\n"),
+        (b"@html", b"\"<b>\"", b"\"&lt;b&gt;\"\n"),
+        (b"explode | implode", b"\"a\xc3\xa9\xf0\x9f\x98\x80\"", b"\"a\xc3\xa9\xf0\x9f\x98\x80\"\n"),
+        (b"[index(\"b\"), rindex(\"b\"), indices(\"aa\")]", b"\"aaaa\"", b"[null,null,[0,1,2]]\n"),
+        (b"[test(\"ab\";\"i\"), (match(\"A(B)\").string), (capture(\"(?<k>[a-z]+)\").k)]", b"\"xAB\"", b"[true,\"AB\",\"x\"]\n"),
+        (b"[(\"a1b2\"|scan(\"[0-9]+\")),(\"a,b\"|splits(\",\"))]", b"null", b"[\"1\",\"2\",\"a\",\"b\"]\n"),
+        (b"gsub(\"([a-z]+)\"; \"[$1]\")", b"\"hi there\"", b"\"[hi] [there]\"\n"),
+        (b"sub(\"a\"; \"X\")", b"\"aba\"", b"\"Xba\"\n"),
+        (b"[(\"abcdefghij\"|gsub(\"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\";\"$10,$100,$99\")),(\"abcdefghijkl\"|gsub(\"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)\";\"$12\")),(\"abc\"|gsub(\"(a)(b)(c)\";\"$23\")),(\"ab\"|gsub(\"(a)(b)\";\"$01,$00,$3\")),(\"a\"|gsub(\"(a)\";\"x$2y,$99\"),gsub(\"a\";\"$1\"),gsub(\"(a)(b)?\";\"[$2]\"))]", b"null", b"[\"j,j0,i9\",\"l\",\"b3\",\"a,ab,ab3\",\"xa2y,a99\",\"a1\",\"[]\"]\n"),
+        (b"[\"\\\\1\",\"\\\\\\\\1\",\"\\\\$1\",\"\\\\\\\\$1\",\"\\\\n\",\"x\\\\\",\"x\\\\\\\\\"]|map(. as $r|\"a\"|gsub(\"(a)\";$r))", b"null", b"[\"1\",\"\\\\1\",\"$1\",\"\\\\a\",\"n\",\"x\\\\\",\"x\\\\\"]\n"),
+        (b"[null,true,[1],{\"a\":1},\"a\"]|map(try([.]|implode)catch.)", b"null", b"[\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"string (\\\"a\\\") can't be imploded, unicode codepoint needs to be numeric\"]\n"),
+        (b"[test(\"a**\"),test(\"a*+\"),test(\"a+*\"),test(\"a?+\"),test(\"a{1,2}*\"),test(\"a{2}*\"),test(\"a*+*\"),test(\"(a*)*\"),match(\"a**\"),gsub(\"a**\";\"X\"),(match(\"a*?\").length)]", b"\"abc\"", b"[false,false,false,false,false,false,false,true,null,\"abc\",0]\n"),
+        (b"[test(\"\\\\p{L}\"),test(\"\\\\P{L}\"),test(\"[\\\\p{L}]\"),match(\"\\\\p{L}\"),gsub(\"\\\\p{L}\";\"X\")]", b"\"p\"", b"[false,false,false,null,\"p\"]\n"),
+        (b"[test(\"^*\"),test(\"$^*\"),test(\"^*b\"),test(\"a^*\"),test(\"$*\"),test(\"^+\"),test(\"$+\"),test(\"\\\\b*\"),test(\"a^+\"),test(\"(^**)\"),[scan(\"^*\")],gsub(\"^*\";\"X\")]", b"\"abc\"", b"[true,true,true,true,true,true,true,true,false,false,[\"\",\"\",\"\",\"\"],\"XaXbXcX\"]\n"),
+        (b"[capture(\"(?<x>b)\";\"g\"),capture(\"(?<x>b)\";\"i\")]", b"\"abc\"", b"[{\"x\":\"b\"},{\"x\":\"b\"}]\n"),
+        (b"[test(\"(?<1a>x)\"),match(\"(?<1a>x)\"),capture(\"(?<1a>x)\"),[splits(\"(?<1a>x)\")],match(\"(?<a b>x)\")]", b"\"abc\"", b"[false,null,null,[],null]\n"),
+        (b"[(\"abc\"|[splits(\"^\")]),(\"abc\"|[splits(\"\\\\A\")]),(\"a\\nb\"|[splits(\"^\";\"m\")]),(\"\"|[splits(\"^\")]),(\"ab\"|[splits(\"\\\\B\")]),(\"a\\n\"|[splits(\"^\";\"m\")])]", b"null", b"[[\"\",\"abc\"],[\"\",\"abc\"],[\"\",\"a\\n\",\"b\"],[],[\"a\",\"b\"],[]]\n"),
+        (b"[(\"a\"|gsub(\"(?<x>a)\";\"${x}\")),(\"ab\"|gsub(\"(?<x>a)(?<y>b)\";\"${y}${x}\")),(\"aba\"|sub(\"(?<x>a)\";\"${x}\")),(\"a\"|gsub(\"(?<x>a)(?<y>b)?\";\"${x}:${y}\")),(\"a\"|gsub(\"(?<x>a)\";\"${y}\")),(\"a\"|gsub(\"(?<x>a)\";\"${x\")),(\"a\"|gsub(\"(?<x>a)\";\"${}\"))]", b"null", b"[\"a\",\"ba\",\"aba\",\"a:\",\"${y}\",\"${x\",\"${}\"]\n"),
+        (b"[(\"aa\"|[scan(\"(a*)*\")]),(\"aa\"|[scan(\"(a*)+\")]),(\"b\"|[scan(\"(a*)*\")]),(\"aa\"|[scan(\"(a|aa)*\")]),(\"aa\"|[scan(\"((a)*)*\")]),(\"b\"|capture(\"(?<x>a*)*\"))]", b"null", b"[[[\"aa\"],[\"\"]],[[\"aa\"],[\"\"]],[[\"\"],[\"\"]],[[\"a\"],[null]],[[\"aa\",\"a\"],[\"\",null]],{\"x\":\"\"}]\n"),
+        (b"[(\"\"|index(\"\")),(\"\"|rindex(\"\")),(\"a\"|index(\"\"))]", b"null", b"[null,0,0]\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
@@ -73,6 +97,14 @@ fn fuel_invariance_and_limits() -> T {
     let sort_lim = render_all(b"sort", b"[1,2,3,4,5,6,7,8]", 0, &[("maxWorkUnits", 5)]);
     if !matches!(sort_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) {
         return Err("expected maxWorkUnits limit on sort".into());
+    }
+    let re_lim = render_all(b"gsub(\"a\"; \"bbbb\")", b"\"aaaaaaaaaaaa\"", 0, &[("maxStringLength", 16)]);
+    if !matches!(re_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxStringLength", .. }))) {
+        return Err("expected maxStringLength limit on gsub".into());
+    }
+    let b64_lim = render_all(b"@base64", b"\"aaaaaaaaaaaaaaaa\"", 0, &[("maxStringLength", 10)]);
+    if !matches!(b64_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxStringLength", .. }))) {
+        return Err("expected maxStringLength limit on @base64".into());
     }
     Ok(())
 }
