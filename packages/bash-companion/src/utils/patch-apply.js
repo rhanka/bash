@@ -28,11 +28,8 @@ function matchAt(lines, oldLines, pos, skipTop, skipBot) {
   return true;
 }
 
-function findHunkMatch(lines, hunk, sides, expected, searchCenter, maxFuzz) {
+function findHunkMatch(lines, sides, expected, searchCenter, maxFuzz) {
   const { oldLines, leadCtx, trailCtx } = sides;
-  if (hunk.oldStart === 0 && hunk.oldCount === 0) {
-    return lines.length === 0 ? { pos: 0, offset: 0, fuzz: 0, skipTop: 0, skipBot: 0 } : null;
-  }
   if (oldLines.length === 0) {
     const pos = Math.max(0, Math.min(expected, lines.length));
     return { pos, offset: pos - expected, fuzz: 0, skipTop: 0, skipBot: 0 };
@@ -74,9 +71,10 @@ function applyAllHunks(lines, noEol, hunks, opts, headerOut) {
   for (let idx = 0; idx < hunks.length; idx++) {
     const hunk = hunks[idx];
     const sides = hunkSides(hunk);
-    const expected = Math.max(0, (hunk.oldStart > 0 ? hunk.oldStart - 1 : 0) + delta);
+    const baseStart = sides.oldLines.length === 0 ? hunk.oldStart : (hunk.oldStart > 0 ? hunk.oldStart - 1 : 0);
+    const expected = Math.max(0, baseStart + delta);
     const center = Math.max(0, expected + lastOffset);
-    const m = findHunkMatch(work, hunk, sides, expected, center, opts.maxFuzz);
+    const m = findHunkMatch(work, sides, expected, center, opts.maxFuzz);
     if (!m) {
       const failLine = (hunk.newStart > 0 ? hunk.newStart : 1) + lastOffset;
       if (!opts.silent) stdout += `Hunk #${idx + 1} FAILED at ${failLine}.\n`;
@@ -107,16 +105,16 @@ export function applyFilePatch(content, fp, opts) {
   const { lines, noEol } = splitLines(content);
   const hunks = fp.hunks;
   const headerOut = opts.headerOut ?? "";
-  if (!opts.force && hunks.length > 0 && !(hunks[0].oldStart === 0 && hunks[0].oldCount === 0)) {
+  if (!opts.force && hunks.length > 0) {
     const h0 = hunks[0];
     const s0 = hunkSides(h0);
     const exp0 = h0.oldStart > 0 ? h0.oldStart - 1 : 0;
-    if (!findHunkMatch(lines, h0, s0, exp0, exp0, opts.maxFuzz)) {
+    if (s0.oldLines.length > 0 && !findHunkMatch(lines, s0, exp0, exp0, opts.maxFuzz)) {
       const rev = reverseFilePatch(fp);
       const rh0 = rev.hunks[0];
       const rs0 = hunkSides(rh0);
       const rexp0 = rh0.oldStart > 0 ? rh0.oldStart - 1 : 0;
-      if (findHunkMatch(lines, rh0, rs0, rexp0, rexp0, opts.maxFuzz)) {
+      if (findHunkMatch(lines, rs0, rexp0, rexp0, opts.maxFuzz)) {
         const label = opts.reversed ? "Unreversed" : "Reversed (or previously applied)";
         if (opts.forward) {
           return {
@@ -130,9 +128,10 @@ export function applyFilePatch(content, fp, opts) {
           return { ...res, hadMismatch: true };
         }
         const skipMsg = opts.silent ? "" : "Skipping patch.\n";
+        const prompt = opts.reversed ? "Ignore -R?" : "Assume -R?";
         return {
           content, failed: hunks, hadMismatch: false, ignored: true,
-          stdout: `${headerOut}${label} patch detected!  Assume -R? [n] \nApply anyway? [n] \n${skipMsg}`,
+          stdout: `${headerOut}${label} patch detected!  ${prompt} [n] \nApply anyway? [n] \n${skipMsg}`,
         };
       }
     }
