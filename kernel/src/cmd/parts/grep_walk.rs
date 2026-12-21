@@ -410,3 +410,34 @@ impl Walk {
         }
     }
 }
+
+pub fn join_path(parent: &[u8], name: &[u8], display: bool, b: &Budget) -> Result<KBytes, Fail> {
+    if display && parent == b"." { return bytes_in(name, b).map_err(Into::into); }
+    let slash = display || (!parent.is_empty() && !parent.ends_with(b"/"));
+    if parent.len() + name.len() + usize::from(slash) > BLOCK { return Err(Fail::Work); }
+    let mut path = bytes_in(parent, b)?;
+    if slash { path.try_push(b'/')?; }
+    path.try_extend_from_slice(name)?;
+    Ok(path)
+}
+
+/// Advances the incremental min-heap over the top directory's flat slice `names[start..start+len]`.
+pub fn heap_step(names: &mut KVec<KBytes>, kinds: &mut KVec<u8>, meta: &mut KVec<usize>) -> Result<bool, Fail> {
+    let base = meta.len().checked_sub(META_STRIDE).ok_or(Fail::Work)?;
+    let (start, len, build, sift) = (meta[base], meta[base + 1], meta[base + 2], meta[base + 3]);
+    if sift == SIFT_NONE {
+        if build == 0 { return Ok(true); }
+        meta[base + 2] = build - 1; meta[base + 3] = build - 1; return Ok(false);
+    }
+    meta[base + 3] = SIFT_NONE;
+    let left = sift * 2 + 1;
+    if left >= len { return Ok(false); }
+    let a = names.get(start + left).ok_or(Fail::Work)?;
+    let child = left + usize::from(left + 1 < len && names.get(start + left + 1).is_some_and(|b| name_cmp(b, a).is_lt()));
+    if name_cmp(names.get(start + child).ok_or(Fail::Work)?, names.get(start + sift).ok_or(Fail::Work)?).is_lt() {
+        names.as_mut_slice().swap(start + sift, start + child);
+        kinds.as_mut_slice().swap(start + sift, start + child);
+        meta[base + 3] = child;
+    }
+    Ok(false)
+}
