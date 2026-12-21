@@ -51,6 +51,7 @@ struct Parsed {
     key_b: KVec<(u32, u32)>,
     key_opts: KVec<u32>,
     sep: Option<KBytes>,
+    output: Option<KBytes>,
     operands: KVec<KBytes>,
 }
 
@@ -235,7 +236,7 @@ fn parse_args(
         return Ok(Err(support::help(ctx, HELP)?));
     }
     let budget = ctx.live_budget().clone();
-    let (mut global, mut sep) = (0u16, None);
+    let (mut global, mut sep, mut output) = (0u16, None, None);
     let mut key_a = KVec::new_in(&budget);
     let mut key_b = KVec::new_in(&budget);
     let mut key_opts = KVec::new_in(&budget);
@@ -251,7 +252,7 @@ fn parse_args(
                     return Ok(Err(support::unknown_option(ctx, "sort", arg)?));
                 }
                 global |= bit;
-            } else if name == b"--key" || name == b"--field-separator" {
+            } else if name == b"--key" || name == b"--field-separator" || name == b"--output" {
                 let value: Option<&[u8]> = match eq {
                     Some(p) => arg.get(p + 1..),
                     None => match args.get(i + 1) {
@@ -270,10 +271,9 @@ fn parse_args(
                             key_b.try_push(b)?;
                             key_opts.try_push(o)?;
                         }
-                    } else if name == b"--field-separator" {
-                        if !v.is_empty() {
-                            sep = Some(bytes_in(v, &budget)?);
-                        }
+                    } else if !v.is_empty() {
+                        let slot = if name == b"--output" { &mut output } else { &mut sep };
+                        *slot = Some(bytes_in(v, &budget)?);
                     }
                 }
             } else {
@@ -281,7 +281,7 @@ fn parse_args(
             }
         } else if arg.len() >= 2
             && arg.first() == Some(&b'-')
-            && arg.get(1).is_some_and(|&c| matches!(c, b'k' | b't'))
+            && arg.get(1).is_some_and(|&c| matches!(c, b'k' | b't' | b'o'))
         {
             let first = arg.get(1).copied().unwrap_or(0);
             let value: Option<&[u8]> = if arg.len() > 2 {
@@ -303,10 +303,9 @@ fn parse_args(
                         key_b.try_push(b)?;
                         key_opts.try_push(o)?;
                     }
-                } else if first == b't' {
-                    if !v.is_empty() {
-                        sep = Some(bytes_in(v, &budget)?);
-                    }
+                } else if !v.is_empty() {
+                    let slot = if first == b'o' { &mut output } else { &mut sep };
+                    *slot = Some(bytes_in(v, &budget)?);
                 }
             }
         } else if arg.len() >= 2 && arg.first() == Some(&b'-') {
@@ -329,7 +328,7 @@ fn parse_args(
         }
         i += 1;
     }
-    Ok(Ok(Parsed { global, key_a, key_b, key_opts, sep, operands }))
+    Ok(Ok(Parsed { global, key_a, key_b, key_opts, sep, output, operands }))
 }
 
 fn is_blank(b: u8) -> bool {
@@ -732,6 +731,7 @@ enum Phase {
     Sort,
     Unique,
     WriteStdout,
+    WriteFile,
     Done,
 }
 
@@ -742,12 +742,14 @@ struct SortFrame {
     key_b: KVec<(u32, u32)>,
     key_opts: KVec<u32>,
     sep: Option<KBytes>,
+    output: Option<KBytes>,
     operands: KVec<KBytes>,
     lines: KVec<KBytes>,
     phase: Phase,
     status: i32,
     read_cursor: usize,
     read_in_flight: Option<VfsAccess>,
+    write_in_flight: Option<VfsAccess>,
     stdin_taken: bool,
     sorted: KVec<u32>,
     aux: KVec<u32>,
@@ -810,12 +812,14 @@ impl SortFrame {
             key_b,
             key_opts,
             sep: parsed.sep,
+            output: parsed.output,
             operands: parsed.operands,
             lines: KVec::new_in(&budget),
             phase: Phase::Read,
             status: 0,
             read_cursor: 0,
             read_in_flight: None,
+            write_in_flight: None,
             stdin_taken: false,
             sorted: KVec::new_in(&budget),
             aux: KVec::new_in(&budget),
@@ -1110,7 +1114,7 @@ impl SortFrame {
                 return Ok(Some(CmdPoll::Yield));
             }
             let cur = self.unique_pos as u32;
-            let c = self.cmp_at_ranges(cur - 1, cur, last_resort)?;
+            let c = self.cmp_at_ranges(cur.saturating_sub(1), cur, last_resort)?;
             self.after_cmp(ctx)?;
             if c == Ordering::Greater {
                 let label = self.operands.first().map(|o| o.as_slice()).unwrap_or(b"-");
@@ -1239,7 +1243,7 @@ impl SortFrame {
             let len = self.lines.get(idx).map(|l| l.len()).unwrap_or(0) as u64;
             total = total.saturating_add(len).saturating_add(1);
         }
-        if !ctx.fiber.out_len_ok(total) {
+        if self.output.is_none() && !ctx.fiber.out_len_ok(total) {
             return Err(Fail::Output);
         }
         if total > 0 {
@@ -1247,7 +1251,51 @@ impl SortFrame {
         }
         self.write_pos = 0;
         self.write_off = 0;
-        self.phase = Phase::WriteStdout;
+        self.phase = if self.output.is_some() { Phase::WriteFile } else { Phase::WriteStdout };
+        Ok(None)
+    }
+
+    fn step_write_file(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        outcome: &mut Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        if let Some(vfs) = self.write_in_flight.as_mut() {
+            return match vfs.poll(ctx, outcome.take())? {
+                VfsPoll::Pending(p) => Ok(Some(p)),
+                VfsPoll::Ready(reply) => {
+                    self.write_in_flight = None;
+                    match reply {
+                        Ok(_) => {
+                            self.phase = Phase::Done;
+                            self.status = 0;
+                            Ok(Some(CmdPoll::Done(0)))
+                        }
+                        Err(Code::NoSpace) => Err(Fail::Mem(MemError::Ceiling)),
+                        Err(_) => {
+                            let out = self.output.as_ref().map(|o| o.as_slice()).unwrap_or(b"");
+                            self.file_error(ctx, out).map(Some)
+                        }
+                    }
+                }
+            };
+        }
+        if ctx.should_yield() {
+            return Ok(Some(CmdPoll::Yield));
+        }
+        let path = self.output.as_ref().map(|o| o.as_slice()).unwrap_or(b"");
+        if path.contains(&0) {
+            return self.file_error(ctx, path).map(Some);
+        }
+        let mut data = KBytes::new_in(&self.budget);
+        for pos in 0..self.order_len() {
+            let idx = self.order_at(pos) as usize;
+            let line = self.lines.get(idx).map(|l| l.as_slice()).unwrap_or(b"");
+            data.try_extend_from_slice(line)?;
+            data.try_push(b'\n')?;
+        }
+        let access = VfsAccess::write_all(ctx, path, data.as_slice(), false, true, None, None)?;
+        self.write_in_flight = Some(access);
         Ok(None)
     }
 
@@ -1288,6 +1336,7 @@ impl CmdFrame for SortFrame {
                 Phase::Sort => self.step_sort(ctx)?,
                 Phase::Unique => self.step_unique(ctx)?,
                 Phase::WriteStdout => self.step_write_stdout(ctx)?,
+                Phase::WriteFile => self.step_write_file(ctx, &mut outcome)?,
                 Phase::Done => Some(CmdPoll::Done(self.status)),
             };
             if let Some(p) = poll {
