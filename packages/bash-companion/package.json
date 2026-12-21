@@ -17,6 +17,10 @@
       "types": "./types/index.d.ts",
       "default": "./src/prefixes.js"
     },
+    "./sys": {
+      "types": "./types/index.d.ts",
+      "default": "./src/sys.js"
+    },
     "./utils": {
       "types": "./types/index.d.ts",
       "default": "./src/utils/index.js"

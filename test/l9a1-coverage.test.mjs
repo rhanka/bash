@@ -8,6 +8,7 @@ import { internal, module } from "./kt.mjs";
 const GREP_FLAGS = [
   "-E", "-F", "-P", "-i", "-v", "-w", "-x", "-c", "-l", "-L",
   "-n", "-h", "-o", "-q", "-r", "-m", "-A", "-B", "-C", "-e", "-f",
+  "-R", "--recursive", "--include", "--exclude", "--exclude-dir",
 ];
 
 async function flagHits(script, files = { "/w/a.txt": "foo\nFOO\nbar\n", "/w/p.txt": "foo\n" }) {

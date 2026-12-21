@@ -23,7 +23,11 @@ function listJsFiles(dir) {
 }
 
 test("descriptors are lazy, untrusted, and filterable", async () => {
-  assert.deepEqual(getCompanionCommandNames(), ["nice", "nohup", "ionice", "setsid", "cmp", "realpath", "unlink", "install", "dd", "xxd", "shuf"]);
+  assert.deepEqual(getCompanionCommandNames(), [
+    "nice", "nohup", "ionice", "setsid",
+    "cmp", "realpath", "unlink", "install", "dd", "xxd", "shuf",
+    "pgrep", "ps", "df", "uptime", "id", "nproc", "pkill", "free",
+  ]);
   for (const cmd of companionCommands()) {
     assert.equal(cmd.trusted, false);
     assert.equal(typeof cmd.load, "function");

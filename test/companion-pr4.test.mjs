@@ -23,7 +23,11 @@ function listJsFiles(dir) {
 
 test("PR 4 registers cmp, realpath, unlink, install as lazy untrusted descriptors", async () => {
   assert.deepEqual(UTIL_COMMAND_NAMES, UTILS);
-  assert.deepEqual(getCompanionCommandNames(), ["nice", "nohup", "ionice", "setsid", ...UTILS]);
+  assert.deepEqual(getCompanionCommandNames(), [
+    "nice", "nohup", "ionice", "setsid",
+    ...UTILS,
+    "pgrep", "ps", "df", "uptime", "id", "nproc", "pkill", "free",
+  ]);
   const cmds = utilCommands();
   assert.deepEqual(cmds.map((c) => c.name), UTILS);
   for (const cmd of cmds) {
