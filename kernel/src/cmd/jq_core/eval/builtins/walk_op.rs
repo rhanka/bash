@@ -52,6 +52,10 @@ impl Eval {
         if self.current.phase == 3 {
             return self.emit(self.last(0).unwrap_or(Value::Null));
         }
+        if self.current.phase == 4 {
+            self.cut(0);
+            self.phase(1);
+        }
         loop {
             let Some(top) = self.current.path.as_mut_slice().last_mut() else {
                 return self.emit(Value::Null);
@@ -79,6 +83,8 @@ impl Eval {
                 self.current.path.try_push(st)?;
             } else {
                 put_at(top.output, key, child, values, meter)?;
+                self.phase(3);
+                return self.spawn(f, child);
             }
         }
     }
