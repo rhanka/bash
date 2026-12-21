@@ -42,7 +42,7 @@ fn fuel_invariance_and_limits() -> T {
         (b"[flatten(null), flatten(true), flatten(\"2\"), flatten([2])]", b"[[1,[2]]]", b"[[[1,[2]]],[1,[2]],[1,2],[1,2]]\n"),
         (b"[.[] | type] | reverse | join(\",\") | split(\",\")", b"[null,1,\"a\"]", b"[\"string\",\"number\",\"null\"]\n"),
         (b"to_entries | from_entries | keys", b"{\"b\":1,\"a\":2}", b"[\"a\",\"b\"]\n"),
-        (b"add", b"[1,2,3]", b"6\n"),
+        (b"[add,add(1,2),add(empty),add(true),([{\"k\":null,\"v\":1}]|from_entries)]", b"[1,2,3]", b"[6,3,null,null,{\"null\":1}]\n"),
         (b"reverse", b"\"a\xf0\x9f\x98\x80b\"", b"\"b\\ude00\\ud83da\"\n"),
     ];
     for &(filter, json, want) in cases {
