@@ -126,6 +126,7 @@ impl Excerpt {
         QueryFail::Parse(core::mem::replace(&mut self.out, blank))
     }
 
+    #[inline(never)]
     fn step(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<()> {
         use Phase::*;
         let rest = src.get(self.at..).ok_or(MemError::Overflow)?;
@@ -244,6 +245,7 @@ impl TomlReader {
         Ok(())
     }
 
+    #[inline(never)]
     fn name(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<()> {
         let rest = src.get(self.pos..).ok_or(MemError::Overflow)?;
         let c = rest.first().copied();
@@ -302,6 +304,7 @@ impl TomlReader {
         Ok(())
     }
 
+    #[inline(never)]
     fn walk(&mut self, table: Table, i: usize, doc: &mut Doc<'_>) -> Result<()> {
         let key = *self.path.as_slice().get(i).ok_or(MemError::Overflow)?;
         let last = i + 1 == self.path.len();
@@ -334,6 +337,7 @@ impl TomlReader {
 }
 
 impl TomlReader {
+    #[inline(never)]
     fn token(&mut self, src: &[u8], target: Option<(ObjectId, TextId)>, doc: &mut Doc<'_>)
         -> Result<()> {
         // Limit X3 to one batch, even when the outer caller has unlimited fuel.
@@ -376,6 +380,7 @@ impl TomlReader {
         Ok(())
     }
 
+    #[inline(never)]
     fn layout(&mut self, src: &[u8], doc: &mut Doc<'_>) -> Result<Option<Value>> {
         let rest = src.get(self.pos..).ok_or(MemError::Overflow)?;
         let Some(&b) = rest.first() else {
@@ -408,6 +413,7 @@ impl TomlReader {
 
     /// Supply the same input and Doc on resume. Dropping the reader cancels
     /// parsing without publishing a partial root.
+    #[inline(never)]
     pub(crate) fn poll(&mut self, input: &[u8], doc: &mut Doc<'_>,
         mut should_yield: impl FnMut() -> bool) -> Result<Option<Value>> {
         for _ in 0..32 {

@@ -37,6 +37,10 @@ Unlocks the strict shell replay of `test/cases/l15b*` and `test/cases/fix-297b/a
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- `BR01-EX1` (conditional paths `y_toml.rs`, `y_toml_out.rs`, `y_xml_out.rs`): add
+  `#[inline(never)]` attributes only, no logic change. Reason: retaining the codecs
+  otherwise inlines their poll bodies into the dispatchers and breaches r6.
+  Impact: call overhead only. Rollback: drop the attributes (r6 breaches).
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 

@@ -59,6 +59,7 @@ impl XmlWriter {
         Self { root: Some(root), mark: 0, tasks: KVec::new_in(budget), number: KString::new_in(budget) }
     }
 
+    #[inline(never)]
     fn push(&mut self, task: Task) -> Result {
         Ok(self.tasks.try_push(task)?)
     }
@@ -71,6 +72,7 @@ impl XmlWriter {
     }
 
     // Copy ordinary spans directly. Keep both the scan and each append bounded.
+    #[inline(never)]
     fn text(&mut self, id: TextId, mut pos: usize, escaped: bool, doc: &mut Doc<'_>, out: &mut KChunks) -> Result {
         let src = doc.values.text(id);
         let end = pos.saturating_add(BYTE_CHUNK).min(src.len());
@@ -91,6 +93,7 @@ impl XmlWriter {
     }
 
     // JS string enumeration indexes UTF-16 units. Isolated halves render as U+FFFD.
+    #[inline(never)]
     fn units(&mut self, id: TextId, at: usize, index: usize, doc: &mut Doc<'_>, out: &mut KChunks) -> Result {
         let src = doc.values.text(id);
         if at >= src.len() { return Ok(()); }
@@ -111,6 +114,7 @@ impl XmlWriter {
         self.push(Task::Units(id, at + width, index + count))
     }
 
+    #[inline(never)]
     fn emit(&mut self, task: Task, doc: &mut Doc<'_>, out: &mut KChunks) -> Result {
         use Task::*;
         match task {
@@ -290,6 +294,7 @@ impl XmlWriter {
 }
 
 impl XmlWriter {
+    #[inline(never)]
     fn child(&mut self, name: Name, value: Value, level: usize, depth: usize, doc: &Doc<'_>) -> Result {
         if let Value::Array(id) = value {
             doc.meter.depth(depth as u64 + 1)?;
@@ -300,6 +305,7 @@ impl XmlWriter {
         }
     }
 
+    #[inline(never)]
     fn element(&mut self, name: Name, value: Value, level: usize, depth: usize, doc: &mut Doc<'_>) -> Result {
         use Task::*;
         let pi = matches!(name, Name::Key(key) if doc.values.text(key).first() == Some(&b'?'));
@@ -334,6 +340,7 @@ impl XmlWriter {
         self.indent(level, doc)
     }
 
+    #[inline(never)]
     fn fields(&mut self, mut fields: Fields, level: usize, depth: usize, pi: bool, doc: &mut Doc<'_>) -> Result {
         use Task::*;
         match fields.scan(level != 0, doc)? {
@@ -362,6 +369,7 @@ impl XmlWriter {
     }
 
     /// Retain the staged output across polls. True means the complete record is ready.
+    #[inline(never)]
     pub(crate) fn poll(&mut self, doc: &mut Doc<'_>, out: &mut KChunks,
         mut should_yield: impl FnMut() -> bool) -> Result<bool> {
         use Task::*;

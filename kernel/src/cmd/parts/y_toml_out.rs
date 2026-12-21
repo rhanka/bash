@@ -50,6 +50,7 @@ impl TomlWriter {
     }
 
     // A key may need quotes because of its last byte. Decide before emitting any of it.
+    #[inline(never)]
     fn key(&mut self, id: TextId, at: usize, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
         doc.meter.string(doc.values.units(id) as u64)?;
         let bytes = doc.values.text(id);
@@ -74,6 +75,7 @@ impl TomlWriter {
     }
 
     // TOML basic strings also escape DEL. Copy a plain run and at most one escape per tick.
+    #[inline(never)]
     fn text(&mut self, id: TextId, at: usize, quoted: bool, doc: &mut Doc<'_>, out: &mut KChunks)
         -> Result<(), QueryFail> {
         let bytes = doc.values.text(id);
@@ -130,6 +132,7 @@ impl TomlWriter {
     }
 
     // Reserve one member per tick before asking the arena for its numeric-key ordering.
+    #[inline(never)]
     fn open(&mut self, id: ObjectId, kind: Kind, at: usize, doc: &mut Doc<'_>) -> Result<(), QueryFail> {
         if at == 0 { self.enter(doc)?; }
         if at < doc.values.object_len(id) {
@@ -173,6 +176,7 @@ impl TomlWriter {
         Ok(())
     }
 
+    #[inline(never)]
     fn rows(&mut self, mut t: Table, scan: usize, doc: &mut Doc<'_>, out: &mut KChunks)
         -> Result<(), QueryFail> {
         let Some(&key) = t.keys.get(t.next) else { return self.end_rows(t, doc, out) };
@@ -224,6 +228,7 @@ impl TomlWriter {
 }
 
 impl TomlWriter {
+    #[inline(never)]
     fn children(&mut self, mut t: Table, doc: &mut Doc<'_>) -> Result<(), QueryFail> {
         if t.next == t.deferred {
             self.depth -= 1;
@@ -265,6 +270,7 @@ impl TomlWriter {
         Ok(())
     }
 
+    #[inline(never)]
     fn value(&mut self, value: Value, doc: &mut Doc<'_>, out: &mut KChunks) -> Result<(), QueryFail> {
         match value {
             Value::Missing | Value::Null => return null_error(doc, false),
@@ -285,6 +291,7 @@ impl TomlWriter {
     }
 
     /// Resume with the same arena and staged sink. A cancelled invocation drops both.
+    #[inline(never)]
     pub(crate) fn poll(&mut self, root: Value, doc: &mut Doc<'_>, out: &mut KChunks,
         mut should_yield: impl FnMut() -> bool) -> Result<bool, QueryFail> {
         while !should_yield() {
