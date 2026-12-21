@@ -248,3 +248,73 @@ test("patch matches GNU -R unreversed prompt and empty stripped names", async ()
   assert.equal(e.exitCode, 1);
   assert.match(e.stdout, /^can't find file to patch at input line 3\n/);
 });
+
+test("patch handles create-when-exists across -f, -t, -N, default, and -R", async () => {
+  const diff = "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hi\n";
+  const b1 = makeBash({ files: { "new.txt": "old\n" } });
+  const f = await b1.exec("patch -p1 -f", { stdin: diff });
+  assert.deepEqual([f.exitCode, f.stdout, f.stderr], [1, "The next patch would create the file new.txt,\nwhich already exists!  Applying it anyway.\npatching file new.txt\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file new.txt.rej\n", ""]);
+  assert.deepEqual([await read(b1, "new.txt"), await read(b1, "new.txt.orig"), await read(b1, "new.txt.rej")], ["old\n", "old\n", "--- /dev/null\n+++ new.txt\n@@ -0,0 +1 @@\n+hi\n"]);
+  const b2 = makeBash({ files: { "new.txt": "old\n" } });
+  const t = await b2.exec("patch -p1 -t", { stdin: diff });
+  assert.deepEqual([t.exitCode, t.stdout], [1, "The next patch would create the file new.txt,\nwhich already exists!  Assuming -R.\npatching file new.txt\nHunk #1 FAILED at 1.\nNot deleting file new.txt as content differs from patch\n1 out of 1 hunk FAILED -- saving rejects to file new.txt.rej\n"]);
+  assert.deepEqual([await read(b2, "new.txt"), await read(b2, "new.txt.rej")], ["old\n", "--- new.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-hi\n"]);
+  const b3 = makeBash({ files: { "new.txt": "hi\n" } });
+  assert.equal((await b3.exec("patch -p1 -t", { stdin: diff })).exitCode, 0);
+  assert.equal(await exists(b3, "new.txt"), false);
+  const b4 = makeBash({ files: { "new.txt": "" } });
+  assert.deepEqual([(await b4.exec("patch -p1 -f", { stdin: diff })).exitCode, await read(b4, "new.txt")], [0, "hi\n"]);
+  const b5 = makeBash({ files: { "new.txt": "old\n" } });
+  const two = await b5.exec("patch -p1 -f", { stdin: `${diff}@@ -2,0 +2,1 @@\n+bye\n` });
+  assert.deepEqual([two.exitCode, await read(b5, "new.txt")], [1, "old\nbye\n"]);
+  assert.equal((await b5.exec("patch -p1 -N", { stdin: diff })).stdout, "The next patch would create the file new.txt,\nwhich already exists!  Skipping patch.\n1 out of 1 hunk ignored\n");
+  const b6 = makeBash({ files: { "new.txt": "old\n" } });
+  assert.match((await b6.exec("patch -p1 -R -t", { stdin: "--- a/new.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-hi\n" })).stdout, /when reversed, would create the file new\.txt,\nwhich already exists!  Ignoring -R\./);
+});
+
+test("patch handles delete-when-missing across default, -N, -f, -t, and -R", async () => {
+  const diff = "--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n";
+  const b1 = makeBash();
+  assert.deepEqual([(await b1.exec("patch -p1", { stdin: diff })).exitCode, (await b1.exec("patch -p1", { stdin: diff })).stdout], [1, "The next patch would delete the file old.txt,\nwhich does not exist!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored\n"]);
+  assert.equal((await b1.exec("patch -p1 -N", { stdin: diff })).stdout, "The next patch would delete the file old.txt,\nwhich does not exist!  Skipping patch.\n1 out of 1 hunk ignored\n");
+  const f = await b1.exec("patch -p1 -f", { stdin: diff });
+  assert.deepEqual([f.exitCode, f.stdout], [1, "The next patch would delete the file old.txt,\nwhich does not exist!  Applying it anyway.\npatching file old.txt\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file old.txt.rej\n"]);
+  assert.deepEqual([await exists(b1, "old.txt"), await read(b1, "old.txt.orig"), await read(b1, "old.txt.rej")], [false, "", "--- old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n"]);
+  const b2 = makeBash();
+  const td = await b2.exec("patch -p1 -t --dry-run", { stdin: diff });
+  assert.deepEqual([td.exitCode, td.stdout, await exists(b2, "old.txt")], [0, "The next patch would delete the file old.txt,\nwhich does not exist!  Assuming -R.\nchecking file old.txt\n", false]);
+  const t = await b2.exec("patch -p1 -t", { stdin: diff });
+  assert.deepEqual([t.exitCode, t.stdout, await read(b2, "old.txt")], [0, "The next patch would delete the file old.txt,\nwhich does not exist!  Assuming -R.\npatching file old.txt\n", "bye\n"]);
+  const b3 = makeBash();
+  const rt = await b3.exec("patch -p1 -R -t", { stdin: "--- /dev/null\n+++ b/old.txt\n@@ -0,0 +1 @@\n+bye\n" });
+  assert.deepEqual([rt.exitCode, await read(b3, "old.txt")], [0, "bye\n"]);
+  assert.match(rt.stdout, /when reversed, would delete the file old\.txt,\nwhich does not exist!  Ignoring -R\./);
+});
+
+test("patch unlinks default .rej symlinks and refuses .orig and -r symlinks", async () => {
+  const diff = "--- a/a.txt\n+++ a/a.txt\n@@ -1,3 +1,3 @@\n X\n-Y\n+Z\n W\n";
+  const b1 = makeBash({ files: { "a.txt": "1\n2\n3\n", "real.rej": "R\n" } });
+  await b1.fs.symlink("real.rej", "/home/user/a.txt.rej");
+  const r1 = await b1.exec("patch -p1", { stdin: diff });
+  assert.equal(r1.exitCode, 1);
+  assert.equal((await b1.fs.lstat("/home/user/a.txt.rej")).isSymbolicLink, false);
+  assert.equal(await read(b1, "real.rej"), "R\n");
+  const b2 = makeBash({ files: { "a.txt": "1\n2\n3\n" } });
+  await b2.fs.writeFile("/home/esc.rej", "KEEP\n");
+  await b2.fs.symlink("../esc.rej", "/home/user/a.txt.rej");
+  assert.equal((await b2.exec("patch -p1", { stdin: diff })).exitCode, 1);
+  assert.equal((await b2.fs.lstat("/home/user/a.txt.rej")).isSymbolicLink, false);
+  assert.equal(await b2.fs.readFile("/home/esc.rej"), "KEEP\n");
+  const b3 = makeBash({ files: { "a.txt": "1\n2\n3\n", "real.rej": "R\n" } });
+  await b3.fs.symlink("real.rej", "/home/user/custom.rej");
+  const r3 = await b3.exec("patch -p1 -r custom.rej", { stdin: diff });
+  assert.deepEqual([r3.exitCode, r3.stderr, await read(b3, "real.rej")], [2, "patch: **** Can't create file custom.rej : Too many levels of symbolic links\n", "R\n"]);
+  const b4 = makeBash({ files: { "a.txt": "1\n2\n3\n", "real.orig": "O\n" } });
+  await b4.fs.symlink("real.orig", "/home/user/a.txt.orig");
+  const r4 = await b4.exec("patch -p1", { stdin: diff });
+  assert.deepEqual([r4.exitCode, r4.stdout, r4.stderr], [2, "patching file a.txt\nHunk #1 FAILED at 1.\n", "patch: **** Can't create file a.txt.orig : Too many levels of symbolic links\n"]);
+  assert.deepEqual([await read(b4, "real.orig"), await exists(b4, "a.txt.rej")], ["O\n", false]);
+  const b5 = makeBash({ files: { "a.txt": "1\n2\n3\n" } });
+  await b5.fs.mkdir("/home/user/a.txt.orig");
+  assert.deepEqual([(await b5.exec("patch -p1", { stdin: diff })).exitCode, (await b5.exec("patch -p1", { stdin: diff })).stderr], [2, "patch: **** Can't create file a.txt.orig : Is a directory\n"]);
+});
