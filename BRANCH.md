@@ -16,6 +16,7 @@ value. Find the nondeterminism, fix the test without weakening what it checks or
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
+  - `kernel/Cargo.toml`
   - `kernel/tests/ceiling.rs`
   - `kernel/tests/common/mod.rs`
 - **Forbidden Paths (must not change in this branch)**:

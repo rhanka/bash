@@ -8,6 +8,12 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# Disable libtest: it spawns a worker thread even under --test-threads=1 and allocates
+# concurrently on the main thread (mpmc SyncWaker/Channel), racing global usage() checks.
+[[test]]
+name = "ceiling"
+harness = false
+
 [features]
 default = []
 test-commands = []
