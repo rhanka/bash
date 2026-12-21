@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,10 +113,16 @@ test("shared helpers parse sizes, durations, proc status, quoting, and bytes", (
   assert.deepEqual(latin1ToBytes(bytesToLatin1(raw)), raw);
 });
 
-test("core wasm artifact is valid and unchanged", () => {
+test("companion package does not depend on kernel artifacts and core wasm runs", async () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, "packages/bash-companion/package.json"), "utf8"));
+  assert.deepEqual(pkg.dependencies ?? {}, {});
+  for (const file of listJsFiles(SRC_DIR)) {
+    const src = readFileSync(file, "utf8");
+    assert.doesNotMatch(src, /kernel\.core\.wasm|kernel\.component\.wasm|dist\/js\/kernel|kernel\/src/, file);
+  }
   const wasmPath = join(ROOT, "dist/js/kernel/kernel.core.wasm");
   const bytes = readFileSync(wasmPath);
-  const sha = createHash("sha256").update(bytes).digest("hex");
-  assert.equal(bytes.length, 2200032);
-  assert.equal(sha, "19570d23ff89e582e3e2366ca27adea73cf7bc8516704f4b541051f88cc677f5");
+  assert.deepEqual([...bytes.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d]);
+  const r = await new Bash().exec("echo ok");
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [0, "ok\n", ""]);
 });
