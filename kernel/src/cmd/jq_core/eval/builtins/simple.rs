@@ -109,7 +109,7 @@ impl Eval {
         -> Result<Value, QueryFail>
     {
         let Value::Array(id) = v else { return Ok(Value::Null) };
-        let key_names = [b"key".as_slice(), b"name", b"Name", b"k"];
+        let key_names = [b"key".as_slice(), b"Key", b"name", b"Name", b"k"];
         let val_names = [b"value".as_slice(), b"Value", b"v"];
         let out = values.try_object()?;
         let len = values.array(id).len();
@@ -119,15 +119,14 @@ impl Eval {
             let mut key = None;
             for &kn in &key_names {
                 let kid = values.try_text(kn, kn.len() as u32)?;
-                if let Some(kv) = values.object_get(entry, kid) { key = Some(kv); break; }
+                if let Some(kv) = values.object_get(entry, kid).filter(|v| !matches!(v, Value::Null | Value::Missing)) { key = Some(kv); break; }
             }
             let Some(kv) = key else { continue };
-            if matches!(kv, Value::Null | Value::Missing) { continue; }
             let k_id = self.js_string(values, kv, meter)?;
             let mut val = Value::Null;
             for &vn in &val_names {
                 let vid = values.try_text(vn, vn.len() as u32)?;
-                if let Some(vv) = values.object_get(entry, vid) { val = vv; break; }
+                if let Some(vv) = values.object_get(entry, vid).filter(|v| !matches!(v, Value::Null | Value::Missing)) { val = vv; break; }
             }
             meter.member(false, 0)?;
             values.try_set(out, k_id, val)?;
