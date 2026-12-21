@@ -1,0 +1,21 @@
+{
+  "id": "declare-list/bare-listings",
+  "title": "bare declare/typeset listings and array filters",
+  "tags": [
+    "declare-list"
+  ],
+  "steps": [
+    {
+      "script": "Z=1; a=2; sp='a b'; e=''; declare; echo s:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "declare -a ai=(1); declare -A am=([k]=v); s=scalar; export ex=1; declare -a; echo ---; declare -A; echo ---; declare -i; echo ---; declare -n",
+      "replaceEnv": true
+    },
+    {
+      "script": "a=(1 2); declare a=scal; declare; echo ---; declare -p a",
+      "replaceEnv": true
+    }
+  ]
+}
