@@ -21,8 +21,8 @@ pub const SPEC: &[CommandSpec] = &[
         kind: CommandKind::Standard,
         flags: &[
             "-E", "-F", "-P", "-i", "-v", "-w", "-x", "-c", "-l", "-L", "-n", "-h", "-o", "-q",
-            "-r", "-R", "-m", "-A", "-B", "-C", "-e", "-f",
-            "--recursive", "--include", "--exclude", "--exclude-dir",
+            "-r", "-m", "-A", "-B", "-C", "-e", "-f",
+            "-R", "--recursive", "--include", "--exclude", "--exclude-dir",
         ],
         start: start_grep,
     },
