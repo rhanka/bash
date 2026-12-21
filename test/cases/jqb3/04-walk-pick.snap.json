@@ -1,6 +1,6 @@
 {
   "case": "jqb3/04-walk-pick",
-  "caseHash": "59545ccff7a5c2d3dbd8ba460ec5bf1c4ac3f300e4f98d35262f897a60957ddd",
+  "caseHash": "cb60825a8fe065fe9804caa8780540ae4df93f3e4d0a05b964e830fcd816c5d0",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -47,6 +47,22 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "[{\"a\":[null,1,null,null]},{\"a\":{\"b\":null}},[null],null,{\"a\":null}]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: Cannot index array with string\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"Cannot index object with number\",\"Cannot index object with number\",\"Cannot index array with string\",{\"a\":[null]},{\"a\":{\"b\":1,\"c\":2}},[10,20]]\n"
     }
   ]
 }
