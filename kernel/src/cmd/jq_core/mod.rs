@@ -115,9 +115,17 @@ impl Meter {
 
     /// Charges `n` bytes scanned or copied, in `BYTE_CHUNK` units.
     pub(crate) fn charge(&mut self, n: u64) -> Result<(), QueryFail> {
+        if self.charge_step(n).is_err() {
+            return self.over(self.work, self.caps.work, b"query work", false, "maxWorkUnits");
+        }
+        Ok(())
+    }
+
+    /// Non-allocating work charge for byte/regex callbacks; call `charge(0)?` on `Err(())`.
+    pub(crate) fn charge_step(&mut self, n: u64) -> Result<(), ()> {
         let chunk = BYTE_CHUNK as u64;
         self.work = self.work.saturating_add(n / chunk + u64::from(n % chunk != 0));
-        self.over(self.work, self.caps.work, b"query work", false, "maxWorkUnits")
+        if self.work <= self.caps.work { Ok(()) } else { Err(()) }
     }
 
     /// Charges one decoded member: `maxQueryElements`, plus `maxArrayElements` for the array whose
