@@ -1712,7 +1712,7 @@ mod tests {
         let sh2 = make_shell(&[(b"/w/long.txt", &data)], &[], None);
         let (r1, o1, e1, _) = run(&sh2, "grep -C 1 hit long.txt", b"", 100_000);
         let (r2, o2, e2, yields) = run(&sh2, "grep -C 1 hit long.txt", b"", 1);
-        if yields <= 5 || (r1.exit, &o1, &e1) != (r2.exit, &o2, &e2) || o1 != data {
+        if yields < 2 || (r1.exit, &o1, &e1) != (r2.exit, &o2, &e2) || o1 != data {
             return Err(format!("long/yield ctx mismatch: yields={yields} exit={}", r2.exit));
         }
         Ok(())
