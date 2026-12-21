@@ -83,6 +83,11 @@
     },
     {
       "replaceEnv": true,
+      "script": "jq -c '[([1,-2]|all(.[];select(.>0))),([-2,-3]|all(.[];select(.>0))),([0]|all(.[];select(.>0))),all(1;empty),([[1],[]]|all(.[];.[]?)),([1,20,3]|all(.[];.>0,.<10)),all(1;true,false),all(1,2;.==1,.==2),all(1;false,false),any(1;empty),([-2,-3]|any(select(.>0))),([1,2]|any(empty)),([1,2]|any(if .==1 then false else empty end)),([1]|any(.==2,.==1)),([1]|all(.==1,.==2)),([2]|all(.==2,.==1)),([1,2]|all(empty)),([1,2]|all(if .==1 then false else empty end)),([1,2]|all(if .==1 then empty else false end))]'",
+      "stdin": "null"
+    },
+    {
+      "replaceEnv": true,
       "script": "jq -c -n '[range(4)], [range(2; 5)], [range(0; 10; 3)], [range(5; 0; -2)], [range(0; 5; 0)]'",
       "stdin": ""
     }
