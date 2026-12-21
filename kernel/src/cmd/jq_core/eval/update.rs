@@ -8,7 +8,7 @@ mod extract;
 pub(super) struct Step {
     pub(super) key: Option<Value>, // None selects every member.
     pub(super) source: Value,
-    output: Value,
+    pub(super) output: Value,
     pub(super) pos: u64,
     end: u64,
     index: u64,
