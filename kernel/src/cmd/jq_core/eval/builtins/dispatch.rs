@@ -73,6 +73,10 @@ impl Eval {
             IndexMap => self.index_op(args, prog, values, meter)?,
             IsEmpty | IsValid => self.check_op(b, args, prog)?,
             Skip => self.skip_op(args, prog, values, meter)?,
+            Until | While => self.loop_op(b, args, prog, meter)?,
+            Repeat => self.repeat_op(args, prog, meter)?,
+            RecurseDown if args.len == 0 => self.recurse(input, values, meter)?,
+            RecurseDown => self.recurse_op(args, prog, values, meter)?,
             AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
             | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
             Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,

@@ -14,6 +14,7 @@ mod fmt;
 mod fmt_seq;
 mod helpers;
 mod hof;
+mod loops;
 mod re_stream;
 mod regex;
 mod search;
@@ -35,7 +36,7 @@ pub(super) enum Builtin {
     AtBase64, AtBase64d, AtUri, AtCsv, AtTsv, AtSh, AtHtml, AtText, Ascii, Explode, Implode,
     Index, RIndex, Indices, Test, Match, Capture, Scan, Splits, Sub, Gsub,
     ToBoolean, Trim, LTrim, RTrim, BSearch, Combinations, Transpose,
-    InStream, IndexMap, IsEmpty, IsValid, Skip,
+    InStream, IndexMap, IsEmpty, IsValid, Skip, Until, While, Repeat, RecurseDown,
 }
 
 impl Builtin {
@@ -73,6 +74,8 @@ impl Builtin {
             b"rtrim" => RTrim, b"bsearch" => BSearch, b"combinations" => Combinations,
             b"transpose" => Transpose, b"IN" => InStream, b"INDEX" => IndexMap,
             b"isempty" => IsEmpty, b"isvalid" => IsValid, b"skip" => Skip,
+            b"until" => Until, b"while" => While, b"repeat" => Repeat,
+            b"recurse_down" => RecurseDown,
             _ => return None,
         })
     }
