@@ -1,6 +1,6 @@
 {
   "case": "jqb1/01-types-inspect-b",
-  "caseHash": "f3bbf06a0b0973e97c74981fa70c13413bf906b008f53e4464df6604464bedfd",
+  "caseHash": "bee245720aaff5757960bebed0d22aa503d281de808b7ef7800490787801c2c3",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -71,6 +71,14 @@
       "exitCode": 5,
       "stderr": "jq: parse error: Cannot convert object to primitive value\n",
       "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"😀\",true,true,true,\"😀\",true,true,\"a😀b\",true]\n"
     }
   ]
 }
