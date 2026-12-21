@@ -27,6 +27,7 @@ Options on `companionCommands(opts)` and `prefixCommands(opts)`:
 - `include?: string[]` — keep only the listed command names.
 - `exclude?: string[]` — omit the listed command names.
 - `eager?: boolean` — default `false` (returns `LazyCommand` descriptors).
+- `virtualSystem?: { nproc?, memTotalBytes?, uptimeSec?, user?, group?, hostname? }` — deterministic overrides for virtual system inspection commands (zero host access).
 
 ## Security model
 
@@ -42,6 +43,20 @@ Options on `companionCommands(opts)` and `prefixCommands(opts)`:
 - `nohup` — validates options; exits `125` on missing operand or bad option; never attached to a tty in the sandbox VFS so no `nohup.out` is created and streams pass through.
 - `ionice` — validates `-c`/`--class`, `-n`/`--classdata`, `-t`, `-p`, `-P`, `-u`; queries `/proc/self/status` when no command is given.
 - `setsid` — validates `-c`, `-f`, `-w`; exits `1` on missing operand or bad option.
+
+## Commands in PR 2 (virtual system inspection)
+
+All commands are deterministic and describe the sandbox only (never the host):
+process identity comes from `/proc/self/status`, limits from `ctx.limits`, and
+disk usage from `ctx.fs`.
+
+- `pgrep` / `pkill` — `-f`, `-l` (`pgrep`), `-x`, `-u USER`; exit `0` matched, `1` no match, `2` syntax/regex error. `pkill` is a virtual no-op and never kills the sandbox.
+- `ps` — `-e`, `-f`, `-o pid,comm,args` (and `ppid`, `user`, `uid`, `gid`, `stat`, `time`), `aux`.
+- `df` — `-h`, `-k`, `-P`, `[FILE...]`.
+- `free` — `-h`, `-m`, `-b`, `-k`.
+- `uptime` — default summary and `-p` pretty format.
+- `id` — `-u`, `-g`, `-n`, `[USER]`.
+- `nproc` — `--all`, `--ignore=N`.
 
 ## Known differences vs in-kernel wrappers
 
