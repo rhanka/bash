@@ -333,6 +333,8 @@ pub(crate) struct State {
     pub(crate) gl_pipe: bool,
     pub(crate) open_failed: bool,
     pub(crate) pend_open: bool,
+    rng_state: u64,
+    rng_seed: f64,
 }
 
 fn cached_regex<'a>(
@@ -446,6 +448,8 @@ impl State {
             main_src: KChunks::new_in(budget), main_pos: 0, main_on: false, gl_raw: KBytes::new_in(budget),
             cursors: KVec::new_in(budget), gl_norm: KBytes::new_in(budget), gl_pipe: false, open_failed: false,
             pend_open: false,
+            rng_state: 0,
+            rng_seed: 1.0,
         }
     }
     pub(crate) fn release(&mut self) {
@@ -504,6 +508,8 @@ impl State {
         self.main_src.clear(); self.main_pos = 0; self.main_on = false; self.gl_raw.clear();
         self.cursors.clear(); self.gl_norm.clear(); self.open_failed = false;
         self.pend_open = false;
+        self.rng_seed = 1.0;
+        self.rng_state = builtins::rng_mix(1.0f64.to_bits());
         for ix in 0..self.str_rc.len() { self.str_rc[ix] = 0; self.str_pool[ix].clear(); let _ = self.str_free.try_push(ix as u32); }
         let init_strs: [&[u8]; 5] = [b" ", b"\n", b"%.6g", b" ", b"\x1c"];
         for i in 0..prog.var_count as usize {
