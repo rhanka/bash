@@ -73,6 +73,16 @@
     },
     {
       "replaceEnv": true,
+      "script": "jq -c '[any(.[]; error(\"boom\")), all(.[]; error(\"boom\")), (any(.[]; error(\"boom\")) // \"caught\"), (try any(.[]; error(\"boom\")) catch \"caught\"), any(1,2; if .==1 then error(\"boom\") else true end), all(1,2; if .==1 then error(\"boom\") else false end), any(error(\"boom\"); true), all(error(\"boom\"); false)]'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c 'any(error(\"boom\"))'",
+      "stdin": "[1]"
+    },
+    {
+      "replaceEnv": true,
       "script": "jq -c -n '[range(4)], [range(2; 5)], [range(0; 10; 3)], [range(5; 0; -2)], [range(0; 5; 0)]'",
       "stdin": ""
     }

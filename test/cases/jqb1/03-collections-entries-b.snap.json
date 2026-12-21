@@ -1,6 +1,6 @@
 {
   "case": "jqb1/03-collections-entries-b",
-  "caseHash": "829c7fa207fcd548777367d52e3f538bcc32a4a319ad0f4fcc0210310ce0eebe",
+  "caseHash": "15bd0336cccef9ce98fc86569dda3fab58f5a792231cf4f6f15af38c2f28c407",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -87,6 +87,14 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "{\"a\":2,\"b\":3}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null,null,null,null,null,null]\n"
     }
   ]
 }

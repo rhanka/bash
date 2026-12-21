@@ -1,6 +1,6 @@
 {
   "case": "jqb1/04-hof-walk-a",
-  "caseHash": "5830ff0bc66f953b4434c3a3ba2951a80e012fd5bf52aa36abae069a9050ad9d",
+  "caseHash": "f40ed805f2b2c387289872ec626903dea0ab38134accb0d54b7ec60d8985d33b",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -111,6 +111,22 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "true\ntrue\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[false,true,\"caught\",false,false,true,false,true]\n"
+    },
+    {
+      "env": {
+        "?": "5"
+      },
+      "exitCode": 5,
+      "stderr": "jq: parse error: boom\n",
+      "stdout": ""
     },
     {
       "env": {

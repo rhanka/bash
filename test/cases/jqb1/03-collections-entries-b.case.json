@@ -55,6 +55,11 @@
       "replaceEnv": true,
       "script": "jq -c 'with_entries(.value += 1)'",
       "stdin": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "replaceEnv": true,
+      "script": "jq -c '[([1,2]|with_entries(.)),([ ]|with_entries(.)),([10,20]|with_entries(.value+=1)),([10,20]|with_entries(select(.key==0))),(null|with_entries(.)),(\"abc\"|with_entries(.)),(123|with_entries(.))]'",
+      "stdin": "null"
     }
   ]
 }
