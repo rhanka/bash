@@ -78,6 +78,7 @@ impl Eval {
             RecurseDown if args.len == 0 => self.recurse(input, values, meter)?,
             RecurseDown => self.recurse_op(args, prog, values, meter)?,
             Walk => self.walk_op(args, prog, values, meter)?,
+            Pick => self.pick_op(args, prog, values, meter)?,
             AtBase64 | AtBase64d | AtUri | AtCsv | AtTsv | AtSh | AtHtml | AtText
             | Ascii | Explode | Implode => { let v = self.fmt_op(b, input, values, meter)?; self.emit(v)?; }
             Test | Match | Capture | Scan | Splits | Sub | Gsub => self.regex_op(b, args, prog, values, meter)?,

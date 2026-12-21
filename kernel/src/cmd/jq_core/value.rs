@@ -113,6 +113,13 @@ impl Values {
         }
     }
 
+    pub(crate) fn try_set_at(&mut self, id: ArrayId, at: usize, value: Value) -> MemResult<()> {
+        let items = self.arrays.as_mut_slice().get_mut(id.0 as usize).ok_or(MemError::Overflow)?;
+        while items.len() <= at { items.try_push(Value::Null)?; }
+        if let Some(slot) = items.as_mut_slice().get_mut(at) { *slot = value; }
+        Ok(())
+    }
+
     pub(crate) fn try_object(&mut self) -> MemResult<ObjectId> {
         let id = ObjectId(u32::try_from(self.objects.len()).map_err(|_| MemError::Overflow)?);
         self.objects.try_push(Object {

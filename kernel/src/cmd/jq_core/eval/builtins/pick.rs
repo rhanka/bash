@@ -1,0 +1,92 @@
+//! `pick(paths...)` builtin over syntactic field/index chains (JQB PR 3).
+use super::super::super::query::{Args, Node, Program};
+use super::super::super::value::{Value, Values};
+use super::super::{get, Eval, Meter, QueryFail};
+use super::arg_at;
+
+fn ensure_box(cur: Value, key: Value, values: &mut Values) -> Result<Value, QueryFail> {
+    Ok(match (cur, key) {
+        (v @ Value::Object(_), Value::Text(_)) | (v @ Value::Array(_), Value::Num(_)) => v,
+        (_, Value::Text(_)) => Value::Object(values.try_object()?),
+        (_, Value::Num(_)) => Value::Array(values.try_array()?),
+        _ => cur,
+    })
+}
+
+fn set_in(out: &mut Value, keys: &[Value], val: Value, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+    let Some(&first) = keys.first() else { return Ok(()) };
+    *out = ensure_box(*out, first, values)?;
+    let mut cur = *out;
+    for i in 0..keys.len() {
+        let Some(&k) = keys.get(i) else { break };
+        let leaf = i + 1 == keys.len();
+        let next_val = if leaf {
+            val
+        } else if let Some(&nk) = keys.get(i + 1) {
+            ensure_box(get(values, cur, k), nk, values)?
+        } else { break };
+        match (cur, k) {
+            (Value::Object(oid), Value::Text(tid)) => {
+                if leaf { meter.member(false, 0)?; }
+                values.try_set(oid, tid, next_val)?;
+            }
+            (Value::Array(aid), Value::Num(n)) => {
+                let at = n as usize;
+                meter.over(at as u64 + 1, meter.caps.array, b"query array index", false, "maxArrayElements")?;
+                if leaf { meter.member(true, at)?; }
+                values.try_set_at(aid, at, next_val)?;
+            }
+            _ => break,
+        }
+        cur = next_val;
+    }
+    Ok(())
+}
+
+impl Eval {
+    #[inline(never)]
+    pub(super) fn pick_op(&mut self, args: Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        let input = self.current.input;
+        let Some(root) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
+        let mut out = Value::Null;
+        self.current.pending.clear();
+        self.current.pending.try_push(root)?;
+        while let Some(mut nid) = self.current.pending.pop() {
+            meter.iteration()?;
+            self.current.acc.clear();
+            let mut skip = false;
+            loop {
+                match prog.nodes.as_slice().get(nid as usize).copied() {
+                    Some(Node::Comma { left, right }) => {
+                        self.current.pending.try_push(right)?;
+                        self.current.pending.try_push(left)?;
+                        skip = true;
+                        break;
+                    }
+                    Some(Node::Group(inner)) => nid = inner,
+                    Some(Node::Empty) => { skip = true; break; }
+                    Some(Node::Identity) => break,
+                    Some(Node::Field { base, name }) => { self.acc(Value::Text(name))?; nid = base; }
+                    Some(Node::Index { base, index }) => {
+                        let k = match prog.nodes.as_slice().get(index as usize).copied() {
+                            Some(Node::Literal(Value::Num(n)))
+                                if n.is_finite() && n >= 0.0 && n == crate::num::f64_trunc(n) => Value::Num(n),
+                            Some(Node::Literal(Value::Text(t))) => Value::Text(t),
+                            _ => return self.emit(input),
+                        };
+                        self.acc(k)?;
+                        nid = base;
+                    }
+                    _ => return self.emit(input),
+                }
+            }
+            if skip { continue; }
+            self.current.acc.as_mut_slice().reverse();
+            let mut val = input;
+            for &k in self.current.acc.as_slice() { val = get(values, val, k); }
+            set_in(&mut out, self.current.acc.as_slice(), val, values, meter)?;
+        }
+        self.emit(out)
+    }
+}
