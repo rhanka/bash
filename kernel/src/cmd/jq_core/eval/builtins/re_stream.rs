@@ -6,15 +6,24 @@ use super::text_of;
 use crate::mem::{Budget, KBytes};
 use crate::regex::{Captures, CompiledRegex};
 
-fn expand_repl(repl: &[u8], hay: &[u8], caps: &Captures, out: &mut KBytes) -> Result<(), QueryFail> {
+fn expand_repl(repl: &[u8], hay: &[u8], caps: &Captures, ncap: usize, out: &mut KBytes) -> Result<(), QueryFail> {
     let mut i = 0;
     while let Some(&b) = repl.get(i) {
-        if b == b'$' {
-            if let Some(&d @ b'0'..=b'9') = repl.get(i + 1) {
-                if let Some(s) = cap_at(hay, caps, (d - b'0') as usize) {
-                    out.try_extend_from_slice(s)?;
+        if b == b'\\' {
+            if let Some(&next) = repl.get(i + 1) { out.try_push(next)?; i += 2; continue; }
+        } else if b == b'$' {
+            if let Some(b'0'..=b'9') = repl.get(i + 1) {
+                let mut j = i + 1;
+                while repl.get(j) == Some(&b'0') { j += 1; }
+                let (mut idx, mut end) = (0usize, j);
+                while let Some(&d @ b'0'..=b'9') = repl.get(end) {
+                    let next = idx.saturating_mul(10).saturating_add((d - b'0') as usize);
+                    if next > ncap { break; }
+                    idx = next;
+                    end += 1;
                 }
-                i += 2;
+                if let Some(s) = cap_at(hay, caps, idx) { out.try_extend_from_slice(s)?; }
+                i = end;
                 continue;
             }
         }
@@ -29,8 +38,7 @@ impl Eval {
     pub(super) fn re_scan(&mut self, re: &mut CompiledRegex, hs: &[u8], budget: &Budget,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
     {
-        let ncap = re.capture_count();
-        let mut at = 0usize;
+        let (ncap, mut at) = (re.capture_count(), 0usize);
         while at <= hs.len() {
             meter.iteration()?;
             let Some(caps) = run_cap(re, hs, at, budget, meter)? else { break };
@@ -39,10 +47,7 @@ impl Eval {
                 let arr = values.try_array()?;
                 for i in 1..=ncap {
                     meter.member(true, i - 1)?;
-                    let v = match cap_at(hs, &caps, i) {
-                        Some(s) => text_of(values, s)?,
-                        None => Value::Null,
-                    };
+                    let v = cap_at(hs, &caps, i).map_or(Ok(Value::Null), |s| text_of(values, s))?;
                     values.try_push(arr, v)?;
                 }
                 Value::Array(arr)
@@ -56,8 +61,7 @@ impl Eval {
                 at = sp.end.saturating_add(scalar(hs, sp.end).1);
             } else { at = sp.end; }
         }
-        self.phase(DONE);
-        Ok(())
+        self.phase(DONE); Ok(())
     }
 
     #[inline(never)]
@@ -72,25 +76,19 @@ impl Eval {
                 if meter.charge_step(w).is_err() { failed = true; Err(()) } else { Ok(()) }
             }).ok().flatten();
             if failed { meter.charge(0)?; }
-            match hit {
-                Some(sp) => {
-                    if sp.end == sp.start { self.current.acc.clear(); break; }
-                    let v = text_of(values, hs.get(cur..sp.start).unwrap_or(&[]))?;
-                    self.check_slot(self.current.acc.len(), meter)?;
-                    self.acc(v)?;
-                    cur = sp.end;
-                    at = sp.end;
-                }
-                None => {
-                    let v = text_of(values, hs.get(cur..).unwrap_or(&[]))?;
-                    self.check_slot(self.current.acc.len(), meter)?;
-                    self.acc(v)?;
-                    break;
-                }
-            }
+            let Some(sp) = hit else {
+                let v = text_of(values, hs.get(cur..).unwrap_or(&[]))?;
+                self.check_slot(self.current.acc.len(), meter)?;
+                self.acc(v)?;
+                break;
+            };
+            if sp.end == sp.start { self.current.acc.clear(); break; }
+            let v = text_of(values, hs.get(cur..sp.start).unwrap_or(&[]))?;
+            self.check_slot(self.current.acc.len(), meter)?;
+            self.acc(v)?;
+            cur = sp.end; at = sp.end;
         }
-        self.phase(DONE);
-        Ok(())
+        self.phase(DONE); Ok(())
     }
 
     #[inline(never)]
@@ -98,16 +96,15 @@ impl Eval {
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
     {
         let repl_id = self.coerce_text(values, self.get(1, 0).unwrap_or(Value::Null), meter)?;
-        let mut repl = KBytes::new_in(budget);
+        let (mut repl, mut out) = (KBytes::new_in(budget), KBytes::new_in(budget));
         repl.try_extend_from_slice(values.text(repl_id))?;
-        let mut out = KBytes::new_in(budget);
-        let (mut at, mut cur) = (0usize, 0usize);
+        let (ncap, mut at, mut cur) = (re.capture_count(), 0usize, 0usize);
         while at <= hs.len() {
             meter.iteration()?;
             let Some(caps) = run_cap(re, hs, at, budget, meter)? else { break };
             let sp = caps.full();
             out.try_extend_from_slice(hs.get(cur..sp.start).unwrap_or(&[]))?;
-            expand_repl(repl.as_slice(), hs, &caps, &mut out)?;
+            expand_repl(repl.as_slice(), hs, &caps, ncap, &mut out)?;
             meter.string(count_units(out.as_slice()) as u64)?;
             cur = sp.end;
             if !global { break; }
@@ -115,13 +112,11 @@ impl Eval {
                 if sp.end >= hs.len() { break; }
                 let step = scalar(hs, sp.end).1;
                 out.try_extend_from_slice(hs.get(sp.end..sp.end + step).unwrap_or(&[]))?;
-                cur = sp.end + step;
-                at = cur;
+                cur = sp.end + step; at = cur;
             } else { at = sp.end; }
         }
         out.try_extend_from_slice(hs.get(cur..).unwrap_or(&[]))?;
         meter.string(count_units(out.as_slice()) as u64)?;
-        let v = text_of(values, out.as_slice())?;
-        self.emit(v)
+        let v = text_of(values, out.as_slice())?; self.emit(v)
     }
 }

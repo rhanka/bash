@@ -69,6 +69,9 @@ fn fuel_invariance_and_limits() -> T {
         (b"[(\"a1b2\"|scan(\"[0-9]+\")),(\"a,b\"|splits(\",\"))]", b"null", b"[\"1\",\"2\",\"a\",\"b\"]\n"),
         (b"gsub(\"([a-z]+)\"; \"[$1]\")", b"\"hi there\"", b"\"[hi] [there]\"\n"),
         (b"sub(\"a\"; \"X\")", b"\"aba\"", b"\"Xba\"\n"),
+        (b"[(\"abcdefghij\"|gsub(\"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\";\"$10,$100,$99\")),(\"abcdefghijkl\"|gsub(\"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)\";\"$12\")),(\"abc\"|gsub(\"(a)(b)(c)\";\"$23\")),(\"ab\"|gsub(\"(a)(b)\";\"$01,$00,$3\")),(\"a\"|gsub(\"(a)\";\"x$2y,$99\"),gsub(\"a\";\"$1\"),gsub(\"(a)(b)?\";\"[$2]\"))]", b"null", b"[\"j,j0,i9\",\"l\",\"b3\",\"a,ab,ab3\",\"xa2y,a99\",\"a1\",\"[]\"]\n"),
+        (b"[\"\\\\1\",\"\\\\\\\\1\",\"\\\\$1\",\"\\\\\\\\$1\",\"\\\\n\",\"x\\\\\",\"x\\\\\\\\\"]|map(. as $r|\"a\"|gsub(\"(a)\";$r))", b"null", b"[\"1\",\"\\\\1\",\"$1\",\"\\\\a\",\"n\",\"x\\\\\",\"x\\\\\"]\n"),
+        (b"[null,true,[1],{\"a\":1},\"a\"]|map(try([.]|implode)catch.)", b"null", b"[\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"string (\\\"a\\\") can't be imploded, unicode codepoint needs to be numeric\"]\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;

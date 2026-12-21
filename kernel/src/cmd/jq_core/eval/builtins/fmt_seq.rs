@@ -5,6 +5,8 @@ use super::super::{count_units, Eval, Meter, QueryFail};
 use super::{text_of, Builtin};
 use crate::mem::KBytes;
 
+const IMPLODE_ERR: &[u8] = b" can't be imploded, unicode codepoint needs to be numeric";
+
 impl Eval {
     #[inline(never)]
     pub(super) fn fmt_seq_op(&mut self, b: Builtin, v: Value, values: &mut Values, meter: &mut Meter)
@@ -112,12 +114,13 @@ impl Eval {
             meter.iteration()?;
             let el = values.array(aid).get(i).copied().unwrap_or(Value::Null);
             let Value::Num(n) = el else {
-                return Err(self.err_val(values, el, b" can't be imploded, unicode codepoint needs to be numeric", meter));
+                return Err(match el {
+                    Value::Text(_) => self.err_val(values, el, IMPLODE_ERR, meter),
+                    _ => message(values.budget(), &[b"number (null)", IMPLODE_ERR]),
+                });
             };
             let t = crate::num::f64_trunc(n);
-            let cp = if !t.is_finite() || t < 0.0 || t > 1_114_111.0 || (55_296.0..57_344.0).contains(&t) {
-                0xFFFD
-            } else { t as u32 };
+            let cp = if !t.is_finite() || t < 0.0 || t > 1_114_111.0 || (55_296.0..57_344.0).contains(&t) { 0xFFFD } else { t as u32 };
             push_cp(&mut out, cp)?;
         }
         meter.string(count_units(out.as_slice()) as u64)?;

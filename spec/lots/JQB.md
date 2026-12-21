@@ -113,6 +113,6 @@ parsing a prelude on every invocation).
 - `index`/`rindex`/`indices` use UTF-16 offsets on strings; `indices("")` exits 5 with `Invalid array length`.
 - `match` returns the first match only (even with `"g"`) with `captures[].offset = null` and `name = null`.
 - `capture` omits unmatched optional groups; `scan` emits `null` for unmatched capture slots.
-- `splits` returns empty on zero-length match; `sub`/`gsub` expand `$0`..`$9` only (`$$`/`$&` stay literal)
-  and return input unchanged on invalid regex.
+- `splits` returns empty on zero-length match; `sub`/`gsub` strip `\` before any byte (keeping trailing `\`), expand `$0`..`$N` to the longest digit run `<= captureCount` after leading zeros (full match + rest when out of range; `$$`/`$&` stay literal), and return input unchanged on invalid regex.
+- `implode` emits `number (null) can't be imploded, unicode codepoint needs to be numeric` for non-string, non-numeric elements (matching just-bash 3.6.0).
 - `split/2` ignores flags and splits literally; `tojson` emits `"0"` for `-0`.
