@@ -12,12 +12,12 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "sort",
     kind: CommandKind::Standard,
     flags: &[
-        "-r", "-n", "-u", "-f", "-h", "-V", "-d", "-M", "-b", "-s", "-k", "-t",
+        "-r", "-n", "-u", "-f", "-h", "-V", "-d", "-M", "-b", "-s", "-c", "-o", "-k", "-t",
     ],
     start,
 }];
 
-const HELP: &str = "sort - sort lines of text files\n\nUsage: sort [OPTION]... [FILE]...\n\nDescription:\n  KEYDEF is F[.C][OPTS][,F[.C][OPTS]]\n    F is a field number (1-indexed)\n    C is a character position within the field (1-indexed)\n    OPTS can be: b d f h M n r V (per-key modifiers)\n\n  Examples:\n    -k1        sort by first field\n    -k2,2      sort by second field only\n    -k1.3      sort by first field starting at 3rd character\n    -k1,2n     sort by fields 1-2 numerically\n    -k2 -k1    sort by field 2, then by field 1\n\nOptions:\n  -b, --ignore-leading-blanks  ignore leading blanks\n  -d, --dictionary-order  consider only blanks and alphanumeric characters\n  -f, --ignore-case    fold lower case to upper case characters\n  -h, --human-numeric-sort  compare human readable numbers (e.g., 2K 1G)\n  -M, --month-sort     compare (unknown) < 'JAN' < ... < 'DEC'\n  -n, --numeric-sort   compare according to string numerical value\n  -r, --reverse        reverse the result of comparisons\n  -V, --version-sort   natural sort of (version) numbers within text\n  -s, --stable         stabilize sort by disabling last-resort comparison\n  -u, --unique         output only unique lines\n  -k, --key=KEYDEF     sort via a key; KEYDEF gives location and type\n  -t, --field-separator=SEP  use SEP as field separator\n      --help           display this help and exit\n";
+const HELP: &str = "sort - sort lines of text files\n\nUsage: sort [OPTION]... [FILE]...\n\nDescription:\n  KEYDEF is F[.C][OPTS][,F[.C][OPTS]]\n    F is a field number (1-indexed)\n    C is a character position within the field (1-indexed)\n    OPTS can be: b d f h M n r V (per-key modifiers)\n\n  Examples:\n    -k1        sort by first field\n    -k2,2      sort by second field only\n    -k1.3      sort by first field starting at 3rd character\n    -k1,2n     sort by fields 1-2 numerically\n    -k2 -k1    sort by field 2, then by field 1\n\nOptions:\n  -b, --ignore-leading-blanks  ignore leading blanks\n  -d, --dictionary-order  consider only blanks and alphanumeric characters\n  -f, --ignore-case    fold lower case to upper case characters\n  -h, --human-numeric-sort  compare human readable numbers (e.g., 2K 1G)\n  -M, --month-sort     compare (unknown) < 'JAN' < ... < 'DEC'\n  -n, --numeric-sort   compare according to string numerical value\n  -r, --reverse        reverse the result of comparisons\n  -V, --version-sort   natural sort of (version) numbers within text\n  -c, --check          check for sorted input; do not sort\n  -o, --output=FILE    write result to FILE instead of stdout\n  -s, --stable         stabilize sort by disabling last-resort comparison\n  -u, --unique         output only unique lines\n  -k, --key=KEYDEF     sort via a key; KEYDEF gives location and type\n  -t, --field-separator=SEP  use SEP as field separator\n      --help           display this help and exit\n";
 
 // Option bits. B is also a per-part key letter; the other bits are ordering options.
 const B: u16 = 1;
@@ -30,6 +30,7 @@ const V: u16 = 64;
 const R: u16 = 128;
 const S: u16 = 256;
 const U: u16 = 512;
+const C: u16 = 1024;
 const ORDERING_FROM_GLOBAL: u16 = D | F | N | H | M | V | R;
 
 #[derive(Clone, Copy)]
@@ -191,6 +192,7 @@ fn short_bit(b: u8) -> Option<u16> {
         b'r' => R,
         b's' => S,
         b'u' => U,
+        b'c' => C,
         _ => return None,
     })
 }
@@ -216,6 +218,8 @@ fn long_bit(name: &[u8]) -> Option<u16> {
         S
     } else if name == b"--unique" {
         U
+    } else if name == b"--check" {
+        C
     } else {
         return None;
     };
@@ -724,6 +728,7 @@ fn cmp_typed(sa: &[u8], sb: &[u8], opts: u16) -> Ordering {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Read,
+    Check,
     Sort,
     Unique,
     WriteStdout,
@@ -1084,7 +1089,44 @@ impl SortFrame {
     }
 
     fn finish_read(&mut self, _ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        if self.global & C != 0 {
+            if self.lines.len() <= 1 {
+                self.phase = Phase::Done;
+                self.status = 0;
+            } else {
+                self.precompute_ranges()?;
+                self.unique_pos = 1;
+                self.phase = Phase::Check;
+            }
+            return Ok(());
+        }
         self.begin_sort()
+    }
+
+    fn step_check(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let last_resort = self.global & S == 0;
+        while self.unique_pos < self.lines.len() {
+            if self.yield_due(ctx) {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            let cur = self.unique_pos as u32;
+            let c = self.cmp_at_ranges(cur - 1, cur, last_resort)?;
+            self.after_cmp(ctx)?;
+            if c == Ordering::Greater {
+                let label = self.operands.first().map(|o| o.as_slice()).unwrap_or(b"-");
+                let line = self.lines.get(self.unique_pos).map(|l| l.as_slice()).unwrap_or(b"");
+                let mut num_buf = [0u8; 20];
+                let lno = support::fmt_u64((self.unique_pos + 1) as u64, &mut num_buf);
+                support::write_stderr_parts(ctx, &[b"sort: ", label, b":", lno, b": disorder: ", line, b"\n"])?;
+                self.phase = Phase::Done;
+                self.status = 1;
+                return Ok(Some(CmdPoll::Done(1)));
+            }
+            self.unique_pos += 1;
+        }
+        self.phase = Phase::Done;
+        self.status = 0;
+        Ok(Some(CmdPoll::Done(0)))
     }
 }
 
@@ -1242,6 +1284,7 @@ impl CmdFrame for SortFrame {
         loop {
             let poll = match self.phase {
                 Phase::Read => self.step_read(ctx, &mut outcome)?,
+                Phase::Check => self.step_check(ctx)?,
                 Phase::Sort => self.step_sort(ctx)?,
                 Phase::Unique => self.step_unique(ctx)?,
                 Phase::WriteStdout => self.step_write_stdout(ctx)?,
