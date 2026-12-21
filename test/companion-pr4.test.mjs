@@ -9,7 +9,7 @@ import { UTIL_COMMAND_NAMES } from "../packages/bash-companion/src/utils/index.j
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC_DIR = join(ROOT, "packages/bash-companion/src");
-const UTILS = ["cmp", "realpath", "unlink", "install"];
+const UTILS = ["cmp", "realpath", "unlink", "install", "sha512sum", "bc"];
 
 function listJsFiles(dir) {
   const files = [];
