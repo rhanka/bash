@@ -3,7 +3,10 @@ mod common;
 use common::*;
 use sentropic_bash_kernel::mem::*;
 
-#[test]
+fn main() {
+    ceiling();
+}
+
 fn ceiling() {
     start();
     let b = root(51, u64::MAX);
