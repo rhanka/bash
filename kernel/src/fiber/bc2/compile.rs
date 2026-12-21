@@ -2143,6 +2143,85 @@ pub(super) fn fmt_unexpected(pool: &Pool, s: u32, e: u32, live: &Budget) -> Resu
     Ok(msg)
 }
 
+pub(in crate::fiber) enum ParseCheck {
+    Ok,
+    Blank,
+    Unsupported,
+    Lexer { line: u32, msg: &'static [u8] },
+    Parser { line: u32, col: u32, msg: KBytes },
+}
+
+/// Validates `src` through the `bc2` front end with work accounting.
+pub(in crate::fiber) fn bc_parse_check(
+    src: &[u8], live: &Budget, shell: &Shell, cwd: &[u8], charge: &mut impl FnMut(u64) -> Result<(), Fail>,
+) -> Result<ParseCheck, Fail> {
+    charge(1 + (src.len() / BYTE_CHUNK) as u64)?;
+    let mut pool = Pool::new(live);
+    pool.src = bytes_in(src, live)?;
+    let (mut f, mut em) = (Front::new(live), Emitter::new(live));
+    f.wd.try_extend_from_slice(cwd)?;
+    loop {
+        charge(1)?;
+        match f.stage {
+            0 => if f.step_scan(&pool.src)? {
+                if f.blank { return Ok(ParseCheck::Blank); }
+                let fast = f.ascii && !f.has_nl && pool.src.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' '));
+                if !fast { f.begin_norm(); } else { pool.src_len = pool.src.len(); (f.lex.end, f.stage) = (pool.src_len, 2); }
+            },
+            1 => if f.step_norm(&pool.src)? {
+                if f.norm_hd { return Ok(ParseCheck::Unsupported); }
+                pool.src = core::mem::replace(&mut f.norm, KBytes::new_in(live));
+                pool.src_len = pool.src.len();
+                (f.lex.end, f.stage) = (pool.src_len, 2);
+            },
+            2 => if let Some(tok) = f.pending.take() {
+                let eof = matches!(tok, lex::Tok::Eof(_, _));
+                if let Some(end) = f.step_tok(tok, &mut pool, shell, &mut em)? {
+                    if !eof && !matches!(end, End::Unsupported) { f.err = Some(end); continue; }
+                    return Ok(match end {
+                        End::Unsupported => ParseCheck::Unsupported,
+                        End::Syntax(line, col, msg) => ParseCheck::Parser { line, col, msg: bytes_in(msg, live)? },
+                        End::Unexpected(line, col, s, e) => ParseCheck::Parser { line, col, msg: fmt_unexpected(&pool, s, e, live)? },
+                    });
+                }
+                if f.stage == 3 { return Ok(ParseCheck::Ok); }
+            } else {
+                match f.lex.step(&mut pool) {
+                    Ok(tok) => f.pending = tok,
+                    Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+                    Err(lex::LexErr::Unsupported) => return Ok(ParseCheck::Unsupported),
+                    Err(lex::LexErr::Syntax { line, col, msg }) => {
+                        return Ok(if col == u32::MAX { ParseCheck::Lexer { line, msg } }
+                            else { ParseCheck::Parser { line, col, msg: bytes_in(msg, live)? } });
+                    }
+                }
+            },
+            _ => return Ok(ParseCheck::Ok),
+        }
+    }
+}
+
+/// Returns `true` when `text` lexes as exactly one `Tok::Word` followed by `Tok::Eof`.
+pub(in crate::fiber) fn bc_check_word(text: &[u8], live: &Budget, charge: &mut impl FnMut(u64) -> Result<(), Fail>) -> Result<bool, Fail> {
+    charge(1 + (text.len() / BYTE_CHUNK) as u64)?;
+    let mut pool = Pool::new(live);
+    pool.src = bytes_in(text, live)?;
+    pool.src_len = pool.src.len();
+    let mut lx = lex::Lex::new(live);
+    lx.end = pool.src_len;
+    let mut saw = false;
+    loop {
+        charge(1)?;
+        match lx.step(&mut pool) {
+            Ok(None) => {}
+            Ok(Some(lex::Tok::Word { .. })) if !saw => saw = true,
+            Ok(Some(lex::Tok::Eof(..))) => return Ok(saw),
+            Ok(Some(_)) | Err(lex::LexErr::Syntax { .. } | lex::LexErr::Unsupported) => return Ok(false),
+            Err(lex::LexErr::Mem(e)) => return Err(Fail::Mem(e)),
+        }
+    }
+}
+
 // `select` is a plain command name for the shipped parser.
 const RESERVED: [&[u8]; 21] = [
     b"!", b"[[", b"]]", b"{", b"}", b"case", b"coproc", b"do", b"done", b"elif", b"else",
