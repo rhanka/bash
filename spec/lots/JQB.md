@@ -35,7 +35,7 @@ parsing a prelude on every invocation).
 | PR | Builtins | Count | Est. LOC | Est. gzip delta |
 |---|---|---:|---:|---:|
 | **PR 1 (merged)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
-| **PR 2 (this PR)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | pending | pending |
+| **PR 2 (this PR)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | 618 new (993 diff) | +6,645 B (measured) |
 | PR 3 | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | ~400-550 | ~+3-5 KB |
 | PR 4 | Math & IEEE-754 classification builtins | 12 | ~250-350 | ~+1.5-3 KB |
 | PR 5 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
