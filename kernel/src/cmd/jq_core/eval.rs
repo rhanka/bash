@@ -578,7 +578,7 @@ impl Eval {
 
     /// Appends one text payload, joining the trail surrogate it starts with to the lead surrogate the
     /// buffer already ends with: the reference keeps a split pair as one scalar (§5.3).
-    fn append(&mut self, bytes: &[u8]) -> Result<(), QueryFail> {
+    pub(super) fn append(&mut self, bytes: &[u8]) -> Result<(), QueryFail> {
         let end = self.text.len();
         let head = self.text.as_slice().get(end.saturating_sub(3)..end).unwrap_or_default();
         let (hi, _) = scalar(head, 0);
