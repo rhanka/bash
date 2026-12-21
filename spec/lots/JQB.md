@@ -35,8 +35,8 @@ parsing a prelude on every invocation).
 | PR | Builtins | Count | Est. LOC | Est. gzip delta |
 |---|---|---:|---:|---:|
 | **PR 1 (merged)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
-| **PR 2 (this PR)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | 618 new (993 diff) | +6,645 B (measured) |
-| PR 3 | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | ~400-550 | ~+3-5 KB |
+| **PR 2 (merged)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | 618 new (993 diff) | +6,645 B (measured) |
+| **PR 3 (this PR)** | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | 692 new (967 diff) | +4,313 B (measured) |
 | PR 4 | Math & IEEE-754 classification builtins | 12 | ~250-350 | ~+1.5-3 KB |
 | PR 5 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
 | **Total** | | **122** | | **~+22-35 KB** |
@@ -116,3 +116,14 @@ parsing a prelude on every invocation).
 - `splits` discards results on a zero-length match at end-of-string (non-EOF zero-width matches such as `^` and `\B` split normally); `sub`/`gsub` strip `\` before any byte (keeping trailing `\`), expand `$0`..`$N` to the longest digit run `<= captureCount` after leading zeros (full match + rest when out of range; `$$`/`$&` stay literal), expand `${name}` for existing group names (unmatched -> `""`, unknown/unterminated -> literal), and return input unchanged on invalid regex.
 - `implode` emits `number (null) can't be imploded, unicode codepoint needs to be numeric` for non-string, non-numeric elements (matching just-bash 3.6.0).
 - `split/2` ignores flags and splits literally; `tojson` emits `"0"` for `-0`.
+
+## PR 3 oracle-verified edge semantics
+
+- `toboolean` accepts only booleans and exact `"true"`/`"false"`; `trim`/`ltrim`/`rtrim` reuse `is_js_ws_cp` and reject non-strings with `trim input must be a string`.
+- `bsearch` uses lower-bound search (first match, else `-ins - 1`); non-arrays error with `<kind> (<compact>) cannot be searched from`.
+- `combinations` on non-arrays is empty; `combinations(n)` rejects non-integer/negative/non-finite `n` (accepts `-0` as `0`); `transpose` returns `null` on non-arrays and pads non-array rows with `null`.
+- `INDEX(stream)` sets `out[js_string(v)] = v` (1-arg behaves as `INDEX(stream; .)`); `INDEX(stream; key)` uses the first key output and last-write-wins.
+- `isempty`/`isvalid` catch runtime errors via `swallow` (`isempty(1, error("e"))` noted in `V124`); `skip(1)` emits empty; `skip(n; gen)` truncates `n` (`NaN` -> `0`, `+Inf` -> skip all, `< 0` errors).
+- `until`/`while` take the first output of `update` (stopping if empty; `until` emits `cur` on empty `update`); `repeat` stops on `empty` (not `null`); `recurse_down` (0-arg) emits `null` too.
+- `walk(f)` applies `f` bottom-up to arrays/objects only (skipping nested scalars), keeping the first output (unchanged on nested empty, `null` on root empty), and runs `f` on scalar roots.
+- `pick` rebuilds nested containers over literal field/non-negative index chains (returning input unchanged on negative indices, slices, or `[]`; `pick(empty)` -> `null`).
