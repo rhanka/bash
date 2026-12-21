@@ -6,7 +6,7 @@ import {
   buildFseTable, decodeFseInterleaved, readNCount,
 } from "../src/utils/zstd-fse.js";
 import { buildHuffmanTable, decodeHuffman1Stream, decodeHuffman4Streams, readHuffmanWeights } from "../src/utils/zstd-huff.js";
-import { ZSTD_MAGIC, decodeZstd } from "../src/utils/zstd-frame.js";
+import { ZSTD_MAGIC, decodeZstd, parseFrameHeader } from "../src/utils/zstd-frame.js";
 import { xxh64, xxh64Low32 } from "../src/utils/zstd-xxh64.js";
 
 function u32le(n) { return [n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]; }
@@ -133,4 +133,15 @@ test("decodeZstd handles raw, RLE, skippable, multi-frame, errors, and bomb caps
   assert.throws(() => decodeZstd(makeFrame([{ type: 1, size: 4096, byte: 0 }], { checksum: false }), { maxOutput: 100 }), /limit/);
   assert.throws(() => decodeZstd(makeFrame([{ type: 0, size: 1, data: [1] }], { wd: 0xf8, checksum: false }), { maxWindow: 1024 }), /window/);
   assert.throws(() => decodeZstd(f1.subarray(0, f1.length - 1)), /truncated/);
+});
+
+test("window cap matches host zstd 128 MiB default (B1)", () => {
+  assert.equal(parseFrameHeader(Uint8Array.from([0x04, 0x88]), 0, 2).windowSize, 128 * 1024 * 1024);
+  assert.throws(() => parseFrameHeader(Uint8Array.from([0x04, 0x89]), 0, 2), /window/);
+  assert.equal(parseFrameHeader(Uint8Array.from([0xa0, 0x80, 0x96, 0x98, 0x00]), 0, 5).windowSize, 10_000_000);
+});
+test("unused frame header bit 4 is ignored, reserved bit 3 rejected", () => {
+  const f = makeFrame([{ type: 0, size: 1, data: [0x41] }]); f[4] |= 0x10;
+  assert.deepEqual([...decodeZstd(f)], [0x41]);
+  f[4] |= 0x08; assert.throws(() => decodeZstd(f), /reserved/);
 });
