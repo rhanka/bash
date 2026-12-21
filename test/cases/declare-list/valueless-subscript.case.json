@@ -1,0 +1,25 @@
+{
+  "id": "declare-list/valueless-subscript",
+  "title": "valueless subscript rejection and bare export/readonly",
+  "tags": [
+    "declare-list"
+  ],
+  "steps": [
+    {
+      "script": "declare a[0]; echo s:$?; declare -p a; echo p:$?; typeset b[1]; echo t:$?; export c[2]; echo u:$?; readonly d[3]; echo v:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "declare -a e[0]; echo a:$?; declare e[0]=; echo b:$?; declare -p e; declare -A m[k]; echo c:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "f(){ local a[0]; echo s:$?; local b[0]=v; echo t:${b[0]}; }; f",
+      "replaceEnv": true
+    },
+    {
+      "script": "export ex=1; readonly ro=2; y=3; export; echo ---; readonly; echo ---; export -p ex y; echo a:$?",
+      "replaceEnv": true
+    }
+  ]
+}
