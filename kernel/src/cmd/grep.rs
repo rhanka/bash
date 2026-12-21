@@ -42,6 +42,19 @@ enum Mode { Basic, Extended, Fixed, Perl }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum OutputMode { Quiet, FilesMatch, FilesNoMatch, Count, Lines }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CtxVal { Invalid, Neg, Num(u64) }
+
+impl CtxVal {
+    fn pos(self) -> usize {
+        match self { CtxVal::Num(n) => usize::try_from(n).unwrap_or(usize::MAX), _ => 0 }
+    }
+
+    fn sep_val(self) -> Option<u64> {
+        match self { CtxVal::Invalid => None, CtxVal::Neg => Some(0), CtxVal::Num(n) => Some(n) }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct GrepOpts {
     mode: Mode,
@@ -54,7 +67,16 @@ struct GrepOpts {
     only_matching: bool,
     output: OutputMode,
     max_count: Option<u64>,
+    ctx_after: CtxVal,
+    ctx_before: CtxVal,
     recursive: bool,
+}
+
+impl GrepOpts {
+    fn ctx_active(&self) -> bool {
+        matches!(self.output, OutputMode::Lines)
+            && (self.ctx_after != CtxVal::Num(0) || self.ctx_before != CtxVal::Num(0))
+    }
 }
 
 struct ParsedArgs {
@@ -93,7 +115,7 @@ fn diag_usage(ctx: &mut CmdCtx<'_>, parts: &[&[u8]], status: i32) -> Result<CmdP
     support::usage_error(ctx, "grep", &msg, status)
 }
 
-fn parse_max_count(s: &[u8]) -> Option<u64> {
+fn parse_ctx_num(s: &[u8]) -> CtxVal {
     let mut i = 0;
     while s.get(i).is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)) { i += 1; }
     let neg = match s.get(i) { Some(&b'-') => { i += 1; true } Some(&b'+') => { i += 1; false } _ => false };
@@ -104,7 +126,11 @@ fn parse_max_count(s: &[u8]) -> Option<u64> {
         val = val.saturating_mul(10).saturating_add(u64::from(b - b'0'));
         i += 1;
     }
-    if !any || neg || val == 0 { None } else { Some(val) }
+    if !any { CtxVal::Invalid } else if val == 0 { CtxVal::Num(0) } else if neg { CtxVal::Neg } else { CtxVal::Num(val) }
+}
+
+fn parse_max_count(s: &[u8]) -> Option<u64> {
+    match parse_ctx_num(s) { CtxVal::Num(n) if n > 0 => Some(n), _ => None }
 }
 
 /// Long options sorted by name, with their slot: 0 = help, 1 = file, 2..14 = boolean flags,
@@ -143,6 +169,7 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
     let (mut count, mut files_match, mut files_nomatch, mut line_number) = (false, false, false, false);
     let (mut no_filename, mut only_matching, mut quiet) = (false, false, false);
     let (mut recursive, mut max_count) = (false, None);
+    let (mut ctx_after, mut ctx_before) = (CtxVal::Num(0), CtxVal::Num(0));
     let (mut e_args, mut pattern_files, mut operands) = (KVec::new_in(&b), KVec::new_in(&b), KVec::new_in(&b));
     let (mut includes, mut excludes, mut exclude_dirs) = (KVec::new_in(&b), KVec::new_in(&b), KVec::new_in(&b));
     let (mut ended, mut idx) = (false, 0usize);
@@ -198,17 +225,29 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
             idx += 1;
             continue;
         }
-        if arg == b"-e" || arg == b"-m" {
+        if matches!(arg, b"-e" | b"-m" | b"-A" | b"-B" | b"-C") {
             let Some(next) = args.get(idx + 1) else {
                 return Ok(Err(support::unknown_option(ctx, "grep", arg)?));
             };
-            if arg == b"-e" { e_args.try_push(bytes_in(next, &b)?)?; } else { max_count = parse_max_count(next); }
+            match arg {
+                b"-e" => e_args.try_push(bytes_in(next, &b)?)?,
+                b"-m" => max_count = parse_max_count(next),
+                b"-A" => ctx_after = parse_ctx_num(next),
+                b"-B" => ctx_before = parse_ctx_num(next),
+                _ => { let v = parse_ctx_num(next); ctx_after = v; ctx_before = v; }
+            }
             idx += 2;
             continue;
         }
-        if let Some(num) = arg.strip_prefix(b"-m") {
-            if !num.is_empty() && num.iter().all(|c| c.is_ascii_digit()) {
-                max_count = parse_max_count(num);
+        if let (Some(&flag), Some(num)) = (arg.get(1), arg.get(2..)) {
+            if matches!(flag, b'm' | b'A' | b'B' | b'C') && !num.is_empty() && num.iter().all(|c| c.is_ascii_digit()) {
+                let v = parse_ctx_num(num);
+                match flag {
+                    b'm' => max_count = match v { CtxVal::Num(n) if n > 0 => Some(n), _ => None },
+                    b'A' => ctx_after = v,
+                    b'B' => ctx_before = v,
+                    _ => { ctx_after = v; ctx_before = v; }
+                }
                 idx += 1;
                 continue;
             }
@@ -254,7 +293,7 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
         else if count { OutputMode::Count }
         else { OutputMode::Lines };
     Ok(Ok(ParsedArgs {
-        opts: GrepOpts { mode, ignore_case, invert_match, whole_word, line_regexp, line_number, no_filename, only_matching, output, max_count, recursive },
+        opts: GrepOpts { mode, ignore_case, invert_match, whole_word, line_regexp, line_number, no_filename, only_matching, output, max_count, ctx_after, ctx_before, recursive },
         patterns, pattern_files, operands, includes, excludes, exclude_dirs,
     }))
 }
