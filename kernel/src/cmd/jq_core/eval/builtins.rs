@@ -8,6 +8,7 @@ use super::{kind, Eval, Meter, QueryFail};
 mod cmp;
 mod contains;
 mod conv;
+mod ctrl;
 mod dispatch;
 mod fmt;
 mod fmt_seq;
@@ -34,6 +35,7 @@ pub(super) enum Builtin {
     AtBase64, AtBase64d, AtUri, AtCsv, AtTsv, AtSh, AtHtml, AtText, Ascii, Explode, Implode,
     Index, RIndex, Indices, Test, Match, Capture, Scan, Splits, Sub, Gsub,
     ToBoolean, Trim, LTrim, RTrim, BSearch, Combinations, Transpose,
+    InStream, IndexMap, IsEmpty, IsValid, Skip,
 }
 
 impl Builtin {
@@ -69,7 +71,8 @@ impl Builtin {
             b"splits" => Splits, b"sub" => Sub, b"gsub" => Gsub,
             b"toboolean" => ToBoolean, b"trim" => Trim, b"ltrim" => LTrim,
             b"rtrim" => RTrim, b"bsearch" => BSearch, b"combinations" => Combinations,
-            b"transpose" => Transpose,
+            b"transpose" => Transpose, b"IN" => InStream, b"INDEX" => IndexMap,
+            b"isempty" => IsEmpty, b"isvalid" => IsValid, b"skip" => Skip,
             _ => return None,
         })
     }
