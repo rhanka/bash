@@ -2063,4 +2063,57 @@ mod tests {
             ("grep -rl --exclude='[!a]' foo g", b"", 0, "g/a*b\ng/b\n", ""),
         ])
     }
+
+    fn make_tree_lim(dirs: &[&[u8]], files: &[(&[u8], &[u8])], overrides: &[(&str, u64)]) -> Result<KRc<Shell>, &'static str> {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "b")?;
+        let vfs = Vfs::create(8 << 20, LimitId(30)).map_err(|_| "v")?;
+        vfs.op(Op::Mkdir { path: b"/w", recursive: true, mode: None }).map_err(|_| "m")?;
+        for d in dirs { vfs.op(Op::Mkdir { path: d, recursive: true, mode: None }).map_err(|_| "m")?; }
+        for &(p, data) in files { vfs.op(Op::WriteFile { path: p, data, offset: Some(0), truncate: true, mode: None, mtime_ms: None }).map_err(|_| "w")?; }
+        let vfs = KRc::try_new_in(vfs, &meta).map_err(|_| "r")?;
+        let sh = Shell::create(vfs, &Config { profile: 1, overrides, cwd: Some(b"/w"), ..Config::default() }, CEIL).map_err(|_| "sh")?;
+        KRc::try_new_in(sh, &meta).map_err(|_| "rs")
+    }
+
+    fn check_lim(sh: &KRc<Shell>, cmd: &str, code: i32, limit: &str, out: &str, err: &str) -> Result<(), String> {
+        let (r, o, e, _) = run(sh, cmd, b"", 100_000);
+        if r.exit != code || r.limit_name.as_deref() != Some(limit) || o.as_slice() != out.as_bytes() || e.as_slice() != err.as_bytes() {
+            return Err(format!("{cmd}: ({}, {:?}, {:?}, {:?})", r.exit, r.limit_name.as_deref(), String::from_utf8_lossy(&o), String::from_utf8_lossy(&e)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_pattern_limits() -> Result<(), String> {
+        let mut owned: std::vec::Vec<(String, &[u8])> = (1..=24).map(|i| (format!("/w/many/f{i:02}"), b"foo\n".as_slice())).collect();
+        owned.push((String::from("/w/top.txt"), b"foo\n"));
+        owned.push((String::from("/w/t/sub/c.txt"), b"foo\n"));
+        owned.push((String::from("/w/t/sub/d.TXT"), b"foo\n"));
+        owned.push((String::from("/w/t/sub/deep/f.txt"), b"nope\n"));
+        let files: std::vec::Vec<(&[u8], &[u8])> = owned.iter().map(|(p, d)| (p.as_bytes(), *d)).collect();
+        let dirs: &[&[u8]] = &[b"/w/many", b"/w/t/sub/deep"];
+        let g_err = "bash: grep: glob operation limit exceeded (8)\n";
+        let sh_g = make_tree_lim(dirs, &files, &[("maxGlobOperations", 8)])?;
+        for cmd in ["grep -rl foo many", "grep -l foo 'many/*'", "grep -l foo '**/f0*'", "grep -l foo 'many/zz*'"] {
+            check_lim(&sh_g, cmd, 126, "maxGlobOperations", "", g_err)?;
+        }
+        check_cases(&sh_g, &[("grep -l foo top.txt", b"", 0, "top.txt\n", "")])?;
+        let a_err = "bash: grep: array element limit exceeded (8)\n";
+        let sh_a = make_tree_lim(dirs, &files, &[("maxArrayElements", 8)])?;
+        for cmd in ["grep -rl foo many", "grep -l foo 'many/*'"] {
+            check_lim(&sh_a, cmd, 126, "maxArrayElements", "", a_err)?;
+        }
+        check_cases(&sh_a, &[
+            ("grep -rl foo t/sub", b"", 0, "t/sub/c.txt\nt/sub/d.TXT\n", ""),
+            ("grep -rl --include='f01' foo many", b"", 0, "many/f01\n", ""),
+        ])?;
+        let owned8: std::vec::Vec<(String, &[u8])> = (1..=8).map(|i| (format!("/w/many/f{i:02}"), b"foo\n".as_slice())).collect();
+        let files8: std::vec::Vec<(&[u8], &[u8])> = owned8.iter().map(|(p, d)| (p.as_bytes(), *d)).collect();
+        let all8 = "many/f01\nmany/f02\nmany/f03\nmany/f04\nmany/f05\nmany/f06\nmany/f07\nmany/f08\n";
+        let sh_g9 = make_tree_lim(&[b"/w/many"], &files8, &[("maxGlobOperations", 9)])?;
+        check_cases(&sh_g9, &[("grep -l foo 'many/*'", b"", 0, all8, "")])?;
+        let sh_a8 = make_tree_lim(&[b"/w/many"], &files8, &[("maxArrayElements", 8)])?;
+        check_cases(&sh_a8, &[("grep -l foo 'many/*'", b"", 0, all8, "")])
+    }
 }
