@@ -1107,6 +1107,7 @@ impl SortFrame {
         self.begin_sort()
     }
 
+    #[inline(never)]
     fn step_check(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         let last_resort = self.global & S == 0;
         while self.unique_pos < self.lines.len() {
@@ -1141,6 +1142,7 @@ impl SortFrame {
         }
     }
 
+    #[inline(never)]
     fn step_sort(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         let n = self.sorted.len();
         let last_resort = self.last_resort();
@@ -1255,6 +1257,7 @@ impl SortFrame {
         Ok(None)
     }
 
+    #[inline(never)]
     fn step_write_file(
         &mut self,
         ctx: &mut CmdCtx<'_>,
@@ -1636,6 +1639,73 @@ mod tests {
             if code != 0 || out.as_slice() != *want || !err.is_empty() {
                 return Err("single-line case differs");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn check_option_cases() -> Result<(), &'static str> {
+        let cases: &[(&[u8], i32, &[u8], &[u8])] = &[
+            (b"printf 'a\\nb\\nc\\n' > s.txt; sort -c s.txt", 0, b"", b""),
+            (b"printf 'a\\nb\\nc\\n' > s.txt; sort --check s.txt", 0, b"", b""),
+            (b"printf 'b\\na\\n' > w.txt; sort -c w.txt", 1, b"", b"sort: w.txt:2: disorder: a\n"),
+            (b"printf 'b\\na\\n' | sort -c", 1, b"", b"sort: -:2: disorder: a\n"),
+            (b"printf '10\\n9\\n' > n.txt; sort -c -n n.txt", 1, b"", b"sort: n.txt:2: disorder: 9\n"),
+            (b"printf 'a\\nb\\n' > s.txt; sort -c -r s.txt", 1, b"", b"sort: s.txt:2: disorder: b\n"),
+            (b"printf 'z 1\\na 1\\n' | sort -c -k2,2n", 1, b"", b"sort: -:2: disorder: a 1\n"),
+            (b"printf 'z 1\\na 1\\n' | sort -c -s -k2,2n", 0, b"", b""),
+            (b"printf 'a\\na\\n' | sort -cu", 0, b"", b""),
+            (b"printf 'z 1\\na 1\\n' | sort -c -u -k2,2n", 1, b"", b"sort: -:2: disorder: a 1\n"),
+            (b"printf 'a\\nc\\n' > a.txt; printf 'b\\n' > b.txt; sort -c a.txt b.txt", 1, b"", b"sort: a.txt:3: disorder: b\n"),
+            (b"printf 'b\\na\\n' > w.txt; sort -c -o o.txt w.txt; echo $?; cat o.txt", 1, b"1\n", b"sort: w.txt:2: disorder: a\ncat: o.txt: No such file or directory\n"),
+            (b"sort -c missing.txt", 1, b"", b"sort: missing.txt: No such file or directory\n"),
+            (b"printf '' | sort -c", 0, b"", b""),
+            (b"printf 'only\\n' | sort -c", 0, b"", b""),
+        ];
+        for (script, want_code, want_out, want_err) in cases {
+            let (code, out, err) = run_sort_script(script, 100_000)?;
+            if code != *want_code || out.as_slice() != *want_out || err.as_slice() != *want_err {
+                return Err("check option case differs");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn output_option_and_clusters() -> Result<(), &'static str> {
+        let cases: &[(&[u8], i32, &[u8], &[u8])] = &[
+            (b"printf 'c\\na\\nb\\n' > w.txt; sort -o out.txt w.txt; cat out.txt", 0, b"a\nb\nc\n", b""),
+            (b"printf 'c\\na\\nb\\n' > w.txt; sort -o w.txt w.txt; cat w.txt", 0, b"a\nb\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort -o d/sub/out.txt w.txt; cat d/sub/out.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort --output=o1.txt w.txt; cat o1.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort --output o2.txt w.txt; cat o2.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort -oo3.txt w.txt; cat o3.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort -o '' w.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort w.txt -o", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort -o a.txt -o b.txt w.txt; cat b.txt", 0, b"a\nc\n", b""),
+            (b"sort -o nope.out missing.txt; echo $?; cat nope.out", 1, b"1\n", b"sort: missing.txt: No such file or directory\ncat: nope.out: No such file or directory\n"),
+            (b"printf 'a\\nb\\n' > s.txt; sort -robad.txt s.txt", 1, b"", b"sort: invalid option -- 'robad.txt'\n"),
+            (b"sort --help | grep -c -- '-c, --check'", 0, b"1\n", b""),
+            (b"sort -r --help missing.txt | grep -c -- '-o, --output=FILE'", 0, b"1\n", b""),
+        ];
+        for (script, want_code, want_out, want_err) in cases {
+            let (code, out, err) = run_sort_script(script, 100_000)?;
+            if code != *want_code || out.as_slice() != *want_out || err.as_slice() != *want_err {
+                return Err("output option or cluster case differs");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn check_and_output_resume_small_fuel() -> Result<(), &'static str> {
+        let (c1, o1, e1) = run_sort_script(b"printf 'b\\na\\n' | sort -c", 1)?;
+        if c1 != 1 || !o1.is_empty() || e1 != b"sort: -:2: disorder: a\n" {
+            return Err("check small fuel differs");
+        }
+        let (c2, o2, e2) = run_sort_script(b"printf 'c\\na\\nb\\n' > w.txt; sort -o w.txt w.txt; cat w.txt", 1)?;
+        if c2 != 0 || o2 != b"a\nb\nc\n" || !e2.is_empty() {
+            return Err("output small fuel differs");
         }
         Ok(())
     }
