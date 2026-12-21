@@ -1,6 +1,6 @@
 {
   "case": "declare-list/bare-listings",
-  "caseHash": "02aa520bc090d1b98da171ed158ef79cf2584c21dbd701271b6d9bbab049e3ef",
+  "caseHash": "b145de194fa519bc63b053fded010c2811b6631cfd61fc468b5f63aebcde08c5",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -33,11 +33,11 @@
     {
       "env": {
         "?": "0",
-        "a": "scal"
+        "b": "scal"
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "?=0\n---\ndeclare -a a=([0]=\"1\" [1]=\"2\")\n"
+      "stdout": "?=0\nb=scal\n---\ndeclare -a a=([0]=\"1\" [1]=\"2\")\n"
     }
   ]
 }

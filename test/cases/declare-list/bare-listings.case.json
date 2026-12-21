@@ -14,7 +14,7 @@
       "replaceEnv": true
     },
     {
-      "script": "a=(1 2); declare a=scal; declare; echo ---; declare -p a",
+      "script": "a=(1 2); declare b=scal; declare; echo ---; declare -p a",
       "replaceEnv": true
     }
   ]
