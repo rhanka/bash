@@ -92,4 +92,96 @@ impl Fiber {
         Ok(true)
     }
 
+    /// Classifies an alias value using the `bc2` front end without `Ast::parse`.
+    pub(in crate::fiber) fn bc_value_shape(&mut self, value: &[u8]) -> super::super::alias::ValueShape {
+        use super::super::alias::ValueShape;
+        use lex::{Tok, OP_BIN, OP_LP, OP_REDIR, OP_RP, OP_SEMI, W_ARITH, W_EQ, W_IO, W_QUOTED, W_SPECIAL};
+        let empty = || ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, target_key: u32::MAX, target_argc: 0, target_named: false };
+        let (live, shell) = (self.live.clone(), self.shell.clone());
+        let Ok(cwd) = bytes_in(&self.cwd, &live) else { return empty() };
+        let ok = bc_parse_check(value, &live, &shell, &cwd, &mut |u| self.charge_work(u));
+        if !matches!(ok, Ok(ParseCheck::Ok)) { return empty(); }
+        let mut pool = Pool::new(&self.live);
+        if pool.src.try_extend_from_slice(value).is_err() { return empty(); }
+        pool.src_len = pool.src.len();
+        let mut lx = lex::Lex::new(&self.live);
+        lx.end = pool.src_len;
+        let (mut stmts, mut pipes, mut cmds, mut depth) = (0usize, 0usize, 0usize, 0u32);
+        let (mut has_cmd, mut simple, mut named, mut has_asg, mut has_redir, mut argc) = (false, true, false, false, false, 0usize);
+        let (mut exp_redir, mut arr_d, mut pend_asg, mut neg_ok, mut cmd_s) = (false, 0u32, false, true, true);
+        let (mut last_named, mut last_argc, mut single_snap) = (false, 0usize, empty());
+        let mut end_cmd = |cmds: &mut usize, has_cmd: &mut bool, simple: bool, named: bool, argc: usize| {
+            if *has_cmd { *cmds += 1; (last_named, last_argc) = (simple && named, if simple { argc } else { 0 }); *has_cmd = false; }
+        };
+        loop {
+            let tok = match lx.step(&mut pool) { Ok(Some(t)) => t, Ok(None) => continue, Err(_) => return empty() };
+            if arr_d > 0 {
+                match tok { Tok::Op { kind: OP_LP, .. } => arr_d += 1, Tok::Op { kind: OP_RP, .. } => arr_d -= 1, _ => {} }
+                continue;
+            }
+            if exp_redir { exp_redir = false; if !matches!(tok, Tok::Word { .. }) { return empty(); } continue; }
+            if depth > 0 {
+                match tok {
+                    Tok::Op { kind: OP_LP, .. } => { depth += 1; cmd_s = true; }
+                    Tok::Op { kind: OP_RP, .. } => { depth -= 1; (simple, has_cmd, cmd_s) = (false, true, false); }
+                    Tok::Op { kind: OP_REDIR, .. } => exp_redir = true,
+                    Tok::Op { kind: OP_SEMI | OP_BIN, .. } | Tok::Newline(..) => cmd_s = true,
+                    Tok::Word { start, end, flags, .. } => {
+                        let raw = pool.slice(start as usize, end as usize).unwrap_or(b"");
+                        let bare = flags & (W_QUOTED | W_SPECIAL) == 0;
+                        if bare && cmd_s && matches!(raw, b"if" | b"for" | b"while" | b"until" | b"case" | b"{" | b"[[") {
+                            depth += 1; cmd_s = matches!(raw, b"{" | b"if" | b"while" | b"until");
+                        } else if bare && matches!(raw, b"fi" | b"done" | b"esac" | b"}" | b"]]") && (cmd_s || raw == b"]]") {
+                            depth -= 1; (simple, has_cmd, cmd_s) = (false, true, false);
+                        } else {
+                            cmd_s = bare && matches!(raw, b"then" | b"do" | b"else" | b"elif" | b"!");
+                        }
+                    }
+                    Tok::Eof(..) => break,
+                    _ => cmd_s = false,
+                }
+                continue;
+            }
+            match tok {
+                Tok::Op { kind: OP_REDIR, .. } => { exp_redir = true; has_redir = true; has_cmd = true; pend_asg = false; }
+                Tok::Op { kind: OP_LP, .. } => if pend_asg { arr_d = 1; pend_asg = false; } else { depth = 1; (simple, has_cmd, cmd_s) = (false, true, true); }
+                Tok::Op { kind: OP_BIN, start, end, .. } => {
+                    end_cmd(&mut cmds, &mut has_cmd, simple, named, argc);
+                    if pool.slice(start as usize, end as usize) != Some(b"|") { pipes += 1; cmds = 0; }
+                    (simple, named, has_asg, has_redir, argc, pend_asg, neg_ok) = (true, false, false, false, 0, false, true);
+                }
+                Tok::Op { kind: OP_SEMI, .. } | Tok::Newline(..) | Tok::Eof(..) => {
+                    let eof = matches!(tok, Tok::Eof(..));
+                    end_cmd(&mut cmds, &mut has_cmd, simple, named, argc);
+                    if cmds > 0 {
+                        pipes += 1; stmts += 1;
+                        if stmts == 1 && pipes == 1 && cmds == 1 && simple {
+                            single_snap = ValueShape { single: true, name_only: named && argc == 0 && !has_asg && !has_redir, argc, named, lit_assign: false, target_key: if named { 0 } else { u32::MAX }, target_argc: argc, target_named: named };
+                        }
+                    }
+                    if eof { break; }
+                    (pipes, cmds, simple, named, has_asg, has_redir, argc, pend_asg, neg_ok) = (0, 0, true, false, false, false, 0, false, true);
+                }
+                Tok::Word { start, end, flags, .. } => {
+                    if flags & W_IO != 0 { continue; }
+                    let raw = pool.slice(start as usize, end as usize).unwrap_or(b"");
+                    if !named && !has_asg && !has_redir && flags & (W_QUOTED | W_SPECIAL) == 0 {
+                        if neg_ok && raw == b"!" { neg_ok = false; continue; }
+                        if matches!(raw, b"if" | b"for" | b"while" | b"until" | b"case" | b"{" | b"[[") {
+                            depth = 1; (simple, has_cmd, cmd_s) = (false, true, matches!(raw, b"{" | b"if" | b"while" | b"until")); continue;
+                        }
+                        if matches!(raw, b"select" | b"coproc" | b"function" | b"time") { simple = false; has_cmd = true; continue; }
+                    }
+                    if flags & W_ARITH != 0 && !named { simple = false; has_cmd = true; continue; }
+                    has_cmd = true; pend_asg = false;
+                    if !named && flags & W_EQ != 0 { has_asg = true; pend_asg = raw.ends_with(b"="); }
+                    else if !named { named = true; }
+                    else { argc += 1; }
+                }
+                _ => { simple = false; has_cmd = true; }
+            }
+        }
+        if stmts == 1 && single_snap.single { return single_snap; }
+        ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, target_key: if last_named { 0 } else { u32::MAX }, target_argc: last_argc, target_named: last_named }
+    }
 }

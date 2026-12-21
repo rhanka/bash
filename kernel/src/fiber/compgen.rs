@@ -341,14 +341,14 @@ impl Fiber {
         Ok(code)
     }
 
-    #[inline(never)]
+    #[cfg(not(feature = "bc2"))] #[inline(never)]
     fn compgen_ast_parse(&mut self, text: &[u8]) -> Result<Ast, super::super::syntax::Error> {
         let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
         Ast::parse(text, max_hd, &self.live, &mut |u| self.charge_work(u).map_err(|_| ()))
     }
 
     /// Parses one `-W` piece; `None` asks the caller for the literal fallback.
-    fn compgen_parse_piece(&mut self, text: &[u8]) -> Result<Option<(KRc<Program>, WordId)>, Fail> {
+    #[cfg(not(feature = "bc2"))] fn compgen_parse_piece(&mut self, text: &[u8]) -> Result<Option<(KRc<Program>, WordId)>, Fail> {
         let mut wid = WordId(0);
         let ast = match Ast::parse_word(text, &self.live, &mut |u| self.charge_work(u).map_err(|_| ()), &mut wid) {
             Ok(a) => a,
@@ -445,7 +445,7 @@ impl Fiber {
                     t
                 } else {
                     piece
-                };
+                }; #[cfg(feature = "bc2")] { if let Some(a) = self.bc_compgen_piece(st, text)? { return Ok(a); } continue; } #[cfg(not(feature = "bc2"))] {
                 let mut prepared = self.compgen_parse_piece(&text)?;
                 let mut literal: Option<KBytes> = None;
                 if prepared.is_none() {
@@ -475,13 +475,13 @@ impl Fiber {
                     }
                     st.piece_idx += 1;
                     continue;
-                } #[cfg(feature = "bc2")] if self.vm.bc.active() { let collect = self.compgen_swap(st)?; self.bc_comp_start_w(text, collect)?; return Ok(Advance::Pushed); }
+                }
                 let mut collect = self.compgen_swap(st)?;
                 collect.mode = MODE_W;
                 collect.prog = prog;
                 collect.job_word = Some(wid);
                 collect.slot = slot;
-                return self.compgen_suspend_w(collect);
+                return self.compgen_suspend_w(collect); }
             }
         }
         if self.compgen_start_f(st)? {
@@ -537,9 +537,9 @@ impl Fiber {
         st.c_done = true;
         let Some(cmd) = st.cmd.as_ref().map(|c| bytes_in(c, &self.live)).transpose()? else {
             return Ok(false);
-        };
+        }; #[cfg(feature = "bc2")] { return self.bc_compgen_start_c(st, cmd); } #[cfg(not(feature = "bc2"))]
         match self.compgen_ast_parse(&cmd) {
-            Ok(_) => { #[cfg(feature = "bc2")] if self.vm.bc.active() { let collect = self.compgen_swap(st)?; self.bc_comp_start_c(cmd, collect)?; return Ok(true); }
+            Ok(_) => {
                 let idx = self.vm.pipes.len();
                 self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
                 let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
@@ -1324,5 +1324,47 @@ impl Fiber {
             self.compgen_push_cand(c, &line)?;
         }
         Ok(())
+    }
+    fn bc_compgen_piece(&mut self, st: &mut CompgenCollect, text: KBytes) -> Result<Option<Advance>, Fail> {
+        let live = self.live.clone();
+        let w = if super::super::bc2::bc_check_word(&text, &live, &mut |u| self.charge_work(u))? {
+            text
+        } else {
+            let u = self.compgen_unquote(&text)?;
+            if u.as_slice() != text.as_slice() && super::super::bc2::bc_check_word(&u, &live, &mut |u| self.charge_work(u))? { u }
+            else {
+                if st.word.as_ref().is_none_or(|w| u.starts_with(w)) { self.compgen_push_cand(st, &u)?; }
+                st.piece_idx += 1;
+                return Ok(None);
+            }
+        };
+        if !self.vm.bc.active() { return Err(Fail::Unsupported("compgen")); }
+        let collect = self.compgen_swap(st)?;
+        self.bc_comp_start_w(w, collect)?;
+        Ok(Some(Advance::Pushed))
+    }
+    fn bc_compgen_start_c(&mut self, st: &mut CompgenCollect, cmd: KBytes) -> Result<bool, Fail> {
+        let (live, shell) = (self.live.clone(), self.shell.clone());
+        let cwd = bytes_in(&self.cwd, &live)?;
+        let res = super::super::bc2::bc_parse_check(&cmd, &live, &shell, &cwd, &mut |u| self.charge_work(u))?;
+        let (line, col, msg): (i64, i64, KBytes) = match res {
+            super::super::bc2::ParseCheck::Ok | super::super::bc2::ParseCheck::Blank | super::super::bc2::ParseCheck::Unsupported => {
+                if !self.vm.bc.active() { return Err(Fail::Unsupported("compgen")); }
+                let collect = self.compgen_swap(st)?;
+                self.bc_comp_start_c(cmd, collect)?;
+                return Ok(true);
+            }
+            super::super::bc2::ParseCheck::Lexer { line, msg } => (i64::from(line), 1, bytes_in(msg, &live)?),
+            super::super::bc2::ParseCheck::Parser { line, col, msg } => (i64::from(line), i64::from(col), msg),
+        };
+        self.write_out(Chan::Stderr, b"compgen: -C: Parse error at ")?;
+        self.write_out(Chan::Stderr, super::super::expand::number(line).bytes())?;
+        self.write_out(Chan::Stderr, b":")?;
+        self.write_out(Chan::Stderr, super::super::expand::number(col).bytes())?;
+        self.write_out(Chan::Stderr, b": ")?;
+        self.write_out(Chan::Stderr, &msg)?;
+        self.write_out(Chan::Stderr, b"\n")?;
+        st.force_exit = Some(2);
+        Ok(false)
     }
 }
