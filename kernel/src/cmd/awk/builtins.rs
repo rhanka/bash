@@ -1,10 +1,10 @@
 //! AWK string and regex builtins matching `just-bash 3.6.0` semantics.
 use super::super::super::support::{fmt_u64, push_cp_utf8};
-use super::super::{push_u64, regex, Fail, Res, VAR_RLENGTH, VAR_RSTART};
-use super::{cached_regex, check_str, is_js_space, Runner, State, Val};
-use crate::mem::{Budget, KBytes};
-use crate::num::{f64_trunc, next_utf8_recovery};
-use crate::regex::MatchError;
+use super::super::{push_u64, regex, Expr, Fail, Res, VAR_FS, VAR_RLENGTH, VAR_RSTART};
+use super::{cached_regex, check_str, is_js_space, to_num, val_slice, Ctx, ERes, Runner, State, Task, Val};
+use crate::mem::{Budget, KBytes, KVec};
+use crate::num::{f64_trunc, next_utf8_recovery, parse_f64_prefix};
+use crate::regex::{Captures, MatchError, Span};
 
 pub(super) const B_LEN: u8 = 0;
 pub(super) const B_SUBSTR: u8 = 1;
@@ -227,4 +227,101 @@ fn do_match(st: &mut State, hay: &[u8], pat: &[u8], runner: &mut dyn Runner) -> 
     let o0 = st.vars[VAR_RSTART]; st.vars[VAR_RSTART] = Val::Num(rs); st.drop_val(o0);
     let o1 = st.vars[VAR_RLENGTH]; st.vars[VAR_RLENGTH] = Val::Num(rl); st.drop_val(o1);
     Ok(rs)
+}
+
+#[inline(never)]
+fn expand_repl(repl: &[u8], hay: &[u8], full: Span, caps: Option<&Captures>, max_str: u64, budget: &Budget, out: &mut KBytes) -> Res<()> {
+    let mut i = 0usize;
+    while i < repl.len() {
+        let b = repl[i];
+        if b == b'&' {
+            out.try_extend_from_slice(&hay[full.start..full.end]).map_err(Fail::Mem)?;
+            i += 1;
+        } else if b == b'\\' && i + 1 < repl.len() {
+            let c = repl[i + 1];
+            if caps.is_some() && c.is_ascii_digit() {
+                if let Some(sp) = caps.and_then(|cp| cp.group((c - b'0') as usize)) {
+                    out.try_extend_from_slice(&hay[sp.start..sp.end]).map_err(Fail::Mem)?;
+                }
+            } else { out.try_push(c).map_err(Fail::Mem)?; }
+            i += 2;
+        } else { out.try_push(b).map_err(Fail::Mem)?; i += 1; }
+        check_str(out.len(), max_str, budget)?;
+    }
+    Ok(())
+}
+
+fn gensub_mode(how: &[u8]) -> i64 {
+    if how == b"g" || how == b"G" { return 0; }
+    match parse_f64_prefix(how).map(f64_trunc) {
+        Some(n) if n < 0.0 => -1,
+        Some(n) if n >= 1.0 => if n > i64::MAX as f64 { i64::MAX } else { n as i64 },
+        _ => 1,
+    }
+}
+
+#[inline(never)]
+fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is_gensub: bool, runner: &mut dyn Runner) -> Res<(KBytes, u64)> {
+    let b = st.budget.clone();
+    let mut out = KBytes::new_in(&b);
+    if mode < 0 { out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0)); }
+    let Some(re) = cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, pat, &b)? else {
+        out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0));
+    };
+    let (mut search_at, mut last_end, mut mnum, mut count, mut werr) = (0usize, 0usize, 0i64, 0u64, None);
+    let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+    while search_at <= hay.len() {
+        let (full, caps) = if is_gensub {
+            match re.captures_at(hay, search_at, &b, &mut fwork) {
+                Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                Ok(None) => break,
+                Ok(Some(c)) => (c.full(), Some(c)),
+            }
+        } else {
+            match re.find_at(hay, search_at, &b, &mut fwork) {
+                Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                Ok(None) => break,
+                Ok(Some(sp)) => (sp, None),
+            }
+        };
+        mnum += 1;
+        if mode == 0 || mnum == mode {
+            out.try_extend_from_slice(&hay[last_end..full.start]).map_err(Fail::Mem)?;
+            expand_repl(repl, hay, full, caps.as_ref(), st.limits.max_str, &b, &mut out)?;
+            last_end = full.end; count += 1;
+            if mode != 0 { break; }
+        }
+        search_at = if full.end > full.start { full.end }
+            else if full.end == hay.len() { break; }
+            else { full.end + next_utf8_recovery(&hay[full.end..]).1 };
+    }
+    out.try_extend_from_slice(&hay[last_end..]).map_err(Fail::Mem)?;
+    check_str(out.len(), st.limits.max_str, &b)?;
+    Ok((out, count))
+}
+
+fn need_eval(bid: u8, idx: u16, expr: Expr) -> bool {
+    match bid {
+        B_LEN | B_LOWER | B_UPPER => idx == 0,
+        B_SUBSTR => idx < 3,
+        B_INDEX => idx < 2,
+        B_SPLIT => idx == 0 || (idx == 2 && !matches!(expr, Expr::Regex(_))),
+        B_MATCH => idx == 0 || (idx == 1 && !matches!(expr, Expr::Regex(_))),
+        B_SUB | B_GSUB => (idx == 0 && !matches!(expr, Expr::Regex(_))) || idx == 1,
+        _ => (idx == 0 && !matches!(expr, Expr::Regex(_))) || (1..4).contains(&idx),
+    }
+}
+
+pub(super) fn push_builtin_args(st: &mut Ctx<'_>, tasks: &mut KVec<Task>, bid: u8, pstart: u32, pcount: u16) -> ERes<()> {
+    st.push_t(tasks, Task::Builtin(bid, pstart, pcount))?;
+    for j in (0..pcount.min(4)).rev() {
+        let eid = st.prog.print_args[pstart as usize + j as usize];
+        let expr = st.prog.exprs[eid as usize];
+        if matches!(bid, B_SUB | B_GSUB) && j == 2 {
+            if let Expr::Field(inner) = expr { st.push_t(tasks, Task::Eval(inner))?; }
+            continue;
+        }
+        if need_eval(bid, j, expr) { st.push_t(tasks, Task::Eval(eid))?; }
+    }
+    Ok(())
 }
