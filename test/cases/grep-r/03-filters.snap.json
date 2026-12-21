@@ -1,0 +1,33 @@
+{
+  "case": "grep-r/03-filters",
+  "caseHash": "e1e0688391ff0d9416dbc1b3cac20f55662778b4725a141f965690c5a09a82bd",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "grep: unrecognized option '--include'\ngrep: unrecognized option '--dereference-recursive'\ngrep: invalid option -- 'H'\ngrep: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$`\ngrep: Invalid regular expression: /^[$/: error parsing regexp: missing closing ]: `[$`\ngrep: Invalid regular expression: /^[z-a]$/: error parsing regexp: invalid character class range: `z-a`\ngrep: Invalid regular expression: /^[[:bogus:]]$/: error parsing regexp: invalid character class range: `[:bogus:]`\n",
+      "stdout": "a.txt:foo\nsub/c.txt:foo\n=ex=\nb.md:foo\nother/d.md:foo\n=ed=\na.txt:foo\nb.md:foo\nother/d.md:foo\n=esub=\n=esub/=\nsub//c.txt:foo\n=exbad=\nrc=1\nrc=1\nrc=1\nrc=1\nrc=1\na.txt:foo\nb.md:foo\nother/d.md:foo\nsub/c.txt:foo\n=edbs=\na.txt:foo\nb.md:foo\nother/d.md:foo\nsub/c.txt:foo\n=s2=\nsub/c.txt:foo\n=rev=\nsub/c.txt:foo\n=multi=\nb.md:foo\nother/d.md:foo\nsub/c.txt:foo\n=nr=\na.txt:foo\n=md=\nb.md:foo\n=nex=\nb.md:foo\n=star=\nrc=1\nb.md:foo\n=eg=\na.txt:foo\n=fg=\nb.md:foo\n=dash=\n(standard input):foo\nb.md:foo\n=excd=\nfoo\n=s3=\nrc=1\nrc=1\nb.md:foo\n=miss=\nrc=1\nfoo\n=ord=\nrc=1\na.txt:foo\nsub/c.txt:foo\n=s4=\nrc=1\nrc=1\nrc=1\nrc=1\nrc=1\nfoo\nrc=0\nrc=1\nrc=1\n"
+    }
+  ]
+}
