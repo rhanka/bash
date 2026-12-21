@@ -180,4 +180,106 @@ impl Walk {
         self.stage = Stage::Child;
         Next::File { display, read }
     }
+
+    fn decide(&mut self, ctx: &mut CmdCtx<'_>, kind: Kind) -> Result<Option<Next>, Fail> {
+        let b = ctx.live_budget().clone();
+        let name = self.cur_display.rsplit(|&c| c == b'/').next().unwrap_or(b"");
+        let hidden = !self.cur_explicit && name.starts_with(b".");
+        let discovered_link = !self.cur_explicit && self.cur_literal == Kind::Symlink;
+        let mut charge = |u| ctx.charge_work(u).map_err(|_| ());
+        match kind {
+            Kind::Dir => {
+                let excluded = !self.filters.accept_dir(name, &b, &mut charge)?;
+                if hidden || excluded { self.stage = Stage::Child; return Ok(None); }
+                self.pending = Some(VfsAccess::read_dir(ctx, &self.cur_read, false)?);
+                self.stage = Stage::List;
+                Ok(None)
+            }
+            Kind::File if !discovered_link && !hidden && self.filters.accept_file(name, &b, &mut charge)? => {
+                Ok(Some(self.take_file(ctx)))
+            }
+            _ => { self.stage = Stage::Child; Ok(None) }
+        }
+    }
+
+    fn enter(&mut self, ctx: &mut CmdCtx<'_>, entries: KVec<(KBytes, Kind)>) -> Result<(), Fail> {
+        let b = ctx.live_budget();
+        let build = entries.len() / 2;
+        self.stack.try_push(Level {
+            read: core::mem::replace(&mut self.cur_read, KBytes::new_in(b)),
+            display: core::mem::replace(&mut self.cur_display, KBytes::new_in(b)),
+            children: entries, build, sift: None, linked: self.cur_linked,
+        })?;
+        self.stage = Stage::Child;
+        Ok(())
+    }
+
+    fn child(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<Next>, Fail> {
+        let b = ctx.live_budget().clone();
+        loop {
+            let popped = {
+                let Some(level) = self.stack.last_mut() else { self.stage = Stage::Root; return Ok(None); };
+                if !Self::order(level)? { return Ok(Some(Next::Pending(CmdPoll::Yield))); }
+                Self::pop_child(level).map(|(n, k)| (n, k, level.linked))
+            };
+            let Some((name, kind, linked_parent)) = popped else { self.stack.pop(); continue; };
+            self.count(ctx)?;
+            let (read, display) = {
+                let level = self.stack.last().ok_or(Fail::Work)?;
+                (Self::join(&level.read, &name, false, &b)?, Self::join(&level.display, &name, true, &b)?)
+            };
+            ctx.charge_work((read.len() + display.len()) as u64)?;
+            // Linked directories list immediate regular files only (oracle one-level limit).
+            if linked_parent && kind != Kind::File { continue; }
+            self.cur_read = read;
+            self.cur_display = display;
+            self.cur_explicit = false;
+            self.cur_literal = kind;
+            self.cur_linked = linked_parent || kind == Kind::Symlink;
+            if kind == Kind::File {
+                let base = name.as_slice();
+                if base.starts_with(b".") { continue; }
+                let mut charge = |u| ctx.charge_work(u).map_err(|_| ());
+                if !self.filters.accept_file(base, &b, &mut charge)? { continue; }
+                return Ok(Some(self.take_file(ctx)));
+            }
+            self.pending = Some(VfsAccess::stat(ctx, &self.cur_read, true)?);
+            self.stage = Stage::Stat;
+            return Ok(None);
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Next, Fail> {
+        loop {
+            if let Some(mut io) = self.pending.take() {
+                match io.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => { self.pending = Some(io); return Ok(Next::Pending(poll)); }
+                    VfsPoll::Ready(reply) => {
+                        match (core::mem::replace(&mut self.stage, Stage::Child), reply) {
+                            (Stage::RootLstat, Ok(VfsReply::Info(info))) => {
+                                self.cur_literal = info.kind;
+                                self.cur_linked = info.kind == Kind::Symlink;
+                                self.pending = Some(VfsAccess::stat(ctx, &self.cur_read, true)?);
+                                self.stage = Stage::Stat;
+                            }
+                            (Stage::Stat, Ok(VfsReply::Info(info))) => {
+                                if let Some(next) = self.decide(ctx, info.kind)? { return Ok(next); }
+                            }
+                            (Stage::List, Ok(VfsReply::Entries(entries))) => self.enter(ctx, entries)?,
+                            (Stage::RootLstat | Stage::Stat | Stage::List, _) => self.stage = Stage::Child,
+                            (stage, _) => self.stage = stage,
+                        }
+                        continue;
+                    }
+                }
+            }
+            if ctx.should_yield() { return Ok(Next::Pending(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            match core::mem::replace(&mut self.stage, Stage::Child) {
+                Stage::Root => if let Some(next) = self.root(ctx)? { return Ok(next); },
+                Stage::Child => if let Some(next) = self.child(ctx)? { return Ok(next); },
+                _ => return Err(Fail::Work),
+            }
+        }
+    }
 }
