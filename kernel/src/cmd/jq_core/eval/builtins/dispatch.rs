@@ -7,9 +7,9 @@ use super::{arg_at, has_key, Builtin};
 use crate::mem::KBytes;
 
 impl Eval {
+    #[inline(never)]
     pub(super) fn dispatch(&mut self, b: Builtin, args: Args, prog: &Program,
-        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail>
-    {
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         use Builtin::*;
         let input = self.current.input;
         match b {
@@ -74,9 +74,7 @@ impl Eval {
         Ok(())
     }
 
-    pub(super) fn str_arg_op(&mut self, b: Builtin, arg: Value, values: &mut Values, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    pub(super) fn str_arg_op(&mut self, b: Builtin, arg: Value, values: &mut Values, meter: &mut Meter) -> Result<Value, QueryFail> {
         let input = self.current.input;
         match b {
             Builtin::Has => Ok(Value::Bool(has_key(values, input, arg))),
@@ -123,9 +121,8 @@ impl Eval {
         }
     }
 
-    fn arg_op(&mut self, b: Builtin, args: Args, prog: &Program, values: &mut Values, meter: &mut Meter)
-        -> Result<(), QueryFail>
-    {
+    #[inline(never)]
+    fn arg_op(&mut self, b: Builtin, args: Args, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         if self.current.phase == 0 {
             let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(node, self.current.input);

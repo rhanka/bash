@@ -28,9 +28,8 @@ pub(super) fn pred_match(b: Builtin, v: Value) -> bool {
     }
 }
 
-pub(super) fn ascii_map(values: &mut Values, v: Value, upper: bool, meter: &mut Meter)
-    -> Result<Value, QueryFail>
-{
+#[inline(never)]
+pub(super) fn ascii_map(values: &mut Values, v: Value, upper: bool, meter: &mut Meter) -> Result<Value, QueryFail> {
     let Value::Text(id) = v else { return Ok(Value::Null) };
     let src = values.text(id);
     meter.charge(src.len() as u64)?;
@@ -71,9 +70,8 @@ impl Eval {
         Ok(acc)
     }
 
-    pub(super) fn to_entries(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    #[inline(never)]
+    pub(super) fn to_entries(&mut self, values: &mut Values, v: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         let k_key = values.try_text(b"key", 3)?;
         let k_val = values.try_text(b"value", 5)?;
         let out = values.try_array()?;
@@ -106,9 +104,8 @@ impl Eval {
         Ok(Value::Array(out))
     }
 
-    pub(super) fn from_entries(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    #[inline(never)]
+    pub(super) fn from_entries(&mut self, values: &mut Values, v: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         let Value::Array(id) = v else { return Ok(Value::Null) };
         let key_names = [b"key".as_slice(), b"Key", b"name", b"Name", b"k"];
         let val_names = [b"value".as_slice(), b"Value", b"v"];

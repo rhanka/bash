@@ -203,7 +203,7 @@ impl Fiber {
             work_cell.set(next);
             Ok(())
         };
-        match Ast::parse_arith_only(src, &self.scratch, &mut charge) {
+        match { #[cfg(not(feature = "bc2"))] { Ast::parse_arith_only(src, &self.scratch, &mut charge) } #[cfg(feature = "bc2")] { super::bc2::arith_parse::parse(src, &self.scratch, &mut charge) } } {
             Ok(pair) => Ok(pair),
             Err(super::syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
             Err(super::syntax::Error::Work) => Err(Fail::Work),

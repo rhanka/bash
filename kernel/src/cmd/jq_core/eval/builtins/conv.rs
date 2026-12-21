@@ -65,9 +65,8 @@ impl Eval {
         }
     }
 
-    pub(super) fn tonumber(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    #[inline(never)]
+    pub(super) fn tonumber(&mut self, values: &mut Values, v: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         match v {
             Value::Num(n) => Ok(Value::Num(n)),
             Value::Text(id) => {
@@ -86,9 +85,8 @@ impl Eval {
         }
     }
 
-    pub(super) fn fromjson(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    #[inline(never)]
+    pub(super) fn fromjson(&mut self, values: &mut Values, v: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         let Value::Text(id) = v else { return Ok(v) };
         let mut raw = KBytes::new_in(values.budget());
         raw.try_extend_from_slice(values.text(id))?;
@@ -101,9 +99,8 @@ impl Eval {
         }
     }
 
-    pub(super) fn reverse_val(&mut self, values: &mut Values, v: Value, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    #[inline(never)]
+    pub(super) fn reverse_val(&mut self, values: &mut Values, v: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         match v {
             Value::Array(id) => {
                 let out = values.try_array()?;
@@ -144,9 +141,8 @@ impl Eval {
         }
     }
 
-    pub(super) fn join_arr(&mut self, values: &mut Values, v: Value, sep_v: Value, meter: &mut Meter)
-        -> Result<Value, QueryFail>
-    {
+    #[inline(never)]
+    pub(super) fn join_arr(&mut self, values: &mut Values, v: Value, sep_v: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
         let Value::Array(id) = v else { return Ok(Value::Null) };
         let sep_id = self.js_string(values, sep_v, meter)?;
         let mut sep = KBytes::new_in(values.budget());
