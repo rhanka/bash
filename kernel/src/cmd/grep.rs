@@ -950,6 +950,51 @@ impl GrepFrame {
     /// before the recursive walk starts. Stages: 0 classify, 1/6 single-level listing
     /// and scan, 5/2 `**` listing issue and reply, 3 `**` scan, 4 symlink stat.
     #[inline(never)]
+    #[inline(never)]
+    fn exp_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>, b: &Budget) -> Result<(), Fail> {
+        match (self.walk_stage, reply) {
+            (1, Ok(VfsReply::Entries(entries))) => {
+                let op = match self.operands.get(self.walk_root) {
+                    Some(o) => bytes_in(o.as_slice(), b)?,
+                    None => return Err(Fail::Work),
+                };
+                let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
+                let prefix = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), b)?;
+                self.exp_store_frame(ctx, entries, prefix.as_slice(), prefix.as_slice(), b)?;
+                self.walk_stage = 6;
+            }
+            (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
+            (2, Ok(VfsReply::Entries(entries))) => {
+                let read = bytes_in(self.walk_cur_read.as_slice(), b)?;
+                let disp = bytes_in(self.walk_cur_display.as_slice(), b)?;
+                self.exp_store_frame(ctx, entries, read.as_slice(), disp.as_slice(), b)?;
+                self.walk_stage = 3;
+            }
+            (2, _) => {
+                if self.walk_meta.is_empty() { self.walk_root += 1; self.walk_stage = 0; }
+                else { self.walk_stage = 3; }
+            }
+            (4, Ok(VfsReply::Info(info))) => {
+                if info.kind == Kind::Dir {
+                    self.walk_stage = 5;
+                } else {
+                    if info.kind == Kind::File {
+                        let disp = bytes_in(self.walk_cur_display.as_slice(), b)?;
+                        let bn = bytes_in(disp.as_slice().rsplit(|&c| c == b'/').next().unwrap_or(b""), b)?;
+                        let suf = one_pat(self.exp_suffix(b)?, b)?;
+                        if accept_file(ctx, bn.as_slice(), suf.as_slice(), &[], None)? {
+                            self.exp_push(ctx, disp)?;
+                        }
+                    }
+                    self.walk_stage = 3;
+                }
+            }
+            (4, _) => { self.walk_stage = 3; }
+            _ => return Err(Fail::Work),
+        }
+        Ok(())
+    }
+
     fn expand_poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         let b = ctx.live_budget().clone();
         loop {
@@ -957,46 +1002,7 @@ impl GrepFrame {
                 match io.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => { self.walk_pending = Some(io); return Ok(Some(poll)); }
                     VfsPoll::Ready(reply) => {
-                        match (self.walk_stage, reply) {
-                            (1, Ok(VfsReply::Entries(entries))) => {
-                                let op = match self.operands.get(self.walk_root) {
-                                    Some(o) => bytes_in(o.as_slice(), &b)?,
-                                    None => return Err(Fail::Work),
-                                };
-                                let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
-                                let prefix = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), &b)?;
-                                self.exp_store_frame(ctx, entries, prefix.as_slice(), prefix.as_slice(), &b)?;
-                                self.walk_stage = 6;
-                            }
-                            (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
-                            (2, Ok(VfsReply::Entries(entries))) => {
-                                let read = bytes_in(self.walk_cur_read.as_slice(), &b)?;
-                                let disp = bytes_in(self.walk_cur_display.as_slice(), &b)?;
-                                self.exp_store_frame(ctx, entries, read.as_slice(), disp.as_slice(), &b)?;
-                                self.walk_stage = 3;
-                            }
-                            (2, _) => {
-                                if self.walk_meta.is_empty() { self.walk_root += 1; self.walk_stage = 0; }
-                                else { self.walk_stage = 3; }
-                            }
-                            (4, Ok(VfsReply::Info(info))) => {
-                                if info.kind == Kind::Dir {
-                                    self.walk_stage = 5;
-                                } else {
-                                    if info.kind == Kind::File {
-                                        let disp = bytes_in(self.walk_cur_display.as_slice(), &b)?;
-                                        let bn = bytes_in(disp.as_slice().rsplit(|&c| c == b'/').next().unwrap_or(b""), &b)?;
-                                        let suf = one_pat(self.exp_suffix(&b)?, &b)?;
-                                        if accept_file(ctx, bn.as_slice(), suf.as_slice(), &[], None)? {
-                                            self.exp_push(ctx, disp)?;
-                                        }
-                                    }
-                                    self.walk_stage = 3;
-                                }
-                            }
-                            (4, _) => { self.walk_stage = 3; }
-                            _ => return Err(Fail::Work),
-                        }
+                        self.exp_reply(ctx, reply, &b)?;
                         continue;
                     }
                 }
