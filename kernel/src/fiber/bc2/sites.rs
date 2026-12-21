@@ -1139,4 +1139,69 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn bc2_sites_nested_bad_subst_and_op_spans() -> Result<(), &'static str> {
+        let budget = Budget::root(LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
+        let run = |src: &str| Report::analyze(src.as_bytes(), 1 << 20, &budget, &mut |_| Ok(()));
+        for (src, exp_span) in [
+            ("echo ${x:-${${a}}}", Some((10, 17))),
+            ("echo ${x:=${${a}}}", Some((10, 17))),
+            ("echo ${x:?${${a}}}", Some((10, 17))),
+            ("echo ${x:+${${a}}}", Some((10, 17))),
+            ("echo \"${x:-${${a}}}\"", Some((11, 18))),
+            ("${x:-${${a}}} pwd", Some((5, 12))),
+            ("mcp_read ${x:-${${a}}}", Some((14, 21))),
+            ("echo ${x:-${${a}}}; mcp_read x", Some((10, 17))),
+            ("echo ${x:-foo${${a}}bar}", Some((10, 23))),
+            ("echo ${x:-${y:-${${a}}}}", Some((15, 22))),
+            ("echo ${x:-${a[0]}}", Some((10, 17))),
+            ("echo ${x/${${a}}/b}", Some((9, 16))),
+            ("echo ${x/a/${${b}}}", Some((11, 18))),
+            ("echo ${x:-${x@P}}", Some((10, 16))),
+            ("echo ${x:-${x@Qextra}}", Some((10, 21))),
+            ("echo ${x:-${!arr[0]}}", Some((10, 20))),
+            ("echo ${x:-${!${a}}}", Some((10, 18))),
+            ("echo ${x:-${#x:1}}", Some((10, 17))),
+            ("echo ${${a}:-$(mcp_read x)}", Some((5, 27))),
+            ("echo ${x:1:${${a}}}", Some((5, 19))),
+            ("echo ${x:-${x@Q}}", None),
+            ("echo ${x:-${!arr[@]}}", None),
+            ("echo ${x:-${!pfx*}}", None),
+            ("echo ${x:-${!#a}}", None),
+            ("echo ${x:-${!!a}}", None),
+            ("echo ${x/a/b}", None),
+        ] {
+            let r = run(src).map_err(|_| src)?;
+            let got = r.sites.iter().find(|s| s.name.is_none() && s.args.is_empty()).map(|s| (s.span.start, s.span.end));
+            if r.opaque != exp_span.is_some() || r.pilot || got != exp_span { return Err(src); }
+        }
+        if run("echo ${x:-${#${a}}}").is_ok() || run("echo ${x:-${a!}}").is_ok() { return Err("expected_syn"); }
+        Ok(())
+    }
+
+    #[test]
+    fn bc2_sites_bracket_cache_linear_work() -> Result<(), &'static str> {
+        let budget = Budget::root(LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
+        let measure = |src: &str, label: &'static str| -> Result<u64, &'static str> {
+            let mut used = 0u64;
+            let _ = super::analyze(src.as_bytes(), 1 << 20, &budget, &mut |u| { used += u; if used > 100_000 { Err(()) } else { Ok(()) } }).map_err(|_| label)?;
+            Ok(used)
+        };
+        for (label, pre, unit, suf) in [
+            ("param_bslash_rb", "echo ${x:-", "[", "\\]}"),
+            ("regex_bslash_rb", "[[ a =~ ", "[", "\\] ]]"),
+            ("param_open_close", "echo ${x:-", "[", "a]}"),
+            ("param_open_opq_close", "echo ${x:-", "[", "$a]}"),
+            ("param_posix_close", "echo ${x:-", "[[:", "]}"),
+            ("regex_posix_close", "[[ a =~ ", "[[:", "] ]]"),
+            ("param_2bslash_rb", "echo ${x:-", "[", "\\\\]}"),
+            ("param_3bslash_rb", "echo ${x:-", "[", "\\\\\\]}"),
+        ] {
+            let u1 = measure(&[pre, &unit.repeat(1024), suf].concat(), label)?;
+            let u4 = measure(&[pre, &unit.repeat(4000), suf].concat(), label)?;
+            if u1 == 0 || u4 > u1 * 4 + 20 || u4 > 1_000 { return Err(label); }
+        }
+        Ok(())
+    }
 }

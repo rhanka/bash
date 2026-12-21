@@ -36,6 +36,46 @@ const BRACE_EDGES = [
   "cat <<EOF\n\\a\\b\\c\\$(echo x)\nEOF\n",
 ];
 
+const NESTED_BAD_SUBST = [
+  "echo ${x:-${${a}}}",
+  "echo ${x:=${${a}}}",
+  "echo ${x:?${${a}}}",
+  "echo ${x:+${${a}}}",
+  "echo ${x#${${a}}}",
+  "echo ${x%${${a}}}",
+  "echo ${x^${${a}}}",
+  "echo \"${x:-${${a}}}\"",
+  "${x:-${${a}}} pwd",
+  "mcp_read ${x:-${${a}}}",
+  "echo ${x:-${${a}}}; mcp_read x",
+  "echo ${x:-foo${${a}}bar}",
+  "echo ${x:-${y:-${${a}}}}",
+  "echo ${x:-${a[0]}}",
+  "echo ${x/${${a}}/b}",
+  "echo ${x/a/${${b}}}",
+  "echo ${x/a/b}",
+  "echo ${${a}}",
+  "echo ${x:-${a.b}}",
+  "echo ${x:-${1a}}",
+  "echo ${x:-${$a}}",
+  "echo ${x:-${{a}}}",
+  "echo ${x:-${x@P}}",
+  "echo ${x:-${x@Q}}",
+  "echo ${x:-${x@Qextra}}",
+  "echo ${x:-${#x:1}}",
+  "echo ${x:-${#${a}}}",
+  "echo ${x:-${!${a}}}",
+  "echo ${x:-${!arr[@]}}",
+  "echo ${x:-${!pfx*}}",
+  "echo ${x:-${!arr[0]}}",
+  "echo ${x:-${!#a}}",
+  "echo ${x:-${!!a}}",
+  "echo ${${a}:-$(mcp_read x)}",
+  "echo ${x:1:${${a}}}",
+  "echo ${x:-a}${${b}}",
+  "cat <<EOF\n${x:-${${a}}}\nEOF\n",
+];
+
 const LINEAR_PROBES = [
   ["brace_open", "echo ", "{", ""],
   ["brace_comma", "echo ,", "{", "}"],
@@ -46,9 +86,15 @@ const LINEAR_PROBES = [
   ["word_posix", "echo ", "[[:", ""],
   ["regex_bracket", "[[ a =~ ", "[", " ]]"],
   ["regex_posix", "[[ a =~ ", "[[:", " ]]"],
+  ["regex_bslash_rb", "[[ a =~ ", "[", "\\] ]]"],
+  ["regex_open_close", "[[ a =~ ", "[", "a] ]]"],
+  ["regex_posix_close", "[[ a =~ ", "[[:", "] ]]"],
   ["param_bracket", "echo ${x:-", "[", "}"],
   ["param_posix", "echo ${x:-", "[[:", "}"],
   ["param_bslash_rb", "echo ${x:-", "[", "\\]}"],
+  ["param_open_close", "echo ${x:-", "[", "a]}"],
+  ["param_open_opq_close", "echo ${x:-", "[", "$a]}"],
+  ["param_posix_close", "echo ${x:-", "[[:", "]}"] ,
   ["dparen_open", "(( ", "(( ", ""],
   ["heredoc_body", "cat <<EOF\n", "a", "\nEOF\n"],
   ["heredoc_bslash", "cat <<EOF\n", "\\a", "\nEOF\n"],
@@ -68,6 +114,15 @@ test("SH8e brace/bracket/heredoc edge rows match shipped report", () => {
   }
 });
 
+test("SH8e nested/invalid parameter expansions match shipped report", () => {
+  const is = makeInst(shippedMod);
+  const ic = candMod ? makeInst(candMod) : null;
+  for (const s of NESTED_BAD_SUBST) {
+    const rs = analyzeSites(is, lims, s, 100_000);
+    if (ic) assert.deepEqual(analyzeSites(ic, lims, s, 100_000), rs, s);
+  }
+});
+
 if (candMod) test("SH8e adversarial 14 KB inputs stay fast and bounded linear", () => {
   const is = makeInst(shippedMod);
   const ic = makeInst(candMod);
@@ -79,9 +134,17 @@ if (candMod) test("SH8e adversarial 14 KB inputs stay fast and bounded linear", 
     const t0 = performance.now();
     const rc = analyzeSites(ic, lims, s, 100_000, mc);
     const dt = performance.now() - t0;
-    if (rc !== undefined) assert.deepEqual(rc, rs, `report:${label}`);
+    assert.notEqual(rc, undefined, `exhausted:${label}: work=${mc.work}`);
+    assert.deepEqual(rc, rs, `report:${label}`);
     assert.ok(dt < 100, `slow:${label}: ${dt.toFixed(1)}ms`);
-    if (label === "param_bslash_rb") assert.ok(mc.work <= 100_000, `work:${label}: ${mc.work}`);
-    else assert.ok(mc.work > 0 && mc.work <= Math.max(ms.work, 2000), `work:${label}: ${mc.work} vs ${ms.work}`);
+    assert.ok(mc.work > 0 && mc.work <= Math.max(ms.work, 2000), `work:${label}: ${mc.work} vs ${ms.work}`);
+    if (label.includes("bslash_rb") || label.includes("open_close") || label.includes("posix_close")) {
+      const m1 = { work: 0 }, m4 = { work: 0 };
+      const r1 = analyzeSites(ic, lims, pre + unit.repeat(1024) + suf, 100_000, m1);
+      const r4 = analyzeSites(ic, lims, pre + unit.repeat(4000) + suf, 100_000, m4);
+      assert.notEqual(r1, undefined, `exhausted1k:${label}`);
+      assert.notEqual(r4, undefined, `exhausted4k:${label}`);
+      assert.ok(m4.work <= m1.work * 4.5, `quadratic:${label}: 1k=${m1.work} 4k=${m4.work}`);
+    }
   }
 });
