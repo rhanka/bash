@@ -2004,4 +2004,63 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn file_pattern_globs_and_literals() -> Result<(), String> {
+        let sh = make_tree(
+            &[b"/w/t", b"/w/t/.git", b"/w/t/sub", b"/w/t/sub/deep"],
+            &[
+                (b"/w/q?.txt", b"foo\n"), (b"/w/qa.txt", b"foo\n"), (b"/w/top.txt", b"foo\n"),
+                (b"/w/t/.hid.txt", b"foo\n"), (b"/w/t/a.txt", b"foo\n"), (b"/w/t/b.md", b"foo\n"),
+                (b"/w/t/.git/e.txt", b"foo\n"), (b"/w/t/sub/c.txt", b"foo\nbar\n"),
+                (b"/w/t/sub/d.TXT", b"foo\n"), (b"/w/t/sub/deep/f.txt", b"nope\n"),
+            ],
+            &[],
+        )?;
+        check_cases(&sh, &[
+            ("grep -l foo '*.txt'", b"", 0, "q?.txt\nqa.txt\ntop.txt\n", ""),
+            ("grep -c foo 't/*'", b"", 0, "t/.hid.txt:1\nt/a.txt:1\nt/b.md:1\n", "grep: t/.git: Is a directory\ngrep: t/sub: Is a directory\n"),
+            ("grep -l foo 't/sub/?.txt'", b"", 0, "t/sub/c.txt\n", ""),
+            ("grep -l foo './*.txt'", b"", 0, "./q?.txt\n./qa.txt\n./top.txt\n", ""),
+            ("grep -l foo '/w/t/*.md'", b"", 0, "/w/t/b.md\n", ""),
+            ("grep -c foo 't/[ab].*'", b"", 0, "t/a.txt:1\nt/b.md:1\n", ""),
+            ("grep -l foo 'q?.txt'", b"", 0, "q?.txt\nqa.txt\n", ""),
+            ("grep -c foo 't/b*'", b"", 0, "1\n", ""),
+            ("grep foo 'zz*'", b"foo\n", 1, "", ""),
+            ("grep -c foo 'zz*' top.txt", b"", 0, "1\n", ""),
+            ("grep -l foo 't/*/c.txt'", b"", 1, "", ""),
+            ("grep foo 't/c.{txt,md}'", b"", 2, "", "grep: t/c.{txt,md}: No such file or directory\n"),
+            ("grep -l foo 'T*'", b"", 1, "", ""),
+            ("grep -l foo 't/**/*.txt'", b"", 0, "t/.git/e.txt\nt/.hid.txt\nt/a.txt\nt/sub/c.txt\n", ""),
+            ("grep -l foo '**/b.md'", b"", 0, "t/b.md\n", ""),
+            ("grep -l foo './t/**/*.md'", b"", 0, "./t/b.md\n", ""),
+            ("grep -l foo '**'", b"", 1, "", ""),
+            ("grep -l foo 't/**'", b"", 1, "", ""),
+            ("grep -l foo '**/sub/c.txt'", b"", 1, "", ""),
+            ("grep -l foo 't/**/**/c.txt'", b"", 1, "", ""),
+            ("grep -c nope 't/**/f*'", b"", 0, "1\n", ""),
+            ("grep -rl foo 't/s*'", b"", 0, "t/sub/c.txt\nt/sub/d.TXT\n", ""),
+            ("grep -rc foo 't/*.md' top.txt", b"", 0, "t/b.md:1\ntop.txt:1\n", ""),
+            ("grep -rl bar 't/*'", b"", 0, "t/sub/c.txt\n", ""),
+            ("grep -A 1 foo 't/sub/c*'", b"", 0, "foo\nbar\n", ""),
+            ("grep -l foo 't/**.txt'", b"", 1, "", ""),
+        ])?;
+        let sh2 = make_tree(
+            &[b"/w/t", b"/w/g"],
+            &[
+                (b"/w/t/lit.{txt,md}", b"foo\n"), (b"/w/t/a.txt", b"foo\n"),
+                (b"/w/g/!", b"foo\n"), (b"/w/g/a", b"foo\n"), (b"/w/g/a*b", b"foo\n"), (b"/w/g/b", b"foo\n"),
+            ],
+            &[],
+        )?;
+        check_cases(&sh2, &[
+            ("grep -l foo 't/lit.{txt,md}'", b"", 0, "t/lit.{txt,md}\n", ""),
+            ("grep -l foo 'g/[!a]'", b"", 0, "g/!\ng/a\n", ""),
+            ("grep -l foo 'g/[^a]'", b"", 0, "g/!\ng/b\n", ""),
+            ("grep -l foo 'g/a\\*b'", b"", 1, "", ""),
+            ("grep -rl --include='[!a]' foo g", b"", 0, "g/!\ng/a\n", ""),
+            ("grep -rl --include='a\\*b' foo g", b"", 1, "", ""),
+            ("grep -rl --exclude='[!a]' foo g", b"", 0, "g/a*b\ng/b\n", ""),
+        ])
+    }
 }
