@@ -1,6 +1,6 @@
 {
   "case": "jqb2/02-codepoints-search",
-  "caseHash": "3c7f0daf6a91c5177117a1c5cb121a6aa7c63f1fbbfbffe3cb3175b945fb1ac0",
+  "caseHash": "ffaf01464438f89a93a0faa39d2a0f9c12252ef8afece518d0d4d38631972042",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -14,7 +14,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[97,null,55357,null,[97,233,128512],[],null,\"aé😀\",\"�\",\"�\",\"�\",\"\"]\n"
+      "stdout": "[97,null,55357,null,[97,233,128512],[],null,\"aé😀\",\"�\",\"�\",\"�\",\"\",[\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"number (null) can't be imploded, unicode codepoint needs to be numeric\",\"string (\\\"a\\\") can't be imploded, unicode codepoint needs to be numeric\"]]\n"
     },
     {
       "env": {

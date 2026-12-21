@@ -1,6 +1,6 @@
 {
   "case": "jqb2/04-regex-sub-edges",
-  "caseHash": "5646c2d48abb99a4f18127ac0628d8e83cffc3bf0f4dad2a0ec758f679ec67b4",
+  "caseHash": "f10ce32919494b12f43f37b97657916c5c8c8ddf26991af76e1c710c4aa387d9",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -14,7 +14,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[\"Xbac\",\"XbXc\",\"Xbac\",\"[hi:hi] there\",\"[]c\",\"$$[$&]bc\",null,\"abc\"]\n"
+      "stdout": "[\"Xbac\",\"XbXc\",\"Xbac\",\"[hi:hi] there\",\"[]c\",\"$$[$&]bc\",null,\"abc\",\"j\",\"$1\"]\n"
     },
     {
       "env": {
@@ -22,7 +22,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[\"XbXc\",\"XbXc\",\"abac\",\"[hi] [there]\",\"XbX\",null,\"abc\"]\n"
+      "stdout": "[\"XbXc\",\"XbXc\",\"abac\",\"[hi] [there]\",\"XbX\",null,\"abc\",\"j,j0,i9\",\"l\",\"b3\",\"a,ab,ab3\",\"xa2y,a99\",\"a1\",\"[]\",\"1\",\"\\\\1\",\"$1\",\"\\\\a\",\"n\",\"x\\\\\",\"x\\\\\"]\n"
     },
     {
       "env": {
