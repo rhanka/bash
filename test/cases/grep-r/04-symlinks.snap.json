@@ -1,0 +1,104 @@
+{
+  "case": "grep-r/04-symlinks",
+  "caseHash": "bbad36e5b6ba507f094dffd92a68f7f49a6b321bf579aaf6bfa81a4d77fb9330",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/w/alink": {
+      "kind": "symlink",
+      "target": "real.txt"
+    },
+    "/w/chain2": {
+      "kind": "symlink",
+      "target": "dirlink"
+    },
+    "/w/dirlink": {
+      "kind": "symlink",
+      "target": "sub"
+    },
+    "/w/loop": {
+      "kind": "symlink",
+      "target": "/w"
+    },
+    "/w/m_dangling": {
+      "kind": "symlink",
+      "target": "/nonexistent"
+    },
+    "/w/sub/innerlink": {
+      "kind": "symlink",
+      "target": "../real.txt"
+    },
+    "/w/sub/targetlink": {
+      "kind": "symlink",
+      "target": "../real"
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "chain2/c.txt:foo\ndirlink/c.txt:foo\nloop/real.txt:foo\nloop/z.txt:foo\nreal/f.txt:foo\nreal.txt:foo\nsub/c.txt:foo\nsub/deep/d.txt:foo\nsub/targetlink/f.txt:foo\nz.txt:foo\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "alink:foo\n=dl=\ndirlink/c.txt:foo\n=dl/=\ndirlink//c.txt:foo\n=c2=\nchain2/c.txt:foo\n=deep=\nrc=1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "TZ": "UTC"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "sub/c.txt:foo\nsub/deep/d.txt:foo\nsub/targetlink/f.txt:foo\n=loop=\nloop/real.txt:foo\nloop/z.txt:foo\n=dang=\nrc=1\nreal.txt:foo\n"
+    }
+  ]
+}
