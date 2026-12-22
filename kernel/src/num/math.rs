@@ -360,6 +360,7 @@ pub(crate) fn atan2_f64(y: f64, x: f64) -> f64 {
 }
 
 /// Double-double `asin` for `|x| <= sqrt(1/2)` as `atan(x / sqrt(1 - x^2))` in double-double.
+#[inline(never)]
 fn asin_small_dd(x: (f64, f64)) -> (f64, f64) {
     let s = dd_sqrt(dd_add((1.0, 0.0), dd_mul((-x.0, -x.1), x)));
     let ax = if x.0 < 0.0 { (-x.0, -x.1) } else { x };
@@ -446,6 +447,14 @@ const INVPIO2_1152: [u64; 18] = [
     0xfc2757d1f534ddc0, 0xa2f9836e4e441529,
 ];
 
+/// Bits `[lo, lo+n)` of `p` as an integer, most-significant bit first.
+#[inline(never)]
+fn fld(p: &[u64; 19], lo: usize, n: usize) -> u64 {
+    let mut v = 0u64;
+    for i in (0..n).rev() { let pos = lo + i; v = (v << 1) | ((p[pos >> 6] >> (pos & 63)) & 1); }
+    v
+}
+
 /// Exact Payne-Hanek reduction for `|x| > 1.4e19` (normal inputs only): with `|x| = m * 2^(e-52)`
 /// (`m` the 53-bit significand), `p = m * floor((2/pi) * 2^1152)` gives `|x| * 2/pi` to 1152 bits;
 /// the integer part modulo 4 is the quadrant and the top 106 fractional bits give `f`, so `r = f * pi/2`.
@@ -461,16 +470,10 @@ fn reduce_large(x: f64) -> (u32, (f64, f64)) {
         carry = v >> 64;
     }
     p[18] = carry as u64;
-    let bit = |pos: usize| -> u64 { (p[pos >> 6] >> (pos & 63)) & 1 };
-    let fld = |lo: usize, n: usize| -> u64 {
-        let mut v = 0u64;
-        for i in (0..n).rev() { v = (v << 1) | bit(lo + i); }
-        v
-    };
     let sh = (1204 - e) as usize;
-    let mut q = (fld(sh, 2) as u32) & 3;
-    let a = fld(sh - 53, 53) as f64 * INV_POW53;
-    let b = fld(sh - 106, 53) as f64 * INV_POW53 * INV_POW53;
+    let mut q = (fld(&p, sh, 2) as u32) & 3;
+    let a = fld(&p, sh - 53, 53) as f64 * INV_POW53;
+    let b = fld(&p, sh - 106, 53) as f64 * INV_POW53 * INV_POW53;
     let f = if a >= 0.5 { q = (q + 1) & 3; two_sum(a - 1.0, b) } else { two_sum(a, b) };
     let r = dd_mul(f, PIO2_DD);
     if x < 0.0 { ((4 - q) & 3, (-r.0, -r.1)) } else { (q, r) }
