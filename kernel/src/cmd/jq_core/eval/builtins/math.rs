@@ -91,6 +91,8 @@ impl Eval {
         use Builtin::*;
         let input = self.current.input;
         match b {
+            // The oracle `abs`/`fabs` return any string unchanged and `null` for other non-numbers.
+            Abs | Fabs => self.emit(match input { Value::Num(n) => Value::Num(n.abs()), Value::Text(_) => input, _ => Value::Null }),
             Atan2 => return self.atan2_op(args, prog),
             Hypot | Copysign | Fmax | Fmin | Fdim | Remainder | Drem | Scalbln =>
                 return self.bin_op(b, args, prog, values, meter),
