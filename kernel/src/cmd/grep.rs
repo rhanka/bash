@@ -590,7 +590,7 @@ struct GrepFrame {
     walk_root: usize,
     walk_cur_display: KBytes, walk_cur_read: KBytes,
     walk_cur_explicit: bool, walk_cur_linked: bool, walk_cur_literal: Kind, walk_entries_left: u64,
-    glob_ops: u64, glob_cap: u64, walk_files: u64, exp_out: KVec<KBytes>, exp_tags: KVec<u8>, expanded: bool,
+    glob_ops: u64, glob_cap: u64, walk_files: u64, stdin_credit: u64, exp_out: KVec<KBytes>, exp_tags: KVec<u8>, expanded: bool,
     stdin_cache: Option<KChunks>,
     stdin_loaded: bool,
     stdin_used_by_pfile: bool,
@@ -614,7 +614,7 @@ impl GrepFrame {
             walk_meta: KVec::new_in(b), walk_root: 0,
             walk_cur_display: KBytes::new_in(b), walk_cur_read: KBytes::new_in(b),
             walk_cur_explicit: false, walk_cur_linked: false, walk_cur_literal: Kind::File,
-            walk_entries_left: 0, glob_ops: 0, glob_cap: u64::MAX, walk_files: 0,
+            walk_entries_left: 0, glob_ops: 0, glob_cap: u64::MAX, walk_files: 0, stdin_credit: 0,
             exp_out: KVec::new_in(b), exp_tags: KVec::new_in(b), expanded: false,
             stdin_cache: None, stdin_loaded: false,
             stdin_used_by_pfile: false, stdin_used_by_operand: false,
@@ -644,6 +644,8 @@ impl GrepFrame {
         Ok(())
     }
 
+    /// Counts one collected file: `maxArrayElements` bounds the total over the operands, walks and
+    /// file patterns of the command.
     fn count_walk_file(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
         self.walk_files = self.walk_files.saturating_add(1);
         let cap = self.max_array(ctx);
@@ -693,11 +695,10 @@ impl GrepFrame {
     fn exp_push(&mut self, ctx: &CmdCtx<'_>, path: KBytes, tag: u8) -> Result<(), Fail> {
         self.exp_out.try_push(path)?;
         self.exp_tags.try_push(tag)?;
-        let cap = self.max_array(ctx);
-        if self.exp_out.len() as u64 > cap {
-            return Err(support::limit(ctx, "grep", "array element", cap, false, "maxArrayElements"));
-        }
-        Ok(())
+        // With `-r` a typed operand counts when the walk reads it, a selected path both times.
+        if tag == TYPED && self.opts.recursive { return Ok(()); }
+        if tag != TYPED { self.stdin_credit += 1; }
+        self.count_walk_file(ctx)
     }
 
     /// The name pattern of the operand being expanded: the last component, or the text after `**`.
@@ -889,7 +890,9 @@ impl GrepFrame {
                     let Some(display) = display else {
                         if !self.ensure_stdin(ctx)? { self.walk_root -= 1; return Ok(Some(CmdPoll::Yield)); }
                         self.walk_count(ctx)?;
-                        self.count_walk_file(ctx)?;
+                        // Standard input adds to the total only past the selected paths, as on
+                        // the reference.
+                        if self.stdin_credit > 0 { self.stdin_credit -= 1; } else { self.count_walk_file(ctx)?; }
                         ctx.charge_work(2)?;
                         self.stdin_used_by_operand = true;
                         let data = self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b));
@@ -897,7 +900,8 @@ impl GrepFrame {
                         return Ok(None);
                     };
                     self.walk_count(ctx)?;
-                    self.glob_tick(ctx)?;
+                    // The listing that selected a single-level path already charged it.
+                    if self.op_tag(self.walk_root - 1) != LISTED { self.glob_tick(ctx)?; }
                     ctx.charge_work(1 + (display.len() + read.len()) as u64)?;
                     self.walk_cur_display = display; self.walk_cur_read = read;
                     self.walk_cur_explicit = true; self.walk_cur_linked = false; self.walk_cur_literal = Kind::File;
@@ -946,6 +950,8 @@ impl GrepFrame {
             }
             (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
             (2, Ok(VfsReply::Entries(entries))) => {
+                // A directory that `**` could list costs a second operation.
+                self.glob_tick(ctx)?;
                 self.push_frame(entries, b)?;
                 self.walk_stage = 3;
             }
@@ -1159,11 +1165,10 @@ impl CmdFrame for GrepFrame {
                 }
                 Phase::AfterExpand => {
                     let had_operands = !self.operands.is_empty();
+                    let max_arr = self.max_array(ctx);
                     if self.expanded {
                         self.operands = core::mem::replace(&mut self.exp_out, KVec::new_in(&b));
-                    }
-                    let max_arr = self.max_array(ctx);
-                    if self.operands.len() as u64 > max_arr {
+                    } else if self.operands.len() as u64 > max_arr {
                         return Err(support::limit(ctx, "grep", "array element", max_arr, false, "maxArrayElements"));
                     }
                     if self.opts.recursive && !self.operands.is_empty() {
@@ -2030,6 +2035,55 @@ mod tests {
             ("grep -rl --include='a\\*b' foo g", b"", 1, "", ""),
             ("grep -rl --exclude='[!a]' foo g", b"", 0, "g/a*b\ng/b\n", ""),
         ])
+    }
+
+    /// Smallest cap at which `cmd` is not stopped by `limit`.
+    fn least_cap(files: &[(&[u8], &[u8])], cmd: &str, limit: &str) -> Result<u64, String> {
+        for cap in 1..64 {
+            let sh = make_tree_lim(&[], files, &[(limit, cap)])?;
+            if run(&sh, cmd, b"foo\n", 100_000).0.exit != 126 { return Ok(cap); }
+        }
+        Err(format!("{cmd}: no cap"))
+    }
+
+    #[test]
+    fn file_pattern_limit_thresholds() -> Result<(), String> {
+        let m: std::vec::Vec<String> = (0..12).map(|i| format!("/w/m/f{i:02}")).collect();
+        let m: std::vec::Vec<&str> = m.iter().map(String::as_str).collect();
+        let deep = ["/w/d/e/f/a"].as_slice();
+        let wide = ["/w/d1/a", "/w/d2/a", "/w/d3/a", "/w/d4/a", "/w/d5/a"].as_slice();
+        // Tree, command, then the least `maxArrayElements` and `maxGlobOperations` of the
+        // reference (0: not compared, the reference counts its arguments too).
+        for (tree, cmd, array, glob) in [
+            (m.as_slice(), "grep -rl foo m", 12, 14),
+            (&m, "grep -rl foo 'm*'", 13, 15),
+            (&m, "grep -rl foo 'm/*'", 24, 13),
+            (&m, "grep -rl foo '**/f*'", 24, 29),
+            (&m, "grep -l foo 'm/*'", 12, 13),
+            (&m, "grep -l foo '**/f*'", 12, 17),
+            (&m, "grep -l foo 'm/f0*' m/f10 m/f11", 12, 13),
+            (&m, "grep -rl foo 'm/f0*' m/f10 m/f11", 22, 15),
+            (&m, "grep -rl foo 'm*' 'm/f1*'", 17, 28),
+            (&m, "grep -l foo 'm/**/f*' 'm/*'", 24, 27),
+            (&m, "grep -rl foo 'm/**/f*' 'm*'", 37, 41),
+            (&m, "grep -rl --include='f1*' foo 'm/*'", 14, 13),
+            (&m, "grep -r foo m -", 13, 14),
+            (&m, "grep foo 'm/*' -", 13, 13),
+            (&m, "grep -r foo 'm/*' -", 24, 13),
+            (&m, "grep -l foo 'nope/**/a'", 0, 1),
+            (deep, "grep -l foo '**/a'", 0, 12),
+            (deep, "grep -rl foo '*'", 0, 8),
+            (wide, "grep -l foo '**/a'", 0, 22),
+            (wide, "grep -rl foo '*'", 10, 16),
+        ] {
+            let files: std::vec::Vec<(&[u8], &[u8])> = tree.iter().map(|p| (p.as_bytes(), b"foo\n".as_slice())).collect();
+            let got = (if array == 0 { 0 } else { least_cap(&files, cmd, "maxArrayElements")? }, least_cap(&files, cmd, "maxGlobOperations")?);
+            if got != (array, glob) { return Err(format!("{cmd}: {got:?}, expected {:?}", (array, glob))); }
+        }
+        let many: std::vec::Vec<String> = (1..=24).map(|i| format!("/w/many/f{i:02}")).collect();
+        let files: std::vec::Vec<(&[u8], &[u8])> = many.iter().map(|p| (p.as_bytes(), b"foo\n".as_slice())).collect();
+        let sh = make_tree_lim(&[], &files, &[("maxArrayElements", 24)])?;
+        check_lim(&sh, "grep -rl foo 'ma*'", 126, "maxArrayElements", "", "bash: grep: array element limit exceeded (24)\n")
     }
 
     #[test]
