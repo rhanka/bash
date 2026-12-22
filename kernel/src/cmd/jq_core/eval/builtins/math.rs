@@ -171,6 +171,7 @@ impl Eval {
     #[inline(never)]
     fn atan2_op(&mut self, args: Args, prog: &Program) -> Result<(), QueryFail> {
         if self.current.phase == 0 {
+            if arg_at(prog, args, 1).is_none() { return self.emit(Value::Null); }
             let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(node, self.current.input);
         }
@@ -197,8 +198,11 @@ impl Eval {
             return self.spawn(node, input);
         }
         let Value::Num(x) = input else { return self.emit(Value::Null) };
-        let Some(arg) = self.last(0) else { return self.emit(Value::Null) };
-        let y = self.to_num(values, arg, meter)?;
+        // An empty argument stream coerces like JS `undefined` (NaN); only a missing argument gives `null` above.
+        let y = match self.last(0) {
+            Some(arg) => self.to_num(values, arg, meter)?,
+            None => f64::NAN,
+        };
         let out = match b {
             Hypot => hypot_f64(x, y),
             Copysign => x.abs() * sign_f64(y),
@@ -219,6 +223,7 @@ impl Eval {
         let input = self.current.input;
         if self.current.phase == 0 {
             if !matches!(input, Value::Num(_)) { return self.emit(Value::Null); }
+            if arg_at(prog, args, 1).is_none() { return self.emit(Value::Null); }
             let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(node, input);
         }
@@ -227,23 +232,27 @@ impl Eval {
             return self.spawn(node, input);
         }
         let Value::Num(x) = input else { return self.emit(Value::Null) };
-        let (Some(a), Some(z)) = (self.get(0, 0), self.last(0)) else { return self.emit(Value::Null) };
-        let prod = x * self.to_num(values, a, meter)?;
-        let out = match z {
-            Value::Num(n) => Value::Num(prod + n),
-            Value::Bool(b) => Value::Num(prod + if b { 1.0 } else { 0.0 }),
-            Value::Null | Value::Missing => Value::Num(prod),
-            Value::Text(tid) => {
+        // Empty argument streams coerce like JS `undefined` (NaN); only a missing argument gives `null` above.
+        let prod = match self.get(0, 0) {
+            Some(a) => x * self.to_num(values, a, meter)?,
+            None => f64::NAN,
+        };
+        let out = match self.last(0) {
+            Some(Value::Num(n)) => Value::Num(prod + n),
+            Some(Value::Bool(b)) => Value::Num(prod + if b { 1.0 } else { 0.0 }),
+            Some(Value::Null | Value::Missing) => Value::Num(prod),
+            Some(Value::Text(tid)) => {
                 let mut suf = KBytes::new_in(values.budget());
                 suf.try_extend_from_slice(values.text(tid))?;
                 fma_text(values, prod, suf.as_slice(), meter)?
             }
-            Value::Array(aid) => {
+            Some(Value::Array(aid)) => {
                 let suf = self.js_str_buf(values, aid, meter)?;
                 fma_text(values, prod, suf.as_slice(), meter)?
             }
-            Value::Object(_) =>
+            Some(Value::Object(_)) =>
                 return Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
+            None => Value::Num(f64::NAN),
         };
         self.emit(out)
     }
