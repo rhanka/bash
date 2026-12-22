@@ -432,6 +432,52 @@ fn assign_shaped_prefix_words_stay_scalar() -> Result<(), String> {
 }
 
 #[test]
+fn export_xtrace_operands_expand_as_fields() -> Result<(), String> {
+    // Under `set -x` the operands expand once as fields (then trace, then
+    // apply), exactly as without tracing: empty words vanish, `$v` splits,
+    // braces fan out.
+    check("set -ex; export $e; echo ok", 0, "ok\n", "+ export\n+ echo ok\n")?;
+    check("set -x; export -n $e; echo $?", 0, "0\n", "+ export -n\n+ echo 0\n")?;
+    check(
+        "set -x; v='x y'; export $v; echo $?; declare -p x y",
+        0,
+        "0\ndeclare -x x=\"\"\ndeclare -x y=\"\"\n",
+        "+ v=x y\n+ export x y\n+ echo 0\n+ declare -p x y\n",
+    )?;
+    check(
+        "set -x; export {x,y}=1; echo $?; declare -p x y",
+        0,
+        "0\ndeclare -x x=\"1\"\ndeclare -x y=\"1\"\n",
+        "+ export 'x=1' 'y=1'\n+ echo 0\n+ declare -p x y\n",
+    )?;
+    check(
+        "set -x; v='x=1 y=2'; declare $v; echo \"$x$y\"",
+        0,
+        "12\n",
+        "+ v=x=1 y=2\n+ declare 'x=1' 'y=2'\n+ echo 12\n",
+    )?;
+    check(
+        "set -x; set -- a=1 b=2; export \"$@\"; echo $a$b",
+        0,
+        "12\n",
+        "+ set -- 'a=1' 'b=2'\n+ export 'a=1' 'b=2'\n+ echo 12\n",
+    )?;
+    // Assignment-shaped operands stay scalar under tracing too.
+    check("set -x; v='a b'; export E=$v; declare -p E", 0, "declare -x E=\"a b\"\n", "+ v=a b\n+ export 'E=a b'\n+ declare -p E\n")?;
+    // A substitution in a plain operand runs exactly once, traced or not.
+    let (res, o, e) = run("set -x; export $(echo q; echo n >>/f); cat /f; declare -p q")?;
+    if (res.exit, o.as_str()) != (0, "n\ndeclare -x q=\"\"\n") || !e.contains("+ export q\n") {
+        return Err(format!("xtrace subst operand => exit {} out {o:?} err {e:?}", res.exit));
+    }
+    check(
+        "set -x; i=0; v='x y'; export $v$((i++)); echo i:$i; declare -p x y0",
+        0,
+        "i:1\ndeclare -x x=\"\"\ndeclare -x y0=\"\"\n",
+        "+ i=0\n+ v=x y\n+ export x y0\n+ echo i:1\n+ declare -p x y0\n",
+    )
+}
+
+#[test]
 fn declare_p_xtrace_expands_operands_once() -> Result<(), String> {
     check(
         "set -x; i=0; a0=1; a1=2; declare -p a$((i++)); echo $i",
