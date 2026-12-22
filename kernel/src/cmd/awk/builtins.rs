@@ -60,34 +60,26 @@ const INVPIO2: [u64; 18] = [
 /// Payne-Hanek reduction for finite `ax > 1e6`: with ax = n*pi/2 + r, |r| <= pi/4,
 /// returns (n mod 4, r). Extracts bits [2^2, 2^-70) of ax*2/pi from the table window
 /// covering the exponent, using u128 limb products (no allocation, fixed shifts).
-#[inline(never)]
 fn sincos_reduced(ax: f64) -> (u32, f64) {
     let bits = ax.to_bits();
     let e = ((bits >> 52) & 0x7ff) as i32 - 1023;
     let m = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
-    let h: u128 = if e < 55 {
-        let s = (110 - e) as u32;
-        let p0 = m as u128 * INVPIO2[0] as u128;
-        let p1 = m as u128 * INVPIO2[1] as u128;
-        let qa = if s <= 64 { p0 << (64 - s) } else { p0 >> (s - 64) };
-        let ra = if s > 64 { (p0 & ((1u128 << (s - 64)) - 1)) << 64 } else { 0 };
-        (qa + (p1 >> s) + ((ra + (p1 & ((1u128 << s) - 1))) >> s)) & ((1u128 << 73) - 1)
+    let (p0, p1, p2, s): (u128, u128, u128, u32) = if e < 55 {
+        (0, m as u128 * INVPIO2[0] as u128, m as u128 * INVPIO2[1] as u128, (110 - e) as u32)
     } else {
         let w = (((e - 55) >> 6) as usize) & 15;
-        let s = (64 * w as i32 + 174 - e) as u32;
-        let p0 = m as u128 * INVPIO2[w] as u128;
-        let p1 = m as u128 * INVPIO2[w + 1] as u128;
-        let p2 = m as u128 * INVPIO2[w + 2] as u128;
-        let qa = (p0 & ((1u128 << (s - 55)) - 1)) << (128 - s);
-        let qb = if s <= 64 { p1 << (64 - s) } else { p1 >> (s - 64) };
-        let rb = if s > 64 { (p1 & ((1u128 << (s - 64)) - 1)) << 64 } else { 0 };
-        (qa + qb + (p2 >> s) + ((rb + (p2 & ((1u128 << s) - 1))) >> s)) & ((1u128 << 73) - 1)
+        (m as u128 * INVPIO2[w] as u128, m as u128 * INVPIO2[w + 1] as u128,
+            m as u128 * INVPIO2[w + 2] as u128, (64 * w as i32 + 174 - e) as u32)
     };
+    let ms = (1u128 << s) - 1;
+    let qa = (p0 & (ms >> 55)) << (128 - s);
+    let qb = if s <= 64 { p1 << (64 - s) } else { p1 >> (s - 64) };
+    let rb = if s > 64 { (p1 & (ms >> 64)) << 64 } else { 0 };
+    let h = (qa + qb + (p2 >> s) + ((rb + (p2 & ms)) >> s)) & ((1u128 << 73) - 1);
     let fr = h & ((1u128 << 70) - 1);
     let up = fr >= (1u128 << 69);
     let q = (((h >> 70) as u32 & 3) + up as u32) & 3;
-    let f = (fr >> 35) as f64 * 2.9103830456733704e-11
-        + (fr & ((1u128 << 35) - 1)) as f64 * 8.470329472990461e-22
+    let f = (fr >> 64) as u64 as f64 * 0.015625 + fr as u64 as f64 * f64::from_bits(0x3b90_0000_0000_0000)
         - if up { 1.0 } else { 0.0 };
     (q, f * core::f64::consts::FRAC_PI_2)
 }
