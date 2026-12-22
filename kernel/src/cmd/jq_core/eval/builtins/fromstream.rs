@@ -67,7 +67,7 @@ impl Eval {
     #[inline(never)]
     pub(super) fn fromstream_op(&mut self, args: Args, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         if self.current.phase == 0 {
-            let Some(node) = arg_at(prog, args, 0) else { self.phase(DONE); return Ok(()) };
+            let Some(node) = arg_at(prog, args, 0) else { return self.emit(self.current.input) };
             return self.spawn(node, self.current.input);
         }
         let mut root = Value::Null;

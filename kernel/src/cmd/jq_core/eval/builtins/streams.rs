@@ -69,12 +69,13 @@ impl Eval {
     pub(super) fn truncate_stream_op(&mut self, args: Args, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let input = self.current.input;
         if self.current.phase == 0 {
-            let Some(node) = arg_at(prog, args, 0) else { return self.emit(input) };
+            let Some(node) = arg_at(prog, args, 0) else { self.phase(DONE); return Ok(()) };
             return self.spawn(node, input);
         }
         let n = match input {
             Value::Num(x) if x.is_nan() || x == f64::INFINITY => { self.phase(DONE); return Ok(()); }
             Value::Num(x) if x.is_finite() => f64_floor(x),
+            Value::Num(_) => f64::NEG_INFINITY,
             _ => 0.0,
         };
         for j in 0..self.last_len() {

@@ -86,10 +86,7 @@ impl Eval {
     fn date_arg_op(&mut self, b: Builtin, args: Args, prog: &Program, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let input = self.current.input;
         if self.current.phase == 0 {
-            let Some(node) = arg_at(prog, args, 0) else {
-                let msg: &[u8] = if b == Builtin::StrfTime { b"strftime/1 requires a string format" } else { b"strptime/1 requires a string format" };
-                return Err(message(values.budget(), &[msg]));
-            };
+            let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(node, input);
         }
         if b == Builtin::StrfTime {
