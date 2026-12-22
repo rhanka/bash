@@ -690,11 +690,17 @@ impl GrepFrame {
         Ok(())
     }
 
-    fn exp_suffix(&self, b: &Budget) -> Result<KBytes, Fail> {
-        let op = self.operands.get(self.walk_root).ok_or(Fail::Work)?;
-        let pos = find_bytes(op.as_slice(), 0, b"**").ok_or(Fail::Work)?;
-        let rest = op.as_slice().get(pos + 2..).unwrap_or(b"");
-        Ok(bytes_in(rest.strip_prefix(b"/").unwrap_or(rest), b)?)
+    /// The name pattern of the operand being expanded: the last component, or the text after `**`.
+    fn exp_pattern(&self, b: &Budget) -> Result<KBytes, Fail> {
+        let op = self.operands.get(self.walk_root).ok_or(Fail::Work)?.as_slice();
+        let pat = match find_bytes(op, 0, b"**") {
+            Some(pos) => {
+                let rest = op.get(pos + 2..).unwrap_or(b"");
+                rest.strip_prefix(b"/").unwrap_or(rest)
+            }
+            None => op.rsplit(|&c| c == b'/').next().unwrap_or(b""),
+        };
+        Ok(bytes_in(pat, b)?)
     }
 
     fn exp_store_frame(&mut self, ctx: &mut CmdCtx<'_>, mut entries: KVec<(KBytes, Kind)>, read: &[u8], disp: &[u8], b: &Budget) -> Result<(), Fail> {
@@ -967,13 +973,7 @@ impl GrepFrame {
     fn exp_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>, b: &Budget) -> Result<(), Fail> {
         match (self.walk_stage, reply) {
             (1, Ok(VfsReply::Entries(entries))) => {
-                let op = match self.operands.get(self.walk_root) {
-                    Some(o) => bytes_in(o.as_slice(), b)?,
-                    None => return Err(Fail::Work),
-                };
-                let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
-                let prefix = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), b)?;
-                self.exp_store_frame(ctx, entries, prefix.as_slice(), prefix.as_slice(), b)?;
+                self.push_frame(entries, b)?;
                 self.walk_stage = 6;
             }
             (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
@@ -994,7 +994,7 @@ impl GrepFrame {
                     if info.kind == Kind::File {
                         let disp = bytes_in(self.walk_cur_display.as_slice(), b)?;
                         let bn = bytes_in(disp.as_slice().rsplit(|&c| c == b'/').next().unwrap_or(b""), b)?;
-                        let suf = one_pat(self.exp_suffix(b)?, b)?;
+                        let suf = one_pat(self.exp_pattern(b)?, b)?;
                         if accept_file(ctx, bn.as_slice(), suf.as_slice(), &[], None)? {
                             self.exp_push(ctx, disp)?;
                         }
@@ -1034,7 +1034,7 @@ impl GrepFrame {
         self.glob_tick(ctx)?;
         match kind {
             Kind::File => {
-                let suf = one_pat(self.exp_suffix(b)?, b)?;
+                let suf = one_pat(self.exp_pattern(b)?, b)?;
                 if accept_file(ctx, name.as_slice(), suf.as_slice(), &[], None)? {
                     let dp = match self.walk_disp_stk.last() {
                         Some(d) => bytes_in(d.as_slice(), b)?,
@@ -1065,6 +1065,24 @@ impl GrepFrame {
             }
         }
         Ok(())
+    }
+
+    /// Takes the next entry of the top expansion frame in name order, or one sort step.
+    #[inline(never)]
+    fn exp_scan(&mut self, ctx: &mut CmdCtx<'_>, b: &Budget) -> Result<(), Fail> {
+        match self.heap_min()? {
+            0 => return Ok(()),
+            1 => {
+                if self.walk_meta.is_empty() { self.walk_root += 1; self.walk_stage = 0; }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let (Some(name), Some(_)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
+        self.glob_tick(ctx)?;
+        if !accept_file(ctx, &name, one_pat(self.exp_pattern(b)?, b)?.as_slice(), &[], None)? { return Ok(()); }
+        let disp = join_disp(self.walk_disp_stk.last().ok_or(Fail::Work)?, &name, b)?;
+        self.exp_push(ctx, disp)
     }
 
     #[inline(never)]
@@ -1102,8 +1120,9 @@ impl GrepFrame {
                     }
                     self.glob_tick(ctx)?;
                     let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
-                    let readp = bytes_in(if cut == 0 { b".".as_slice() } else { op.as_slice().get(..cut).unwrap_or(b"") }, &b)?;
-                    self.walk_pending = Some(VfsAccess::read_dir(ctx, &readp, false)?);
+                    self.walk_cur_display = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), &b)?;
+                    let dir = if cut == 0 { b".".as_slice() } else { self.walk_cur_display.as_slice() };
+                    self.walk_pending = Some(VfsAccess::read_dir(ctx, dir, false)?);
                     self.walk_stage = 1;
                 }
                 5 => {
@@ -1113,38 +1132,7 @@ impl GrepFrame {
                     self.walk_stage = 2;
                 }
                 3 => { self.exp_scan_star(ctx, &b)?; }
-                6 => {
-                    let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { return Err(Fail::Work); };
-                    let Some(frame) = self.walk_meta.as_slice().get(base..base + META_STRIDE) else { return Err(Fail::Work); };
-                    let (start, len, pos) = (frame[0], frame[1], frame[2]);
-                    if pos >= len {
-                        self.walk_names.truncate(start);
-                        self.walk_kinds.truncate(start);
-                        self.walk_meta.truncate(base);
-                        self.walk_read_stk.pop();
-                        self.walk_disp_stk.pop();
-                        self.walk_root += 1;
-                        self.walk_stage = 0;
-                        continue;
-                    }
-                    if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 2) { *slot = pos + 1; }
-                    let name = match self.walk_names.get(start + pos) {
-                        Some(n) => bytes_in(n.as_slice(), &b)?,
-                        None => return Err(Fail::Work),
-                    };
-                    self.glob_tick(ctx)?;
-                    let op = match self.operands.get(self.walk_root) {
-                        Some(o) => bytes_in(o.as_slice(), &b)?,
-                        None => return Err(Fail::Work),
-                    };
-                    let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
-                    let seg = one_pat(bytes_in(op.as_slice().get(cut..).unwrap_or(b""), &b)?, &b)?;
-                    if accept_file(ctx, name.as_slice(), seg.as_slice(), &[], None)? {
-                        let mut disp = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), &b)?;
-                        disp.try_extend_from_slice(name.as_slice())?;
-                        self.exp_push(ctx, disp)?;
-                    }
-                }
+                6 => self.exp_scan(ctx, &b)?,
                 _ => return Err(Fail::Work),
             }
         }
