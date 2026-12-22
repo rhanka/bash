@@ -1,5 +1,5 @@
 //! AWK string and regex builtins matching `just-bash 3.6.0` semantics.
-use super::super::super::support::{fmt_u64, push_cp_utf8};
+use super::super::super::support::{fmt_u64, push_cp_utf8, utf8::{is_case_ignorable, is_cased}};
 use super::super::{push_u64, Expr, Fail, Res, VAR_FS, VAR_RLENGTH, VAR_RSTART};
 use super::{cached_regex, check_str, is_js_space, to_num, val_slice, Ctx, ERes, Runner, State, Task, Val};
 use crate::mem::{Budget, KBytes, KVec};
@@ -102,16 +102,25 @@ fn find_from(hay: &[u8], start: usize, pat: &[u8], borders: &mut KVec<u32>, runn
 #[inline(never)]
 fn convert_case(s: &[u8], upper: bool, max_str: u64, budget: &Budget, out: &mut KBytes, runner: &mut dyn Runner) -> Res<()> {
     out.clear();
-    let (mut i, mut enc) = (0usize, [0u8; 4]);
+    let (mut i, mut cased) = (0usize, false);
     while i < s.len() {
         if i & 255 == 0 && i > 0 { runner.work(1)?; }
         let (cp, step) = next_utf8_recovery(&s[i..]);
         i += step;
-        let Some(c) = char::from_u32(cp) else { push_cp_utf8(out, 0xfffd).map_err(Fail::Mem)?; continue; };
+        let Some(c) = char::from_u32(cp) else { cased = false; push_cp_utf8(out, 0xfffd).map_err(Fail::Mem)?; continue; };
+        // Final_Sigma, as in `uniq -i`: a cased letter before, none after, case-ignorable ones skipped.
+        let (mut fin, mut j) = (!upper && cased && c == 'Σ', i);
+        while fin && j < s.len() {
+            let (d, n) = next_utf8_recovery(&s[j..]);
+            let d = char::from_u32(d).unwrap_or('\u{fffd}');
+            if !is_case_ignorable(d) { fin = !is_cased(d); break; }
+            j += n;
+        }
+        if !upper && !is_case_ignorable(c) { cased = is_cased(c); }
         if upper {
-            for ch in c.to_uppercase() { out.try_extend_from_slice(ch.encode_utf8(&mut enc).as_bytes()).map_err(Fail::Mem)?; }
+            for ch in c.to_uppercase() { push_cp_utf8(out, ch as u32).map_err(Fail::Mem)?; }
         } else {
-            for ch in c.to_lowercase() { out.try_extend_from_slice(ch.encode_utf8(&mut enc).as_bytes()).map_err(Fail::Mem)?; }
+            for ch in c.to_lowercase() { push_cp_utf8(out, if fin { 0x3c2 } else { ch as u32 }).map_err(Fail::Mem)?; }
         }
         check_str(out.len(), max_str, budget)?;
     }
