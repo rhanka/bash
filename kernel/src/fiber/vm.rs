@@ -2727,7 +2727,11 @@ impl Fiber {
                     return Ok(Some(Flow::Next));
                 }
                 if start >= args.len() {
-                    self.print_legacy_listing(name == b"readonly")?;
+                    if flags.unexport {
+                        self.last_exit = 0;
+                    } else {
+                        self.print_legacy_listing(name == b"readonly")?;
+                    }
                     return Ok(Some(Flow::Next));
                 }
                 let mut failed = false;
@@ -2735,6 +2739,9 @@ impl Fiber {
                     self.last_exit = 0;
                     self.apply_declare_item(arg, &flags)?;
                     failed |= self.last_exit != 0;
+                    if flags.unexport && self.last_exit != 0 {
+                        break;
+                    }
                 }
                 i32::from(failed)
             }
@@ -2808,7 +2815,11 @@ impl Fiber {
                 return Ok(true);
             }
             if i >= words.len() {
-                self.print_legacy_listing(builtin == b"readonly")?;
+                if flags.unexport {
+                    self.last_exit = 0;
+                } else {
+                    self.print_legacy_listing(builtin == b"readonly")?;
+                }
                 return Ok(true);
             }
             s.arg_idx = s.arg_idx.max(i);
@@ -2958,6 +2969,9 @@ impl Fiber {
                         if self.last_exit != 0 && s.decl_exit == 0 {
                             s.decl_exit = 1;
                         }
+                        if flags.unexport && self.last_exit != 0 {
+                            break;
+                        }
                     }
                     AssignMode::Decl(kind, flags) => {
                         if kind.is_declare() && item.as_slice() == b"--" {
@@ -3100,9 +3114,9 @@ impl Fiber {
             self.arrays.ensure_indexed(lhs, &self.live)?;
         }
         let previous = self.env.get(lhs).map(|e| (bytes_in(&e.value, &self.live), e.exported));
-        let exported = self.opts.allexport
+        let exported = (self.opts.allexport && !flags.unexport)
             || self.arrays.has_attr(lhs, VarAttrs::EXPORTED)
-            || previous.as_ref().is_some_and(|p| p.1);
+            || (previous.as_ref().is_some_and(|p| p.1) && flags.clear & VarAttrs::EXPORTED == 0);
         let value = match (rhs, previous) {
             (Some(val), Some((prev, _))) if append => {
                 let mut buf = prev?;
@@ -3111,6 +3125,7 @@ impl Fiber {
             }
             (Some(val), _) => bytes_in(val, &self.live)?,
             (None, Some((prev, _))) if flags.set & VarAttrs::EXPORTED != 0 => prev?,
+            (None, Some((prev, _))) if flags.unexport => prev?,
             (None, None) if flags.set & VarAttrs::EXPORTED != 0 && !self.arrays.arrays.contains_key(lhs) => {
                 KBytes::new_in(&self.live)
             }
@@ -4030,6 +4045,8 @@ struct DeclareFlags {
     is_local: bool,
     /// `export` (invalid operands are diagnosed; `readonly` rejects them silently).
     is_export: bool,
+    /// `export -n`: un-export operands in place instead of marking them exported.
+    unexport: bool,
 }
 
 impl DeclareFlags {
@@ -4040,7 +4057,7 @@ impl DeclareFlags {
             _ => 0,
         };
         let local = in_function && matches!(builtin, b"local" | b"declare" | b"typeset");
-        Self { set, clear: 0, indexed: false, assoc: false, local, is_local: builtin == b"local", is_export: builtin == b"export" }
+        Self { set, clear: 0, indexed: false, assoc: false, local, is_local: builtin == b"local", is_export: builtin == b"export", unexport: false }
     }
 
     fn builtin(&self) -> &'static [u8] {
@@ -4054,6 +4071,14 @@ impl DeclareFlags {
         }
         let add = arg[0] == b'-';
         for &f in &arg[1..] {
+            if self.is_export && f == b'n' {
+                if add {
+                    self.set &= !VarAttrs::EXPORTED;
+                    self.clear |= VarAttrs::EXPORTED;
+                    self.unexport = true;
+                }
+                continue;
+            }
             let bit = match f {
                 b'a' | b'A' if self.is_local => {
                     self.indexed |= add;
