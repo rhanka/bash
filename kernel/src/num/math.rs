@@ -235,7 +235,7 @@ pub(crate) fn cbrt_f64(x: f64) -> f64 {
     if x.is_nan() { return f64::NAN; }
     if x == 0.0 || x.is_infinite() { return x; }
     let ax0 = x.abs();
-    let (ax, k) = if ax0 > 1.0e300 {
+    let (ax, k) = if ax0 > 1.0e300 || ax0 < 1.0e-290 {
         let e = (((ax0.to_bits() >> 52) & 0x7ff) as i32) - 1023;
         let k = e.div_euclid(3);
         (ldexp_f64(ax0, -(3.0 * k as f64)), k)
@@ -344,10 +344,8 @@ pub(crate) fn atan2_f64(y: f64, x: f64) -> f64 {
         return if y.is_sign_negative() { -core::f64::consts::PI } else { core::f64::consts::PI };
     }
     let (mut ax, mut ay) = (x.abs(), y.abs());
-    if ax > 1.0e300 || ay > 1.0e300 {
-        let s = f64::from_bits(511 << 52);
-        ax *= s; ay *= s;
-    }
+    let sc = if ax > 1.0e300 || ay > 1.0e300 { 511 } else if (ax < 1.0e-290 || ay < 1.0e-290) && ax < 1.0e140 && ay < 1.0e140 { 1535 } else { 0 };
+    if sc != 0 { let s = f64::from_bits(sc << 52); ax *= s; ay *= s; }
     let a = if ay <= ax {
         atan_dd(dd_div((ay, 0.0), (ax, 0.0)))
     } else {
@@ -394,7 +392,7 @@ pub(crate) fn acos_f64(x: f64) -> f64 {
     if x.is_nan() || x.abs() > 1.0 { return f64::NAN; }
     if x == 1.0 { return 0.0; }
     if x == -1.0 { return core::f64::consts::PI; }
-    if x == 0.0 { return core::f64::consts::FRAC_PI_2; }
+    if x.abs() < 1.0e-290 { return core::f64::consts::FRAC_PI_2; }
     if x > core::f64::consts::FRAC_1_SQRT_2 {
         let d = dd_add((1.0, 0.0), (-x, 0.0));
         let t = asin_half_dd(d);
@@ -412,9 +410,6 @@ pub(crate) fn acos_f64(x: f64) -> f64 {
     v.0 + v.1
 }
 
-const PIO2_LO2: f64 = -1.497_384_904_859_169_8e-33;
-const INV_PIO2: f64 = 0.636_619_772_367_581_4;
-
 fn sin_poly(r: (f64, f64)) -> (f64, f64) {
     let u = dd_mul(r, r);
     let nu = (-u.0, -u.1);
@@ -431,17 +426,7 @@ fn cos_poly(r: (f64, f64)) -> (f64, f64) {
     s
 }
 
-fn sub_k_pio2(x: (f64, f64), k: i64) -> (f64, f64) {
-    if k == 0 { return x; }
-    let mag = k.unsigned_abs();
-    let sgn = if k < 0 { -1.0 } else { 1.0 };
-    let kd = two_sum(sgn * ((mag >> 32) as f64 * 4294967296.0), sgn * ((mag & 0xffff_ffff) as f64));
-    let mut r = dd_add(x, { let t = dd_mul(kd, (PIO2_DD.0, 0.0)); (-t.0, -t.1) });
-    r = dd_add(r, { let t = dd_mul(kd, (PIO2_DD.1, 0.0)); (-t.0, -t.1) });
-    dd_add(r, { let t = dd_mul(kd, (PIO2_LO2, 0.0)); (-t.0, -t.1) })
-}
-
-/// `floor((2/pi) * 2^1152)` as little-endian limbs: the exact Payne-Hanek table for the large path.
+/// `floor((2/pi) * 2^1152)` as little-endian limbs: the Payne-Hanek table for the large path.
 const INVPIO2_1152: [u64; 18] = [
     0x6bfb5fb11f8d5d08, 0x3d0739f78a5292ea, 0x7527bac7ebe5f17b, 0x4f463f669e5fea2d,
     0x6d367ecf27cb09b7, 0xef2f118b5a0a6d1f, 0x1ff897ffde05980f, 0x9c845f8bbdf9283b,
@@ -458,9 +443,9 @@ fn fld(p: &[u64; 19], lo: usize, n: usize) -> u64 {
     v
 }
 
-/// Exact Payne-Hanek reduction for `|x| > 1.4e19` (normal inputs only): with `|x| = m * 2^(e-52)`
+/// Payne-Hanek reduction for `|x| > 0.78` (normal inputs only): with `|x| = m * 2^(e-52)`
 /// (`m` the 53-bit significand), `p = m * floor((2/pi) * 2^1152)` gives `|x| * 2/pi` to 1152 bits;
-/// the integer part modulo 4 is the quadrant and the top 106 fractional bits give `f`, so `r = f * pi/2`.
+/// the integer part modulo 4 is the quadrant and the top 159 fractional bits give `f`, so `r = f * pi/2`.
 fn reduce_large(x: f64) -> (u32, (f64, f64)) {
     let bits = x.to_bits();
     let e = ((bits >> 52) & 0x7ff) as i32 - 1023;
@@ -477,20 +462,17 @@ fn reduce_large(x: f64) -> (u32, (f64, f64)) {
     let mut q = (fld(&p, sh, 2) as u32) & 3;
     let a = fld(&p, sh - 53, 53) as f64 * INV_POW53;
     let b = fld(&p, sh - 106, 53) as f64 * INV_POW53 * INV_POW53;
-    let f = if a >= 0.5 { q = (q + 1) & 3; two_sum(a - 1.0, b) } else { two_sum(a, b) };
+    let c = fld(&p, sh - 159, 53) as f64 * INV_POW53 * INV_POW53 * INV_POW53;
+    let f = if a >= 0.5 { q = (q + 1) & 3; dd_add(two_sum(a - 1.0, b), (c, 0.0)) } else { dd_add(two_sum(a, b), (c, 0.0)) };
     let r = dd_mul(f, PIO2_DD);
     if x < 0.0 { ((4 - q) & 3, (-r.0, -r.1)) } else { (q, r) }
 }
 
-/// Argument reduction modulo `pi/2` in double-double arithmetic; returns the quadrant and the reduced argument.
-/// The `i64` quadrant count covers `|x| <= 1.4e19`; beyond that the exact Payne-Hanek path above is used.
+/// Argument reduction modulo `pi/2`; returns the quadrant and the reduced argument.
+/// Inputs with `|x| <= 0.78` are already in the first quadrant; larger inputs use Payne-Hanek above.
 fn reduce_pio2(x: f64) -> (u32, (f64, f64)) {
-    if x.abs() > 1.4e19 { return reduce_large(x); }
-    let k1 = f64_trunc(x * INV_PIO2) as i64;
-    let mut r = sub_k_pio2((x, 0.0), k1);
-    let k2 = f64_round(r.0 * INV_PIO2) as i64;
-    r = sub_k_pio2(r, k2);
-    (k1.wrapping_add(k2).rem_euclid(4) as u32, r)
+    if x.abs() > 0.78 { return reduce_large(x); }
+    (0, (x, 0.0))
 }
 
 /// `no_std` `sin` via double-double argument reduction and Taylor polynomials on `[-pi/4, pi/4]`.
