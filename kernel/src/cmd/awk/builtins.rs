@@ -58,8 +58,9 @@ const INVPIO2: [u64; 18] = [
 ];
 
 /// Payne-Hanek reduction for finite `ax > 1e6`: with ax = n*pi/2 + r, |r| <= pi/4,
-/// returns (n mod 4, r). Extracts bits [2^2, 2^-70) of ax*2/pi from the table window
-/// covering the exponent, using u128 limb products (no allocation, fixed shifts).
+/// returns (n mod 4, r). Extracts the 128-bit window of ax*2/pi (2 integer bits,
+/// 126 fraction bits, down to 2^-126) from the table window covering the exponent,
+/// using u128 limb products (no allocation, fixed shifts).
 fn sincos_reduced(ax: f64) -> (u32, f64) {
     let bits = ax.to_bits();
     let e = ((bits >> 52) & 0x7ff) as i32 - 1023;
@@ -71,17 +72,15 @@ fn sincos_reduced(ax: f64) -> (u32, f64) {
         (m as u128 * INVPIO2[w] as u128, m as u128 * INVPIO2[w + 1] as u128,
             m as u128 * INVPIO2[w + 2] as u128, (64 * w as i32 + 174 - e) as u32)
     };
-    let ms = u128::MAX.wrapping_shr(128 - s);
-    let qa = p0.wrapping_shl(128 - s);
-    let qb = if s <= 64 { p1.wrapping_shl(64 - s) } else { p1.wrapping_shr(s - 64) };
-    let rb = if s > 64 { (p1 & (ms >> 64)) << 64 } else { 0 };
-    let h = (qa.wrapping_add(qb).wrapping_add(p2.wrapping_shr(s))
-        .wrapping_add(rb.wrapping_add(p2 & ms).wrapping_shr(s))) & ((1u128 << 73) - 1);
-    let fr = h & ((1u128 << 70) - 1);
-    let up = fr >= (1u128 << 69);
-    let q = (((h >> 70) as u32 & 3) + up as u32) & 3;
-    let f = (fr >> 64) as u64 as f64 * 0.015625 + fr as u64 as f64 * f64::from_bits(0x3b90_0000_0000_0000)
-        - if up { 1.0 } else { 0.0 };
+    // 128-bit window of ax*2/pi: 2 integer bits, 126 fraction bits.
+    let t = s - 56;
+    let h = p0.wrapping_shl(64).wrapping_add(p1).wrapping_shl(64 - t).wrapping_add(p2.wrapping_shr(t));
+    let up = (h >> 125) as u32 & 1;
+    let q = ((h >> 126) as u32 + up) & 3;
+    let g = h << 2;
+    let g = if up != 0 { g.wrapping_neg() } else { g };
+    let f = (g >> 64) as u64 as f64 * f64::from_bits(0x3bf0_0000_0000_0000) + g as u64 as f64 * f64::from_bits(0x37f0_0000_0000_0000);
+    let f = if up != 0 { -f } else { f };
     (q, f * core::f64::consts::FRAC_PI_2)
 }
 
@@ -707,6 +706,26 @@ mod tests {
         if !sincos_f64(f64::NAN, false).is_nan() { return Err("sin(NaN)".into()); }
         if !sincos_f64(f64::INFINITY, true).is_nan() { return Err("cos(Inf)".into()); }
         if !sincos_f64(f64::NEG_INFINITY, false).is_nan() { return Err("sin(-Inf)".into()); }
+        Ok(())
+    }
+
+    #[test]
+    fn sincos_near_pi_multiple_relative() -> Result<(), String> {
+        // Relative tolerance: results near a multiple of pi/2 are tiny, so an absolute
+        // tolerance cannot detect cancellation (review-413-r2 B1a). Values from just-bash 3.6.0.
+        let pi = core::f64::consts::PI;
+        let cases: &[(bool, f64, f64)] = &[
+            (true, 14461176.67027838, -1.6985038298986004e-18),
+            (false, 28922353.34055676, 3.3970076597972008e-18),
+            (false, 3587785776203.0, 3.5948402649069796e-13),
+            (false, 8958937768937.0, -2.2019812105637777e-14),
+            (false, 6134899525417045.0, 9.495905770584396e-17),
+            (false, 2717817.0 * pi, 6.079734012674402e-16),
+        ];
+        for &(is_cos, x, want) in cases {
+            let got = sincos_f64(x, is_cos);
+            if !((got - want).abs() / want.abs() < 1e-6) { return Err(format!("rel sincos({x}) cos={is_cos} = {got} want {want}")); }
+        }
         Ok(())
     }
 }
