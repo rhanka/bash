@@ -551,8 +551,9 @@ fn declare_listing_divergent_edges_pinned() -> Result<(), String> {
     check("x=(1 2); f(){ declare x=1; declare -p x; }; f", 0, "declare -- x=\"1\"\n", "")?;
     check("declare -A x=([k]=v); f(){ local x=1; declare -p x; }; f", 0, "declare -- x=\"1\"\n", "")?;
     // V38 upstream-defect note: bare `export`/`readonly` listings print every
-    // attribute letter here, and quote control bytes as `$'...'`; the oracle
-    // prints only the builtin's own letter with literal double-quoted bytes.
+    // attribute letter here; the oracle prints only the builtin's own letter.
+    // Bare `readonly` also leaves `$`, backtick and control bytes literal
+    // there, while `export -p` quoting matches (only the letters differ).
     check("export x=1; readonly x; export -p; readonly; echo s:$?", 0, "declare -rx x=\"1\"\ndeclare -rx x=\"1\"\ns:0\n", "")?;
     check("declare -ix n=4; export -p", 0, "declare -ix n=\"4\"\n", "")?;
     check("readonly y=$'a\\tb'; readonly", 0, "declare -r y=$'a\\tb'\n", "")
