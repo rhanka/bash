@@ -1,6 +1,6 @@
 {
   "case": "l6a/04-declare-functions-and-global",
-  "caseHash": "10460c17b3c366c2cfca4ff27fd999da5ece650deda5fb7f769ffe73400c7a80",
+  "caseHash": "88ad7a1b30f5cfdf7666a350d46576ab372809ec5396bc7b92db3fcc0285bb80",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"

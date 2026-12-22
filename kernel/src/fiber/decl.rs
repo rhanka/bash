@@ -364,7 +364,7 @@ impl Fiber {
             self.ident_diag(prefix, shown)?;
             return Ok(false);
         }
-        // Valueless subscript operands (`declare a[0]`) are not valid identifiers (V110).
+        // Valueless subscript operands (`declare a[0]`) are not valid identifiers.
         if rhs.is_none() && sub.is_some() {
             let prefix: &[u8] = if kind == DeclKind::Local { b"local" } else { b"typeset" };
             self.ident_diag(prefix, lhs)?;

@@ -57,6 +57,9 @@
     "V33": "deferred-l6a-1b",
     "V34": "upstream-defect",
     "V36": "sandbox",
+    "V37": "upstream-defect",
+    "V38": "upstream-defect",
+    "V41": "upstream-defect",
     "V42": "upstream-defect",
     "V43": "sandbox",
     "V44": "sandbox",
@@ -104,6 +107,10 @@
     "V113": "upstream-defect",
     "V114": "sandbox",
     "V115": "sandbox",
-    "V116": "upstream-defect"
+    "V116": "upstream-defect",
+    "V129": "upstream-defect",
+    "V130": "kernel-divergence",
+    "V131": "kernel-divergence",
+    "V132": "upstream-defect"
   }
 }

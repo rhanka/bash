@@ -1,4 +1,4 @@
-// L6a-1 parity replay (declare/typeset, local) + direct Group D assertions (V32, V34–V38).
+// L6a-1 parity replay (declare/typeset, local) + direct Group D assertions (V32, V34-V38 narrowed, V129-V132).
 // readonly/export L6a semantics move to the L6a-1b follow-up patch (tmp/readonly-export-followup.patch);
 // the declare -g hidden-global update (V31) and declaration caps (V33) move to tmp/declare-g-caps-followup.patch.
 import assert from "node:assert/strict";
@@ -45,16 +45,27 @@ test("l6a/05b-assoc-decl-subscript (V36): associative declaration subscripts kee
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["kk:vv|none\napp:vvtail\nn:nv\nidx:iv\nisum:3\n", "", 0]);
 });
 
-test("l6a/02-declare-print-arrays-filters (V37 retired): declare -p formats, bare -a/-A list arrays", async () => {
+test("l6a/02-declare-print-arrays-filters (V37 narrowed): declare -p formats, bare -a/-A list arrays", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "declare -a pi=([0]=a [5]='b c'); echo \"pi:${pi[0]}|${pi[5]}\"; declare -p pi; echo \"p:$?\"; declare -a; echo \"a:$?\"; declare -A; echo \"A:$?\"",
   );
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["pi:a|b c\ndeclare -a pi=([0]=\"a\" [5]=\"b c\")\np:0\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -a pi=([0]=\"a\" [5]=\"b c\")\na:0\nA:0\n", "", 0]);
 });
 
-test("l6a/01-declare-print-scalars (V38 retired): bare declare lists scalars", async () => {
+test("l6a/01-declare-print-scalars (V38 narrowed): bare declare lists scalars", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec("s1=x; declare > /f; grep -c '^s1=x$' /f; echo \"d:$?|$s1\"");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\nd:0|x\n", "", 0]);
+});
+
+test("declare listings in the default shell (B5, V38 narrowed, V41 printed form)", async () => {
+  assert.deepEqual(await run("declare -p BASHOPTS SHELLOPTS; echo s:$?"), [
+    "declare -r BASHOPTS=\"globskipdots\"\ndeclare -r SHELLOPTS=\"braceexpand:hashall:interactive-comments\"\ns:0\n", "", 0,
+  ]);
+  assert.deepEqual(await run("readonly r1=plain; readonly"), [
+    "declare -r BASHOPTS=\"globskipdots\"\ndeclare -r SHELLOPTS=\"braceexpand:hashall:interactive-comments\"\ndeclare -r r1=\"plain\"\n", "", 0,
+  ]);
+  assert.deepEqual(await run("export x=1; export -n x; export -p; declare -p x; echo \"v:$x\""), ["declare -- x=\"1\"\nv:1\n", "", 0]);
+  assert.deepEqual(await run("declare u1; f(){ local lu; declare -p u1 lu; }; f"), ["declare -- u1\ndeclare -- lu\n", "", 0]);
 });
 
 test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subscript rejected", async () => {
@@ -73,7 +84,7 @@ test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subsc
 
 const run = (script) => new Bash({ executionLimitProfile: "normal" }).exec(script).then((r) => [r.stdout, r.stderr, r.exitCode]);
 
-test("l6a/13-unset-scoping-cells-tempenv (V37): declare -p half deferred, scoping steps strict", async () => {
+test("l6a/13-unset-scoping-cells-tempenv (V37 narrowed): scoping steps strict", async () => {
   assert.deepEqual(await run('x=global; f(){ local x=loc; unset x; echo "in:[${x-u}]"; }; f; echo "out:$x"'), ["in:[u]\nout:global\n", "", 0]);
   assert.deepEqual(await run('x=global; g(){ unset x; }; f(){ local x=loc; g; echo "in:$x"; }; f; echo "out:$x"'), ["in:global\nout:global\n", "", 0]);
   assert.deepEqual(await run('x=g; h(){ unset x; }; m(){ local x=m; h; echo "m:$x"; }; top(){ local x=t; m; echo "t:$x"; }; top'), ["m:t\nt:t\n", "", 0]);
