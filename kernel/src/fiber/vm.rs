@@ -607,6 +607,12 @@ pub(super) struct Simple {
     dispatch_ready: bool,
     /// A `declare`-family operand failed: the status stays across later substitutions.
     decl_exit: i32,
+    /// Start index in `args` of the listing word being expanded (`usize::MAX`: none in flight).
+    print_base: usize,
+    /// A listing operand field was already processed (an all-empty expansion lists everything).
+    print_seen: bool,
+    /// A listing operand word was already completed (trailing option words are ignored).
+    print_beyond: bool,
     /// Fields of the array-literal elements expanded so far (`Some`: holds a substitution).
     arr_vals: KVec<Option<KVec<KBytes>>>,
     pub(super) path: PathSearch,
@@ -1083,6 +1089,9 @@ impl Fiber {
                         last_arg: KBytes::new_in(&self.live),
                         dispatch_ready: false,
                         decl_exit: 0,
+                        print_base: usize::MAX,
+                        print_seen: false,
+                        print_beyond: false,
                         arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
@@ -2120,7 +2129,7 @@ impl Fiber {
         }
         if !s.alias_pending {
             if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
-                return self.simple_literal_assign(ast, builtin, scmd, s);
+                return self.simple_literal_assign(ast, program, builtin, scmd, s);
             }
         }
 
@@ -2276,7 +2285,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn simple_literal_assign(&mut self, ast: &Ast, builtin: &[u8], scmd: SimpleCmd, s: &mut Simple) -> Result<Option<Flow>, Fail> {
+    fn simple_literal_assign(&mut self, ast: &Ast, program: &Program, builtin: &[u8], scmd: SimpleCmd, s: &mut Simple) -> Result<Option<Flow>, Fail> {
         if !s.name_done {
             self.restore_after_command(s)?; s.name_done = true;
             if !scmd.redirs.is_empty() { self.vm.redir_req = Some((scmd.redirs, RedirPolicy::Scoped)); return Ok(None); }
@@ -2284,7 +2293,7 @@ impl Fiber {
         if self.opts.xtrace && !s.trace.done && !self.trace_assign_cmd(ast, builtin, &ast.word_lists[scmd.args.range()], s)? { return Ok(None); }
         if self.opts.posix && matches!(builtin, b"export" | b"readonly") { self.cancel_prefix_restore(); }
         self.start_builtin_io(builtin)?;
-        let done = self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s).inspect_err(|_| { self.finish_cmd_io(1); })?;
+        let done = self.exec_assign_builtin(ast, program, builtin, &ast.word_lists[scmd.args.range()], s).inspect_err(|_| { self.finish_cmd_io(1); })?;
         if !done { if self.finish_cmd_io(0) != 0 && s.decl_exit == 0 { s.decl_exit = 1; } return Ok(None); }
         self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(Flow::Next))
     }
@@ -2761,7 +2770,7 @@ impl Fiber {
     /// `declare`-family operands, expanded one at a time; `false` means an operand waits on a
     /// substitution (resumed at `s.arg_idx`).
     #[inline(never)]
-    fn exec_assign_builtin(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
+    fn exec_assign_builtin(&mut self, ast: &Ast, program: &Program, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
         if !s.dispatch_ready {
             s.dispatch_ready = true;
             if self.shell.coverage {
@@ -2827,24 +2836,104 @@ impl Fiber {
             return Ok(true);
         }
         if flags.print_mode() != 0 {
-            return self.print_assign_operands(ast, words, s, &flags);
+            return self.print_assign_operands(ast, program, words, s, &flags);
         }
         self.assign_operands(ast, words, s, AssignMode::Decl(kind, &flags))
     }
 
-    /// Runs the operand loop of a `-p`/`-f`/`-F` listing: operands expand as single
-    /// unsplit words (array literals stay literal text); `false` means an operand
-    /// waits on a substitution (resumed by the caller at `s.arg_idx`).
+    /// Runs the operand loop of a `-p`/`-f`/`-F` listing: operands expand like ordinary
+    /// argument words (brace expansion, field splitting, globbing); `false` means an
+    /// operand waits on a substitution (resumed by the caller at `s.arg_idx`). A word
+    /// expanding to no fields leaves no operand, so an all-empty expansion (`declare -p $e`)
+    /// prints the full listing.
     #[inline(never)]
-    fn print_assign_operands(&mut self, ast: &Ast, words: &[WordId], s: &mut Simple, flags: &decl::DeclFlags) -> Result<bool, Fail> {
+    fn print_assign_operands(&mut self, ast: &Ast, program: &Program, words: &[WordId], s: &mut Simple, flags: &decl::DeclFlags) -> Result<bool, Fail> {
         let mode = flags.print_mode();
-        while let Some(&w) = words.get(s.arg_idx) {
-            let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
-            s.arg_idx += 1;
-            self.last_exit = 0;
-            if self.print_operand(mode, item.as_slice())? && s.decl_exit == 0 {
-                s.decl_exit = 1;
+        if !s.print_beyond && !s.print_seen {
+            // A trailing literal option word is validated before any operand prints.
+            for &w in words.iter().skip(s.arg_idx + 1) {
+                if let [WordPart::Literal(lit)] = &ast.parts[ast.words[w.0 as usize].parts.range()] {
+                    let word = ast.bytes(*lit);
+                    if decl::is_trailing_flag(word) {
+                        if let Some((plus, c)) = decl::flag_word_err(word) {
+                            let sign = if plus { b'+' } else { b'-' };
+                            s.decl_exit = 2;
+                            self.diag(&[b"typeset: ", [sign, c].as_slice(), b": invalid option"], 2)?;
+                            self.last_exit = s.decl_exit;
+                            return Ok(true);
+                        }
+                    }
+                }
             }
+        }
+        while let Some(&w) = words.get(s.arg_idx) {
+            if s.print_base == usize::MAX {
+                s.print_base = s.args.len();
+                if !word_has_brace(ast, w) && self.needs_mut(ast, w) && self.splits_at_entry(ast, w) {
+                    self.hit("bash:expansion:word_split")?;
+                }
+            }
+            let base = s.print_base;
+            let done = if word_has_brace(ast, w) {
+                self.brace_job(ast, w, &mut s.brace, &mut s.args)?
+            } else if self.needs_mut(ast, w) {
+                self.fields_src_job(ast, Src::Word(w), &mut s.ev, &mut s.args)?
+            } else {
+                if s.arg.is_none() {
+                    let (split, positional) = self.expander(program).splitting(w);
+                    if split && !positional {
+                        self.hit("bash:expansion:word_split")?;
+                    }
+                    s.arg = Some(Argument::new(&self.expander(program), w, split));
+                }
+                let arg_done = {
+                    let arg = s.arg.as_mut().expect("argument expansion started");
+                    arg.run(&self.expander(program), w, &mut s.delims, &mut s.args)?
+                };
+                if arg_done {
+                    s.arg = None;
+                }
+                arg_done
+            };
+            if !done {
+                return Ok(false);
+            }
+            s.arg_idx += 1;
+            s.print_base = usize::MAX;
+            let beyond = s.print_beyond;
+            s.print_beyond = true;
+            let mut idx = base;
+            while idx < s.args.len() {
+                let pos = idx - base;
+                idx += 1;
+                let (trail, err) = {
+                    let item = &s.args[idx - 1];
+                    let trail = (beyond || s.print_seen || pos > 0) && decl::is_trailing_flag(item.as_slice());
+                    (trail, trail.then(|| decl::flag_word_err(item.as_slice())).flatten())
+                };
+                if trail {
+                    if let Some((plus, c)) = err {
+                        s.args.truncate(base);
+                        s.decl_exit = 2;
+                        let sign = if plus { b'+' } else { b'-' };
+                        self.diag(&[b"typeset: ", [sign, c].as_slice(), b": invalid option"], 2)?;
+                        self.last_exit = s.decl_exit;
+                        return Ok(true);
+                    }
+                    continue;
+                }
+                s.print_seen = true;
+                self.last_exit = 0;
+                let item = &s.args[idx - 1];
+                if self.print_operand(mode, item.as_slice())? && s.decl_exit == 0 {
+                    s.decl_exit = 1;
+                }
+            }
+            s.args.truncate(base);
+        }
+        if !s.print_seen {
+            self.exec_print(flags, &[])?;
+            return Ok(true);
         }
         self.last_exit = s.decl_exit;
         Ok(true)
