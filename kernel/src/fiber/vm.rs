@@ -2818,7 +2818,7 @@ impl Fiber {
                 return Ok(true);
             }
             s.arg_idx = s.arg_idx.max(i);
-            return self.assign_operands(ast, words, s, AssignMode::Legacy(&flags));
+            return self.assign_operands(ast, program, words, s, AssignMode::Legacy(&flags));
         }
         let kind = decl::DeclKind::from_name(builtin).unwrap_or(decl::DeclKind::Declare);
         let mut flag_words: KVec<&[u8]> = KVec::new_in(&self.scratch);
@@ -2847,7 +2847,33 @@ impl Fiber {
         if flags.print_mode() != 0 {
             return self.print_assign_operands(ast, program, words, s, &flags);
         }
-        self.assign_operands(ast, words, s, AssignMode::Decl(kind, &flags))
+        self.assign_operands(ast, program, words, s, AssignMode::Decl(kind, &flags))
+    }
+
+    /// Expands one word as ordinary fields into `s.args`; `false` waits on a substitution.
+    #[inline(never)]
+    fn word_fields_job(&mut self, ast: &Ast, program: &Program, w: WordId, s: &mut Simple) -> Result<bool, Fail> {
+        if word_has_brace(ast, w) {
+            return self.brace_job(ast, w, &mut s.brace, &mut s.args);
+        }
+        if self.needs_mut(ast, w) {
+            return self.fields_src_job(ast, Src::Word(w), &mut s.ev, &mut s.args);
+        }
+        if s.arg.is_none() {
+            let (split, positional) = self.expander(program).splitting(w);
+            if split && !positional {
+                self.hit("bash:expansion:word_split")?;
+            }
+            s.arg = Some(Argument::new(&self.expander(program), w, split));
+        }
+        let arg_done = {
+            let arg = s.arg.as_mut().expect("argument expansion started");
+            arg.run(&self.expander(program), w, &mut s.delims, &mut s.args)?
+        };
+        if arg_done {
+            s.arg = None;
+        }
+        Ok(arg_done)
     }
 
     /// Runs the operand loop of a `-p`/`-f`/`-F` listing: operands expand like ordinary
@@ -2860,28 +2886,7 @@ impl Fiber {
             s.print_base = s.args.len();
         }
         while let Some(&w) = words.get(s.arg_idx) {
-            let done = if word_has_brace(ast, w) {
-                self.brace_job(ast, w, &mut s.brace, &mut s.args)?
-            } else if self.needs_mut(ast, w) {
-                self.fields_src_job(ast, Src::Word(w), &mut s.ev, &mut s.args)?
-            } else {
-                if s.arg.is_none() {
-                    let (split, positional) = self.expander(program).splitting(w);
-                    if split && !positional {
-                        self.hit("bash:expansion:word_split")?;
-                    }
-                    s.arg = Some(Argument::new(&self.expander(program), w, split));
-                }
-                let arg_done = {
-                    let arg = s.arg.as_mut().expect("argument expansion started");
-                    arg.run(&self.expander(program), w, &mut s.delims, &mut s.args)?
-                };
-                if arg_done {
-                    s.arg = None;
-                }
-                arg_done
-            };
-            if !done {
+            if !self.word_fields_job(ast, program, w, s)? {
                 return Ok(false);
             }
             s.arg_idx += 1;
@@ -2900,12 +2905,63 @@ impl Fiber {
     /// (legacy `export`/`readonly` or the declaration kinds); `false` means an operand
     /// waits on a substitution (resumed by the caller at `s.arg_idx`).
     #[inline(never)]
-    fn assign_operands(&mut self, ast: &Ast, words: &[WordId], s: &mut Simple, mode: AssignMode) -> Result<bool, Fail> {
+    fn assign_operands(&mut self, ast: &Ast, program: &Program, words: &[WordId], s: &mut Simple, mode: AssignMode) -> Result<bool, Fail> {
         while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
             let suppress = matches!(mode, AssignMode::Decl(_, f) if f.suppress_array);
             let split = if suppress { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? };
             let Some((name, append, groups)) = split else {
+                // An operand with no assignment shape expands as ordinary fields
+                // (`export $e` vanishes, `$v` splits, `{x,y}=1` braces), each field
+                // then applied on its own. Assignment-shaped words stay scalar, so
+                // `export a=$v` never splits its right-hand side. Under `set -x` the
+                // scalar trace expansion is reused instead (see `take_assign_arg`).
+                if !s.trace.done && !assign_shaped_word(ast, parts) {
+                    if s.print_base == usize::MAX {
+                        s.print_base = s.args.len();
+                    }
+                    if !self.word_fields_job(ast, program, w, s)? {
+                        return Ok(false);
+                    }
+                    let base = s.print_base;
+                    s.print_base = usize::MAX;
+                    let mut stop = false;
+                    for idx in base..s.args.len() {
+                        let item = core::mem::replace(&mut s.args[idx], KBytes::new_in(&self.live));
+                        self.last_exit = 0;
+                        match mode {
+                            AssignMode::Legacy(flags) => {
+                                self.apply_declare_item(&item, flags)?;
+                                if self.last_exit != 0 && s.decl_exit == 0 {
+                                    s.decl_exit = 1;
+                                }
+                                if flags.unexport && self.last_exit != 0 {
+                                    stop = true;
+                                    break;
+                                }
+                            }
+                            AssignMode::Decl(kind, flags) => {
+                                if kind.is_declare() && item.as_slice() == b"--" {
+                                    continue;
+                                }
+                                if self.apply_operand(kind, flags, item.as_slice())? {
+                                    s.decl_exit = 1;
+                                    stop = true;
+                                    break;
+                                }
+                                if self.last_exit != 0 {
+                                    s.decl_exit = self.last_exit;
+                                }
+                            }
+                        }
+                    }
+                    s.args.truncate(base);
+                    s.arg_idx += 1;
+                    if stop {
+                        break;
+                    }
+                    continue;
+                }
                 let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
                 s.arg_idx += 1;
                 match mode {
@@ -3920,6 +3976,17 @@ pub(super) fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
             .filter(|b| matches!(*b, b"declare" | b"typeset" | b"export" | b"readonly" | b"local")),
         _ => None,
     }
+}
+
+/// True when the word starts with a literal assignment head (`name=`, `name+=`,
+/// `name[sub]=`): its right-hand side expands as one scalar, never split.
+fn assign_shaped_word(ast: &Ast, parts: &[WordPart]) -> bool {
+    let Some(WordPart::Literal(first)) = parts.first() else { return false };
+    let fb = ast.bytes(*first);
+    let Some(eq) = fb.iter().position(|&c| c == b'=') else { return false };
+    let lhs = &fb[..eq];
+    let lhs = lhs.strip_suffix(b"+").unwrap_or(lhs);
+    identifier(split_sub(lhs).map_or(lhs, |(base, _)| base))
 }
 
 /// Splits a builtin operand `name=(...)` / `name+=(...)` into its name, the append flag, and

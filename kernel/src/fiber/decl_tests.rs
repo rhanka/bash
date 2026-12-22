@@ -391,6 +391,25 @@ fn declare_p_trailing_option_words() -> Result<(), String> {
 }
 
 #[test]
+fn export_operands_expand_as_fields() -> Result<(), String> {
+    check("export $e; echo s:$?", 0, "s:0\n", "")?;
+    check("export -n $e; echo s:$?", 0, "s:0\n", "")?;
+    check("readonly $e; echo s:$?", 0, "s:0\n", "")?;
+    check("declare $e; echo s:$?", 0, "s:0\n", "")?;
+    check("export {x,y}=1; echo \"s:$?/$x/$y\"; declare -p x y", 0, "s:0/1/1\ndeclare -x x=\"1\"\ndeclare -x y=\"1\"\n", "")?;
+    check("v='x y'; export $v; declare -p x y; echo s:$?", 0, "declare -x x=\"\"\ndeclare -x y=\"\"\ns:0\n", "")?;
+    check("v='x y'; export x=1 y=2; export -n $v; declare -p x y; echo s:$?", 0, "declare -- x=\"1\"\ndeclare -- y=\"2\"\ns:0\n", "")?;
+    check("export $(echo a; echo b); declare -p a b; echo s:$?", 0, "declare -x a=\"\"\ndeclare -x b=\"\"\ns:0\n", "")?;
+    check("declare {p,q}=3; echo \"$p/$q\"", 0, "3/3\n", "")?;
+    check("v='a=1 b=2'; declare $v; echo \"$a/$b\"", 0, "1/2\n", "")?;
+    // Assignment-shaped words stay scalar: the right-hand side never splits, and a
+    // quoted empty operand is still diagnosed.
+    check("v='a b'; export E1=$v; declare -p E1", 0, "declare -x E1=\"a b\"\n", "")?;
+    check("e=; declare a=$e; declare -p a", 0, "declare -- a=\"\"\n", "")?;
+    check("export \"\"; echo s:$?", 0, "s:1\n", "bash: export: `': not a valid identifier\n")
+}
+
+#[test]
 fn declare_p_xtrace_expands_operands_once() -> Result<(), String> {
     check(
         "set -x; i=0; a0=1; a1=2; declare -p a$((i++)); echo $i",
