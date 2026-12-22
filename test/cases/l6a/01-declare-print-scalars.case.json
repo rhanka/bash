@@ -1,6 +1,6 @@
 {
   "id": "l6a/01-declare-print-scalars",
-  "title": "declare scalar flags and declared-unset with local probe (bare listings deferred, V38)",
+  "title": "declare scalar flags and declared-unset with local probe (interim form; final steps pending V37/V41)",
   "tags": ["l6a-1"],
   "steps": [
     {

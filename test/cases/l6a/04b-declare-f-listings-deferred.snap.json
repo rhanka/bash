@@ -1,6 +1,6 @@
 {
   "case": "l6a/04b-declare-f-listings-deferred",
-  "caseHash": "249dd73447154891255032c6f12d7c75656773b518f78dce41f347583410f79c",
+  "caseHash": "9ca1ca8175062ca5556b4ad24abc752b7fd158d99d6de67adb227fc417535f7b",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"

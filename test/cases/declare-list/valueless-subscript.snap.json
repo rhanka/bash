@@ -1,0 +1,47 @@
+{
+  "case": "declare-list/valueless-subscript",
+  "caseHash": "302d12c410cbc02a183cec29b39175da3eaa79f78ec762d4ead48fd18567b523",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "bash: typeset: `a[0]': not a valid identifier\nbash: declare: a: not found\nbash: typeset: `b[1]': not a valid identifier\nbash: export: `c[2]': not a valid identifier\n",
+      "stdout": "s:1\np:1\nt:1\nu:1\nv:0\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "bash: typeset: `e[0]': not a valid identifier\nbash: typeset: `m[k]': not a valid identifier\n",
+      "stdout": "a:1\nb:0\ndeclare -a e=([0]=\"\")\nc:1\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "bash: local: `a[0]': not a valid identifier\n",
+      "stdout": "s:1\nt:v\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "ex": "1",
+        "ro": "2",
+        "y": "3"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -x ex=\"1\"\n---\ndeclare -r ro=\"2\"\n---\na:0\n"
+    }
+  ]
+}

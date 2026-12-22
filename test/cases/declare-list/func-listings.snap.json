@@ -1,0 +1,36 @@
+{
+  "case": "declare-list/func-listings",
+  "caseHash": "3bfb22c406a8b79691b97d667100c316586a2e96ff43f3b29ac536c676c852d9",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "f ()\n{\n    # function body\n}\ng ()\n{\n    # function body\n}\ns:0\ndeclare -f f\ndeclare -f g\nt:0\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "a:0\nb:1\nf\nc:1\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -f alpha\ndeclare -f zeta\n---\ndeclare -f alpha\ndeclare -f zeta\n"
+    }
+  ]
+}
