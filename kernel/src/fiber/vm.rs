@@ -2830,6 +2830,9 @@ impl Fiber {
             }
         }
         let (flags, consumed) = decl::parse_flag_words(kind, flag_words.as_slice());
+        if flags.err.is_some() && self.opts.xtrace && !s.trace.done && !self.trace_simple_cmd(s)? {
+            return Ok(false);
+        }
         if self.decl_precheck(kind, &flags, &mut s.decl_exit)? {
             return Ok(true);
         }
@@ -2884,6 +2887,9 @@ impl Fiber {
             s.arg_idx += 1;
         }
         let base = s.print_base;
+        if self.opts.xtrace && !s.trace.done && !self.trace_simple_cmd(s)? {
+            return Ok(false);
+        }
         s.print_base = usize::MAX;
         self.exec_print(flags, &s.args[base..])?;
         s.args.truncate(base);

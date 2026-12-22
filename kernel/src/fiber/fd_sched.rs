@@ -211,7 +211,28 @@ impl Fiber {
 
     #[inline(never)]
     pub(super) fn trace_assign_cmd(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
-        while let Some(&w) = words.get(s.args.len()) {
+        if s.name.is_some() {
+            return Ok(true);
+        }
+        // A `-p`/`-f`/`-F` listing expands its operands as fields, not scalars: expand
+        // only the flag words here and let `print_assign_operands` trace the shared
+        // field expansion, so substitutions and arithmetic run exactly once.
+        let mut limit = words.len();
+        if matches!(builtin, b"declare" | b"typeset") {
+            let mut flag_words: KVec<&[u8]> = KVec::new_in(&self.scratch);
+            for &w in words {
+                match &ast.parts[ast.words[w.0 as usize].parts.range()] {
+                    [WordPart::Literal(lit)] => flag_words.try_push(ast.bytes(*lit))?,
+                    _ => break,
+                }
+            }
+            let (lflags, consumed) = super::decl::parse_flag_words(super::decl::DeclKind::Declare, flag_words.as_slice());
+            if lflags.print_mode() != 0 {
+                limit = consumed;
+            }
+        }
+        while s.args.len() < limit {
+            let w = words[s.args.len()];
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
             let has_subst = parts.iter().any(|&p| match p {
                 WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } | WordPart::ArithExpand { .. } => true,
@@ -230,6 +251,9 @@ impl Fiber {
             s.args.try_push(arg)?;
         }
         s.name = Some(bytes_in(builtin, &self.live)?);
+        if limit < words.len() {
+            return Ok(true);
+        }
         self.trace_simple_cmd(s)
     }
 

@@ -391,6 +391,43 @@ fn declare_p_trailing_option_words() -> Result<(), String> {
 }
 
 #[test]
+fn declare_p_xtrace_expands_operands_once() -> Result<(), String> {
+    check(
+        "set -x; i=0; a0=1; a1=2; declare -p a$((i++)); echo $i",
+        0,
+        "declare -- a0=\"1\"\n1\n",
+        "+ i=0\n+ a0=1\n+ a1=2\n+ declare -p a0\n+ echo 1\n",
+    )?;
+    check(
+        "set -x; a=1; b=2; declare -p {a,b}; set +x",
+        0,
+        "declare -- a=\"1\"\ndeclare -- b=\"2\"\n",
+        "+ a=1\n+ b=2\n+ declare -p a b\n+ set +x\n",
+    )?;
+    check(
+        "set -x; v='a b'; a=1; b=2; declare -p $v; set +x",
+        0,
+        "declare -- a=\"1\"\ndeclare -- b=\"2\"\n",
+        "+ v=a b\n+ a=1\n+ b=2\n+ declare -p a b\n+ set +x\n",
+    )?;
+    check(
+        "PS4='$(echo pfx) '; set -x; i=0; a0=1; declare -p a$((i++)); set +x; echo $i",
+        0,
+        "declare -- a0=\"1\"\n1\n",
+        "pfx i=0\npfx a0=1\npfx declare -p a0\npfx set +x\n",
+    )?;
+    let (res, o, e) = run("set -x; a=1; declare -p $(echo a; echo n >> /f); set +x; cat /f")?;
+    if (res.exit, o.as_str()) != (0, "declare -- a=\"1\"\nn\n") || !e.contains("+ declare -p a\n") {
+        return Err(format!("xtrace subst listing => exit {} out {o:?} err {e:?}", res.exit));
+    }
+    let (res, o, e) = run("set -x; f(){ :; }; declare -F $(echo f; echo n >> /f); set +x; cat /f")?;
+    if (res.exit, o.as_str()) != (0, "f\nn\n") || !e.contains("+ declare -F f\n") {
+        return Err(format!("xtrace subst -F listing => exit {} out {o:?} err {e:?}", res.exit));
+    }
+    Ok(())
+}
+
+#[test]
 fn unset_clears_declared_unset_state() -> Result<(), String> {
     // V129 top-level half: a top-level `unset` clears the declared-unset state here
     // (GNU form); just-bash 3.6.0 still lists the name afterwards.
