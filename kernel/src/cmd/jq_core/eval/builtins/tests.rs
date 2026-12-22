@@ -146,5 +146,17 @@ fn fuel_invariance_and_limits() -> T {
     if !matches!(rep_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxJqIterations", .. }))) {
         return Err("expected maxJqIterations limit on repeat".into());
     }
+    let depth_lim = render_all(b"[range(200)|0] as $p|fromstream([$p,1])", b"null", 0, &[("maxQueryDepth", 100)]);
+    if !matches!(depth_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))) {
+        return Err("expected maxQueryDepth limit on fromstream path".into());
+    }
+    let depth_lim2 = render_all(b"[range(200)|0] as $p|fromstream([[],1],[$p,1])", b"null", 0, &[("maxQueryDepth", 100)]);
+    if !matches!(depth_lim2, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))) {
+        return Err("expected maxQueryDepth limit on later fromstream path".into());
+    }
+    let work_lim = render_all(b"[range(200)|0] as $p|fromstream((range(20)|[$p,1]))", b"null", 0, &[("maxWorkUnits", 1000)]);
+    if !matches!(work_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) {
+        return Err("expected maxWorkUnits limit on fromstream paths".into());
+    }
     Ok(())
 }
