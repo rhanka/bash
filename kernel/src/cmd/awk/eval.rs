@@ -1,8 +1,10 @@
 //! AWK scalar values, record state, FS splitting, regex ops, and rule execution.
+#[path = "builtins.rs"]
+mod builtins;
 use super::regex;
 use crate::cmd::VfsAccess;
 use super::{
-    pack_u64, push_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program,
+    pack_u64, raw_limit, unpack_u64, AssignOp, BinOp, Expr, Fail, LValue, Pat, Program,
     Res, SigKind, Stmt, UnOp, VAR_ARGC, VAR_ARGV, VAR_ENVIRON, VAR_FILENAME, VAR_FNR, VAR_FS,
     VAR_NF, VAR_NR, VAR_OFMT, VAR_OFS, VAR_ORS, VAR_RLENGTH, VAR_RSTART,
 };
@@ -164,7 +166,7 @@ enum Task {
     AssignVar(AssignOp, u32), AssignFieldRhs(AssignOp, u32), AssignFieldVal(AssignOp),
     AssignArrRhs(AssignOp, u32, u32), AssignArrApply(AssignOp, u32),
     IncField(bool, bool), IncArr(u32, bool, bool),
-    Args(u32, u16), Call(u32, u32, u16),
+    Args(u32, u16), Call(u32, u32, u16), Builtin(u8, u32, u16),
     GetlineSrc(u32, bool),
     GetlineResume(u32, u32),
 }
@@ -514,14 +516,10 @@ impl State {
         Ok(())
     }
     fn set_oob_err(&mut self) -> Res<()> {
-        let (mut count, mut i, s) = (1u64, 0usize, self.rec0.as_slice());
-        while i < s.len() { let (cp, len) = next_utf8_recovery(&s[i..]); count += if cp > 0xffff { 2 } else { 1 }; i += len; }
-        self.err_msg.clear();
-        self.err_msg.try_extend_from_slice(b"awk: start index out of bounds: ").map_err(Fail::Mem)?;
-        push_u64(&mut self.err_msg, count)?;
-        self.err_msg.try_push(b'\n').map_err(Fail::Mem)?;
-        self.err_code = 2;
-        Ok(())
+        let s = core::mem::replace(&mut self.rec0, KBytes::new_in(&self.budget));
+        let r = builtins::set_oob_for(self, s.as_slice());
+        self.rec0 = s;
+        r
     }
     fn split_fields(&mut self, prog: &Program, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         self.fields.clear();
@@ -591,14 +589,14 @@ impl State {
     }
     fn read_field(&self, idx: f64) -> Val {
         let t = f64_trunc(idx);
-        if t.is_nan() || t < 0.0 { return Val::Uninit; }
+        if t.is_nan() || idx < 0.0 { return Val::Uninit; }
         if t == 0.0 { return Val::Rec(0, self.rec0.len() as u32); }
         if t > (usize::MAX as f64) { return Val::Uninit; }
         match self.fields.get((t as usize) - 1) { Some(&p) => { let (s, e) = unpack_u64(p); Val::Rec(s, e) } None => Val::Uninit }
     }
     fn write_field(&mut self, prog: &Program, idx: f64, val: Val, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let t = f64_trunc(idx);
-        if t.is_nan() || t < 0.0 { return Ok(()); }
+        if t.is_nan() || idx < 0.0 { return Ok(()); }
         self.tmp_a.clear();
         if let Some(xs) = raw_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), val) {
             self.tmp_a.try_extend_from_slice(xs).map_err(Fail::Mem)?;
@@ -1431,22 +1429,24 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
             (Task::GetlineSrc(dest, pipe), src)
         }
         Expr::Call(vid, pstart, pcount) => {
-                st.hit(Cov::Call as u8)?;
+            st.hit(Cov::Call as u8)?;
             // The core reserved names resolve ahead of any user definition.
-            let name = var_name(st.prog, vid);
-            if name.is_some_and(|n| n == b"system" || n == b"systime" || n == b"strftime" || n == b"mktime") {
-                let r = stub_error(&mut st.st, st.prog, vid); st.res(r)?;
-                return st.push_v(vals, Val::Uninit);
-            }
-            if name.is_some_and(|n| matches!(n, b"length"|b"substr"|b"index"|b"split"|b"match"|b"sub"|b"gsub"|b"gensub"|b"tolower"|b"toupper"|b"sprintf"|b"int"|b"sqrt"|b"exp"|b"log"|b"sin"|b"cos"|b"atan2"|b"rand"|b"srand"|b"close"|b"fflush")) {
-                return call_builtin(st, vals, tasks, vid, pstart, pcount);
+            if let Some(n) = var_name(st.prog, vid) {
+                if builtins::is_stub_builtin(n) {
+                    let r = stub_error(&mut st.st, st.prog, vid); st.res(r)?;
+                    return st.push_v(vals, Val::Uninit);
+                }
+                if let Some(bid) = builtins::builtin_id(n) {
+                    return builtins::push_builtin_args(st, tasks, bid, pstart, pcount);
+                }
+                if n == b"close" || n == b"fflush" { return st.push_v(vals, Val::Num(0.0)); }
             }
             let mut hit = None;
             for i in 0..st.prog.funcs.len() {
                 let f = st.prog.funcs.as_slice()[i];
                 if f.name == vid { hit = Some((i as u32, f)); }
             }
-            let Some((fi, f)) = hit else { return call_builtin(st, vals, tasks, vid, pstart, pcount) };
+            let Some((fi, f)) = hit else { return st.push_v(vals, Val::Uninit); };
             // Extra actuals are never evaluated, so only the bound ones are pushed.
             let n = if u32::from(pcount) < f.pcount { pcount } else { f.pcount as u16 };
             st.push_t(tasks, Task::Call(fi, pstart, n))?;
@@ -1460,15 +1460,6 @@ fn eval_push(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, id:
 fn var_name<'a>(prog: &'a Program, vid: u32) -> Option<&'a [u8]> {
     let ix = (vid as usize).checked_sub(super::BUILTIN_VARS.len())?;
     prog.vars.get(ix).map(|k| k.as_slice())
-}
-
-/// Calls that are neither user functions nor core reserved names: `close` and
-/// `fflush` return 0, and anything else returns empty, none evaluating arguments.
-fn call_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, _tasks: &mut KVec<Task>, vid: u32, _pstart: u32, _pcount: u16) -> ERes<()> {
-    if var_name(st.prog, vid).is_some_and(|n| n == b"close" || n == b"fflush") {
-        return st.push_v(vals, Val::Num(0.0));
-    }
-    st.push_v(vals, Val::Uninit)
 }
 
 /// `awk: function 'NAME()' is not implemented`, or the dedicated `system()` refusal.
@@ -1766,6 +1757,7 @@ fn eval_loop(st: &mut Ctx<'_>, vals: &mut KVec<Val>, tasks: &mut KVec<Task>, bas
                 call_user(st, fi, start, n)?;
                 return Ok(None);
             }
+            Task::Builtin(bid, pstart, pcount) => builtins::eval_builtin(st, vals, bid, pstart, pcount)?,
             Task::Eval(id) => eval_push(st, vals, tasks, id)?,
             Task::FieldRead => { let n = st.pop_num(vals)?; st.push_v(vals, st.read_field(n))?; }
             Task::Unary(UnOp::Not) => { let b = !st.pop_bool(vals)?; st.push_bool(vals, b)?; }

@@ -1,0 +1,525 @@
+//! AWK string and regex builtins matching `just-bash 3.6.0` semantics.
+use super::super::super::support::{fmt_u64, push_cp_utf8, utf8::{is_case_ignorable, is_cased}};
+use super::super::{push_u64, Expr, Fail, Res, VAR_FS, VAR_RLENGTH, VAR_RSTART};
+use super::{cached_regex, check_str, is_js_space, to_num, val_slice, Ctx, ERes, Runner, State, Task, Val};
+use crate::mem::{Budget, KBytes, KVec};
+use crate::num::{f64_trunc, next_utf8_recovery, parse_f64_prefix};
+use crate::regex::{Captures, MatchError, Span};
+
+pub(super) const B_LEN: u8 = 0;
+pub(super) const B_SUBSTR: u8 = 1;
+pub(super) const B_INDEX: u8 = 2;
+pub(super) const B_SPLIT: u8 = 3;
+pub(super) const B_MATCH: u8 = 4;
+pub(super) const B_SUB: u8 = 5;
+pub(super) const B_GSUB: u8 = 6;
+pub(super) const B_GENSUB: u8 = 7;
+pub(super) const B_LOWER: u8 = 8;
+pub(super) const B_UPPER: u8 = 9;
+
+pub(super) fn builtin_id(name: &[u8]) -> Option<u8> {
+    Some(match name {
+        b"length" => B_LEN, b"substr" => B_SUBSTR, b"index" => B_INDEX,
+        b"split" => B_SPLIT, b"match" => B_MATCH, b"sub" => B_SUB,
+        b"gsub" => B_GSUB, b"gensub" => B_GENSUB, b"tolower" => B_LOWER,
+        b"toupper" => B_UPPER, _ => return None,
+    })
+}
+
+pub(super) fn is_stub_builtin(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"system" | b"systime" | b"strftime" | b"mktime"
+            | b"sprintf" | b"int" | b"sqrt" | b"exp" | b"log"
+            | b"sin" | b"cos" | b"atan2" | b"rand" | b"srand"
+    )
+}
+
+pub(super) fn utf16_len(s: &[u8]) -> u64 {
+    let (mut n, mut i) = (0u64, 0usize);
+    while i < s.len() {
+        let (cp, len) = next_utf8_recovery(&s[i..]);
+        n += if cp > 0xffff { 2 } else { 1 };
+        i += len;
+    }
+    n
+}
+
+#[inline(never)]
+fn substr_utf16(s: &[u8], start: f64, len: Option<f64>, out: &mut KBytes) -> Res<()> {
+    out.clear();
+    let t = f64_trunc(start);
+    let s0 = if t.is_nan() || t < 1.0 { 0 } else if t > usize::MAX as f64 { return Ok(()); } else { (t as usize) - 1 };
+    let e0 = match len {
+        None => usize::MAX,
+        Some(l) => {
+            let tl = f64_trunc(l);
+            if tl.is_nan() || tl <= 0.0 { return Ok(()); }
+            if tl > usize::MAX as f64 { usize::MAX } else { s0.saturating_add(tl as usize) }
+        }
+    };
+    let (mut u, mut i) = (0usize, 0usize);
+    while i < s.len() && u < e0 {
+        let (cp, step) = next_utf8_recovery(&s[i..]);
+        let next_u = u + if cp > 0xffff { 2 } else { 1 };
+        if next_u > s0 {
+            if u >= s0 && next_u <= e0 {
+                out.try_extend_from_slice(&s[i..i + step]).map_err(Fail::Mem)?;
+            } else {
+                push_cp_utf8(out, 0xfffd).map_err(Fail::Mem)?;
+            }
+        }
+        u = next_u;
+        i += step;
+    }
+    Ok(())
+}
+
+/// Linear (KMP) search for a non-empty `pat` from `start`, one work unit per 64 bytes. `borders`
+/// starts empty and keeps the pattern's border table across calls.
+#[inline(never)]
+fn find_from(hay: &[u8], start: usize, pat: &[u8], borders: &mut KVec<u32>, runner: &mut dyn Runner) -> Res<Option<usize>> {
+    if pat.len() > hay.len() - start { return Ok(None); }
+    let step = |mut k: usize, c: u8, t: &[u32]| {
+        while k > 0 && pat[k] != c { k = t[k - 1] as usize; }
+        if pat[k] == c { k + 1 } else { 0 }
+    };
+    let mut k = 0usize;
+    for i in borders.len()..pat.len() {
+        if i & 63 == 63 { runner.work(1)?; }
+        if i > 0 { k = step(k, pat[i], borders.as_slice()); }
+        borders.try_push(k as u32).map_err(Fail::Mem)?;
+    }
+    k = 0;
+    for i in start..hay.len() {
+        if i & 63 == 63 { runner.work(1)?; }
+        k = step(k, hay[i], borders.as_slice());
+        if k == pat.len() { return Ok(Some(i + 1 - k)); }
+    }
+    Ok(None)
+}
+
+#[inline(never)]
+fn convert_case(s: &[u8], upper: bool, max_str: u64, budget: &Budget, out: &mut KBytes, runner: &mut dyn Runner) -> Res<()> {
+    out.clear();
+    let (mut i, mut cased) = (0usize, false);
+    while i < s.len() {
+        if i & 255 == 0 && i > 0 { runner.work(1)?; }
+        let (cp, step) = next_utf8_recovery(&s[i..]);
+        i += step;
+        let Some(c) = char::from_u32(cp) else { cased = false; push_cp_utf8(out, 0xfffd).map_err(Fail::Mem)?; continue; };
+        // Final_Sigma, as in `uniq -i`: a cased letter before, none after, case-ignorable ones skipped.
+        let (mut fin, mut j) = (!upper && cased && c == 'Σ', i);
+        while fin && j < s.len() {
+            let (d, n) = next_utf8_recovery(&s[j..]);
+            let d = char::from_u32(d).unwrap_or('\u{fffd}');
+            if !is_case_ignorable(d) { fin = !is_cased(d); break; }
+            j += n;
+        }
+        if !upper && !is_case_ignorable(c) { cased = is_cased(c); }
+        if upper {
+            for ch in c.to_uppercase() { push_cp_utf8(out, ch as u32).map_err(Fail::Mem)?; }
+        } else {
+            for ch in c.to_lowercase() { push_cp_utf8(out, if fin { 0x3c2 } else { ch as u32 }).map_err(Fail::Mem)?; }
+        }
+        check_str(out.len(), max_str, budget)?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn rx_err(werr: Option<Fail>, e: MatchError) -> Fail {
+    werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })
+}
+
+#[inline(never)]
+pub(super) fn set_oob_for(st: &mut State, s: &[u8]) -> Res<()> {
+    st.err_msg.clear();
+    st.err_msg.try_extend_from_slice(b"awk: start index out of bounds: ").map_err(Fail::Mem)?;
+    push_u64(&mut st.err_msg, utf16_len(s) + 1)?;
+    st.err_msg.try_push(b'\n').map_err(Fail::Mem)?;
+    st.err_code = 2;
+    Ok(())
+}
+
+#[inline(never)]
+fn clear_arr(st: &mut State, aid: u32, runner: &mut dyn Runner) -> Res<()> {
+    let mut n = 0u32;
+    loop {
+        let head = st.arr_heads[aid as usize];
+        if head == u32::MAX { return Ok(()); }
+        if n & 63 == 0 && n > 0 { runner.work(1)?; }
+        st.arr_remove(head);
+        n += 1;
+    }
+}
+
+fn push_arr_elem(st: &mut State, aid: u32, idx: u64, val: &[u8]) -> Res<()> {
+    let mut nb = [0u8; 20];
+    let key = fmt_u64(idx, &mut nb);
+    let sid = st.alloc_slot(val)?;
+    let r = st.arr_put(aid, key, Val::Str(sid), true);
+    st.free_slot(sid);
+    r
+}
+
+#[inline(never)]
+fn do_split(st: &mut State, aid: u32, hay: &[u8], sep: &[u8], is_re: bool, runner: &mut dyn Runner) -> Res<f64> {
+    clear_arr(st, aid, runner)?;
+    let mut count = 0u64;
+    if is_re {
+        let b = st.budget.clone();
+        if cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, sep, &b)?.is_none() {
+            push_arr_elem(st, aid, 1, hay)?;
+            return Ok(1.0);
+        }
+        let mut re_slot = core::mem::replace(&mut st.dyn_re, KVec::new_in(&b));
+        let mut r = Ok(0.0);
+        if let Some(re) = re_slot.get_mut(0) {
+            let (mut last_end, mut search_at, mut werr) = (0usize, 0usize, None);
+            r = (|| -> Res<f64> {
+                loop {
+                    if search_at > hay.len() { set_oob_for(st, hay)?; return Ok(0.0); }
+                    let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+                    match re.find_at(hay, search_at, &b, &mut fwork) {
+                        Err(e) => return Err(rx_err(werr, e)),
+                        Ok(None) => { count += 1; push_arr_elem(st, aid, count, &hay[last_end..])?; return Ok(count as f64); }
+                        Ok(Some(sp)) => {
+                            search_at = if sp.end > sp.start { sp.end }
+                                else if sp.end == hay.len() { hay.len() + 1 }
+                                else { sp.end + next_utf8_recovery(&hay[sp.end..]).1 };
+                            count += 1; push_arr_elem(st, aid, count, &hay[last_end..sp.start])?;
+                            last_end = sp.end;
+                        }
+                    }
+                }
+            })();
+        }
+        st.dyn_re = re_slot;
+        return r;
+    }
+    if sep.is_empty() {
+        let mut i = 0usize;
+        while i < hay.len() {
+            if i & 63 == 0 && i > 0 { runner.work(1)?; }
+            let (cp, step) = next_utf8_recovery(&hay[i..]);
+            if cp > 0xffff {
+                count += 1; push_arr_elem(st, aid, count, "\u{fffd}".as_bytes())?;
+                count += 1; push_arr_elem(st, aid, count, "\u{fffd}".as_bytes())?;
+            } else {
+                let slice = if char::from_u32(cp).is_some() { &hay[i..i + step] } else { "\u{fffd}".as_bytes() };
+                count += 1; push_arr_elem(st, aid, count, slice)?;
+            }
+            i += step;
+        }
+        return Ok(count as f64);
+    }
+    if sep == b" " {
+        let (mut i, mut start) = (0usize, 0usize);
+        while i < hay.len() {
+            if i & 255 == 0 && i > 0 { runner.work(1)?; }
+            let (cp, step) = if hay[i] < 0x80 { (hay[i] as u32, 1) } else { next_utf8_recovery(&hay[i..]) };
+            if is_js_space(cp) {
+                count += 1; push_arr_elem(st, aid, count, &hay[start..i])?;
+                while i < hay.len() {
+                    let (cp2, st2) = if hay[i] < 0x80 { (hay[i] as u32, 1) } else { next_utf8_recovery(&hay[i..]) };
+                    if !is_js_space(cp2) { break; }
+                    i += st2;
+                }
+                start = i;
+            } else {
+                i += step;
+            }
+        }
+        count += 1; push_arr_elem(st, aid, count, &hay[start..])?;
+        return Ok(count as f64);
+    }
+    let (mut start, mut borders) = (0usize, KVec::new_in(&st.budget));
+    while let Some(pos) = find_from(hay, start, sep, &mut borders, runner)? {
+        if count & 63 == 0 && count > 0 { runner.work(1)?; }
+        count += 1; push_arr_elem(st, aid, count, &hay[start..pos])?;
+        start = pos + sep.len();
+    }
+    count += 1; push_arr_elem(st, aid, count, &hay[start..])?;
+    Ok(count as f64)
+}
+
+#[inline(never)]
+fn do_match(st: &mut State, hay: &[u8], pat: &[u8], runner: &mut dyn Runner) -> Res<f64> {
+    let b = st.budget.clone();
+    let mut werr = None;
+    let found = match cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, pat, &b)? {
+        Some(re) => {
+            let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+            re.find_at(hay, 0, &b, &mut fwork).map_err(|e| rx_err(werr, e))?
+        }
+        None => None,
+    };
+    let (rs, rl) = match found {
+        Some(sp) => ((1 + utf16_len(&hay[..sp.start])) as f64, utf16_len(&hay[sp.start..sp.end]) as f64),
+        None => (0.0, -1.0),
+    };
+    let o0 = st.vars[VAR_RSTART]; st.vars[VAR_RSTART] = Val::Num(rs); st.drop_val(o0);
+    let o1 = st.vars[VAR_RLENGTH]; st.vars[VAR_RLENGTH] = Val::Num(rl); st.drop_val(o1);
+    Ok(rs)
+}
+
+#[inline(never)]
+fn expand_repl(repl: &[u8], hay: &[u8], full: Span, caps: Option<&Captures>, max_str: u64, budget: &Budget, out: &mut KBytes) -> Res<()> {
+    let mut i = 0usize;
+    while i < repl.len() {
+        let b = repl[i];
+        if b == b'&' {
+            out.try_extend_from_slice(&hay[full.start..full.end]).map_err(Fail::Mem)?;
+            i += 1;
+        } else if b == b'\\' && i + 1 < repl.len() {
+            let c = repl[i + 1];
+            if caps.is_some() && c.is_ascii_digit() {
+                if let Some(sp) = caps.and_then(|cp| cp.group((c - b'0') as usize)) {
+                    out.try_extend_from_slice(&hay[sp.start..sp.end]).map_err(Fail::Mem)?;
+                }
+            } else {
+                let c = match c { b'n' if caps.is_some() => b'\n', b't' if caps.is_some() => b'\t', _ => c };
+                out.try_push(c).map_err(Fail::Mem)?;
+            }
+            i += 2;
+        } else { out.try_push(b).map_err(Fail::Mem)?; i += 1; }
+        check_str(out.len(), max_str, budget)?;
+    }
+    Ok(())
+}
+
+fn gensub_mode(how: &[u8]) -> i64 {
+    if how == b"g" || how == b"G" { return 0; }
+    match parse_f64_prefix(how).map(f64_trunc) {
+        Some(n) if n < 0.0 => -1,
+        Some(n) if n >= 1.0 => if n > i64::MAX as f64 { i64::MAX } else { n as i64 },
+        _ => 1,
+    }
+}
+
+#[inline(never)]
+fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is_gensub: bool, runner: &mut dyn Runner) -> Res<(KBytes, u64, bool)> {
+    let b = st.budget.clone();
+    let mut out = KBytes::new_in(&b);
+    if mode < 0 { out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0, false)); }
+    let Some(re) = cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, pat, &b)? else {
+        out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0, false));
+    };
+    let (mut search_at, mut last_end, mut mnum, mut count, mut werr) = (0usize, 0usize, 0i64, 0u64, None);
+    let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
+    while search_at <= hay.len() {
+        let full = if is_gensub {
+            match re.captures_at(hay, search_at, &b, &mut fwork) {
+                Err(e) => return Err(rx_err(werr, e)),
+                Ok(None) => break,
+                Ok(Some(c)) => {
+                    let full = c.full();
+                    mnum += 1;
+                    if mode == 0 || mnum == mode {
+                        out.try_extend_from_slice(&hay[last_end..full.start]).map_err(Fail::Mem)?;
+                        expand_repl(repl, hay, full, Some(&c), st.limits.max_str, &b, &mut out)?;
+                        last_end = full.end; count += 1;
+                        if mode != 0 { break; }
+                    }
+                    full
+                }
+            }
+        } else {
+            match re.find_at(hay, search_at, &b, &mut fwork) {
+                Err(e) => return Err(rx_err(werr, e)),
+                Ok(None) => break,
+                Ok(Some(full)) => {
+                    mnum += 1;
+                    if mode == 0 || mnum == mode {
+                        out.try_extend_from_slice(&hay[last_end..full.start]).map_err(Fail::Mem)?;
+                        expand_repl(repl, hay, full, None, st.limits.max_str, &b, &mut out)?;
+                        last_end = full.end; count += 1;
+                        if mode != 0 { break; }
+                    }
+                    full
+                }
+            }
+        };
+        search_at = if full.end > full.start { full.end }
+            else if full.end == hay.len() { break; }
+            else { full.end + next_utf8_recovery(&hay[full.end..]).1 };
+    }
+    out.try_extend_from_slice(&hay[last_end..]).map_err(Fail::Mem)?;
+    check_str(out.len(), st.limits.max_str, &b)?;
+    Ok((out, count, true))
+}
+
+fn need_eval(bid: u8, idx: u16, expr: Expr) -> bool {
+    match bid {
+        B_LEN | B_LOWER | B_UPPER => idx == 0,
+        B_SUBSTR => idx < 3,
+        B_INDEX => idx < 2,
+        B_SPLIT => idx == 0 || (idx == 2 && !matches!(expr, Expr::Regex(_))),
+        B_MATCH => idx == 0 || (idx == 1 && !matches!(expr, Expr::Regex(_))),
+        B_SUB | B_GSUB => (idx == 0 && !matches!(expr, Expr::Regex(_))) || idx == 1,
+        _ => (idx == 0 && !matches!(expr, Expr::Regex(_))) || (1..4).contains(&idx),
+    }
+}
+
+pub(super) fn push_builtin_args(st: &mut Ctx<'_>, tasks: &mut KVec<Task>, bid: u8, pstart: u32, pcount: u16) -> ERes<()> {
+    st.push_t(tasks, Task::Builtin(bid, pstart, pcount))?;
+    for j in (0..pcount.min(4)).rev() {
+        let eid = st.prog.print_args[pstart as usize + j as usize];
+        let expr = st.prog.exprs[eid as usize];
+        if matches!(bid, B_SUB | B_GSUB) && j == 2 {
+            if let Expr::Field(inner) = expr { st.push_t(tasks, Task::Eval(inner))?; }
+            continue;
+        }
+        if need_eval(bid, j, expr) { st.push_t(tasks, Task::Eval(eid))?; }
+    }
+    Ok(())
+}
+
+fn arg_expr(st: &Ctx<'_>, pstart: u32, pcount: u16, idx: u16) -> Option<Expr> {
+    if idx < pcount { st.prog.exprs.get(st.prog.print_args[pstart as usize + idx as usize] as usize).copied() } else { None }
+}
+
+fn copy_val(st: &mut State, strs: &[KBytes], v: Val) -> Res<KBytes> {
+    let mut out = KBytes::new_in(&st.budget);
+    let s = val_slice(st.str_pool.as_slice(), st.rec0.as_slice(), strs, &st.budget, v, &mut st.tmp_a)?;
+    out.try_extend_from_slice(s).map_err(Fail::Mem)?;
+    Ok(out)
+}
+
+fn slot_val(st: &mut State, bytes: &[u8]) -> Res<Val> { Ok(Val::Str(st.alloc_slot(bytes)?)) }
+
+#[inline(never)]
+fn run_sub(
+    st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pcount: u16,
+    e0: Option<Expr>, e2: Option<Expr>, av: &[Val], k: &mut usize,
+) -> Res<Val> {
+    if pcount < 2 { return Ok(Val::Num(0.0)); }
+    let strs = st.prog.strs.as_slice();
+    let tv = if matches!(e0, Some(Expr::Regex(_))) { None } else { let v = av.get(*k).copied(); *k += 1; v };
+    let pat = pat_of(st, e0, tv)?;
+    let rv = av.get(*k).copied().unwrap_or(Val::Uninit); *k += 1;
+    let repl = copy_val(st.st, strs, rv)?;
+    let fidx = if pcount < 3 { Some(0.0) } else if matches!(e2, Some(Expr::Field(_))) {
+        let fv = av.get(*k).copied().unwrap_or(Val::Uninit); *k += 1; Some(to_num(st.st, st.prog, fv))
+    } else { None };
+    let hay = if let Some(Expr::Var(vid)) = e2 {
+        copy_val(st.st, strs, st.st.vars[vid as usize])?
+    } else if let Some(idx) = fidx {
+        copy_val(st.st, strs, st.st.read_field(idx))?
+    } else { return Ok(Val::Num(0.0)); };
+    let mode = if bid == B_GSUB { 0 } else { 1 };
+    let (out, count, re_ok) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
+    // Any field but $0 with a valid pattern writes back even on 0 matches: >= 1 extends NF, < 0 only rebuilds $0.
+    let neg = matches!(fidx, Some(i) if i < 0.0);
+    if count > 0 || (re_ok && (neg || matches!(fidx, Some(i) if i >= 1.0))) {
+        if fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
+        let sv = slot_val(st.st, out.as_slice())?;
+        let nf = Val::Num(st.st.fields.len() as f64);
+        let wr = if neg { st.st.write_var(st.prog, super::VAR_NF, nf) }
+            else if let Some(Expr::Var(vid)) = e2 { st.st.write_var(st.prog, vid as usize, sv) }
+            else { st.st.write_field(st.prog, fidx.unwrap_or(0.0), sv, &mut |u| st.runner.work(u)) };
+        st.st.drop_val(sv);
+        wr?;
+    }
+    Ok(Val::Num(count as f64))
+}
+
+#[inline(never)]
+fn pat_of(cx: &mut Ctx<'_>, e: Option<Expr>, tv: Option<Val>) -> Res<KBytes> {
+    if let Some(Expr::Regex(rid)) = e {
+        let mut out = KBytes::new_in(cx.budget);
+        out.try_extend_from_slice(cx.prog.regexes[rid as usize].as_slice()).map_err(Fail::Mem)?;
+        return Ok(out);
+    }
+    copy_val(cx.st, cx.prog.strs.as_slice(), tv.unwrap_or(Val::Uninit))
+}
+
+#[inline(never)]
+fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pcount: u16, av: &[Val]) -> Res<Val> {
+    let strs = st.prog.strs.as_slice();
+    let (e0, e1, e2) = (arg_expr(st, pstart, pcount, 0), arg_expr(st, pstart, pcount, 1), arg_expr(st, pstart, pcount, 2));
+    let mut k = 0usize;
+    if matches!(bid, B_SUB | B_GSUB) { return run_sub(st, vals, bid, pcount, e0, e2, av, &mut k); }
+    let mut take = || -> Val { let v = av.get(k).copied().unwrap_or(Val::Uninit); k += 1; v };
+    match bid {
+        B_LEN => {
+            let n = if pcount == 0 { utf16_len(st.st.rec0.as_slice()) } else {
+                let s = val_slice(st.st.str_pool.as_slice(), st.st.rec0.as_slice(), strs, st.budget, take(), &mut st.st.tmp_a)?;
+                utf16_len(s)
+            };
+            Ok(Val::Num(n as f64))
+        }
+        B_LOWER | B_UPPER => {
+            if pcount == 0 { return Ok(Val::Uninit); }
+            let hay = copy_val(st.st, strs, take())?;
+            let (max_str, b) = (st.st.limits.max_str, st.budget.clone());
+            let mut out = KBytes::new_in(&b);
+            convert_case(hay.as_slice(), bid == B_UPPER, max_str, &b, &mut out, st.runner)?;
+            slot_val(st.st, out.as_slice())
+        }
+        B_SUBSTR => {
+            if pcount < 2 { return Ok(Val::Uninit); }
+            let hay = copy_val(st.st, strs, take())?;
+            let start = to_num(st.st, st.prog, take());
+            let len = if pcount >= 3 { Some(to_num(st.st, st.prog, take())) } else { None };
+            let mut out = KBytes::new_in(st.budget);
+            substr_utf16(hay.as_slice(), start, len, &mut out)?;
+            slot_val(st.st, out.as_slice())
+        }
+        B_INDEX => {
+            if pcount < 2 { return Ok(Val::Num(0.0)); }
+            let hay = copy_val(st.st, strs, take())?;
+            let needle = copy_val(st.st, strs, take())?;
+            if needle.is_empty() { return Ok(Val::Num(1.0)); }
+            let at = find_from(hay.as_slice(), 0, needle.as_slice(), &mut KVec::new_in(st.budget), st.runner)?;
+            Ok(Val::Num(at.map_or(0.0, |i| (1 + utf16_len(&hay[..i])) as f64)))
+        }
+        B_SPLIT => {
+            if pcount < 2 { return Ok(Val::Num(0.0)); }
+            let hay = copy_val(st.st, strs, take())?;
+            let Some(Expr::Var(vid)) = e1 else { return Ok(Val::Num(0.0)); };
+            let is_re = matches!(e2, Some(Expr::Regex(_)));
+            let sep = if pcount >= 3 {
+                let tv = if is_re { None } else { Some(take()) };
+                pat_of(st, e2, tv)?
+            } else { copy_val(st.st, strs, st.st.vars[VAR_FS])? };
+            let aid = st.st.aid(vid);
+            Ok(Val::Num(do_split(st.st, aid, hay.as_slice(), sep.as_slice(), is_re, st.runner)?))
+        }
+        B_MATCH => {
+            if pcount < 2 { return Ok(Val::Num(0.0)); }
+            let hay = copy_val(st.st, strs, take())?;
+            let tv = if matches!(e1, Some(Expr::Regex(_))) { None } else { Some(take()) };
+            let pat = pat_of(st, e1, tv)?;
+            Ok(Val::Num(do_match(st.st, hay.as_slice(), pat.as_slice(), st.runner)?))
+        }
+        _ => {
+            if pcount < 3 { return Ok(Val::Uninit); }
+            let tv = if matches!(e0, Some(Expr::Regex(_))) { None } else { Some(take()) };
+            let pat = pat_of(st, e0, tv)?;
+            let repl = copy_val(st.st, strs, take())?;
+            let how = copy_val(st.st, strs, take())?;
+            let hay = if pcount >= 4 { copy_val(st.st, strs, take())? } else { copy_val(st.st, strs, st.st.read_field(0.0))? };
+            let (out, _, _) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), gensub_mode(how.as_slice()), true, st.runner)?;
+            slot_val(st.st, out.as_slice())
+        }
+    }
+}
+
+pub(super) fn eval_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pcount: u16) -> ERes<()> {
+    let mut ev = 0usize;
+    for j in 0..pcount.min(4) {
+        if let Some(expr) = arg_expr(st, pstart, pcount, j) {
+            if need_eval(bid, j, expr) || (matches!(bid, B_SUB | B_GSUB) && j == 2 && matches!(expr, Expr::Field(_))) { ev += 1; }
+        }
+    }
+    let mut av = [Val::Uninit; 4];
+    let base = vals.len().saturating_sub(ev);
+    for (i, slot) in av.iter_mut().take(ev).enumerate() { *slot = vals[base + i]; }
+    vals.truncate(base);
+    let r = run_builtin(st, vals, bid, pstart, pcount, &av[..ev]);
+    for &v in &av[..ev] { st.st.drop_val(v); }
+    let out = st.res(r)?;
+    st.push_v(vals, out)
+}

@@ -399,7 +399,7 @@ fn sub_k_pio2(x: (f64, f64), k: i64) -> (f64, f64) {
 }
 
 /// Argument reduction modulo `pi/2` in double-double arithmetic; returns the quadrant and the reduced argument.
-/// The `i64` quadrant count covers `|x| <= 1.4e19`; beyond that a plain `f64` reduction is used (see `V131`).
+/// The `i64` quadrant count covers `|x| <= 1.4e19`; beyond that a plain `f64` reduction is used (see `V144`).
 fn reduce_pio2(x: f64) -> (u32, (f64, f64)) {
     if x.abs() > 1.4e19 {
         let r = x - f64_trunc(x * INV_PIO2) * PIO2_DD.0;
