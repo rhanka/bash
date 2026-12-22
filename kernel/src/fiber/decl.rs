@@ -189,6 +189,17 @@ fn decl_quote(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     Ok(out.try_push(b'\'')?)
 }
 
+/// True for a trailing option word of a listing (`-i`, `-r`, `--`): flag-shaped operands
+/// after the first are options the oracle ignores, not variable names.
+pub(super) fn is_trailing_flag(op: &[u8]) -> bool {
+    op == b"--" || (op.len() >= 2 && matches!(op[0], b'-' | b'+') && op[1..].iter().all(|b| b.is_ascii_alphabetic()))
+}
+
+/// The first invalid option of a trailing flag word, under the leading-word rules.
+pub(super) fn flag_word_err(op: &[u8]) -> Option<(bool, u8)> {
+    parse_flag_words(DeclKind::Declare, &[op]).0.err
+}
+
 fn valid_ref_target(s: &[u8]) -> bool {
     match split_sub(s) {
         Some((base, _)) => identifier(base),
@@ -521,7 +532,7 @@ impl Fiber {
         if local_eff {
             return Ok(());
         }
-        if self.env.get(target).is_none() && flags.clear == 0 {
+        if self.env.get(target).is_none() && flags.clear & !(VarAttrs::LOWER | VarAttrs::UPPER) == 0 {
             self.arrays.set_attr(target, VarAttrs::DECLARED, &self.live)?;
         }
         Ok(())
@@ -706,7 +717,7 @@ impl Fiber {
         if flags.assoc && !matches!(self.arrays.arrays.get(name), Some(ShellArray::Assoc(_))) {
             return false;
         }
-        if flags.seen & VarAttrs::READONLY != 0 && !self.arrays.has_attr(name, VarAttrs::READONLY) {
+        if flags.seen & VarAttrs::READONLY != 0 && !self.is_readonly(name) {
             return false;
         }
         if flags.seen & VarAttrs::EXPORTED != 0 && !(self.env.get(name).is_some_and(|e| e.exported) || self.arrays.has_attr(name, VarAttrs::EXPORTED)) {
@@ -761,7 +772,7 @@ impl Fiber {
                 continue;
             }
             let pass = if readonly {
-                self.arrays.has_attr(name, VarAttrs::READONLY)
+                self.is_readonly(name)
             } else {
                 self.env.get(name).is_some_and(|e| e.exported) || self.arrays.has_attr(name, VarAttrs::EXPORTED)
             };
@@ -847,8 +858,21 @@ impl Fiber {
             self.last_exit = 0;
             return Ok(());
         }
+        for op in operands.iter().skip(1) {
+            if is_trailing_flag(op.as_slice()) {
+                if let Some((plus, c)) = flag_word_err(op.as_slice()) {
+                    let sign = if plus { b'+' } else { b'-' };
+                    self.diag(&[b"typeset: ", [sign, c].as_slice(), b": invalid option"], 2)?;
+                    return Ok(());
+                }
+            }
+        }
         let mut sticky = 0;
-        for op in operands {
+        for (idx, op) in operands.iter().enumerate() {
+            // Trailing option words (`declare -p x -i`) are ignored by the oracle.
+            if idx > 0 && is_trailing_flag(op.as_slice()) {
+                continue;
+            }
             self.last_exit = 0;
             if self.print_operand(mode, op.as_slice())? {
                 sticky = 1;
@@ -888,7 +912,7 @@ impl Fiber {
                         return !c.fully_unset;
                     }
                 }
-                _ if f.is_scope_end() => return false,
+                _ if matches!(f, Frame::ScriptEnd(_) | Frame::Nested { .. }) => return false,
                 _ => {}
             }
         }
@@ -940,7 +964,7 @@ impl Fiber {
             return Ok(Some(line));
         }
         let scalar = self.env.get(name).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
-        let declared = scalar.is_none() && (self.arrays.has_attr(name, VarAttrs::DECLARED) || self.has_active_local_cell(name));
+        let declared = scalar.is_none() && (self.has_active_local_cell(name) || (self.arrays.has_attr(name, VarAttrs::DECLARED) && !self.arrays.has_attr(name, VarAttrs::NAMEREF)));
         if scalar.is_none() && !declared {
             return Ok(None);
         }
@@ -961,12 +985,16 @@ impl Fiber {
         Ok(Some(line))
     }
 
-    /// Scalar attribute letters: namerefs print only `n` (plus `r`/`x`); others `i`, `l`/`u`, `r`, `x`.
+    /// Scalar attribute letters: namerefs print only `n` (plus `r`/`x`); others `i`, `l`, `r`, `u`, `x`.
     fn decl_letters(&self, name: &[u8]) -> Result<KBytes, Fail> {
         let mut letters = KBytes::new_in(&self.live);
         let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
+        let ro = flags & VarAttrs::READONLY != 0 || self.is_readonly(name);
         if flags & VarAttrs::NAMEREF != 0 {
             letters.try_push(b'n')?;
+            if ro {
+                letters.try_push(b'r')?;
+            }
         } else {
             if flags & VarAttrs::INTEGER != 0 {
                 letters.try_push(b'i')?;
@@ -974,12 +1002,12 @@ impl Fiber {
             if flags & VarAttrs::LOWER != 0 {
                 letters.try_push(b'l')?;
             }
+            if ro {
+                letters.try_push(b'r')?;
+            }
             if flags & VarAttrs::UPPER != 0 {
                 letters.try_push(b'u')?;
             }
-        }
-        if flags & VarAttrs::READONLY != 0 {
-            letters.try_push(b'r')?;
         }
         if self.env.get(name).is_some_and(|e| e.exported) || flags & VarAttrs::EXPORTED != 0 {
             letters.try_push(b'x')?;
