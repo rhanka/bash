@@ -71,11 +71,12 @@ fn sincos_reduced(ax: f64) -> (u32, f64) {
         (m as u128 * INVPIO2[w] as u128, m as u128 * INVPIO2[w + 1] as u128,
             m as u128 * INVPIO2[w + 2] as u128, (64 * w as i32 + 174 - e) as u32)
     };
-    let ms = (1u128 << s) - 1;
-    let qa = (p0 & (ms >> 55)) << (128 - s);
-    let qb = if s <= 64 { p1 << (64 - s) } else { p1 >> (s - 64) };
+    let ms = u128::MAX.wrapping_shr(128 - s);
+    let qa = p0.wrapping_shl(128 - s);
+    let qb = if s <= 64 { p1.wrapping_shl(64 - s) } else { p1.wrapping_shr(s - 64) };
     let rb = if s > 64 { (p1 & (ms >> 64)) << 64 } else { 0 };
-    let h = (qa + qb + (p2 >> s) + ((rb + (p2 & ms)) >> s)) & ((1u128 << 73) - 1);
+    let h = (qa.wrapping_add(qb).wrapping_add(p2.wrapping_shr(s))
+        .wrapping_add(rb.wrapping_add(p2 & ms).wrapping_shr(s))) & ((1u128 << 73) - 1);
     let fr = h & ((1u128 << 70) - 1);
     let up = fr >= (1u128 << 69);
     let q = (((h >> 70) as u32 & 3) + up as u32) & 3;
@@ -678,7 +679,7 @@ mod tests {
     use super::sincos_f64;
 
     #[test]
-    fn sincos_large_args_match_oracle() {
+    fn sincos_large_args_match_oracle() -> Result<(), String> {
         // (x, sin, cos) from just-bash 3.6.0 (V8 Math.sin/cos), incl. review-413-r1 B1 values.
         let cases: &[(f64, f64, f64)] = &[
             (8389905.0, -0.7984704998945319, 0.602033936583459),
@@ -697,14 +698,15 @@ mod tests {
         ];
         for &(x, s, c) in cases {
             let (gs, gc) = (sincos_f64(x, false), sincos_f64(x, true));
-            assert!((gs - s).abs() < 1e-12 && gs.abs() <= 1.0, "sin({x}) = {gs}");
-            assert!((gc - c).abs() < 1e-12 && gc.abs() <= 1.0, "cos({x}) = {gc}");
+            if !((gs - s).abs() < 1e-12 && gs.abs() <= 1.0) { return Err(format!("sin({x}) = {gs}")); }
+            if !((gc - c).abs() < 1e-12 && gc.abs() <= 1.0) { return Err(format!("cos({x}) = {gc}")); }
         }
-        assert_eq!(sincos_f64(0.0, false), 0.0);
-        assert!(sincos_f64(-0.0, false).is_sign_negative());
-        assert_eq!(sincos_f64(-0.0, true), 1.0);
-        assert!(sincos_f64(f64::NAN, false).is_nan());
-        assert!(sincos_f64(f64::INFINITY, true).is_nan());
-        assert!(sincos_f64(f64::NEG_INFINITY, false).is_nan());
+        if sincos_f64(0.0, false) != 0.0 || sincos_f64(0.0, false).is_sign_negative() { return Err("sin(0)".into()); }
+        if !sincos_f64(-0.0, false).is_sign_negative() { return Err("sin(-0) sign".into()); }
+        if sincos_f64(-0.0, true) != 1.0 { return Err("cos(-0)".into()); }
+        if !sincos_f64(f64::NAN, false).is_nan() { return Err("sin(NaN)".into()); }
+        if !sincos_f64(f64::INFINITY, true).is_nan() { return Err("cos(Inf)".into()); }
+        if !sincos_f64(f64::NEG_INFINITY, false).is_nan() { return Err("sin(-Inf)".into()); }
+        Ok(())
     }
 }
