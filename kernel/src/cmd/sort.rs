@@ -966,9 +966,25 @@ impl SortFrame {
     }
 
     fn file_error(&self, ctx: &mut CmdCtx<'_>, operand: &[u8]) -> Result<CmdPoll, Fail> {
+        self.path_error(ctx, operand, Code::NotFound)
+    }
+
+    /// The `-o FILE` diagnostic of a failed write (spec L9a-1 section 5.3.2).
+    fn write_error(&self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<CmdPoll, Fail> {
+        let shown = match code {
+            Code::IsDirectory | Code::NotDirectory => code,
+            Code::Permission | Code::ReadOnly => Code::Permission,
+            _ => Code::NotFound,
+        };
+        let out = self.output.as_ref().map(|o| o.as_slice()).unwrap_or(b"");
+        self.path_error(ctx, out, shown)
+    }
+
+    fn path_error(&self, ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPoll, Fail> {
         let mut text = KBytes::new_in(&self.budget);
         text.try_extend_from_slice(operand)?;
-        text.try_extend_from_slice(b": No such file or directory")?;
+        text.try_extend_from_slice(b": ")?;
+        text.try_extend_from_slice(support::fs_err::reason(code).as_bytes())?;
         support::usage_error(ctx, "sort", text.as_slice(), 1)
     }
 
@@ -1287,10 +1303,7 @@ impl SortFrame {
                             Ok(Some(CmdPoll::Done(0)))
                         }
                         Err(Code::NoSpace) => Err(Fail::Mem(MemError::Ceiling)),
-                        Err(_) => {
-                            let out = self.output.as_ref().map(|o| o.as_slice()).unwrap_or(b"");
-                            self.file_error(ctx, out).map(Some)
-                        }
+                        Err(code) => self.write_error(ctx, code).map(Some),
                     }
                 }
             };
@@ -1699,6 +1712,7 @@ mod tests {
             (b"printf 'b\\na\\n' | sort -o a.txt -o; echo $?; cat a.txt", 1, b"a\nb\n0\n", b"cat: a.txt: No such file or directory\n"),
             (b"printf 'c\\na\\n' > s.txt; sort --output a.txt --output= s.txt; echo $?; cat a.txt", 1, b"a\nc\n0\n", b"cat: a.txt: No such file or directory\n"),
             (b"sort -o nope.out missing.txt; echo $?; cat nope.out", 1, b"1\n", b"sort: missing.txt: No such file or directory\ncat: nope.out: No such file or directory\n"),
+            (b"printf 'b\\na\\n' > f; sort -o / f; echo $?; cat f", 0, b"1\nb\na\n", b"sort: /: Is a directory\n"),
             (b"printf 'a\\nb\\n' > s.txt; sort -robad.txt s.txt", 1, b"", b"sort: invalid option -- 'robad.txt'\n"),
             (b"sort --help | grep -c -- '-c, --check'", 0, b"1\n", b""),
             (b"sort -r --help missing.txt | grep -c -- '-o, --output=FILE'", 0, b"1\n", b""),
