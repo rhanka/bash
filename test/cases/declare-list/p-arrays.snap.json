@@ -1,0 +1,47 @@
+{
+  "case": "declare-list/p-arrays",
+  "caseHash": "0b93f7dac2f27c10a2f0218f6215d033ec17723e6bfd4fd9fa49d67c64f0a7cf",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -a a=([0]=\"1\" [1]=\"b c\" [2]=\"\")\ns:0\ndeclare -a e=()\ndeclare -a ia=([0]=\"1\" [1]=\"2\")\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -A m=(['a\"b']='q\"z' ['empty']='' ['it'\\''s']=x ['k 1']='v 1' ['plain']=ok)\ns:0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "ex": "1",
+        "ro": "2",
+        "s": "scalar"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -a PIPESTATUS=([0]=\"0\")\ndeclare -a ai=([0]=\"1\")\n---\ndeclare -A am=(['k']=v)\n---\ndeclare -x ex=\"1\"\n---\ns:0\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -a PIPESTATUS=([0]=\"0\")\na:0\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -a PIPESTATUS=([0]=\"1\" [1]=\"0\")\n"
+    }
+  ]
+}

@@ -49,7 +49,7 @@ test("S7b function, alias lifetime and coverage order", () => {
     ["f() { echo 1; }; f; f() { echo 2; }; f; unset -f f; f; echo $?", 0, "1\n2\n127\n"], ["f() { echo a; }; unset f; f; echo $?", 0, "127\n"], ["unset f; f() { echo a; }; f", 0, "a\n"],
     ["f() { g() { echo in; }; g; }; f; g; unset -f g; g; echo $?", 0, "in\nin\n127\n"], ["f() { echo 1; }; ( f() { echo 2; }; f ); f", 0, "2\n1\n"], ["( h() { echo sub; }; h ); h; echo $?", 0, "sub\n127\n"],
     ["f() { unset -f f; echo alive; }; f; f; echo $?", 0, "alive\n127\n"], ["f() { f() { echo 2; }; echo 1; }; f; f", 0, "1\n2\n"],
-    ["f() { echo hi; }; type f; f() { echo bye; }; type f; unset -f f; type -t f; echo $?", 0, undefined], ["declare -f; echo $?; declare -F; echo $?", 0, "2\n2\n"],
+    ["f() { echo hi; }; type f; f() { echo bye; }; type f; unset -f f; type -t f; echo $?", 0, undefined], ["declare -f; echo $?; declare -F; echo $?", 0, "0\n0\n"],
     ["f() { echo -n .; f; }; f", 126, "....", maxD], ["a() { echo -n a; b; }; b() { echo -n b; a; }; a", 126, "abab", maxD],
     ["alias z='echo Z' a='echo A'; alias; alias z='echo Z2'; alias z; unalias a; alias a; echo $?", 0, "alias z='echo Z'\nalias a='echo A'\nalias z='echo Z2'\n1\n"],
     ["alias ev=; alias; alias ev; echo $?", 0, "alias ev=''\n1\n"], ["alias a='echo A'; unalias -a nosuch; echo $?; alias", 0, "0\n"],
