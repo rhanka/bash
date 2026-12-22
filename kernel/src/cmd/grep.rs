@@ -36,6 +36,12 @@ const SCAN_STEP: usize = 16_384;
 const LONG_LINE: usize = 1024;
 const MAX_NEEDLE: usize = 4096;
 
+/// Operand origins after file-pattern expansion: as typed, or selected by a single-level
+/// pattern or by a `**` pattern.
+const TYPED: u8 = 0;
+const LISTED: u8 = 1;
+const WALKED: u8 = 2;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode { Basic, Extended, Fixed, Perl }
 
@@ -584,7 +590,7 @@ struct GrepFrame {
     walk_root: usize,
     walk_cur_display: KBytes, walk_cur_read: KBytes,
     walk_cur_explicit: bool, walk_cur_linked: bool, walk_cur_literal: Kind, walk_entries_left: u64,
-    glob_ops: u64, glob_cap: u64, walk_files: u64, exp_out: KVec<KBytes>, expanded: bool,
+    glob_ops: u64, glob_cap: u64, walk_files: u64, exp_out: KVec<KBytes>, exp_tags: KVec<u8>, expanded: bool,
     stdin_cache: Option<KChunks>,
     stdin_loaded: bool,
     stdin_used_by_pfile: bool,
@@ -609,7 +615,7 @@ impl GrepFrame {
             walk_cur_display: KBytes::new_in(b), walk_cur_read: KBytes::new_in(b),
             walk_cur_explicit: false, walk_cur_linked: false, walk_cur_literal: Kind::File,
             walk_entries_left: 0, glob_ops: 0, glob_cap: u64::MAX, walk_files: 0,
-            exp_out: KVec::new_in(b), expanded: false,
+            exp_out: KVec::new_in(b), exp_tags: KVec::new_in(b), expanded: false,
             stdin_cache: None, stdin_loaded: false,
             stdin_used_by_pfile: false, stdin_used_by_operand: false,
             any_selected: false, had_error: false, out_buf: KChunks::new_in(b), err_buf: KBytes::new_in(b), phase,
@@ -681,8 +687,12 @@ impl GrepFrame {
         if ctx.stdin().is_empty() { self.stdin_loaded = true; Ok(true) } else { Ok(false) }
     }
 
-    fn exp_push(&mut self, ctx: &CmdCtx<'_>, path: KBytes) -> Result<(), Fail> {
+    /// Where operand `idx` comes from: `TYPED`, `LISTED` or `WALKED`.
+    fn op_tag(&self, idx: usize) -> u8 { self.exp_tags.get(idx).copied().unwrap_or(TYPED) }
+
+    fn exp_push(&mut self, ctx: &CmdCtx<'_>, path: KBytes, tag: u8) -> Result<(), Fail> {
         self.exp_out.try_push(path)?;
+        self.exp_tags.try_push(tag)?;
         let cap = self.max_array(ctx);
         if self.exp_out.len() as u64 > cap {
             return Err(support::limit(ctx, "grep", "array element", cap, false, "maxArrayElements"));
@@ -869,7 +879,7 @@ impl GrepFrame {
                         };
                         let raw = op.as_slice();
                         if raw.is_empty() || raw.contains(&0) { self.walk_root += 1; continue; }
-                        if raw == b"-" { (None, KBytes::new_in(&b)) }
+                        if raw == b"-" && self.op_tag(self.walk_root) == TYPED { (None, KBytes::new_in(&b)) }
                         else {
                             let r = ctx.vfs().resolve(ctx.cwd(), raw).map_err(|_| MemError::Ceiling)?;
                             (Some(bytes_in(raw, &b)?), bytes_in(&r, &b)?)
@@ -952,7 +962,7 @@ impl GrepFrame {
                         let bn = bytes_in(disp.as_slice().rsplit(|&c| c == b'/').next().unwrap_or(b""), b)?;
                         let suf = one_pat(self.exp_pattern(b)?, b)?;
                         if accept_file(ctx, bn.as_slice(), suf.as_slice(), &[], None)? {
-                            self.exp_push(ctx, disp)?;
+                            self.exp_push(ctx, disp, WALKED)?;
                         }
                     }
                     self.walk_stage = 3;
@@ -981,7 +991,7 @@ impl GrepFrame {
         let select = self.walk_stage == 6 || kind == Kind::File;
         if select && !accept_file(ctx, &name, one_pat(self.exp_pattern(b)?, b)?.as_slice(), &[], None)? { return Ok(()); }
         let disp = join_disp(self.walk_disp_stk.last().ok_or(Fail::Work)?, &name, b)?;
-        if select { return self.exp_push(ctx, disp); }
+        if select { return self.exp_push(ctx, disp, if self.walk_stage == 6 { LISTED } else { WALKED }); }
         self.walk_cur_read = join_path(self.walk_read_stk.last().ok_or(Fail::Work)?, &name, false, b)?;
         self.walk_cur_display = disp;
         self.walk_stage = 5;
@@ -1014,7 +1024,7 @@ impl GrepFrame {
                         None => { self.phase = Phase::AfterExpand; return Ok(None); }
                     };
                     if !glob_meta(op.as_slice()) {
-                        self.exp_push(ctx, op)?;
+                        self.exp_push(ctx, op, TYPED)?;
                         self.walk_root += 1;
                         continue;
                     }
@@ -1183,7 +1193,8 @@ impl CmdFrame for GrepFrame {
                         let Some(op) = self.operands.get(idx) else { self.phase = self.done_phase(); continue; };
                         op.as_slice()
                     };
-                    if op_bytes == b"-" {
+                    // A file named `-` that a pattern selected is not standard input.
+                    if op_bytes == b"-" && self.op_tag(idx) == TYPED {
                         let used = if is_default { self.stdin_used_by_pfile } else { self.stdin_used_by_operand };
                         let data = if used { KChunks::new_in(&b) } else {
                             if !self.ensure_stdin(ctx)? { self.phase = Phase::NextInput { idx }; return Ok(CmdPoll::Yield); }
@@ -2018,6 +2029,25 @@ mod tests {
             ("grep -rl --include='[!a]' foo g", b"", 0, "g/!\ng/a\n", ""),
             ("grep -rl --include='a\\*b' foo g", b"", 1, "", ""),
             ("grep -rl --exclude='[!a]' foo g", b"", 0, "g/a*b\ng/b\n", ""),
+        ])
+    }
+
+    #[test]
+    fn file_pattern_selecting_a_dash_file() -> Result<(), String> {
+        let sh = make_tree(&[b"/w/d"], &[(b"/w/-", b"foo file\n"), (b"/w/a", b"foo a\n"), (b"/w/d/-", b"foo d\n")], &[])?;
+        let dir = "grep: d: Is a directory\n";
+        let stdin = b"foo stdin\n".as_slice();
+        check_cases(&sh, &[
+            ("grep foo '*'", stdin, 0, "-:foo file\na:foo a\n", dir),
+            ("grep foo '*'", b"", 0, "-:foo file\na:foo a\n", dir),
+            ("grep foo '[-]'", stdin, 0, "foo file\n", ""),
+            ("grep foo '**/-'", stdin, 0, "-:foo file\nd/-:foo d\n", ""),
+            ("grep -r foo '?'", stdin, 0, "-:foo file\na:foo a\nd/-:foo d\n", ""),
+            ("grep -r foo '[-]'", stdin, 0, "-:foo file\n", ""),
+            ("grep foo -", stdin, 0, "foo stdin\n", ""),
+            ("grep foo - '?'", stdin, 0, "(standard input):foo stdin\n-:foo file\na:foo a\n", dir),
+            ("grep -r foo '?' -", stdin, 0, "-:foo file\na:foo a\nd/-:foo d\n(standard input):foo stdin\n", ""),
+            ("grep --include=- foo '*'", stdin, 0, "-:foo file\n", ""),
         ])
     }
 
