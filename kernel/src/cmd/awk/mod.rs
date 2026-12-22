@@ -541,10 +541,13 @@ impl<'a> Parser<'a> {
         self.enter()?;
         self.rec += 1;
         let k = self.cur.kind;
-        let res = if matches!(k, Plus | Minus | Not | Inc | Dec) {
+        let res = if unary && matches!(k, Plus | Minus | Not | Inc | Dec) {
             self.advance()?;
             let rhs = self.field_operand(true)?;
             self.unary_expr(k, rhs)
+        } else if !matches!(k, Number | Str | Name | Dollar | LParen | Other) {
+            let mut tok = self.cur; if k == Regex { tok.kind = Slash; }
+            self.diag(b"Unexpected token in field index: ", b"", b"", &tok); Err(())
         } else {
             let mut lhs = self.parse_primary()?;
             if matches!(self.cur.kind, Caret | StarStar) {
@@ -1199,6 +1202,12 @@ mod tests {
             ("{ x=3; print \"[\" $-1 \"]\", \"[\" $+1 \"]\", \"[\" $!0 \"]\", \"[\" $--x \"]\", x, \"[\" $-1+2 \"]\", \"[\" $$-1 \"]\"; $-1=\"z\"; print NF, \"[\" $0 \"]\" }", "a1 b2\n", (0, "[] [a1] [a1] [b2] 2 [2] [a1 b2]\n2 [a1 b2]\n", "")),
             // B3a: astral surrogate-half rendering emits U+FFFD (V129).
             ("BEGIN { n=split(\"a😀b\",a,\"\"); print n, length(a[2]), a[2]==\"\u{fffd}\", a[3]==\"\u{fffd}\", substr(\"a😀b\",2,1)==\"\u{fffd}\" }", "", (0, "4 1 1 1 1\n", "")),
+            // Round 2: ^ inside the $ operand, gensub \n and \t, final sigma, negative field write-back.
+            ("{ x=2; print $+2^2, $!0^2, $x^2, $(2)^2, $++x^2, $2^3^0, $x++^2, $+2*2, $-1+2, x; $+2^2=\"z\"; $2^2++; print }", "a b c d e\n", (0, "d a d d d b 0 2 2 2\na 1 c 1 e\n", "")),
+            ("{ print $2^-1 }", "a\n", (1, "", "awk: Unexpected token in field index: MINUS at line 1:12\n")),
+            ("BEGIN { s=\"b\"; sub(/b/,\"\\\\n\\\\t\",s); print s gensub(/b/,\"<\\\\n\\\\t\\\\r>\",\"g\",\"b\"); print tolower(\"ΟΔΟΣ ΣΑΣ ΑΣ.Α ǅΣ Σ\") }", "", (0, "nt<\n\tr>\nοδος σας ασ.α ǆς σ\n", "")),
+            ("{ OFS=\"-\"; n=sub(/^/,\"X\",$(-0.5)); print n,$0; $0=\"a   b\"; n=gsub(/q/,\"X\",$-1); print n,NF,$0; $0=\"a   b\"; n=sub(/q/,\"X\",$0.5); print n,$0 }", "a   b\n", (0, "1-a-b\n0-2-a-b\n0-a   b\n", "")),
+            ("BEGIN { print index(\"aabaabaac\",\"aabaac\"), split(\"aabaabaacxaabaac\",q,\"aabaac\"), q[1], q[2], split(\"aaa\",q,\"aa\"), q[2] }", "", (0, "4 3 aab x 2 a\n", "")),
         ])?;
         for fn_name in ["exp", "log", "sin", "cos", "atan2", "rand", "srand"] {
             let src = format!("BEGIN {{ print {fn_name}(1) }}");
