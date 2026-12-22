@@ -75,15 +75,28 @@ fn substr_utf16(s: &[u8], start: f64, len: Option<f64>, out: &mut KBytes) -> Res
     Ok(())
 }
 
+/// Linear (KMP) search for a non-empty `pat` from `start`, one work unit per 64 bytes. `borders`
+/// starts empty and keeps the pattern's border table across calls.
 #[inline(never)]
-fn index_utf16(hay: &[u8], needle: &[u8], runner: &mut dyn Runner) -> Res<f64> {
-    if needle.is_empty() { return Ok(1.0); }
-    if needle.len() > hay.len() { return Ok(0.0); }
-    for i in 0..=(hay.len() - needle.len()) {
-        if i & 1023 == 0 && i > 0 { runner.work(1)?; }
-        if &hay[i..i + needle.len()] == needle { return Ok((1 + utf16_len(&hay[..i])) as f64); }
+fn find_from(hay: &[u8], start: usize, pat: &[u8], borders: &mut KVec<u32>, runner: &mut dyn Runner) -> Res<Option<usize>> {
+    if pat.len() > hay.len() - start { return Ok(None); }
+    let step = |mut k: usize, c: u8, t: &[u32]| {
+        while k > 0 && pat[k] != c { k = t[k - 1] as usize; }
+        if pat[k] == c { k + 1 } else { 0 }
+    };
+    let mut k = 0usize;
+    for i in borders.len()..pat.len() {
+        if i & 63 == 63 { runner.work(1)?; }
+        if i > 0 { k = step(k, pat[i], borders.as_slice()); }
+        borders.try_push(k as u32).map_err(Fail::Mem)?;
     }
-    Ok(0.0)
+    k = 0;
+    for i in start..hay.len() {
+        if i & 63 == 63 { runner.work(1)?; }
+        k = step(k, hay[i], borders.as_slice());
+        if k == pat.len() { return Ok(Some(i + 1 - k)); }
+    }
+    Ok(None)
 }
 
 #[inline(never)]
@@ -212,11 +225,11 @@ fn do_split(st: &mut State, aid: u32, hay: &[u8], sep: &[u8], is_re: bool, runne
         count += 1; push_arr_elem(st, aid, count, &hay[start..])?;
         return Ok(count as f64);
     }
-    let mut start = 0usize;
-    while let Some(pos) = hay[start..].windows(sep.len()).position(|w| w == sep) {
+    let (mut start, mut borders) = (0usize, KVec::new_in(&st.budget));
+    while let Some(pos) = find_from(hay, start, sep, &mut borders, runner)? {
         if count & 63 == 0 && count > 0 { runner.work(1)?; }
-        count += 1; push_arr_elem(st, aid, count, &hay[start..start + pos])?;
-        start += pos + sep.len();
+        count += 1; push_arr_elem(st, aid, count, &hay[start..pos])?;
+        start = pos + sep.len();
     }
     count += 1; push_arr_elem(st, aid, count, &hay[start..])?;
     Ok(count as f64)
@@ -446,7 +459,9 @@ fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pco
             if pcount < 2 { return Ok(Val::Num(0.0)); }
             let hay = copy_val(st.st, strs, take())?;
             let needle = copy_val(st.st, strs, take())?;
-            Ok(Val::Num(index_utf16(hay.as_slice(), needle.as_slice(), st.runner)?))
+            if needle.is_empty() { return Ok(Val::Num(1.0)); }
+            let at = find_from(hay.as_slice(), 0, needle.as_slice(), &mut KVec::new_in(st.budget), st.runner)?;
+            Ok(Val::Num(at.map_or(0.0, |i| (1 + utf16_len(&hay[..i])) as f64)))
         }
         B_SPLIT => {
             if pcount < 2 { return Ok(Val::Num(0.0)); }
