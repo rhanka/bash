@@ -1,4 +1,5 @@
-// L9a-1 slice S2 parity replay for grep context options (-A, -B, -C) and direct P-L9a1-7 assertion.
+// L9a-1 slice S2 parity replay for grep context options (-A, -B, -C), quoted file-pattern
+// globs and recursive walk limits, and direct P-L9a1-7 assertion.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -19,6 +20,15 @@ const CONTEXT_IDS = new Set([
   "l9a1/s2-05-grep-context-modes",
   "l9a1/s2-19-div-grep-context-selected",
 ]);
+const GLOB_IDS = new Set([
+  "l9a1/s2-13-grep-file-pattern-dir",
+  "l9a1/s2-14-grep-file-pattern-none",
+  "l9a1/s2-15-grep-file-pattern-globstar",
+  "l9a1/s2-16-grep-file-pattern-recursive",
+  "l9a1/s2-17-grep-limit-walk-operations",
+  "l9a1/s2-18-grep-limit-walk-files",
+  "l9a1/s2-20-div-grep-glob-syntax",
+]);
 
 const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"));
 const L9A1_S2_EXCLUSIONS = {
@@ -31,7 +41,7 @@ const L9A1_S2_EXCLUSIONS = {
 
 if (existsSync(casesDir)) {
   const { cases, invalid } = loadCases(casesDir);
-  const selected = cases.filter((c) => CONTEXT_IDS.has(c.id));
+  const selected = cases.filter((c) => CONTEXT_IDS.has(c.id) || GLOB_IDS.has(c.id));
   const outcomes = [];
   for (const entry of selected) {
     test(entry.id, async (t) => {
@@ -47,7 +57,7 @@ if (existsSync(casesDir)) {
       else if (o.status === "not-covered") t.skip("not covered");
     });
   }
-  test("l9a1 parity report (s2 context)", () => {
+  test("l9a1 parity report (s2)", () => {
     const report = buildReport(outcomes, invalid);
     writeReport(report, reportPath);
     assert.equal(report.failed, 0);

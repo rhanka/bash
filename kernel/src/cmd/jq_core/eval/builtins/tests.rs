@@ -98,6 +98,17 @@ fn fuel_invariance_and_limits() -> T {
         (b"[(5e-324|frexp),(1.7976931348623157e308|frexp),(5e-324|significand),(1.7976931348623157e308|significand)]", b"null", b"[[0.5,-1073],[0,1025],1,0]\n"),
         (b"[(1|ldexp(1023)),(1|ldexp(1024)|isinfinite),(1|ldexp(-1074)),(1|ldexp(-1075)),(1|ldexp(1.9)),(1|ldexp(-1.9))]", b"null", b"[8.98846567431158e+307,true,5e-324,0,3.7321319661472296,0.2679433656340733]\n"),
         (b"[(0.5|ldexp(0.5;2)),(pow(2,3;2,3)),(pow(nan;0)),(pow(1;infinite)|isnan),(infinite|frexp|map(isinfinite)),(nan|frexp|map(isnan))]", b"null", b"[0.7071067811865476,4,1,true,[true,true],[true,true]]\n"),
+        (b"[now,(0|todate),(\"1970-01-01T00:00:00Z\"|fromdate),(1700000000|gmtime),([2023,10,14,22,13,20]|mktime)]", b"null", b"[0,\"1970-01-01T00:00:00Z\",0,[2023,10,14,22,13,20,2,317],1700000000]\n"),
+        (b"[(1700000000|strftime(\"%Y-%m-%d %H:%M:%S %A %B %Z %%\")),(\"2023-11-14T22:13:20Z\"|strptime(\"%Y-%m-%dT%H:%M:%SZ\"))]", b"null", b"[\"2023-11-14 22:13:20 Tuesday November UTC %\",[2023,10,14,22,13,20,2,317]]\n"),
+        (b"[[{\"a\":[1,{}]}|tostream],({\"a\":[1,{}]}|fromstream(tostream)),[1|truncate_stream([[0],1],[[0,1],2],[[0,1]])]]", b"null", b"[[[[\"a\",0],1],[[\"a\",1],{}],[[]]],{\"a\":[1,{}]},[[[1],2],[[1]]]]\n"),
+        (b"[(builtins|length),(42|debug),input_line_number]", b"null", b"[135,42,1]\n"),
+        (b"[fromstream([[\"__proto__\"],1]),fromstream([[\"constructor\",\"x\"],1]),fromstream([[\"a\",\"constructor\"],1]),fromstream([[\"__proto__\",0],1]),fromstream([[0],1],[[\"x\",0],2]),fromstream([[0],1],[[\"a\"],2]),fromstream([[\"a\"],1],[[0],2])]", b"null", b"[{},{\"x\":1},{\"a\":{}},{\"0\":1},[2],[1],{\"0\":2,\"a\":1}]\n"),
+        (b"fromstream(tostream)", b"{\"constructor\":1,\"prototype\":{\"a\":2},\"k\":3}", b"{\"a\":2,\"k\":3}\n"),
+        (b"[(try fromstream([[null],1])catch.),(try fromstream([[\"a\"],1],[[true],2])catch.),(try fromstream([[],5],[[null],1])catch.),(try fromstream([[\"a\"],1],[[{}],2])catch.)]", b"null", b"[\"stream path components must be strings or integers\",\"stream path components must be strings or integers\",\"stream path components must be strings or integers\",\"stream path components must be strings or integers\"]\n"),
+        (b"[[1|fromstream],[1|truncate_stream],[1|strftime],[\"x\"|strptime]]", b"null", b"[[1],[],[null],[null]]\n"),
+        (b"[(try([null,0,1]|mktime)catch.),(try([1970,null,1]|mktime)catch.),([1970,0,null,0,0,0]|mktime),([1970,0,true]|mktime),([1970,0,\"5\",0,0,0]|mktime),([1970,0,1,0,0,\"x\"]|mktime),(try([1970,0,1,{},0,0]|mktime)catch.),([1970,0,1,null,0,0]|strftime(\"%Y-%m-%d %H:%M:%S\"))]", b"null", b"[\"mktime requires parsed datetime inputs\",\"mktime requires parsed datetime inputs\",0,0,345600,null,\"Cannot convert object to primitive value\",\"1970-01-01 00:00:00\"]\n"),
+        (b"[(1425599621|strftime(\"%%Y\")),(1425599621|strftime(\"%%%%Y\")),(1425599621|strftime(\"%%A\")),(1425599621|strftime(\"%%m %%d\"))]", b"null", b"[\"%2015\",\"%%2015\",\"%Thursday\",\"%03 %05\"]\n"),
+        (b"[(try(8640000000000.5|todate)catch.),([1970,0,1,1e18,-1e18]|mktime),([1970,1e9,1,-7.3e11]|mktime),([2000000,-23976360,1]|mktime),(try(\"x\"|strftime(1))catch.),(try(1e300|strftime(1))catch.),((-infinite)|[truncate_stream([[0],4],[[],5],[[]])])]", b"null", b"[\"todate timestamp is outside the supported range\",null,null,null,\"strftime/1 requires a string format\",\"strftime/1 requires a string format\",[[[0],4],[[],5],[[]]]]\n"),
         (b"[(0|significand|type),(0|significand|isnan),(0|significand+1),(0|significand|floor),((-0)|significand|type),((-0)|significand|isnan),((-0)|significand+1)]", b"null", b"[\"number\",true,null,null,\"number\",true,null]\n"),
         (b"[(infinite|significand|isnan),((-infinite)|significand|isnan),(infinite|significand|type),((-infinite)|significand+1)]", b"null", b"[true,true,\"number\",null]\n"),
         (b"[(1.0000000000000002|log),(3|log),(7|log)]", b"null", b"[2.2204460492503128e-16,1.0986122886681098,1.9459101490553132]\n"),
@@ -141,6 +152,34 @@ fn fuel_invariance_and_limits() -> T {
     let rep_lim = render_all(b"repeat(1)", b"0", 0, &[("maxJqIterations", 10)]);
     if !matches!(rep_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxJqIterations", .. }))) {
         return Err("expected maxJqIterations limit on repeat".into());
+    }
+    let depth_lim = render_all(b"[range(200)|0] as $p|fromstream([$p,1])", b"null", 0, &[("maxQueryDepth", 100)]);
+    if !matches!(depth_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))) {
+        return Err("expected maxQueryDepth limit on fromstream path".into());
+    }
+    let depth_lim2 = render_all(b"[range(200)|0] as $p|fromstream([[],1],[$p,1])", b"null", 0, &[("maxQueryDepth", 100)]);
+    if !matches!(depth_lim2, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))) {
+        return Err("expected maxQueryDepth limit on later fromstream path".into());
+    }
+    let work_lim = render_all(b"[range(200)|0] as $p|fromstream((range(20)|[$p,1]))", b"null", 0, &[("maxWorkUnits", 1000)]);
+    if !matches!(work_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) {
+        return Err("expected maxWorkUnits limit on fromstream paths".into());
+    }
+    let neg_lim = render_all(b"try fromstream([[-1],1]) catch .", b"null", 0, &[]);
+    if !matches!(neg_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))) {
+        return Err("expected maxArrayElements limit on negative stream index".into());
+    }
+    let frac_lim = render_all(b"try fromstream([[\"a\"],1],[[1.5],2]) catch .", b"null", 0, &[]);
+    if !matches!(frac_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))) {
+        return Err("expected maxArrayElements limit on fractional stream index".into());
+    }
+    let nan_lim = render_all(b"try fromstream([[nan],1]) catch .", b"null", 0, &[]);
+    if !matches!(nan_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))) {
+        return Err("expected maxArrayElements limit on nan stream index".into());
+    }
+    let huge_lim = render_all(b"try fromstream([[1e21],1]) catch .", b"null", 0, &[]);
+    if !matches!(huge_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))) {
+        return Err("expected maxArrayElements limit on huge stream index".into());
     }
     Ok(())
 }

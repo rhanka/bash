@@ -1,4 +1,4 @@
-// L6a-1 parity replay (declare/typeset, local) + direct Group D assertions (V32, V34-V38 narrowed, V129-V132).
+// L6a-1 parity replay (declare/typeset, local) + direct Group D assertions (V32, V34-V38 narrowed, V138-V141).
 // readonly/export L6a semantics move to the L6a-1b follow-up patch (tmp/readonly-export-followup.patch);
 // the declare -g hidden-global update (V31) and declaration caps (V33) move to tmp/declare-g-caps-followup.patch.
 import assert from "node:assert/strict";

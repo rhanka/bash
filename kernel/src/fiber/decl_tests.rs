@@ -448,13 +448,13 @@ fn declare_p_xtrace_expands_operands_once() -> Result<(), String> {
 
 #[test]
 fn unset_clears_declared_unset_state() -> Result<(), String> {
-    // V129 top-level half: a top-level `unset` clears the declared-unset state here
+    // V138 top-level half: a top-level `unset` clears the declared-unset state here
     // (GNU form); just-bash 3.6.0 still lists the name afterwards.
     check("declare -i x; unset x; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
     check("declare x; unset x; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
     check("declare -x q; unset q; declare -p q; echo s:$?", 0, "s:1\n", "bash: declare: q: not found\n")?;
     check("declare q=1; unset q; declare -p q; echo s:$?", 0, "s:1\n", "bash: declare: q: not found\n")?;
-    // V129 function-return half: function-local declared-unset state is restored on
+    // V138 function-return half: function-local declared-unset state is restored on
     // return here (GNU form); just-bash 3.6.0 still lists it after the return.
     check("f(){ local x; }; f; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
     check("f(){ declare x; }; f; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
@@ -467,18 +467,18 @@ fn unset_clears_declared_unset_state() -> Result<(), String> {
 
 #[test]
 fn declare_listing_divergent_edges_pinned() -> Result<(), String> {
-    // V130: a caller without positional parameters lists only `?` here, while the
+    // V139: a caller without positional parameters lists only `?` here, while the
     // oracle also lists the function's own `#`, `1`, `@`.
     check("f(){ declare; }; f x", 0, "?=0\n", "")?;
-    // V130: a caller with positional parameters lists those stale values here.
+    // V139: a caller with positional parameters lists those stale values here.
     check("set -- a b; f(){ declare; }; f x y", 0, "#=2\n*='a b'\n1=a\n2=b\n?=0\n@='a b'\n", "")?;
     check("set -- a b; f(){ declare -p 1; echo s:$?; }; f x y", 0, "declare -- 1=\"a\"\ns:0\n", "")?;
     check("f(){ declare -p 1; echo s:$?; }; f x", 0, "s:1\n", "bash: declare: 1: not found\n")?;
-    // V131: a prefix temp binding carries the export mark here.
+    // V140: a prefix temp binding carries the export mark here.
     check("x=1 declare -p x; echo s:$?", 0, "declare -x x=\"1\"\ns:0\n", "")?;
-    // V132: a declared-unset local shadows the saved array here (GNU form).
+    // V141: a declared-unset local shadows the saved array here (GNU form).
     check("x=(1 2); f(){ local x; declare -p x; echo s:$?; }; f", 0, "declare -- x\ns:0\n", "")?;
-    // V132: a valued local (or function-scope `declare`) does the same.
+    // V141: a valued local (or function-scope `declare`) does the same.
     check("x=(1 2); f(){ local x=1; declare -p x; }; f", 0, "declare -- x=\"1\"\n", "")?;
     check("x=(1 2); f(){ declare x=1; declare -p x; }; f", 0, "declare -- x=\"1\"\n", "")?;
     check("declare -A x=([k]=v); f(){ local x=1; declare -p x; }; f", 0, "declare -- x=\"1\"\n", "")?;

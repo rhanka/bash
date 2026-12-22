@@ -36,6 +36,12 @@ const SCAN_STEP: usize = 16_384;
 const LONG_LINE: usize = 1024;
 const MAX_NEEDLE: usize = 4096;
 
+/// Operand origins after file-pattern expansion: as typed, or selected by a single-level
+/// pattern or by a `**` pattern.
+const TYPED: u8 = 0;
+const LISTED: u8 = 1;
+const WALKED: u8 = 2;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode { Basic, Extended, Fixed, Perl }
 
@@ -485,6 +491,22 @@ fn slice_has_any_needle(haystack: &[u8], needles: &[KBytes], icase: bool) -> boo
     needles.iter().any(|n| if icase { contains_icase(haystack, n) } else { find_bytes(haystack, 0, n).is_some() })
 }
 
+fn glob_meta(p: &[u8]) -> bool { p.iter().any(|&c| matches!(c, b'*' | b'?' | b'[')) }
+
+fn one_pat(v: KBytes, b: &Budget) -> MemResult<KVec<KBytes>> {
+    let mut list = KVec::new_in(b);
+    list.try_push(v)?;
+    Ok(list)
+}
+
+fn join_disp(parent: &[u8], name: &[u8], b: &Budget) -> MemResult<KBytes> {
+    if parent.is_empty() || parent == b"." { return bytes_in(name, b); }
+    let mut out = bytes_in(parent, b)?;
+    if !parent.ends_with(b"/") { out.try_push(b'/')?; }
+    out.try_extend_from_slice(name)?;
+    Ok(out)
+}
+
 fn map_match_err(e: MatchError) -> Fail {
     match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work }
 }
@@ -495,6 +517,8 @@ fn map_match_err(e: MatchError) -> Fail {
 enum Phase {
     LoadPatternFile { pf_idx: usize, vfs: Option<VfsAccess> },
     Compile,
+    Expand,
+    AfterExpand,
     /// Recursive mode: the walk yields the next file to search.
     Walk,
     NextInput { idx: usize },
@@ -566,6 +590,7 @@ struct GrepFrame {
     walk_root: usize,
     walk_cur_display: KBytes, walk_cur_read: KBytes,
     walk_cur_explicit: bool, walk_cur_linked: bool, walk_cur_literal: Kind, walk_entries_left: u64,
+    glob_ops: u64, glob_cap: u64, walk_files: u64, stdin_credit: u64, exp_out: KVec<KBytes>, exp_tags: KVec<u8>, expanded: bool,
     stdin_cache: Option<KChunks>,
     stdin_loaded: bool,
     stdin_used_by_pfile: bool,
@@ -589,7 +614,8 @@ impl GrepFrame {
             walk_meta: KVec::new_in(b), walk_root: 0,
             walk_cur_display: KBytes::new_in(b), walk_cur_read: KBytes::new_in(b),
             walk_cur_explicit: false, walk_cur_linked: false, walk_cur_literal: Kind::File,
-            walk_entries_left: 0,
+            walk_entries_left: 0, glob_ops: 0, glob_cap: u64::MAX, walk_files: 0, stdin_credit: 0,
+            exp_out: KVec::new_in(b), exp_tags: KVec::new_in(b), expanded: false,
             stdin_cache: None, stdin_loaded: false,
             stdin_used_by_pfile: false, stdin_used_by_operand: false,
             any_selected: false, had_error: false, out_buf: KChunks::new_in(b), err_buf: KBytes::new_in(b), phase,
@@ -608,6 +634,25 @@ impl GrepFrame {
         let max_arr = self.max_array(ctx);
         let max_loop = limits::index_of("maxLoopIterations").and_then(|i| ctx.limits().vals.get(i).copied()).unwrap_or(u64::MAX);
         max_loop.max(max_arr.min(max_loop.saturating_mul(10)))
+    }
+
+    fn glob_tick(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        self.glob_ops = self.glob_ops.saturating_add(1);
+        if self.glob_ops > self.glob_cap {
+            return Err(support::limit(ctx, "grep", "glob operation", self.glob_cap, false, "maxGlobOperations"));
+        }
+        Ok(())
+    }
+
+    /// Counts one collected file: `maxArrayElements` bounds the total over the operands, walks and
+    /// file patterns of the command.
+    fn count_walk_file(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        self.walk_files = self.walk_files.saturating_add(1);
+        let cap = self.max_array(ctx);
+        if self.walk_files > cap {
+            return Err(support::limit(ctx, "grep", "array element", cap, false, "maxArrayElements"));
+        }
+        Ok(())
     }
 
     fn append_out(&mut self, ctx: &CmdCtx<'_>, data: &[u8]) -> Result<(), Fail> {
@@ -642,6 +687,64 @@ impl GrepFrame {
             copied += n;
         }
         if ctx.stdin().is_empty() { self.stdin_loaded = true; Ok(true) } else { Ok(false) }
+    }
+
+    /// Where operand `idx` comes from: `TYPED`, `LISTED` or `WALKED`.
+    fn op_tag(&self, idx: usize) -> u8 { self.exp_tags.get(idx).copied().unwrap_or(TYPED) }
+
+    fn exp_push(&mut self, ctx: &CmdCtx<'_>, path: KBytes, tag: u8) -> Result<(), Fail> {
+        self.exp_out.try_push(path)?;
+        self.exp_tags.try_push(tag)?;
+        // With `-r` a typed operand counts when the walk reads it, a selected path both times.
+        if tag == TYPED && self.opts.recursive { return Ok(()); }
+        if tag != TYPED { self.stdin_credit += 1; }
+        self.count_walk_file(ctx)
+    }
+
+    /// The name pattern of the operand being expanded: the last component, or the text
+    /// between the first `**` and the next one.
+    fn exp_pattern(&self, b: &Budget) -> Result<KBytes, Fail> {
+        let op = self.operands.get(self.walk_root).ok_or(Fail::Work)?.as_slice();
+        let pat = match find_bytes(op, 0, b"**") {
+            Some(pos) => {
+                let rest = op.get(pos + 2..).unwrap_or(b"");
+                let rest = rest.get(..find_bytes(rest, 0, b"**").unwrap_or(rest.len())).unwrap_or(b"");
+                rest.strip_prefix(b"/").unwrap_or(rest)
+            }
+            None => op.rsplit(|&c| c == b'/').next().unwrap_or(b""),
+        };
+        Ok(bytes_in(pat, b)?)
+    }
+
+    /// Pushes a directory frame for `walk_cur_read` / `walk_cur_display` over its unsorted entries.
+    fn push_frame(&mut self, mut entries: KVec<(KBytes, Kind)>, b: &Budget) -> Result<(), Fail> {
+        let (start, len) = (self.walk_names.len(), entries.len());
+        while let Some((n, k)) = entries.pop() {
+            self.walk_names.try_push(n)?;
+            self.walk_kinds.try_push(kind_to_u8(k))?;
+        }
+        let r = core::mem::replace(&mut self.walk_cur_read, KBytes::new_in(b));
+        let d = core::mem::replace(&mut self.walk_cur_display, KBytes::new_in(b));
+        self.walk_read_stk.try_push(r)?;
+        self.walk_disp_stk.try_push(d)?;
+        self.walk_meta.try_extend_from_slice(&[start, len, len / 2, SIFT_NONE, usize::from(self.walk_cur_linked)])?;
+        Ok(())
+    }
+
+    /// One bounded step over the top frame's heap. 0: sift work is left; 1: the frame was empty
+    /// and is popped; 2: its smallest entry is now last in `walk_names` and `walk_kinds`.
+    #[inline(never)]
+    fn heap_min(&mut self) -> Result<u8, Fail> {
+        if !heap_step(&mut self.walk_names, &mut self.walk_kinds, &mut self.walk_meta)? { return Ok(0); }
+        let base = self.walk_meta.len().checked_sub(META_STRIDE).ok_or(Fail::Work)?;
+        let [start, len, _, sift, _] = self.walk_meta.as_mut_slice().get_mut(base..).ok_or(Fail::Work)? else { return Err(Fail::Work); };
+        if *len == 0 { self.walk_meta.truncate(base); self.walk_read_stk.pop(); self.walk_disp_stk.pop(); return Ok(1); }
+        *len -= 1;
+        if *len > 0 { *sift = 0; }
+        let (first, last) = (*start, *start + *len);
+        self.walk_names.as_mut_slice().swap(first, last);
+        self.walk_kinds.as_mut_slice().swap(first, last);
+        Ok(2)
     }
 
     fn push_pattern(&mut self, ctx: &CmdCtx<'_>, pat: KBytes, max_arr: u64) -> Result<(), Fail> {
@@ -717,6 +820,7 @@ impl GrepFrame {
     }
 
     fn walk_read_cur(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.count_walk_file(ctx)?;
         let b = ctx.live_budget().clone();
         let display = core::mem::replace(&mut self.walk_cur_display, KBytes::new_in(&b));
         let read = core::mem::replace(&mut self.walk_cur_read, KBytes::new_in(&b));
@@ -748,6 +852,7 @@ impl GrepFrame {
                                 let disc_link = !self.walk_cur_explicit && self.walk_cur_literal == Kind::Symlink;
                                 match info.kind {
                                     Kind::Dir if !hidden && accept_file(ctx, name, &[], self.exclude_dirs.as_slice(), None)? => {
+                                        self.glob_tick(ctx)?;
                                         self.walk_pending = Some(VfsAccess::read_dir(ctx, &self.walk_cur_read, false)?);
                                         self.walk_stage = 3;
                                     }
@@ -758,17 +863,8 @@ impl GrepFrame {
                                     _ => {}
                                 }
                             }
-                            (3, Ok(VfsReply::Entries(mut entries))) => {
-                                let (start, len) = (self.walk_names.len(), entries.len());
-                                while let Some((n, k)) = entries.pop() {
-                                    self.walk_names.try_push(n)?;
-                                    self.walk_kinds.try_push(kind_to_u8(k))?;
-                                }
-                                let r = core::mem::replace(&mut self.walk_cur_read, KBytes::new_in(&b));
-                                let d = core::mem::replace(&mut self.walk_cur_display, KBytes::new_in(&b));
-                                self.walk_read_stk.try_push(r)?;
-                                self.walk_disp_stk.try_push(d)?;
-                                self.walk_meta.try_extend_from_slice(&[start, len, len / 2, SIFT_NONE, usize::from(self.walk_cur_linked)])?;
+                            (3, Ok(VfsReply::Entries(entries))) => {
+                                self.push_frame(entries, &b)?;
                             }
                             _ => {}
                         }
@@ -786,7 +882,7 @@ impl GrepFrame {
                         };
                         let raw = op.as_slice();
                         if raw.is_empty() || raw.contains(&0) { self.walk_root += 1; continue; }
-                        if raw == b"-" { (None, KBytes::new_in(&b)) }
+                        if raw == b"-" && self.op_tag(self.walk_root) == TYPED { (None, KBytes::new_in(&b)) }
                         else {
                             let r = ctx.vfs().resolve(ctx.cwd(), raw).map_err(|_| MemError::Ceiling)?;
                             (Some(bytes_in(raw, &b)?), bytes_in(&r, &b)?)
@@ -796,6 +892,9 @@ impl GrepFrame {
                     let Some(display) = display else {
                         if !self.ensure_stdin(ctx)? { self.walk_root -= 1; return Ok(Some(CmdPoll::Yield)); }
                         self.walk_count(ctx)?;
+                        // Standard input adds to the total only past the selected paths, as on
+                        // the reference.
+                        if self.stdin_credit > 0 { self.stdin_credit -= 1; } else { self.count_walk_file(ctx)?; }
                         ctx.charge_work(2)?;
                         self.stdin_used_by_operand = true;
                         let data = self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b));
@@ -803,6 +902,8 @@ impl GrepFrame {
                         return Ok(None);
                     };
                     self.walk_count(ctx)?;
+                    // The listing that selected a single-level path already charged it.
+                    if self.op_tag(self.walk_root - 1) != LISTED { self.glob_tick(ctx)?; }
                     ctx.charge_work(1 + (display.len() + read.len()) as u64)?;
                     self.walk_cur_display = display; self.walk_cur_read = read;
                     self.walk_cur_explicit = true; self.walk_cur_linked = false; self.walk_cur_literal = Kind::File;
@@ -810,19 +911,12 @@ impl GrepFrame {
                     self.walk_stage = 1;
                 }
                 4 => {
-                    let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { self.walk_stage = 0; continue; };
-                    if !heap_step(&mut self.walk_names, &mut self.walk_kinds, &mut self.walk_meta)? { return Ok(Some(CmdPoll::Yield)); }
-                    let [start, len, _, sift, linked_p] = self.walk_meta.as_mut_slice().get_mut(base..).ok_or(Fail::Work)? else { return Err(Fail::Work); };
-                    let (start, prev_len, linked_p) = (*start, *len, *linked_p != 0);
-                    if prev_len == 0 { self.walk_meta.truncate(base); self.walk_read_stk.pop(); self.walk_disp_stk.pop(); continue; }
-                    *len = prev_len - 1;
-                    if prev_len > 1 { *sift = 0; }
-                    let (Some(ln), Some(lk)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
-                    let (name, ktag) = if prev_len == 1 { (ln, lk) } else {
-                        let (tn, tk) = (self.walk_names.as_mut_slice().get_mut(start).ok_or(Fail::Work)?, self.walk_kinds.as_mut_slice().get_mut(start).ok_or(Fail::Work)?);
-                        (core::mem::replace(tn, ln), core::mem::replace(tk, lk))
-                    };
+                    if self.walk_meta.is_empty() { self.walk_stage = 0; continue; }
+                    match self.heap_min()? { 0 => return Ok(Some(CmdPoll::Yield)), 1 => continue, _ => {} }
+                    let linked_p = self.walk_meta.last().is_some_and(|&v| v != 0);
+                    let (Some(name), Some(ktag)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
                     self.walk_count(ctx)?;
+                    self.glob_tick(ctx)?;
                     let (rp, dp) = (self.walk_read_stk.last().ok_or(Fail::Work)?, self.walk_disp_stk.last().ok_or(Fail::Work)?);
                     let (read, display) = (join_path(rp, &name, false, &b)?, join_path(dp, &name, true, &b)?);
                     ctx.charge_work((read.len() + display.len()) as u64)?;
@@ -839,6 +933,130 @@ impl GrepFrame {
                     self.walk_pending = Some(VfsAccess::stat(ctx, &self.walk_cur_read, true)?);
                     self.walk_stage = 2;
                 }
+                _ => return Err(Fail::Work),
+            }
+        }
+    }
+
+    /// Quoted file-pattern expansion. Reuses the walk scratch stacks (`walk_pending`,
+    /// `walk_stage`, `walk_root`, names/kinds/meta frames) because expansion completes
+    /// before the recursive walk starts. Stages: 0 classify, 1/6 single-level listing
+    /// and scan, 5/2 `**` listing issue and reply, 3 `**` scan, 4 symlink stat. Both scans take
+    /// one heap step per turn of the poll loop, so a wide directory yields like the walk does.
+    #[inline(never)]
+    fn exp_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>, b: &Budget) -> Result<(), Fail> {
+        match (self.walk_stage, reply) {
+            (1, Ok(VfsReply::Entries(entries))) => {
+                self.push_frame(entries, b)?;
+                self.walk_stage = 6;
+            }
+            (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
+            (2, Ok(VfsReply::Entries(entries))) => {
+                // A directory that `**` could list costs a second operation.
+                self.glob_tick(ctx)?;
+                self.push_frame(entries, b)?;
+                self.walk_stage = 3;
+            }
+            (2, _) => {
+                if self.walk_meta.is_empty() { self.walk_root += 1; self.walk_stage = 0; }
+                else { self.walk_stage = 3; }
+            }
+            (4, Ok(VfsReply::Info(info))) => {
+                if info.kind == Kind::Dir {
+                    self.walk_stage = 5;
+                } else {
+                    if info.kind == Kind::File {
+                        let disp = bytes_in(self.walk_cur_display.as_slice(), b)?;
+                        let bn = bytes_in(disp.as_slice().rsplit(|&c| c == b'/').next().unwrap_or(b""), b)?;
+                        let suf = one_pat(self.exp_pattern(b)?, b)?;
+                        if accept_file(ctx, bn.as_slice(), suf.as_slice(), &[], None)? {
+                            self.exp_push(ctx, disp, WALKED)?;
+                        }
+                    }
+                    self.walk_stage = 3;
+                }
+            }
+            (4, _) => { self.walk_stage = 3; }
+            _ => return Err(Fail::Work),
+        }
+        Ok(())
+    }
+
+    /// Takes the next entry of the top expansion frame in name order, or one sort step.
+    #[inline(never)]
+    fn exp_scan(&mut self, ctx: &mut CmdCtx<'_>, b: &Budget) -> Result<(), Fail> {
+        match self.heap_min()? {
+            0 => return Ok(()),
+            1 => {
+                if self.walk_meta.is_empty() { self.walk_root += 1; self.walk_stage = 0; }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let (Some(name), Some(ktag)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
+        self.glob_tick(ctx)?;
+        let kind = u8_to_kind(ktag);
+        let select = self.walk_stage == 6 || kind == Kind::File;
+        if select && !accept_file(ctx, &name, one_pat(self.exp_pattern(b)?, b)?.as_slice(), &[], None)? { return Ok(()); }
+        let disp = join_disp(self.walk_disp_stk.last().ok_or(Fail::Work)?, &name, b)?;
+        if select { return self.exp_push(ctx, disp, if self.walk_stage == 6 { LISTED } else { WALKED }); }
+        self.walk_cur_read = join_path(self.walk_read_stk.last().ok_or(Fail::Work)?, &name, false, b)?;
+        self.walk_cur_display = disp;
+        self.walk_stage = 5;
+        if kind == Kind::Symlink {
+            self.walk_pending = Some(VfsAccess::stat(ctx, &self.walk_cur_read, true)?);
+            self.walk_stage = 4;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn expand_poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        let b = ctx.live_budget().clone();
+        loop {
+            if let Some(mut io) = self.walk_pending.take() {
+                match io.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => { self.walk_pending = Some(io); return Ok(Some(poll)); }
+                    VfsPoll::Ready(reply) => {
+                        self.exp_reply(ctx, reply, &b)?;
+                        continue;
+                    }
+                }
+            }
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            match self.walk_stage {
+                0 => {
+                    let op = match self.operands.get(self.walk_root) {
+                        Some(o) => bytes_in(o.as_slice(), &b)?,
+                        None => { self.phase = Phase::AfterExpand; return Ok(None); }
+                    };
+                    if !glob_meta(op.as_slice()) {
+                        self.exp_push(ctx, op, TYPED)?;
+                        self.walk_root += 1;
+                        continue;
+                    }
+                    if let Some(pos) = find_bytes(op.as_slice(), 0, b"**") {
+                        let base = op.as_slice().get(..pos).unwrap_or(b"");
+                        self.walk_cur_read = bytes_in(if base.is_empty() { b".".as_slice() } else { base }, &b)?;
+                        // The paths below `./` are shown relative, as they are for `.`.
+                        self.walk_cur_display = bytes_in(if base == b"./" { b"".as_slice() } else { base }, &b)?;
+                        self.walk_stage = 5;
+                        continue;
+                    }
+                    self.glob_tick(ctx)?;
+                    let cut = op.as_slice().iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
+                    self.walk_cur_display = bytes_in(op.as_slice().get(..cut).unwrap_or(b""), &b)?;
+                    let dir = if cut == 0 { b".".as_slice() } else { self.walk_cur_display.as_slice() };
+                    self.walk_pending = Some(VfsAccess::read_dir(ctx, dir, false)?);
+                    self.walk_stage = 1;
+                }
+                5 => {
+                    self.glob_tick(ctx)?;
+                    self.walk_pending = Some(VfsAccess::read_dir(ctx, &self.walk_cur_read, false)?);
+                    self.walk_stage = 2;
+                }
+                3 | 6 => self.exp_scan(ctx, &b)?,
                 _ => return Err(Fail::Work),
             }
         }
@@ -930,8 +1148,29 @@ impl CmdFrame for GrepFrame {
                         Ok(m) => self.matcher = m,
                         Err(bad) => return diag_usage(ctx, &[b"invalid regular expression: ", &bad], 2),
                     }
+                    self.glob_cap = limits::index_of("maxGlobOperations")
+                        .and_then(|i| ctx.limits().vals.get(i).copied()).unwrap_or(u64::MAX);
+                    if self.operands.as_slice().iter().any(|op| glob_meta(op.as_slice())) {
+                        self.expanded = true;
+                        self.walk_stage = 0;
+                        self.walk_root = 0;
+                        self.phase = Phase::Expand;
+                    } else {
+                        self.phase = Phase::AfterExpand;
+                    }
+                }
+                Phase::Expand => {
+                    if let Some(poll) = self.expand_poll(ctx, outcome.take())? {
+                        self.phase = Phase::Expand;
+                        return Ok(poll);
+                    }
+                }
+                Phase::AfterExpand => {
+                    let had_operands = !self.operands.is_empty();
                     let max_arr = self.max_array(ctx);
-                    if self.operands.len() as u64 > max_arr {
+                    if self.expanded {
+                        self.operands = core::mem::replace(&mut self.exp_out, KVec::new_in(&b));
+                    } else if self.operands.len() as u64 > max_arr {
                         return Err(support::limit(ctx, "grep", "array element", max_arr, false, "maxArrayElements"));
                     }
                     if self.opts.recursive && !self.operands.is_empty() {
@@ -940,6 +1179,10 @@ impl CmdFrame for GrepFrame {
                         self.walk_root = 0;
                         self.walk_entries_left = ctx.limits().vals[I_TRAVERSAL_ENTRIES];
                         self.phase = Phase::Walk;
+                        continue;
+                    }
+                    if self.operands.is_empty() && had_operands {
+                        self.phase = self.done_phase();
                         continue;
                     }
                     self.phase = Phase::NextInput { idx: 0 };
@@ -957,7 +1200,8 @@ impl CmdFrame for GrepFrame {
                         let Some(op) = self.operands.get(idx) else { self.phase = self.done_phase(); continue; };
                         op.as_slice()
                     };
-                    if op_bytes == b"-" {
+                    // A file named `-` that a pattern selected is not standard input.
+                    if op_bytes == b"-" && self.op_tag(idx) == TYPED {
                         let used = if is_default { self.stdin_used_by_pfile } else { self.stdin_used_by_operand };
                         let data = if used { KChunks::new_in(&b) } else {
                             if !self.ensure_stdin(ctx)? { self.phase = Phase::NextInput { idx }; return Ok(CmdPoll::Yield); }
@@ -1358,7 +1602,7 @@ impl GrepFrame {
 mod tests {
     use super::*;
     use crate::fiber::{ExecResult, Fiber, HostReq, Opts, Status, Step};
-    use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, Op, Vfs};
+    use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, HostKind, Op, Vfs};
     use crate::mem::{KRc, LimitId};
     use crate::shell::{Config, Shell, G_HOST_FS};
 
@@ -1729,5 +1973,257 @@ mod tests {
             return Err(format!("long/yield ctx mismatch: yields={yields} exit={}", r2.exit));
         }
         Ok(())
+    }
+
+    #[test]
+    fn file_pattern_globs_and_literals() -> Result<(), String> {
+        let sh = make_tree(
+            &[b"/w/t", b"/w/t/.git", b"/w/t/sub", b"/w/t/sub/deep"],
+            &[
+                (b"/w/q?.txt", b"foo\n"), (b"/w/qa.txt", b"foo\n"), (b"/w/top.txt", b"foo\n"),
+                (b"/w/t/.hid.txt", b"foo\n"), (b"/w/t/a.txt", b"foo\n"), (b"/w/t/b.md", b"foo\n"),
+                (b"/w/t/.git/e.txt", b"foo\n"), (b"/w/t/sub/c.txt", b"foo\nbar\n"),
+                (b"/w/t/sub/d.TXT", b"foo\n"), (b"/w/t/sub/deep/f.txt", b"nope\n"),
+            ],
+            &[],
+        )?;
+        check_cases(&sh, &[
+            ("grep -l foo '*.txt'", b"", 0, "q?.txt\nqa.txt\ntop.txt\n", ""),
+            ("grep -c foo 't/*'", b"", 0, "t/.hid.txt:1\nt/a.txt:1\nt/b.md:1\n", "grep: t/.git: Is a directory\ngrep: t/sub: Is a directory\n"),
+            ("grep -l foo 't/sub/?.txt'", b"", 0, "t/sub/c.txt\n", ""),
+            ("grep -l foo './*.txt'", b"", 0, "./q?.txt\n./qa.txt\n./top.txt\n", ""),
+            ("grep -l foo '/w/t/*.md'", b"", 0, "/w/t/b.md\n", ""),
+            ("grep -c foo 't/[ab].*'", b"", 0, "t/a.txt:1\nt/b.md:1\n", ""),
+            ("grep -l foo 'q?.txt'", b"", 0, "q?.txt\nqa.txt\n", ""),
+            ("grep -c foo 't/b*'", b"", 0, "1\n", ""),
+            ("grep foo 'zz*'", b"foo\n", 1, "", ""),
+            ("grep -c foo 'zz*' top.txt", b"", 0, "1\n", ""),
+            ("grep -l foo 't/*/c.txt'", b"", 1, "", ""),
+            ("grep foo 't/c.{txt,md}'", b"", 2, "", "grep: t/c.{txt,md}: No such file or directory\n"),
+            ("grep -l foo 'T*'", b"", 1, "", ""),
+            ("grep -l foo 't/**/*.txt'", b"", 0, "t/.git/e.txt\nt/.hid.txt\nt/a.txt\nt/sub/c.txt\n", ""),
+            ("grep -l foo '**/b.md'", b"", 0, "t/b.md\n", ""),
+            ("grep -l foo './t/**/*.md'", b"", 0, "./t/b.md\n", ""),
+            ("grep -l foo './**/*.md'", b"", 0, "t/b.md\n", ""),
+            ("grep -rl foo './**/*.md'", b"", 0, "t/b.md\n", ""),
+            ("(cd t; grep -l foo './**/*.md')", b"", 0, "b.md\n", ""),
+            ("grep -l foo '././**/*.md'", b"", 0, "././t/b.md\n", ""),
+            ("grep -l foo './/**/*.md'", b"", 0, ".//t/b.md\n", ""),
+            ("grep -l foo '**'", b"", 1, "", ""),
+            ("grep -l foo 't/**'", b"", 1, "", ""),
+            ("grep -l foo '**/sub/c.txt'", b"", 1, "", ""),
+            ("grep -l foo 't/**/**/c.txt'", b"", 1, "", ""),
+            ("grep -c nope 't/**/f*'", b"", 0, "1\n", ""),
+            ("grep -rl foo 't/s*'", b"", 0, "t/sub/c.txt\nt/sub/d.TXT\n", ""),
+            ("grep -rc foo 't/*.md' top.txt", b"", 0, "t/b.md:1\ntop.txt:1\n", ""),
+            ("grep -rl bar 't/*'", b"", 0, "t/sub/c.txt\n", ""),
+            ("grep -A 1 foo 't/sub/c*'", b"", 0, "foo\nbar\n", ""),
+            ("grep -l foo 't/**.txt'", b"", 1, "", ""),
+        ])?;
+        let sh2 = make_tree(
+            &[b"/w/t", b"/w/g"],
+            &[
+                (b"/w/t/lit.{txt,md}", b"foo\n"), (b"/w/t/a.txt", b"foo\n"),
+                (b"/w/g/!", b"foo\n"), (b"/w/g/a", b"foo\n"), (b"/w/g/a*b", b"foo\n"), (b"/w/g/b", b"foo\n"),
+            ],
+            &[],
+        )?;
+        check_cases(&sh2, &[
+            ("grep -l foo 't/lit.{txt,md}'", b"", 0, "t/lit.{txt,md}\n", ""),
+            ("grep -l foo 'g/[!a]'", b"", 0, "g/!\ng/a\n", ""),
+            ("grep -l foo 'g/[^a]'", b"", 0, "g/!\ng/b\n", ""),
+            ("grep -l foo 'g/a\\*b'", b"", 1, "", ""),
+            ("grep -rl --include='[!a]' foo g", b"", 0, "g/!\ng/a\n", ""),
+            ("grep -rl --include='a\\*b' foo g", b"", 1, "", ""),
+            ("grep -rl --exclude='[!a]' foo g", b"", 0, "g/a*b\ng/b\n", ""),
+        ])
+    }
+
+    #[test]
+    fn file_pattern_second_globstar() -> Result<(), String> {
+        let files = ["/w/test", "/w/test1.txt", "/w/a", "/w/ab", "/w/s/a", "/w/s/b.x", "/w/s/yy"].map(|p| (p.as_bytes(), b"foo\n".as_slice()));
+        let sh = make_tree(&[b"/w/s"], &files, &[])?;
+        check_cases(&sh, &[
+            ("grep -l foo '**/test**'", b"", 0, "test\n", ""),
+            ("grep -l foo '**/a**b'", b"", 0, "a\ns/a\n", ""),
+            ("grep -l foo '**/*.x**/y'", b"", 0, "s/b.x\n", ""),
+            ("grep -l foo '**/a***'", b"", 0, "a\ns/a\n", ""),
+            ("grep -l foo '***a'", b"", 0, "a\ns/a\n", ""),
+            ("grep -l foo 's/**/a**b**c'", b"", 0, "s/a\n", ""),
+            ("grep -l foo '**/***'", b"", 1, "", ""),
+            ("grep -l foo '****'", b"", 1, "", ""),
+            ("grep -l foo '**/a/**'", b"", 1, "", ""),
+        ])
+    }
+
+    /// Smallest cap at which `cmd` is not stopped by `limit`.
+    fn least_cap(files: &[(&[u8], &[u8])], cmd: &str, limit: &str) -> Result<u64, String> {
+        for cap in 1..64 {
+            let sh = make_tree_lim(&[], files, &[(limit, cap)])?;
+            if run(&sh, cmd, b"foo\n", 100_000).0.exit != 126 { return Ok(cap); }
+        }
+        Err(format!("{cmd}: no cap"))
+    }
+
+    #[test]
+    fn file_pattern_limit_thresholds() -> Result<(), String> {
+        let m: std::vec::Vec<String> = (0..12).map(|i| format!("/w/m/f{i:02}")).collect();
+        let m: std::vec::Vec<&str> = m.iter().map(String::as_str).collect();
+        let deep = ["/w/d/e/f/a"].as_slice();
+        let wide = ["/w/d1/a", "/w/d2/a", "/w/d3/a", "/w/d4/a", "/w/d5/a"].as_slice();
+        // Tree, command, then the least `maxArrayElements` and `maxGlobOperations` of the
+        // reference (0: not compared, the reference counts its arguments too).
+        for (tree, cmd, array, glob) in [
+            (m.as_slice(), "grep -rl foo m", 12, 14),
+            (&m, "grep -rl foo 'm*'", 13, 15),
+            (&m, "grep -rl foo 'm/*'", 24, 13),
+            (&m, "grep -rl foo '**/f*'", 24, 29),
+            (&m, "grep -l foo 'm/*'", 12, 13),
+            (&m, "grep -l foo '**/f*'", 12, 17),
+            (&m, "grep -l foo 'm/f0*' m/f10 m/f11", 12, 13),
+            (&m, "grep -rl foo 'm/f0*' m/f10 m/f11", 22, 15),
+            (&m, "grep -rl foo 'm*' 'm/f1*'", 17, 28),
+            (&m, "grep -l foo 'm/**/f*' 'm/*'", 24, 27),
+            (&m, "grep -rl foo 'm/**/f*' 'm*'", 37, 41),
+            (&m, "grep -rl --include='f1*' foo 'm/*'", 14, 13),
+            (&m, "grep -r foo m -", 13, 14),
+            (&m, "grep foo 'm/*' -", 13, 13),
+            (&m, "grep -r foo 'm/*' -", 24, 13),
+            (&m, "grep -l foo 'nope/**/a'", 0, 1),
+            (deep, "grep -l foo '**/a'", 0, 12),
+            (deep, "grep -rl foo '*'", 0, 8),
+            (wide, "grep -l foo '**/a'", 0, 22),
+            (wide, "grep -rl foo '*'", 10, 16),
+        ] {
+            let files: std::vec::Vec<(&[u8], &[u8])> = tree.iter().map(|p| (p.as_bytes(), b"foo\n".as_slice())).collect();
+            let got = (if array == 0 { 0 } else { least_cap(&files, cmd, "maxArrayElements")? }, least_cap(&files, cmd, "maxGlobOperations")?);
+            if got != (array, glob) { return Err(format!("{cmd}: {got:?}, expected {:?}", (array, glob))); }
+        }
+        let many: std::vec::Vec<String> = (1..=24).map(|i| format!("/w/many/f{i:02}")).collect();
+        let files: std::vec::Vec<(&[u8], &[u8])> = many.iter().map(|p| (p.as_bytes(), b"foo\n".as_slice())).collect();
+        let sh = make_tree_lim(&[], &files, &[("maxArrayElements", 24)])?;
+        check_lim(&sh, "grep -rl foo 'ma*'", 126, "maxArrayElements", "", "bash: grep: array element limit exceeded (24)\n")
+    }
+
+    #[test]
+    fn file_pattern_selecting_a_dash_file() -> Result<(), String> {
+        let sh = make_tree(&[b"/w/d"], &[(b"/w/-", b"foo file\n"), (b"/w/a", b"foo a\n"), (b"/w/d/-", b"foo d\n")], &[])?;
+        let dir = "grep: d: Is a directory\n";
+        let stdin = b"foo stdin\n".as_slice();
+        check_cases(&sh, &[
+            ("grep foo '*'", stdin, 0, "-:foo file\na:foo a\n", dir),
+            ("grep foo '*'", b"", 0, "-:foo file\na:foo a\n", dir),
+            ("grep foo '[-]'", stdin, 0, "foo file\n", ""),
+            ("grep foo '**/-'", stdin, 0, "-:foo file\nd/-:foo d\n", ""),
+            ("grep -r foo '?'", stdin, 0, "-:foo file\na:foo a\nd/-:foo d\n", ""),
+            ("grep -r foo '[-]'", stdin, 0, "-:foo file\n", ""),
+            ("grep foo -", stdin, 0, "foo stdin\n", ""),
+            ("grep foo - '?'", stdin, 0, "(standard input):foo stdin\n-:foo file\na:foo a\n", dir),
+            ("grep -r foo '?' -", stdin, 0, "-:foo file\na:foo a\nd/-:foo d\n(standard input):foo stdin\n", ""),
+            ("grep --include=- foo '*'", stdin, 0, "-:foo file\n", ""),
+        ])
+    }
+
+    /// A host listing in creation order `z y x ... a`, then `foo` as the content of every file.
+    struct ZaReply(bool);
+    impl<'a> BatchList<'a, BatchResult<'a>> for ZaReply {
+        fn len(&self) -> usize { 1 }
+        fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+            (i == 0).then_some(Ok(if self.0 { BatchOk::Entries(self) } else { BatchOk::Data(b"foo\n") }))
+        }
+    }
+    impl<'a> BatchList<'a, (&'a [u8], HostKind)> for ZaReply {
+        fn len(&self) -> usize { 26 }
+        fn at(&'a self, i: usize) -> Option<(&'a [u8], HostKind)> {
+            b"zyxwvutsrqponmlkjihgfedcba".get(i..i + 1).map(|n| (n, HostKind::File))
+        }
+    }
+
+    #[test]
+    fn file_pattern_sort_order_and_yield() -> Result<(), String> {
+        let want: String = ('a'..='z').map(|c| format!("/m/{c}\n")).collect();
+        for script in ["grep -l foo '/m/*'", "grep -l foo '/m/**/*'"] {
+            let sh = make_shell(&[], &[], Some(b"/m"));
+            let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).map_err(|_| "spawn")?;
+            let (mut step, mut listed, mut reads, mut sorting) = (f.run(1), 0, 0, 0);
+            let exit = loop {
+                step = match step {
+                    Step::Done(r) => break r.exit,
+                    Step::OutOfFuel => { if listed == 1 && reads == 0 { sorting += 1; } f.run(1) }
+                    Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                        let dir = matches!(ops.as_slice(), [BatchOp::ReadDir(_)]);
+                        if dir { listed += 1; } else { reads += 1; }
+                        f.resume(epoch, Outcome::Fs(&ZaReply(dir))).map_err(|_| "resume")?
+                    }
+                    Step::Host { .. } => return Err(format!("{script}: host request")),
+                };
+            };
+            let out = drain(&mut f, false);
+            // One unit of fuel is 16 turns of the poll loop. Taking 26 sorted entries needs at most
+            // 2 slices; a heap that also spends one turn per sort step needs more than 5.
+            if (exit, listed, reads) != (0, 1, 26) || out != want.as_bytes() || sorting < 6 {
+                return Err(format!("{script}: {exit} {listed} {reads} {sorting} {:?}", String::from_utf8_lossy(&out)));
+            }
+        }
+        // UTF-16 order differs from the byte order of the in-memory listing here.
+        let names = ["z", "\u{e9}", "\u{1f600}", "\u{e000}", "\u{fb01}", "\u{ff21}", "\u{fffd}"];
+        let paths: std::vec::Vec<String> = names.iter().map(|n| format!("/w/u/{n}")).collect();
+        let files: std::vec::Vec<(&[u8], &[u8])> = paths.iter().map(|p| (p.as_bytes(), b"foo\n".as_slice())).collect();
+        let want: String = names.iter().map(|n| format!("u/{n}\n")).collect();
+        let sh = make_tree(&[b"/w/u"], &files, &[])?;
+        check_cases(&sh, &["grep -rl foo u", "grep -l foo 'u/*'", "grep -l foo '**/*'"].map(|c| (c, b"".as_slice(), 0, want.as_str(), "")))
+    }
+
+    fn make_tree_lim(dirs: &[&[u8]], files: &[(&[u8], &[u8])], overrides: &[(&str, u64)]) -> Result<KRc<Shell>, &'static str> {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "b")?;
+        let vfs = Vfs::create(8 << 20, LimitId(30)).map_err(|_| "v")?;
+        vfs.op(Op::Mkdir { path: b"/w", recursive: true, mode: None }).map_err(|_| "m")?;
+        for d in dirs { vfs.op(Op::Mkdir { path: d, recursive: true, mode: None }).map_err(|_| "m")?; }
+        for &(p, data) in files { vfs.op(Op::WriteFile { path: p, data, offset: Some(0), truncate: true, mode: None, mtime_ms: None }).map_err(|_| "w")?; }
+        let vfs = KRc::try_new_in(vfs, &meta).map_err(|_| "r")?;
+        let sh = Shell::create(vfs, &Config { profile: 1, overrides, cwd: Some(b"/w"), ..Config::default() }, CEIL).map_err(|_| "sh")?;
+        KRc::try_new_in(sh, &meta).map_err(|_| "rs")
+    }
+
+    fn check_lim(sh: &KRc<Shell>, cmd: &str, code: i32, limit: &str, out: &str, err: &str) -> Result<(), String> {
+        let (r, o, e, _) = run(sh, cmd, b"", 100_000);
+        if r.exit != code || r.limit_name.as_deref() != Some(limit) || o.as_slice() != out.as_bytes() || e.as_slice() != err.as_bytes() {
+            return Err(format!("{cmd}: ({}, {:?}, {:?}, {:?})", r.exit, r.limit_name.as_deref(), String::from_utf8_lossy(&o), String::from_utf8_lossy(&e)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_pattern_limits() -> Result<(), String> {
+        let mut owned: std::vec::Vec<(String, &[u8])> = (1..=24).map(|i| (format!("/w/many/f{i:02}"), b"foo\n".as_slice())).collect();
+        owned.push((String::from("/w/top.txt"), b"foo\n"));
+        owned.push((String::from("/w/t/sub/c.txt"), b"foo\n"));
+        owned.push((String::from("/w/t/sub/d.TXT"), b"foo\n"));
+        owned.push((String::from("/w/t/sub/deep/f.txt"), b"nope\n"));
+        let files: std::vec::Vec<(&[u8], &[u8])> = owned.iter().map(|(p, d)| (p.as_bytes(), *d)).collect();
+        let dirs: &[&[u8]] = &[b"/w/many", b"/w/t/sub/deep"];
+        let g_err = "bash: grep: glob operation limit exceeded (8)\n";
+        let sh_g = make_tree_lim(dirs, &files, &[("maxGlobOperations", 8)])?;
+        for cmd in ["grep -rl foo many", "grep -l foo 'many/*'", "grep -l foo '**/f0*'", "grep -l foo 'many/zz*'"] {
+            check_lim(&sh_g, cmd, 126, "maxGlobOperations", "", g_err)?;
+        }
+        check_cases(&sh_g, &[("grep -l foo top.txt", b"", 0, "top.txt\n", "")])?;
+        let a_err = "bash: grep: array element limit exceeded (8)\n";
+        let sh_a = make_tree_lim(dirs, &files, &[("maxArrayElements", 8)])?;
+        for cmd in ["grep -rl foo many", "grep -l foo 'many/*'"] {
+            check_lim(&sh_a, cmd, 126, "maxArrayElements", "", a_err)?;
+        }
+        check_cases(&sh_a, &[
+            ("grep -rl foo t/sub", b"", 0, "t/sub/c.txt\nt/sub/d.TXT\n", ""),
+            ("grep -rl --include='f01' foo many", b"", 0, "many/f01\n", ""),
+        ])?;
+        let owned8: std::vec::Vec<(String, &[u8])> = (1..=8).map(|i| (format!("/w/many/f{i:02}"), b"foo\n".as_slice())).collect();
+        let files8: std::vec::Vec<(&[u8], &[u8])> = owned8.iter().map(|(p, d)| (p.as_bytes(), *d)).collect();
+        let all8 = "many/f01\nmany/f02\nmany/f03\nmany/f04\nmany/f05\nmany/f06\nmany/f07\nmany/f08\n";
+        let sh_g9 = make_tree_lim(&[b"/w/many"], &files8, &[("maxGlobOperations", 9)])?;
+        check_cases(&sh_g9, &[("grep -l foo 'many/*'", b"", 0, all8, "")])?;
+        let sh_a8 = make_tree_lim(&[b"/w/many"], &files8, &[("maxArrayElements", 8)])?;
+        check_cases(&sh_a8, &[("grep -l foo 'many/*'", b"", 0, all8, "")])
     }
 }
