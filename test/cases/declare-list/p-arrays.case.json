@@ -1,0 +1,25 @@
+{
+  "id": "declare-list/p-arrays",
+  "title": "declare -p array formats, filters and PIPESTATUS",
+  "tags": [
+    "declare-list"
+  ],
+  "steps": [
+    {
+      "script": "declare -a a=(1 'b c' ''); declare -p a; echo s:$?; declare -a e=(); declare -p e; declare -ia ia=(1 2); declare -p ia",
+      "replaceEnv": true
+    },
+    {
+      "script": "declare -A m=(['k 1']='v 1' [plain]=ok [\"it's\"]=x ['a\"b']='q\"z' [empty]=''); declare -p m; echo s:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "declare -a ai=(1); declare -A am=([k]=v); s=scalar; export ex=1; readonly ro=2; declare -pa; echo ---; declare -pA; echo ---; declare -px; echo ---; declare -paA; echo s:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "true; declare -p PIPESTATUS; echo a:$?; declare -pa; false | true; declare -p PIPESTATUS",
+      "replaceEnv": true
+    }
+  ]
+}

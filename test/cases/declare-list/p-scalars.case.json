@@ -1,0 +1,25 @@
+{
+  "id": "declare-list/p-scalars",
+  "title": "declare -p scalar formats, flags, quoting and missing variables",
+  "tags": [
+    "declare-list"
+  ],
+  "steps": [
+    {
+      "script": "declare -p missing; echo s:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "export ex=1; readonly ro=2; declare -i iv=4; declare -l lv=Hi; declare -rx rx=3; y=plain; declare -p ex ro iv lv rx y; echo s:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "declare du; declare -p du; echo s:$?; declare -xr du2; declare -p du2; echo t:$?; declare -a da; declare -p da; echo a:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "a='b c'; b='x\"y'; d=$'t\\tn\\n'; f='$HOME'; declare -p a b d f; t=1; declare -n nr=t; declare -p nr",
+      "replaceEnv": true
+    }
+  ]
+}

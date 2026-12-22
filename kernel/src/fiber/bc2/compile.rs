@@ -343,7 +343,7 @@ impl NormHd {
 struct ArrLit { base: u32, w0: usize, ns: u32, ne: u32 }
 // A declare-family command in progress: kind, attribute flags, option state, arg count, name span and raw fallback.
 #[derive(Clone, Copy)]
-struct DeclSt { kind: u8, flags: u16, opts: bool, no_arr: bool, args: u32, wg: u8, first_pc: u32, ns: u32, ne: u32, raw: bool }
+struct DeclSt { kind: u8, flags: u16, opts: bool, no_arr: bool, args: u32, wg: u8, first_pc: u32, ns: u32, ne: u32, raw: bool, fa: u32, fb: u32, ga: u32, gb: u32 }
 use super::arrays::{arr_list, D_DECLARE, D_EXPORT, D_LOCAL, D_READONLY, F_APP, F_ASSOC, F_DECL, F_EXPORT, F_FIRST, F_INDEX, F_INT, F_LOWER, F_READONLY, F_TYPESET, F_UPPER, F_VAL, F_WG_ONLY, KIND_SHIFT};
 // Pending pipeline entry jump, stage start, multi-stage flag, `!` negation and simple marker.
 #[derive(Default)]
@@ -670,8 +670,18 @@ impl Front {
             } else if d.args == 0 && !d.raw && d.kind != D_LOCAL {
                 code.emit(LIT, &[d.ns, d.ne])?;
                 code.emit(END_WORD, &[])?;
-                if d.wg > 0 { code.emit(MARK, &[pack_decl(F_WG_ONLY) | (u32::from(d.wg) << 25)])?; }
                 self.word = 1;
+                // A bare `declare -a`/`-A` listing selects by the kind flags, which the
+                // native invoke would otherwise lose: replay one such flag word.
+                if d.kind == D_DECLARE {
+                    let span = if d.ga != 0 { Some((d.ga, d.gb)) } else if d.fa != 0 { Some((d.fa, d.fb)) } else { None };
+                    if let Some((s, e)) = span {
+                        code.emit(LIT, &[s, e])?;
+                        code.emit(END_WORD, &[])?;
+                        self.word += 1;
+                    }
+                }
+                if d.wg > 0 { code.emit(MARK, &[pack_decl(F_WG_ONLY) | (u32::from(d.wg) << 25)])?; }
             }
         }
         if self.word > 0 || self.asg || self.has_redir || decl.is_some() {
@@ -1317,9 +1327,9 @@ impl Front {
             let mut bad = false;
             for &f in &text[1..] {
                 match (plus, f) {
-                    (false, b'a') => d.flags |= F_INDEX,
+                    (false, b'a') => { d.flags |= F_INDEX; d.fa = start; d.fb = end; }
                     (true, b'a') => d.no_arr = true,
-                    (false, b'A') => d.flags |= F_ASSOC,
+                    (false, b'A') => { d.flags |= F_ASSOC; d.ga = start; d.gb = end; }
                     (false, b'i') => d.flags |= F_INT,
                     (false, b'l') => { if d.kind == D_DECLARE { d.flags &= !F_UPPER; } d.flags |= F_LOWER; }
                     (false, b'u') => { if d.kind == D_DECLARE { d.flags &= !F_LOWER; } d.flags |= F_UPPER; }
@@ -1983,7 +1993,7 @@ impl Front {
                         _ => D_DECLARE,
                     };
                     if self.fdepth > 0 || self.has_redir { return Ok(Some(End::Unsupported)); } // function scope / redirected decl: unmodelled
-                    let mut d = DeclSt { kind, flags: if text == b"typeset" { F_TYPESET } else { 0 }, opts: false, no_arr: false, args: 0, wg: 0, first_pc: u32::MAX, ns: start, ne: end, raw: false };
+                    let mut d = DeclSt { kind, flags: if text == b"typeset" { F_TYPESET } else { 0 }, opts: false, no_arr: false, args: 0, wg: 0, first_pc: u32::MAX, ns: start, ne: end, raw: false, fa: 0, fb: 0, ga: 0, gb: 0 };
                     if kind == D_LOCAL {
                         // `local` outside a function reports once per command, before any
                         // operand; decl_word then consumes the operands without effect.

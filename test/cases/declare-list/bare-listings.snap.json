@@ -1,0 +1,43 @@
+{
+  "case": "declare-list/bare-listings",
+  "caseHash": "b145de194fa519bc63b053fded010c2811b6631cfd61fc468b5f63aebcde08c5",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "Z": "1",
+        "a": "2",
+        "e": "",
+        "sp": "a b"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "?=0\nZ=1\na=2\ne=''\nsp='a b'\ns:0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "ex": "1",
+        "s": "scalar"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -a PIPESTATUS=([0]=\"0\")\ndeclare -a ai=([0]=\"1\")\n---\ndeclare -A am=(['k']=v)\n---\n?=0\nex=1\ns=scalar\n---\n?=0\nex=1\ns=scalar\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "b": "scal"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "?=0\nb=scal\n---\ndeclare -a a=([0]=\"1\" [1]=\"2\")\n"
+    }
+  ]
+}

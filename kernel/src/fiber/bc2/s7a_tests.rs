@@ -43,8 +43,8 @@ fn s7a_builtins_agree_across_fuels() -> Result<(), &'static str> {
     agree(b"command -v echo; command -V echo; command -v if; builtin echo ok; builtin; command", &[], 0, b"echo\necho is a shell builtin\nif\nok\n")?;
     agree(b"f() { command return 7; echo no; }; f; echo $?; g() { builtin return 9; echo no; }; g; echo $?", &[], 0, b"7\n9\n")?;
     agree(b"help -s cd", &[], 0, b"cd: cd [-L|-P] [dir]\n")?;
-    agree(b"declare; typeset; export; export -p; readonly; readonly -p; echo $?", &[], 0, b"0\n")?;
-    agree(b"declare -p; echo $?", &[], 0, b"2\n")?;
+    agree(b"declare; typeset; export; export -p; readonly; readonly -p; echo $?", &[], 0, b"?=0\n0\n")?;
+    agree(b"declare -p; echo $?", &[], 0, b"0\n")?;
     agree(b"builtin nope; echo $?", &[], 0, b"1\n")?;
     agree(b"f() { echo -n .; f; }; f", &[("maxCallDepth", 5)], 126, b".....")
 }

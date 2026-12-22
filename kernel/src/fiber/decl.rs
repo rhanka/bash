@@ -4,6 +4,7 @@
 //! `declare -g` hidden-global update (V31) and the transactional
 //! declaration caps (V33) are in `tmp/declare-g-caps-followup.patch`.
 use super::array::MAX_SAFE_INT;
+use super::xform::{quote_shell_word, quote_single};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,13 +51,28 @@ pub(super) struct DeclFlags {
     pub(super) global: bool,
     /// A trailing `+x` clears EXPORTED and suppresses `set -a` for this command.
     pub(super) no_export: bool,
+    /// Listing modes: `-p` (1) prints variables, `-f` (2) checks function existence,
+    /// `-F` (3) prints function names. Precedence is `F` over `f` over `p`.
+    pub(super) print: bool,
+    pub(super) func: bool,
+    pub(super) func_names: bool,
+    /// Minus-form attribute letters seen (`r`/`x`/`n` filters of a `-p` listing);
+    /// sticky across later plus forms.
+    pub(super) seen: u8,
     /// First invalid option char as `(plus, char)` (declare/typeset).
     pub(super) err: Option<(bool, u8)>,
+    /// A leading `--` was consumed: later words are operands, not options.
+    pub(super) after_dd: bool,
 }
 
 impl DeclFlags {
     fn blank() -> Self {
-        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, err: None }
+        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, print: false, func: false, func_names: false, seen: 0, err: None, after_dd: false }
+    }
+
+    /// Listing mode: 3 (`-F`) over 2 (`-f`) over 1 (`-p`); 0 assigns.
+    pub(super) fn print_mode(&self) -> u8 {
+        if self.func_names { 3 } else if self.func { 2 } else if self.print { 1 } else { 0 }
     }
 
     pub(super) fn local_effective(&self, kind: DeclKind, call_depth: u64) -> bool {
@@ -84,6 +100,7 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
         match kind {
             DeclKind::Declare | DeclKind::Typeset => {
                 if arg == b"--" {
+                    flags.after_dd = true;
                     i += 1;
                     break;
                 }
@@ -104,18 +121,16 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
                         (true, b'i') => {}
                         (false, b'l') => { flags.set |= VarAttrs::LOWER; flags.set &= !VarAttrs::UPPER; flags.clear |= VarAttrs::UPPER; flags.clear &= !VarAttrs::LOWER; }
                         (false, b'u') => { flags.set |= VarAttrs::UPPER; flags.set &= !VarAttrs::LOWER; flags.clear |= VarAttrs::LOWER; flags.clear &= !VarAttrs::UPPER; }
-                        (false, b'r') => flags.set |= VarAttrs::READONLY,
+                        (false, b'r') => { flags.set |= VarAttrs::READONLY; flags.seen |= VarAttrs::READONLY; }
                         (true, b'r') => {}
-                        (false, b'x') => { flags.set |= VarAttrs::EXPORTED; flags.clear &= !VarAttrs::EXPORTED; flags.no_export = false; }
+                        (false, b'x') => { flags.set |= VarAttrs::EXPORTED; flags.clear &= !VarAttrs::EXPORTED; flags.no_export = false; flags.seen |= VarAttrs::EXPORTED; }
                         (true, b'x') => { flags.clear |= VarAttrs::EXPORTED; flags.set &= !VarAttrs::EXPORTED; flags.no_export = true; }
-                        (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; }
+                        (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; flags.seen |= VarAttrs::NAMEREF; }
                         (true, b'n') => { flags.clear |= VarAttrs::NAMEREF | VarAttrs::INERT_NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
-                        // `-p` listing formatters deferred to L6a-1b (V37): reject as unknown.
-                        (false, b'p') => { flags.err = Some((false, b'p')); break; }
-                        // `-f`/`-F` listing formatters deferred to L6a-1b (V35): reject as unknown, no side effects.
-                        (false, b'f') => { flags.err = Some((false, b'f')); break; }
+                        (false, b'p') => flags.print = true,
+                        (false, b'f') => flags.func = true,
                         (true, b'f') => {}
-                        (false, b'F') => { flags.err = Some((false, b'F')); break; }
+                        (false, b'F') => flags.func_names = true,
                         (true, b'F') => {}
                         (false, b'g') => flags.global = true,
                         _ => { flags.err = Some((plus, c)); break; }
@@ -142,6 +157,39 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
         }
     }
     (flags, i)
+}
+
+/// `declare -p` scalar quoting: `"..."` with `\\`, `\"`, `\$` and `` \` `` escapes,
+/// or `$'...'` ANSI-C quoting when a control byte is present.
+fn decl_quote(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if !s.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        out.try_push(b'"')?;
+        for &b in s {
+            if matches!(b, b'\\' | b'"' | b'$' | b'`') {
+                out.try_push(b'\\')?;
+            }
+            out.try_push(b)?;
+        }
+        return Ok(out.try_push(b'"')?);
+    }
+    out.try_extend_from_slice(b"$'")?;
+    for &b in s {
+        match b {
+            7 => out.try_extend_from_slice(b"\\a")?,
+            8 => out.try_extend_from_slice(b"\\b")?,
+            b'\t' => out.try_extend_from_slice(b"\\t")?,
+            b'\n' => out.try_extend_from_slice(b"\\n")?,
+            0x0b => out.try_extend_from_slice(b"\\v")?,
+            0x0c => out.try_extend_from_slice(b"\\f")?,
+            b'\r' => out.try_extend_from_slice(b"\\r")?,
+            0x1b => out.try_extend_from_slice(b"\\e")?,
+            b'\'' => out.try_extend_from_slice(b"\\'")?,
+            b'\\' => out.try_extend_from_slice(b"\\\\")?,
+            b if b < 0x20 || b == 0x7f => out.try_extend_from_slice(&[b'\\', b'0' + (b >> 6), b'0' + ((b >> 3) & 7), b'0' + (b & 7)])?,
+            b => out.try_push(b)?,
+        }
+    }
+    Ok(out.try_push(b'\'')?)
 }
 
 fn valid_ref_target(s: &[u8]) -> bool {
@@ -308,6 +356,12 @@ impl Fiber {
             self.ident_diag(prefix, shown)?;
             return Ok(false);
         }
+        // Valueless subscript operands (`declare a[0]`) are not valid identifiers.
+        if rhs.is_none() && sub.is_some() {
+            let prefix: &[u8] = if kind == DeclKind::Local { b"local" } else { b"typeset" };
+            self.ident_diag(prefix, lhs)?;
+            return Ok(false);
+        }
         let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && (kind.is_declare() || kind == DeclKind::Local);
         if rebinding_n {
             if let Some(t) = rhs.filter(|t| !t.is_empty()) {
@@ -470,11 +524,7 @@ impl Fiber {
         if local_eff {
             return Ok(());
         }
-        if kind.is_declare() && flags.set & VarAttrs::EXPORTED != 0 {
-            self.env.set(target, b"", true)?;
-            return Ok(());
-        }
-        if self.env.get(target).is_none() {
+        if self.env.get(target).is_none() && flags.clear & !(VarAttrs::LOWER | VarAttrs::UPPER) == 0 {
             self.arrays.set_attr(target, VarAttrs::DECLARED, &self.live)?;
         }
         Ok(())
@@ -600,17 +650,246 @@ impl Fiber {
         self.diag(&[b"declare: ", target, b": ", what], 1)
     }
 
-    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
+    /// Sorted candidate names of a listing: env scalars beside no array, plus every array.
+    fn decl_candidates(&mut self) -> Result<KVec<KBytes>, Fail> {
+        if self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for (name, _) in self.env.iter() {
+            if !self.arrays.arrays.contains_key(name.bytes()) {
+                names.try_push(bytes_in(name.bytes(), &self.scratch)?)?;
+            }
+        }
+        for name in self.arrays.arrays.keys() {
+            names.try_push(bytes_in(name, &self.scratch)?)?;
+        }
+        self.charge_work(1 + (names.len() as u64 * (1 + u64::from((names.len().max(1) as u64).ilog2()))) / 16)?;
+        Self::sort_kbytes(names.as_mut_slice());
+        Ok(names)
+    }
+
+    fn print_bare_scalars(&mut self) -> Result<(), Fail> {
+        let names = self.decl_candidates()?;
+        for name in names.iter() {
+            if self.arrays.arrays.contains_key(name.as_slice()) {
+                continue;
+            }
+            let Some(entry) = self.env.get(name) else { continue };
+            let mut line = bytes_in(name, &self.scratch)?;
+            line.try_push(b'=')?;
+            quote_shell_word(&entry.value, &mut line)?;
+            self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+        }
+        Ok(())
+    }
+
+    fn print_array_kind(&mut self, assoc: bool) -> Result<(), Fail> {
+        let names = self.decl_candidates()?;
+        for name in names.iter() {
+            let hit = match self.arrays.arrays.get(name.as_slice()) {
+                Some(ShellArray::Assoc(_)) => assoc,
+                Some(ShellArray::Indexed(_)) => !assoc,
+                None => false,
+            };
+            if hit {
+                if let Some(line) = self.fmt_decl(name)? {
+                    self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `-p` no-operand filter: kind and seen minus-form attribute letters, all conjunctive.
+    fn decl_passes(&self, flags: &DeclFlags, name: &[u8]) -> bool {
+        if flags.indexed && !matches!(self.arrays.arrays.get(name), Some(ShellArray::Indexed(_))) {
+            return false;
+        }
+        if flags.assoc && !matches!(self.arrays.arrays.get(name), Some(ShellArray::Assoc(_))) {
+            return false;
+        }
+        if flags.seen & VarAttrs::READONLY != 0 && !self.is_readonly(name) {
+            return false;
+        }
+        if flags.seen & VarAttrs::EXPORTED != 0 && !(self.env.get(name).is_some_and(|e| e.exported) || self.arrays.has_attr(name, VarAttrs::EXPORTED)) {
+            return false;
+        }
+        if flags.seen & VarAttrs::NAMEREF != 0 && !self.arrays.has_attr(name, VarAttrs::NAMEREF) {
+            return false;
+        }
+        true
+    }
+
+    fn print_filtered(&mut self, flags: &DeclFlags, names: &[KBytes]) -> Result<(), Fail> {
+        for name in names {
+            if self.decl_passes(flags, name.as_slice()) {
+                if let Some(line) = self.fmt_decl(name)? {
+                    self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, flags: &DeclFlags) -> Result<(), Fail> {
         match kind {
             DeclKind::Local => {
                 self.print_locals()?;
                 self.last_exit = 0;
             }
             DeclKind::Declare | DeclKind::Typeset => {
-                // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
-                self.last_exit = 0;
+                if flags.print_mode() != 0 {
+                    self.exec_print(flags, &[])?;
+                } else if flags.assoc {
+                    self.print_array_kind(true)?;
+                    self.last_exit = 0;
+                } else if flags.indexed {
+                    self.print_array_kind(false)?;
+                    self.last_exit = 0;
+                } else {
+                    self.print_bare_scalars()?;
+                    self.last_exit = 0;
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Bare `export`/`readonly` listing: formatted env scalars with the builtin's attribute.
+    pub(super) fn print_legacy_listing(&mut self, readonly: bool) -> Result<(), Fail> {
+        let names = self.decl_candidates()?;
+        for name in names.iter() {
+            if self.arrays.arrays.contains_key(name.as_slice()) {
+                continue;
+            }
+            let pass = if readonly {
+                self.is_readonly(name)
+            } else {
+                self.env.get(name).is_some_and(|e| e.exported) || self.arrays.has_attr(name, VarAttrs::EXPORTED)
+            };
+            if pass {
+                if let Some(line) = self.fmt_decl(name)? {
+                    self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+                }
+            }
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
+    /// Sorted names of every defined function (shipped table plus bc2 definitions).
+    fn func_names(&mut self) -> Result<KVec<KBytes>, Fail> {
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for name in self.vm.functions.keys() {
+            names.try_push(bytes_in(name, &self.scratch)?)?;
+        }
+        #[cfg(feature = "bc2")]
+        self.bc_fn_names(&mut names)?;
+        self.charge_work(1 + (names.len() as u64 * (1 + u64::from((names.len().max(1) as u64).ilog2()))) / 16)?;
+        Self::sort_kbytes(names.as_mut_slice());
+        let mut uniq: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for name in names.iter() {
+            if uniq.last().is_none_or(|last| last.as_slice() != name.as_slice()) {
+                uniq.try_push(bytes_in(name, &self.scratch)?)?;
+            }
+        }
+        Ok(uniq)
+    }
+
+    fn is_func(&self, name: &[u8]) -> bool {
+        self.vm.functions.contains_key(name)
+            || { #[cfg(feature = "bc2")] { self.bc_fn(name).is_some() } #[cfg(not(feature = "bc2"))] { false } }
+    }
+
+    /// Prints one `-p`/`-f`/`-F` operand; `true` when missing (the `-p` diagnostic is emitted here).
+    pub(super) fn print_operand(&mut self, mode: u8, op: &[u8]) -> Result<bool, Fail> {
+        match mode {
+            3 => {
+                if self.is_func(op) {
+                    self.write_parts(Chan::Stdout, &[op, b"\n"])?;
+                    Ok(false)
+                } else {
+                    Ok(true)
+                }
+            }
+            2 => Ok(!self.is_func(op)),
+            _ => match self.fmt_decl(op)? {
+                Some(line) => {
+                    self.write_parts(Chan::Stdout, &[&line, b"\n"])?;
+                    Ok(false)
+                }
+                None => {
+                    self.diag(&[b"declare: ", op, b": not found"], 1)?;
+                    Ok(true)
+                }
+            },
+        }
+    }
+
+    /// `declare -p`/`-f`/`-F` with already-expanded operands (empty: the full listing).
+    pub(super) fn exec_print(&mut self, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
+        let mut mode = flags.print_mode();
+        if operands.is_empty() {
+            match mode {
+                3 => {
+                    for name in self.func_names()?.iter() {
+                        self.write_parts(Chan::Stdout, &[b"declare -f ", name, b"\n"])?;
+                    }
+                }
+                2 => {
+                    for name in self.func_names()?.iter() {
+                        self.write_parts(Chan::Stdout, &[name, b" ()\n{\n    # function body\n}\n"])?;
+                    }
+                }
+                _ => {
+                    let names = self.decl_candidates()?;
+                    self.print_filtered(flags, &names)?;
+                }
+            }
+            self.last_exit = 0;
+            return Ok(());
+        }
+        // Trailing option words still parse as options (`declare -p x -i` ignores `-i`,
+        // `-f`/`-F` switch the mode, an invalid letter aborts before printing), until a
+        // `--` word: words after it are operand names.
+        let mut after_dd = flags.after_dd;
+        for op in operands.iter().skip(1) {
+            let op = op.as_slice();
+            if !after_dd && op == b"--" {
+                after_dd = true;
+            } else if !after_dd && is_flag_word(op) {
+                let tf = parse_flag_words(DeclKind::Declare, &[op]).0;
+                if let Some((plus, c)) = tf.err {
+                    let sign = if plus { b'+' } else { b'-' };
+                    self.diag(&[b"typeset: ", [sign, c].as_slice(), b": invalid option"], 2)?;
+                    return Ok(());
+                }
+                if tf.func_names {
+                    mode = 3;
+                } else if tf.func && mode < 3 {
+                    mode = 2;
+                }
+            }
+        }
+        let mut sticky = 0;
+        let mut after_dd = flags.after_dd;
+        for (idx, op) in operands.iter().enumerate() {
+            if idx > 0 && !after_dd {
+                if op.as_slice() == b"--" {
+                    after_dd = true;
+                    continue;
+                }
+                if is_flag_word(op.as_slice()) {
+                    continue;
+                }
+            }
+            self.last_exit = 0;
+            if self.print_operand(mode, op.as_slice())? {
+                sticky = 1;
+            }
+        }
+        self.last_exit = sticky;
         Ok(())
     }
 
@@ -633,6 +912,120 @@ impl Fiber {
         Ok(())
     }
 
+    /// True when the nearest visible function-frame cell for `name` is active (not a
+    /// retired tombstone): a declared-unset local prints `declare -- name`, while a
+    /// retired cell reveals the binding beneath it instead (case `l6a/13`).
+    fn has_active_local_cell(&self, name: &[u8]) -> bool {
+        for f in self.vm.frames.iter().rev() {
+            match f {
+                Frame::Func(fr) => {
+                    if let Some(c) = fr.cells.get(name) {
+                        return !c.fully_unset;
+                    }
+                }
+                _ if matches!(f, Frame::ScriptEnd(_) | Frame::Nested { .. }) => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Formatted `declare ...` line for `name` without newline; `None` when unset and not declared.
+    fn fmt_decl(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+        if name == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
+        let mut line = KBytes::new_in(&self.live);
+        if let Some(arr) = self.arrays.arrays.get(name) {
+            let flag: u8 = match arr {
+                ShellArray::Indexed(_) => b'a',
+                ShellArray::Assoc(_) => b'A',
+            };
+            line.try_extend_from_slice(b"declare -")?;
+            line.try_push(flag)?;
+            line.try_push(b' ')?;
+            line.try_extend_from_slice(name)?;
+            line.try_extend_from_slice(b"=(")?;
+            match arr {
+                ShellArray::Indexed(v) => {
+                    for (i, (idx, val)) in v.iter().enumerate() {
+                        if i > 0 {
+                            line.try_push(b' ')?;
+                        }
+                        line.try_push(b'[')?;
+                        line.try_extend_from_slice(super::super::expand::number(*idx as i64).bytes())?;
+                        line.try_extend_from_slice(b"]=")?;
+                        decl_quote(val, &mut line)?;
+                    }
+                }
+                ShellArray::Assoc(v) => {
+                    for (i, (key, val)) in v.iter().enumerate() {
+                        if i > 0 {
+                            line.try_push(b' ')?;
+                        }
+                        line.try_push(b'[')?;
+                        quote_single(key, &mut line)?;
+                        line.try_extend_from_slice(b"]=")?;
+                        quote_shell_word(val, &mut line)?;
+                    }
+                }
+            }
+            line.try_push(b')')?;
+            self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
+            return Ok(Some(line));
+        }
+        let scalar = self.env.get(name).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
+        let declared = scalar.is_none() && (self.has_active_local_cell(name) || (self.arrays.has_attr(name, VarAttrs::DECLARED) && !self.arrays.has_attr(name, VarAttrs::NAMEREF)));
+        if scalar.is_none() && !declared {
+            return Ok(None);
+        }
+        let letters = self.decl_letters(name)?;
+        line.try_extend_from_slice(b"declare -")?;
+        if letters.is_empty() {
+            line.try_push(b'-')?;
+        } else {
+            line.try_extend_from_slice(&letters)?;
+        }
+        line.try_push(b' ')?;
+        line.try_extend_from_slice(name)?;
+        if let Some(val) = &scalar {
+            line.try_push(b'=')?;
+            decl_quote(val, &mut line)?;
+        }
+        self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
+        Ok(Some(line))
+    }
+
+    /// Scalar attribute letters: namerefs print only `n` (plus `r`/`x`); others `i`, `l`, `r`, `u`, `x`.
+    fn decl_letters(&self, name: &[u8]) -> Result<KBytes, Fail> {
+        let mut letters = KBytes::new_in(&self.live);
+        let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
+        let ro = self.is_readonly(name);
+        if flags & VarAttrs::NAMEREF != 0 {
+            letters.try_push(b'n')?;
+            if ro {
+                letters.try_push(b'r')?;
+            }
+        } else {
+            if flags & VarAttrs::INTEGER != 0 {
+                letters.try_push(b'i')?;
+            }
+            if flags & VarAttrs::LOWER != 0 {
+                letters.try_push(b'l')?;
+            }
+            if ro {
+                letters.try_push(b'r')?;
+            }
+            if flags & VarAttrs::UPPER != 0 {
+                letters.try_push(b'u')?;
+            }
+        }
+        if self.env.get(name).is_some_and(|e| e.exported) || flags & VarAttrs::EXPORTED != 0 {
+            letters.try_push(b'x')?;
+        }
+        Ok(letters)
+    }
+
     /// Entry point for the already-expanded dispatch path (`try_shell_builtin`).
     #[inline(never)]
     pub(super) fn exec_decl_cmd(&mut self, builtin: &[u8], args: &[KBytes]) -> Result<(), Fail> {
@@ -650,6 +1043,9 @@ impl Fiber {
             return Ok(());
         }
         let operands = &args[start..];
+        if flags.print_mode() != 0 {
+            return self.exec_print(&flags, operands);
+        }
         if operands.is_empty() {
             return self.listing_no_operands(kind, &flags);
         }

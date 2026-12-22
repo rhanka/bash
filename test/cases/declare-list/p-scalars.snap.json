@@ -1,0 +1,56 @@
+{
+  "case": "declare-list/p-scalars",
+  "caseHash": "b65f03a8f3a7c13d4092c4f0f3e80c0accfc2cebcd1058beba094304b5182f95",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "bash: declare: missing: not found\n",
+      "stdout": "s:1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "ex": "1",
+        "iv": "4",
+        "lv": "hi",
+        "ro": "2",
+        "rx": "3",
+        "y": "plain"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -x ex=\"1\"\ndeclare -r ro=\"2\"\ndeclare -i iv=\"4\"\ndeclare -l lv=\"hi\"\ndeclare -rx rx=\"3\"\ndeclare -- y=\"plain\"\ns:0\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -- du\ns:0\ndeclare -rx du2\nt:0\ndeclare -a da=()\na:0\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "a": "b c",
+        "b": "x\"y",
+        "d": "t\tn\n",
+        "f": "$HOME",
+        "nr": "t",
+        "t": "1"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -- a=\"b c\"\ndeclare -- b=\"x\\\"y\"\ndeclare -- d=$'t\\tn\\n'\ndeclare -- f=\"\\$HOME\"\ndeclare -n nr=\"t\"\n"
+    }
+  ]
+}

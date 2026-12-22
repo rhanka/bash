@@ -1,0 +1,21 @@
+{
+  "id": "declare-list/func-listings",
+  "title": "declare -f/-F function listings",
+  "tags": [
+    "declare-list"
+  ],
+  "steps": [
+    {
+      "script": "f(){ echo hi; }; g(){ :; }; declare -f; echo s:$?; declare -F; echo t:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "f(){ echo hi; }; declare -f f; echo a:$?; declare -f f missing; echo b:$?; declare -F f missing; echo c:$?",
+      "replaceEnv": true
+    },
+    {
+      "script": "zeta(){ :; }; alpha(){ :; }; declare -F; echo ---; declare -fF",
+      "replaceEnv": true
+    }
+  ]
+}

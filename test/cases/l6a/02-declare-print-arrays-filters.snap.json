@@ -1,6 +1,6 @@
 {
   "case": "l6a/02-declare-print-arrays-filters",
-  "caseHash": "bb3d164aec09c7359b42e31b28bf90c112d576a428f7c256a68d4e06df228163",
+  "caseHash": "efb1badbd915580f3782d689edd2d21866472ff2b69f2cefd997bd297922eb48",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"

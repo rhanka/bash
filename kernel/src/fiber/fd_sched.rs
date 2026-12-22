@@ -210,25 +210,111 @@ impl Fiber {
     }
 
     #[inline(never)]
-    pub(super) fn trace_assign_cmd(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
-        while let Some(&w) = words.get(s.args.len()) {
-            let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
-            let has_subst = parts.iter().any(|&p| match p {
+    pub(super) fn trace_assign_cmd(&mut self, ast: &Ast, program: &Program, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
+        if s.name.is_some() {
+            return Ok(true);
+        }
+        let has_subst = |parts: &[WordPart]| {
+            parts.iter().any(|&p| match p {
                 WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } | WordPart::ArithExpand { .. } => true,
                 WordPart::ParamExpand(i) => ast.param_expands.get(i as usize).is_some_and(|pe| pe.op.is_some()),
                 WordPart::DoubleQuoted(sp) => ast.parts[sp.range()].iter().any(|&q| !matches!(q, WordPart::Literal(_) | WordPart::Escaped(_))),
                 _ => false,
-            });
-            let arg = if let Some((name, app, _)) = split_builtin_array_arg(ast, parts, &self.scratch)?.filter(|_| has_subst) {
-                let mut b = bytes_in(&name, &self.live)?;
-                b.try_extend_from_slice(if app { b"+=(...)" } else { b"=(...)" })?;
-                b
-            } else {
-                let Some(v) = self.scalar_word_job(ast, &mut s.ev, w, true)? else { return Ok(false) };
-                v
-            };
-            s.args.try_push(arg)?;
+            })
+        };
+        // Flag words first: the legacy predicate count for `export`/`readonly`,
+        // the declaration parse (with its kind) otherwise.
+        let (consumed, print_mode, err, suppress) = if matches!(builtin, b"export" | b"readonly") {
+            let mut n = 0;
+            for &w in words {
+                let [WordPart::Literal(lit)] = &ast.parts[ast.words[w.0 as usize].parts.range()] else { break };
+                let b = ast.bytes(*lit);
+                if b.len() < 2 || !matches!(b[0], b'-' | b'+') || b.contains(&b'=') || b == b"--" {
+                    n += usize::from(b == b"--");
+                    break;
+                }
+                n += 1;
+            }
+            (n, false, false, false)
+        } else {
+            let kind = super::decl::DeclKind::from_name(builtin).unwrap_or(super::decl::DeclKind::Declare);
+            let mut flag_words: KVec<&[u8]> = KVec::new_in(&self.scratch);
+            for &w in words {
+                match &ast.parts[ast.words[w.0 as usize].parts.range()] {
+                    [WordPart::Literal(lit)] => flag_words.try_push(ast.bytes(*lit))?,
+                    _ => break,
+                }
+            }
+            let (fl, c) = super::decl::parse_flag_words(kind, flag_words.as_slice());
+            (c, fl.print_mode() != 0, fl.err.is_some(), fl.suppress_array)
+        };
+        while s.args.len() < consumed {
+            let w = words[s.args.len()];
+            let Some(v) = self.scalar_word_job(ast, &mut s.ev, w, true)? else { return Ok(false) };
+            s.args.try_push(v)?;
         }
+        if !err && print_mode && consumed < words.len() {
+            // A `-p`/`-f`/`-F` listing expands its operands as fields in
+            // `print_assign_operands`, which then traces the shared expansion.
+            s.name = Some(bytes_in(builtin, &self.live)?);
+            return Ok(true);
+        }
+        if err || consumed >= words.len() {
+            // No operands, or an invalid option (its diagnostic follows in
+            // `exec_assign_builtin`): scalar-expand the rest and trace now.
+            while s.args.len() < words.len() {
+                let w = words[s.args.len()];
+                let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+                let arg = if let Some((name, app, _)) = split_builtin_array_arg(ast, parts, &self.scratch)?.filter(|_| has_subst(parts)) {
+                    let mut b = bytes_in(&name, &self.live)?;
+                    b.try_extend_from_slice(if app { b"+=(...)" } else { b"=(...)" })?;
+                    b
+                } else {
+                    let Some(v) = self.scalar_word_job(ast, &mut s.ev, w, true)? else { return Ok(false) };
+                    v
+                };
+                s.args.try_push(arg)?;
+            }
+            s.name = Some(bytes_in(builtin, &self.live)?);
+            return self.trace_simple_cmd(s);
+        }
+        // Assign operands: expand each word once, in its apply form (fields for
+        // plain words, one scalar otherwise, a placeholder for substituted
+        // arrays), record the cumulative offsets, then trace. `assign_operands`
+        // applies the expansions from `s.args` without expanding again.
+        if s.print_base == usize::MAX {
+            s.print_base = s.args.len();
+            s.arg_idx = consumed;
+        }
+        while let Some(&w) = words.get(s.arg_idx) {
+            if s.op_offsets.len() == s.arg_idx - consumed {
+                s.op_offsets.try_push(s.args.len() - s.print_base)?;
+            }
+            let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+            let split = if suppress { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? };
+            match split {
+                Some((name, app, _)) if has_subst(parts) => {
+                    let mut b = bytes_in(&name, &self.live)?;
+                    b.try_extend_from_slice(if app { b"+=(...)" } else { b"=(...)" })?;
+                    s.args.try_push(b)?;
+                }
+                Some(_) => {
+                    let Some(v) = self.scalar_word_job(ast, &mut s.ev, w, true)? else { return Ok(false) };
+                    s.args.try_push(v)?;
+                }
+                None if assign_shaped_word(ast, parts) => {
+                    let Some(v) = self.scalar_word_job(ast, &mut s.ev, w, true)? else { return Ok(false) };
+                    s.args.try_push(v)?;
+                }
+                None => {
+                    if !self.word_fields_job(ast, program, w, s)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            s.arg_idx += 1;
+        }
+        s.arg_idx = consumed;
         s.name = Some(bytes_in(builtin, &self.live)?);
         self.trace_simple_cmd(s)
     }
