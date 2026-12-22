@@ -2289,7 +2289,7 @@ impl Fiber {
             self.restore_after_command(s)?; s.name_done = true;
             if !scmd.redirs.is_empty() { self.vm.redir_req = Some((scmd.redirs, RedirPolicy::Scoped)); return Ok(None); }
         }
-        if self.opts.xtrace && !s.trace.done && !self.trace_assign_cmd(ast, builtin, &ast.word_lists[scmd.args.range()], s)? { return Ok(None); }
+        if self.opts.xtrace && !s.trace.done && !self.trace_assign_cmd(ast, program, builtin, &ast.word_lists[scmd.args.range()], s)? { return Ok(None); }
         if self.opts.posix && matches!(builtin, b"export" | b"readonly") { self.cancel_prefix_restore(); }
         self.start_builtin_io(builtin)?;
         let done = self.exec_assign_builtin(ast, program, builtin, &ast.word_lists[scmd.args.range()], s).inspect_err(|_| { self.finish_cmd_io(1); })?;
