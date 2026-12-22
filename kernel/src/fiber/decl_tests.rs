@@ -467,10 +467,25 @@ fn unset_clears_declared_unset_state() -> Result<(), String> {
 
 #[test]
 fn declare_listing_divergent_edges_pinned() -> Result<(), String> {
-    // V130: function positional parameters are not mirrored into listings here.
+    // V130: a caller without positional parameters lists only `?` here, while the
+    // oracle also lists the function's own `#`, `1`, `@`.
     check("f(){ declare; }; f x", 0, "?=0\n", "")?;
+    // V130: a caller with positional parameters lists those stale values here.
+    check("set -- a b; f(){ declare; }; f x y", 0, "#=2\n*='a b'\n1=a\n2=b\n?=0\n@='a b'\n", "")?;
+    check("set -- a b; f(){ declare -p 1; echo s:$?; }; f x y", 0, "declare -- 1=\"a\"\ns:0\n", "")?;
+    check("f(){ declare -p 1; echo s:$?; }; f x", 0, "s:1\n", "bash: declare: 1: not found\n")?;
     // V131: a prefix temp binding carries the export mark here.
     check("x=1 declare -p x; echo s:$?", 0, "declare -x x=\"1\"\ns:0\n", "")?;
     // V132: a declared-unset local shadows the saved array here (GNU form).
-    check("x=(1 2); f(){ local x; declare -p x; echo s:$?; }; f", 0, "declare -- x\ns:0\n", "")
+    check("x=(1 2); f(){ local x; declare -p x; echo s:$?; }; f", 0, "declare -- x\ns:0\n", "")?;
+    // V132: a valued local (or function-scope `declare`) does the same.
+    check("x=(1 2); f(){ local x=1; declare -p x; }; f", 0, "declare -- x=\"1\"\n", "")?;
+    check("x=(1 2); f(){ declare x=1; declare -p x; }; f", 0, "declare -- x=\"1\"\n", "")?;
+    check("declare -A x=([k]=v); f(){ local x=1; declare -p x; }; f", 0, "declare -- x=\"1\"\n", "")?;
+    // V38 upstream-defect note: bare `export`/`readonly` listings print every
+    // attribute letter here, and quote control bytes as `$'...'`; the oracle
+    // prints only the builtin's own letter with literal double-quoted bytes.
+    check("export x=1; readonly x; export -p; readonly; echo s:$?", 0, "declare -rx x=\"1\"\ndeclare -rx x=\"1\"\ns:0\n", "")?;
+    check("declare -ix n=4; export -p", 0, "declare -ix n=\"4\"\n", "")?;
+    check("readonly y=$'a\\tb'; readonly", 0, "declare -r y=$'a\\tb'\n", "")
 }
