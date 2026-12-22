@@ -136,8 +136,8 @@ pub(super) fn format_dt(values: &mut Values, fmt: &[u8], sec: Option<i64>, meter
     while let Some(&b) = fmt.get(i) {
         if b != b'%' { out.try_push(b)?; i += 1; continue; }
         let Some(&spec) = fmt.get(i + 1) else { out.try_push(b'%')?; break; };
+        if spec == b'%' { out.try_push(b'%')?; i += 1; meter.string(out.len() as u64)?; continue; }
         match (spec, dt) {
-            (b'%', _) => out.try_push(b'%')?,
             (b'Z', _) => out.try_extend_from_slice(b"UTC")?,
             (b'Y', Some(d)) if d.year < 0 => { out.try_push(b'-')?; push_u(&mut out, d.year.unsigned_abs(), 1)?; }
             (b'Y', Some(d)) => push_u(&mut out, d.year as u64, 1)?,
@@ -155,6 +155,14 @@ pub(super) fn format_dt(values: &mut Values, fmt: &[u8], sec: Option<i64>, meter
         i += 2;
         meter.string(out.len() as u64)?;
     }
+    let (mut w, mut r) = (0usize, 0usize);
+    while let Some(&c) = out.get(r) {
+        if c == b'%' && out.get(r + 1) == Some(&b'%') { r += 1; }
+        if let Some(slot) = out.as_mut_slice().get_mut(w) { *slot = c; }
+        w += 1;
+        r += 1;
+    }
+    out.truncate(w);
     let units = count_units(out.as_slice()) as u32;
     Ok(Value::Text(values.try_text(out.as_slice(), units)?))
 }
