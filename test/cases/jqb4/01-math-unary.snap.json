@@ -1,0 +1,60 @@
+{
+  "case": "jqb4/01-math-unary",
+  "caseHash": "589d3a57884698023ac35625b16db90fdeceeb6a96c5f10dbc7d541f9b6abe89",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[0,0,1,1,-2,-2,100000000000000000000,0,null,null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null,null,null,null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[0,0,1,2,3,0.5,1.4142135623730951,null,null,null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null,null,null,null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,null,0,0.6931471805599453,2.302585092994046,null,null,null,null,-744.4400719213812,-708.3964185322641,709.782712893384]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[true,true,true,true,true,true,true,true,true]\n"
+    }
+  ]
+}

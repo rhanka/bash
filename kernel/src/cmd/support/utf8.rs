@@ -94,7 +94,7 @@ pub(crate) fn next_char_len(s: &[u8]) -> usize {
     }
 }
 
-pub(crate) fn is_cased(c: char) -> bool { c.is_lowercase() || c.is_uppercase() }
+pub(crate) fn is_cased(c: char) -> bool { c.is_lowercase() || c.is_uppercase() || c.to_lowercase().next() != Some(c) }
 
 pub(crate) fn is_case_ignorable(c: char) -> bool {
     // Combining marks, modifier letters/symbols, format chars and mid-word

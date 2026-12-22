@@ -515,14 +515,48 @@ impl<'a> Parser<'a> {
     }
     /// The `$` operand: one bounded primary continuation, charged to the depth
     /// and stack guards before it is pushed (section 5.8).
-    fn field_operand(&mut self) -> PRes<u32> {
+    fn unary_expr(&mut self, k: lex::Kind, rhs: u32) -> PRes<u32> {
+        use lex::Kind::*;
+        match k {
+            Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs)),
+            Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs)),
+            Not => self.push_expr(Expr::Unary(UnOp::Not, rhs)),
+            _ => match self.lvalue(rhs) {
+                Some(lv) => self.push_expr(Expr::Inc(lv, k == Inc, false)),
+                None => {
+                    let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
+                    let inner = self.push_expr(Expr::Unary(u, rhs))?;
+                    self.push_expr(Expr::Unary(u, inner))
+                }
+            },
+        }
+    }
+    /// Includes `^` (`$2^2` is `$4`), whose exponent takes no unary operator.
+    fn field_operand(&mut self, unary: bool) -> PRes<u32> {
+        use lex::Kind::*;
         if self.rec >= 512 {
             self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
             return Err(());
         }
         self.enter()?;
         self.rec += 1;
-        let res = self.parse_primary();
+        let k = self.cur.kind;
+        let res = if unary && matches!(k, Plus | Minus | Not | Inc | Dec) {
+            self.advance()?;
+            let rhs = self.field_operand(true)?;
+            self.unary_expr(k, rhs)
+        } else if !matches!(k, Number | Str | Name | Dollar | LParen | Other) {
+            let mut tok = self.cur; if k == Regex { tok.kind = Slash; }
+            self.diag(b"Unexpected token in field index: ", b"", b"", &tok); Err(())
+        } else {
+            let mut lhs = self.parse_primary()?;
+            if matches!(self.cur.kind, Caret | StarStar) {
+                self.advance()?;
+                let rhs = self.field_operand(false)?;
+                lhs = self.push_expr(Expr::Binary(BinOp::Pow, lhs, rhs))?;
+            }
+            Ok(lhs)
+        };
         self.rec -= 1;
         self.depth -= 1;
         res
@@ -533,19 +567,7 @@ impl<'a> Parser<'a> {
             let k = self.cur.kind;
             self.advance()?;
             let rhs = self.parse_expr(21, in_print)?;
-            match k {
-                Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
-                Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs))?,
-                Not => self.push_expr(Expr::Unary(UnOp::Not, rhs))?,
-                _ => match self.lvalue(rhs) {
-                    Some(lv) => self.push_expr(Expr::Inc(lv, k == Inc, false))?,
-                    None => {
-                        let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
-                        let inner = self.push_expr(Expr::Unary(u, rhs))?;
-                        self.push_expr(Expr::Unary(u, inner))?
-                    }
-                },
-            }
+            self.unary_expr(k, rhs)?
         } else {
             self.parse_primary()?
         };
@@ -713,7 +735,7 @@ impl<'a> Parser<'a> {
             }
             Dollar => {
                 self.op_adv()?;
-                let inner = self.field_operand()?;
+                let inner = self.field_operand(true)?;
                 self.push_expr(Expr::Field(inner))
             }
             Getline => self.parse_getline(None),
@@ -1178,6 +1200,23 @@ mod tests {
             ("BEGIN { a=srand(42); r1=rand(); r2=rand(); b=srand(42); r3=rand(); r4=rand(); print a,b,(r1==r3),(r2==r4),(r1>=0&&r1<1),(r2!=r1) }", "", (0, "42 42 1 1 1 1\n", "")),
             ("BEGIN { a=srand(1); b=srand(2); c=srand(); print a,b,(c!=b) }", "", (0, "1 2 1\n", "")),
             ("BEGIN { print sprintf(\"%.101f\", 1) }", "", (126, "", "awk: printf floating-point precision limit exceeded (100 digits)\n")),
+            // B1: sub/gsub on field >= 1 writes back even on 0 matches when regex is valid.
+            ("{ n=sub(/[0-9]/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0 5 [a1 b2   ]\n", "")),
+            ("{ n=gsub(/[0-9]/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0 5 [a1 b2   ]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:5:[a1:b2:::]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$2); print n,NF,\"[\" $0 \"]\" }", "a1   b2\n", (0, "0:2:[a1:b2]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$0); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:2:[a1 b2]\n", "")),
+            ("{ OFS=\":\"; n=sub(\"[\",\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:2:[a1 b2]\n", "")),
+            // B2: unary operators directly after $.
+            ("{ x=3; print \"[\" $-1 \"]\", \"[\" $+1 \"]\", \"[\" $!0 \"]\", \"[\" $--x \"]\", x, \"[\" $-1+2 \"]\", \"[\" $$-1 \"]\"; $-1=\"z\"; print NF, \"[\" $0 \"]\" }", "a1 b2\n", (0, "[] [a1] [a1] [b2] 2 [2] [a1 b2]\n2 [a1 b2]\n", "")),
+            // B3a: astral surrogate-half rendering emits U+FFFD (V131).
+            ("BEGIN { n=split(\"a😀b\",a,\"\"); print n, length(a[2]), a[2]==\"\u{fffd}\", a[3]==\"\u{fffd}\", substr(\"a😀b\",2,1)==\"\u{fffd}\" }", "", (0, "4 1 1 1 1\n", "")),
+            // Round 2: ^ inside the $ operand, gensub \n and \t, final sigma, negative field write-back.
+            ("{ x=2; print $+2^2, $!0^2, $x^2, $(2)^2, $++x^2, $2^3^0, $x++^2, $+2*2, $-1+2, x; $+2^2=\"z\"; $2^2++; print }", "a b c d e\n", (0, "d a d d d b 0 2 2 2\na 1 c 1 e\n", "")),
+            ("{ print $2^-1 }", "a\n", (1, "", "awk: Unexpected token in field index: MINUS at line 1:12\n")),
+            ("BEGIN { s=\"b\"; sub(/b/,\"\\\\n\\\\t\",s); print s gensub(/b/,\"<\\\\n\\\\t\\\\r>\",\"g\",\"b\"); print tolower(\"ΟΔΟΣ ΣΑΣ ΑΣ.Α ǅΣ Σ\") }", "", (0, "nt<\n\tr>\nοδος σας ασ.α ǆς σ\n", "")),
+            ("{ OFS=\"-\"; n=sub(/^/,\"X\",$(-0.5)); print n,$0; $0=\"a   b\"; n=gsub(/q/,\"X\",$-1); print n,NF,$0; $0=\"a   b\"; n=sub(/q/,\"X\",$0.5); print n,$0 }", "a   b\n", (0, "1-a-b\n0-2-a-b\n0-a   b\n", "")),
+            ("BEGIN { print index(\"aabaabaac\",\"aabaac\"), split(\"aabaabaacxaabaac\",q,\"aabaac\"), q[1], q[2], split(\"aaa\",q,\"aa\"), q[2] }", "", (0, "4 3 aab x 2 a\n", "")),
         ])?;
         // Pool stays bounded across repeated string builtin calls.
         let budget = Budget::root(crate::mem::LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;

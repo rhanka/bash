@@ -93,6 +93,33 @@ fn fuel_invariance_and_limits() -> T {
         (b"[pick(.),pick(empty),pick(empty,.a),pick(.a,.),[.,pick(.,.a.b)]]", b"{\"a\":{\"c\":1}}", b"[{\"a\":{\"c\":1}},null,{\"a\":{\"c\":1}},{\"a\":{\"c\":1}},[{\"a\":{\"c\":1}},{\"a\":{\"c\":1,\"b\":null}}]]\n"),
         (b"[try walk(if type==\"number\" then error(\"n\") else . end) catch .,walk(if type==\"number\" then .+1 else . end)]", b"{\"a\":[1]}", b"[\"n\",{\"a\":[1]}]\n"),
         (b"[(0|while(.;empty)),(1|while(.;empty)),(0|until(.;.+1)),(\"a\"|while(.;.+1)),([]|while(.;.+1))]", b"null", b"[0,1,0,\"a\",[]]\n"),
+        (b"[(-1.2|floor),(4|sqrt),(1|log),(2|log),(10|log),(pow(2;3)),(pow(2;-0.5)),(pow(10;-2))]", b"null", b"[-2,2,0,0.6931471805599453,2.302585092994046,8,0.7071067811865475,0.01]\n"),
+        (b"[(infinite|isinfinite),(-infinite|isinfinite),(nan|isinfinite),(nan|isnan),(5e-324|isnormal),(0|isnormal)]", b"null", b"[true,true,true,true,true,false]\n"),
+        (b"[(5e-324|frexp),(1.7976931348623157e308|frexp),(5e-324|significand),(1.7976931348623157e308|significand)]", b"null", b"[[0.5,-1073],[0,1025],1,0]\n"),
+        (b"[(1|ldexp(1023)),(1|ldexp(1024)|isinfinite),(1|ldexp(-1074)),(1|ldexp(-1075)),(1|ldexp(1.9)),(1|ldexp(-1.9))]", b"null", b"[8.98846567431158e+307,true,5e-324,0,3.7321319661472296,0.2679433656340733]\n"),
+        (b"[(0.5|ldexp(0.5;2)),(pow(2,3;2,3)),(pow(nan;0)),(pow(1;infinite)|isnan),(infinite|frexp|map(isinfinite)),(nan|frexp|map(isnan))]", b"null", b"[0.7071067811865476,4,1,true,[true,true],[true,true]]\n"),
+        (b"[now,(0|todate),(\"1970-01-01T00:00:00Z\"|fromdate),(1700000000|gmtime),([2023,10,14,22,13,20]|mktime)]", b"null", b"[0,\"1970-01-01T00:00:00Z\",0,[2023,10,14,22,13,20,2,317],1700000000]\n"),
+        (b"[(1700000000|strftime(\"%Y-%m-%d %H:%M:%S %A %B %Z %%\")),(\"2023-11-14T22:13:20Z\"|strptime(\"%Y-%m-%dT%H:%M:%SZ\"))]", b"null", b"[\"2023-11-14 22:13:20 Tuesday November UTC %\",[2023,10,14,22,13,20,2,317]]\n"),
+        (b"[[{\"a\":[1,{}]}|tostream],({\"a\":[1,{}]}|fromstream(tostream)),[1|truncate_stream([[0],1],[[0,1],2],[[0,1]])]]", b"null", b"[[[[\"a\",0],1],[[\"a\",1],{}],[[]]],{\"a\":[1,{}]},[[[1],2],[[1]]]]\n"),
+        (b"[(builtins|length),(42|debug),input_line_number]", b"null", b"[135,42,1]\n"),
+        (b"[fromstream([[\"__proto__\"],1]),fromstream([[\"constructor\",\"x\"],1]),fromstream([[\"a\",\"constructor\"],1]),fromstream([[\"__proto__\",0],1]),fromstream([[0],1],[[\"x\",0],2]),fromstream([[0],1],[[\"a\"],2]),fromstream([[\"a\"],1],[[0],2])]", b"null", b"[{},{\"x\":1},{\"a\":{}},{\"0\":1},[2],[1],{\"0\":2,\"a\":1}]\n"),
+        (b"fromstream(tostream)", b"{\"constructor\":1,\"prototype\":{\"a\":2},\"k\":3}", b"{\"a\":2,\"k\":3}\n"),
+        (b"[(try fromstream([[null],1])catch.),(try fromstream([[\"a\"],1],[[true],2])catch.),(try fromstream([[],5],[[null],1])catch.),(try fromstream([[\"a\"],1],[[{}],2])catch.)]", b"null", b"[\"stream path components must be strings or integers\",\"stream path components must be strings or integers\",\"stream path components must be strings or integers\",\"stream path components must be strings or integers\"]\n"),
+        (b"[[1|fromstream],[1|truncate_stream],[1|strftime],[\"x\"|strptime]]", b"null", b"[[1],[],[null],[null]]\n"),
+        (b"[(try([null,0,1]|mktime)catch.),(try([1970,null,1]|mktime)catch.),([1970,0,null,0,0,0]|mktime),([1970,0,true]|mktime),([1970,0,\"5\",0,0,0]|mktime),([1970,0,1,0,0,\"x\"]|mktime),(try([1970,0,1,{},0,0]|mktime)catch.),([1970,0,1,null,0,0]|strftime(\"%Y-%m-%d %H:%M:%S\"))]", b"null", b"[\"mktime requires parsed datetime inputs\",\"mktime requires parsed datetime inputs\",0,0,345600,null,\"Cannot convert object to primitive value\",\"1970-01-01 00:00:00\"]\n"),
+        (b"[(1425599621|strftime(\"%%Y\")),(1425599621|strftime(\"%%%%Y\")),(1425599621|strftime(\"%%A\")),(1425599621|strftime(\"%%m %%d\"))]", b"null", b"[\"%2015\",\"%%2015\",\"%Thursday\",\"%03 %05\"]\n"),
+        (b"[(try(8640000000000.5|todate)catch.),([1970,0,1,1e18,-1e18]|mktime),([1970,1e9,1,-7.3e11]|mktime),([2000000,-23976360,1]|mktime),(try(\"x\"|strftime(1))catch.),(try(1e300|strftime(1))catch.),((-infinite)|[truncate_stream([[0],4],[[],5],[[]])])]", b"null", b"[\"todate timestamp is outside the supported range\",null,null,null,\"strftime/1 requires a string format\",\"strftime/1 requires a string format\",[[[0],4],[[],5],[[]]]]\n"),
+        (b"[(0|significand|type),(0|significand|isnan),(0|significand+1),(0|significand|floor),((-0)|significand|type),((-0)|significand|isnan),((-0)|significand+1)]", b"null", b"[\"number\",true,null,null,\"number\",true,null]\n"),
+        (b"[(infinite|significand|isnan),((-infinite)|significand|isnan),(infinite|significand|type),((-infinite)|significand+1)]", b"null", b"[true,true,\"number\",null]\n"),
+        (b"[(1.0000000000000002|log),(3|log),(7|log)]", b"null", b"[2.2204460492503128e-16,1.0986122886681098,1.9459101490553132]\n"),
+        (b"[pow(2;1.5),pow(2;3.7),pow(3;0.3333333333333333),pow(100;0.01)]", b"null", b"[2.8284271247461903,12.99603834169977,1.4422495703074083,1.0471285480508996]\n"),
+        (b"[(1|ldexp(1.5)),(3|ldexp(2.5)),(1|ldexp(10.5)),(1|ldexp(\"2.5\"))]", b"null", b"[2.8284271247461903,16.970562748477143,1448.1546878700494,5.656854249492381]\n"),
+        (b"[pow(2;-1074),pow(2;-1073),pow(2;-1075),pow(2;-1050),pow(2;-1060),pow(2;-1070),pow(4;-537),pow(8;-358),pow(10;-323),pow(10;-324),pow(32;-214),pow(64;-179),pow(-2;-1074),pow(-2;-1073),(pow(2;-1074)==5e-324),(pow(2;-1074)|tojson)]", b"null", b"[5e-324,1e-323,0,8.289046e-317,8.095e-320,8e-323,5e-324,5e-324,1e-323,0,8e-323,5e-324,5e-324,-1e-323,true,\"5e-324\"]\n"),
+        (b"[(0.5|ldexp(1024)|isinfinite),(0.75|ldexp(1024)|isinfinite),(0.9|ldexp(1024)|isinfinite),(0.99|ldexp(1024)|isinfinite),(0.9999999999999999|ldexp(1024)|isinfinite),(0.25|ldexp(1025)|isinfinite),(0.125|ldexp(1026)|isinfinite),(0|ldexp(1024)|isnan),((-0)|ldexp(1024)|isnan),(0.5|ldexp(1023.9999))]", b"null", b"[true,true,true,true,true,true,true,true,true,8.987842662939943e+307]\n"),
+        (b"[(2|ldexp(-1075)),(3|ldexp(-1075)),(3|ldexp(-1076)),(3|ldexp(-1074.5)),(3|ldexp(-1075)==0),(4|ldexp(-1076)),(2|ldexp(-1074)),(1|ldexp(-1074.5)),(1|ldexp(-1074.9999)),(infinite|ldexp(-1075)|isnan),(infinite|ldexp(-1074.9999)|isinfinite)]", b"null", b"[0,0,0,1.5e-323,true,0,1e-323,5e-324,5e-324,true,true]\n"),
+        (b"[pow(1.0001;-10000),pow(1.0001;10000),pow(1.001;-10000),pow(0.9999;10000),pow(1.01;-10000),pow(1.000001;1000000),pow(1.0000001;100000000),pow(1.0000001;1000000000),pow(0.9999999;1000000000)]", b"null", b"[0.3678978343771642,2.7181459268249255,0.000045627345880055996,0.36786104643297046,6.113109478761544e-44,2.7182804690957534,22026.454910182532,2.6881038582144647e+43,3.720057571493637e-44]\n"),
+        (b"[(pow(1.0001;-10000)==0.3678978343771642),(pow(10;308)==1e308),pow(1.1;100),pow(1.1;4),(pow(1.0000001;100000000)>22026.4549),pow(1.0000001;100000000.5),pow(1.0000000001;1e10),pow(1.0000000001;10000000000.5),pow(1.0000000000000002;1e16)]", b"null", b"[true,true,13780.61233982238,1.4641000000000004,true,22026.45601150525,2.7182820532347876,2.7182820533707015,9.21143870499353]\n"),
+        (b"[pow(1.7976931348623157e308;1),pow(1.7976931348623157e308;-1),pow(5e-324;1),(pow(5e-324;-1)|isinfinite),(pow(1.0001;1e21)|isinfinite),pow(0.9999;1e21),pow(2;1e-21),(pow(-0;3)),(pow(-0;-3)|isinfinite),(pow(-infinite;3)|isinfinite),(pow(-infinite;-3))]", b"null", b"[1.7976931348623157e+308,5.562684646268003e-309,5e-324,true,true,0,1,0,true,true,0]\n"),
     ];
     for &(filter, json, want) in cases {
         let fast = render_all(filter, json, 0, &[]).map_err(|_| format!("fast failed: {}", String::from_utf8_lossy(filter)))?;
@@ -125,6 +152,34 @@ fn fuel_invariance_and_limits() -> T {
     let rep_lim = render_all(b"repeat(1)", b"0", 0, &[("maxJqIterations", 10)]);
     if !matches!(rep_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxJqIterations", .. }))) {
         return Err("expected maxJqIterations limit on repeat".into());
+    }
+    let depth_lim = render_all(b"[range(200)|0] as $p|fromstream([$p,1])", b"null", 0, &[("maxQueryDepth", 100)]);
+    if !matches!(depth_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))) {
+        return Err("expected maxQueryDepth limit on fromstream path".into());
+    }
+    let depth_lim2 = render_all(b"[range(200)|0] as $p|fromstream([[],1],[$p,1])", b"null", 0, &[("maxQueryDepth", 100)]);
+    if !matches!(depth_lim2, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxQueryDepth", .. }))) {
+        return Err("expected maxQueryDepth limit on later fromstream path".into());
+    }
+    let work_lim = render_all(b"[range(200)|0] as $p|fromstream((range(20)|[$p,1]))", b"null", 0, &[("maxWorkUnits", 1000)]);
+    if !matches!(work_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxWorkUnits", .. }))) {
+        return Err("expected maxWorkUnits limit on fromstream paths".into());
+    }
+    let neg_lim = render_all(b"try fromstream([[-1],1]) catch .", b"null", 0, &[]);
+    if !matches!(neg_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))) {
+        return Err("expected maxArrayElements limit on negative stream index".into());
+    }
+    let frac_lim = render_all(b"try fromstream([[\"a\"],1],[[1.5],2]) catch .", b"null", 0, &[]);
+    if !matches!(frac_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))) {
+        return Err("expected maxArrayElements limit on fractional stream index".into());
+    }
+    let nan_lim = render_all(b"try fromstream([[nan],1]) catch .", b"null", 0, &[]);
+    if !matches!(nan_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))) {
+        return Err("expected maxArrayElements limit on nan stream index".into());
+    }
+    let huge_lim = render_all(b"try fromstream([[1e21],1]) catch .", b"null", 0, &[]);
+    if !matches!(huge_lim, Err(QueryFail::Fail(Fail::CmdLimit { limit: "maxArrayElements", .. }))) {
+        return Err("expected maxArrayElements limit on huge stream index".into());
     }
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! AWK string and regex builtins matching `just-bash 3.6.0` semantics.
-use super::super::super::support::{fmt_u64, push_cp_utf8};
+use super::super::super::support::{fmt_u64, push_cp_utf8, utf8::{is_case_ignorable, is_cased}};
 use super::super::{push_u64, Expr, Fail, Res, VAR_FS, VAR_RLENGTH, VAR_RSTART};
 use super::{cached_regex, check_str, is_js_space, to_num, val_slice, Ctx, ERes, Runner, State, Task, Val};
 use crate::mem::{Budget, KBytes, KVec};
@@ -183,34 +183,61 @@ fn substr_utf16(s: &[u8], start: f64, len: Option<f64>, out: &mut KBytes) -> Res
     Ok(())
 }
 
+/// Linear (KMP) search for a non-empty `pat` from `start`, one work unit per 64 bytes. `borders`
+/// starts empty and keeps the pattern's border table across calls.
 #[inline(never)]
-fn index_utf16(hay: &[u8], needle: &[u8], runner: &mut dyn Runner) -> Res<f64> {
-    if needle.is_empty() { return Ok(1.0); }
-    if needle.len() > hay.len() { return Ok(0.0); }
-    for i in 0..=(hay.len() - needle.len()) {
-        if i & 1023 == 0 && i > 0 { runner.work(1)?; }
-        if &hay[i..i + needle.len()] == needle { return Ok((1 + utf16_len(&hay[..i])) as f64); }
+fn find_from(hay: &[u8], start: usize, pat: &[u8], borders: &mut KVec<u32>, runner: &mut dyn Runner) -> Res<Option<usize>> {
+    if pat.len() > hay.len() - start { return Ok(None); }
+    let step = |mut k: usize, c: u8, t: &[u32]| {
+        while k > 0 && pat[k] != c { k = t[k - 1] as usize; }
+        if pat[k] == c { k + 1 } else { 0 }
+    };
+    let mut k = 0usize;
+    for i in borders.len()..pat.len() {
+        if i & 63 == 63 { runner.work(1)?; }
+        if i > 0 { k = step(k, pat[i], borders.as_slice()); }
+        borders.try_push(k as u32).map_err(Fail::Mem)?;
     }
-    Ok(0.0)
+    k = 0;
+    for i in start..hay.len() {
+        if i & 63 == 63 { runner.work(1)?; }
+        k = step(k, hay[i], borders.as_slice());
+        if k == pat.len() { return Ok(Some(i + 1 - k)); }
+    }
+    Ok(None)
 }
 
 #[inline(never)]
 fn convert_case(s: &[u8], upper: bool, max_str: u64, budget: &Budget, out: &mut KBytes, runner: &mut dyn Runner) -> Res<()> {
     out.clear();
-    let (mut i, mut enc) = (0usize, [0u8; 4]);
+    let (mut i, mut cased) = (0usize, false);
     while i < s.len() {
         if i & 255 == 0 && i > 0 { runner.work(1)?; }
         let (cp, step) = next_utf8_recovery(&s[i..]);
         i += step;
-        let Some(c) = char::from_u32(cp) else { push_cp_utf8(out, 0xfffd).map_err(Fail::Mem)?; continue; };
+        let Some(c) = char::from_u32(cp) else { cased = false; push_cp_utf8(out, 0xfffd).map_err(Fail::Mem)?; continue; };
+        // Final_Sigma, as in `uniq -i`: a cased letter before, none after, case-ignorable ones skipped.
+        let (mut fin, mut j) = (!upper && cased && c == 'Σ', i);
+        while fin && j < s.len() {
+            let (d, n) = next_utf8_recovery(&s[j..]);
+            let d = char::from_u32(d).unwrap_or('\u{fffd}');
+            if !is_case_ignorable(d) { fin = !is_cased(d); break; }
+            j += n;
+        }
+        if !upper && !is_case_ignorable(c) { cased = is_cased(c); }
         if upper {
-            for ch in c.to_uppercase() { out.try_extend_from_slice(ch.encode_utf8(&mut enc).as_bytes()).map_err(Fail::Mem)?; }
+            for ch in c.to_uppercase() { push_cp_utf8(out, ch as u32).map_err(Fail::Mem)?; }
         } else {
-            for ch in c.to_lowercase() { out.try_extend_from_slice(ch.encode_utf8(&mut enc).as_bytes()).map_err(Fail::Mem)?; }
+            for ch in c.to_lowercase() { push_cp_utf8(out, if fin { 0x3c2 } else { ch as u32 }).map_err(Fail::Mem)?; }
         }
         check_str(out.len(), max_str, budget)?;
     }
     Ok(())
+}
+
+#[inline(never)]
+fn rx_err(werr: Option<Fail>, e: MatchError) -> Fail {
+    werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })
 }
 
 #[inline(never)]
@@ -263,7 +290,7 @@ fn do_split(st: &mut State, aid: u32, hay: &[u8], sep: &[u8], is_re: bool, runne
                     if search_at > hay.len() { set_oob_for(st, hay)?; return Ok(0.0); }
                     let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
                     match re.find_at(hay, search_at, &b, &mut fwork) {
-                        Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                        Err(e) => return Err(rx_err(werr, e)),
                         Ok(None) => { count += 1; push_arr_elem(st, aid, count, &hay[last_end..])?; return Ok(count as f64); }
                         Ok(Some(sp)) => {
                             search_at = if sp.end > sp.start { sp.end }
@@ -315,11 +342,11 @@ fn do_split(st: &mut State, aid: u32, hay: &[u8], sep: &[u8], is_re: bool, runne
         count += 1; push_arr_elem(st, aid, count, &hay[start..])?;
         return Ok(count as f64);
     }
-    let mut start = 0usize;
-    while let Some(pos) = hay[start..].windows(sep.len()).position(|w| w == sep) {
+    let (mut start, mut borders) = (0usize, KVec::new_in(&st.budget));
+    while let Some(pos) = find_from(hay, start, sep, &mut borders, runner)? {
         if count & 63 == 0 && count > 0 { runner.work(1)?; }
-        count += 1; push_arr_elem(st, aid, count, &hay[start..start + pos])?;
-        start += pos + sep.len();
+        count += 1; push_arr_elem(st, aid, count, &hay[start..pos])?;
+        start = pos + sep.len();
     }
     count += 1; push_arr_elem(st, aid, count, &hay[start..])?;
     Ok(count as f64)
@@ -332,7 +359,7 @@ fn do_match(st: &mut State, hay: &[u8], pat: &[u8], runner: &mut dyn Runner) -> 
     let found = match cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, pat, &b)? {
         Some(re) => {
             let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
-            re.find_at(hay, 0, &b, &mut fwork).map_err(|e| werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work }))?
+            re.find_at(hay, 0, &b, &mut fwork).map_err(|e| rx_err(werr, e))?
         }
         None => None,
     };
@@ -359,7 +386,10 @@ fn expand_repl(repl: &[u8], hay: &[u8], full: Span, caps: Option<&Captures>, max
                 if let Some(sp) = caps.and_then(|cp| cp.group((c - b'0') as usize)) {
                     out.try_extend_from_slice(&hay[sp.start..sp.end]).map_err(Fail::Mem)?;
                 }
-            } else { out.try_push(c).map_err(Fail::Mem)?; }
+            } else {
+                let c = match c { b'n' if caps.is_some() => b'\n', b't' if caps.is_some() => b'\t', _ => c };
+                out.try_push(c).map_err(Fail::Mem)?;
+            }
             i += 2;
         } else { out.try_push(b).map_err(Fail::Mem)?; i += 1; }
         check_str(out.len(), max_str, budget)?;
@@ -377,19 +407,19 @@ fn gensub_mode(how: &[u8]) -> i64 {
 }
 
 #[inline(never)]
-fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is_gensub: bool, runner: &mut dyn Runner) -> Res<(KBytes, u64)> {
+fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is_gensub: bool, runner: &mut dyn Runner) -> Res<(KBytes, u64, bool)> {
     let b = st.budget.clone();
     let mut out = KBytes::new_in(&b);
-    if mode < 0 { out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0)); }
+    if mode < 0 { out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0, false)); }
     let Some(re) = cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, pat, &b)? else {
-        out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0));
+        out.try_extend_from_slice(hay).map_err(Fail::Mem)?; return Ok((out, 0, false));
     };
     let (mut search_at, mut last_end, mut mnum, mut count, mut werr) = (0usize, 0usize, 0i64, 0u64, None);
     let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
     while search_at <= hay.len() {
         let full = if is_gensub {
             match re.captures_at(hay, search_at, &b, &mut fwork) {
-                Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                Err(e) => return Err(rx_err(werr, e)),
                 Ok(None) => break,
                 Ok(Some(c)) => {
                     let full = c.full();
@@ -405,7 +435,7 @@ fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is
             }
         } else {
             match re.find_at(hay, search_at, &b, &mut fwork) {
-                Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                Err(e) => return Err(rx_err(werr, e)),
                 Ok(None) => break,
                 Ok(Some(full)) => {
                     mnum += 1;
@@ -425,7 +455,7 @@ fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is
     }
     out.try_extend_from_slice(&hay[last_end..]).map_err(Fail::Mem)?;
     check_str(out.len(), st.limits.max_str, &b)?;
-    Ok((out, count))
+    Ok((out, count, true))
 }
 
 fn need_eval(bid: u8, idx: u16, expr: Expr) -> bool {
@@ -480,22 +510,23 @@ fn run_sub(
     let pat = pat_of(st, e0, tv)?;
     let rv = av.get(*k).copied().unwrap_or(Val::Uninit); *k += 1;
     let repl = copy_val(st.st, strs, rv)?;
-    let fidx = if pcount >= 3 && matches!(e2, Some(Expr::Field(_))) {
+    let fidx = if pcount < 3 { Some(0.0) } else if matches!(e2, Some(Expr::Field(_))) {
         let fv = av.get(*k).copied().unwrap_or(Val::Uninit); *k += 1; Some(to_num(st.st, st.prog, fv))
     } else { None };
-    let hay = if pcount < 3 {
-        let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
-    } else if let Some(Expr::Var(vid)) = e2 {
+    let hay = if let Some(Expr::Var(vid)) = e2 {
         copy_val(st.st, strs, st.st.vars[vid as usize])?
     } else if let Some(idx) = fidx {
         copy_val(st.st, strs, st.st.read_field(idx))?
     } else { return Ok(Val::Num(0.0)); };
     let mode = if bid == B_GSUB { 0 } else { 1 };
-    let (out, count) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
-    if count > 0 {
-        if pcount < 3 || fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
+    let (out, count, re_ok) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
+    // Any field but $0 with a valid pattern writes back even on 0 matches: >= 1 extends NF, < 0 only rebuilds $0.
+    let neg = matches!(fidx, Some(i) if i < 0.0);
+    if count > 0 || (re_ok && (neg || matches!(fidx, Some(i) if i >= 1.0))) {
+        if fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
         let sv = slot_val(st.st, out.as_slice())?;
-        let wr = if pcount < 3 { st.st.write_field(st.prog, 0.0, sv, &mut |u| st.runner.work(u)) }
+        let nf = Val::Num(st.st.fields.len() as f64);
+        let wr = if neg { st.st.write_var(st.prog, super::VAR_NF, nf) }
             else if let Some(Expr::Var(vid)) = e2 { st.st.write_var(st.prog, vid as usize, sv) }
             else { st.st.write_field(st.prog, fidx.unwrap_or(0.0), sv, &mut |u| st.runner.work(u)) };
         st.st.drop_val(sv);
@@ -550,7 +581,9 @@ fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pco
             if pcount < 2 { return Ok(Val::Num(0.0)); }
             let hay = copy_val(st.st, strs, take())?;
             let needle = copy_val(st.st, strs, take())?;
-            Ok(Val::Num(index_utf16(hay.as_slice(), needle.as_slice(), st.runner)?))
+            if needle.is_empty() { return Ok(Val::Num(1.0)); }
+            let at = find_from(hay.as_slice(), 0, needle.as_slice(), &mut KVec::new_in(st.budget), st.runner)?;
+            Ok(Val::Num(at.map_or(0.0, |i| (1 + utf16_len(&hay[..i])) as f64)))
         }
         B_SPLIT => {
             if pcount < 2 { return Ok(Val::Num(0.0)); }
@@ -577,10 +610,8 @@ fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pco
             let pat = pat_of(st, e0, tv)?;
             let repl = copy_val(st.st, strs, take())?;
             let how = copy_val(st.st, strs, take())?;
-            let hay = if pcount >= 4 { copy_val(st.st, strs, take())? } else {
-                let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
-            };
-            let (out, _) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), gensub_mode(how.as_slice()), true, st.runner)?;
+            let hay = if pcount >= 4 { copy_val(st.st, strs, take())? } else { copy_val(st.st, strs, st.st.read_field(0.0))? };
+            let (out, _, _) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), gensub_mode(how.as_slice()), true, st.runner)?;
             slot_val(st.st, out.as_slice())
         }
     }

@@ -9,18 +9,23 @@ mod cmp;
 mod contains;
 mod conv;
 mod ctrl;
+mod date_fmt;
+mod dates;
 mod dispatch;
 mod fmt;
 mod fmt_seq;
+mod fromstream;
 mod helpers;
 mod hof;
 mod loops;
+mod math;
 mod pick;
 mod re_stream;
 mod regex;
 mod search;
 mod simple;
 mod stream;
+mod streams;
 mod walk;
 mod walk_op;
 #[cfg(test)]
@@ -39,6 +44,9 @@ pub(super) enum Builtin {
     Index, RIndex, Indices, Test, Match, Capture, Scan, Splits, Sub, Gsub,
     ToBoolean, Trim, LTrim, RTrim, BSearch, Combinations, Transpose,
     InStream, IndexMap, IsEmpty, IsValid, Skip, Until, While, Repeat, RecurseDown, Walk, Pick,
+    Floor, Sqrt, Pow, Log, Infinite, Nan, IsInfinite, IsNan, IsNormal, Frexp, Ldexp, Significand,
+    Now, ToDate, FromDate, GmTime, MkTime, StrfTime, StrpTime,
+    ToStream, FromStream, TruncateStream, Builtins, Debug, InputLineNumber,
 }
 
 impl Builtin {
@@ -78,6 +86,15 @@ impl Builtin {
             (b"isempty", IsEmpty), (b"isvalid", IsValid), (b"skip", Skip),
             (b"until", Until), (b"while", While), (b"repeat", Repeat),
             (b"recurse_down", RecurseDown), (b"walk", Walk), (b"pick", Pick),
+            (b"floor", Floor), (b"sqrt", Sqrt), (b"pow", Pow), (b"log", Log),
+            (b"infinite", Infinite), (b"nan", Nan), (b"isinfinite", IsInfinite),
+            (b"isnan", IsNan), (b"isnormal", IsNormal), (b"frexp", Frexp),
+            (b"ldexp", Ldexp), (b"significand", Significand),
+            (b"now", Now), (b"todate", ToDate), (b"fromdate", FromDate), (b"gmtime", GmTime),
+            (b"mktime", MkTime), (b"strftime", StrfTime), (b"strptime", StrpTime),
+            (b"tostream", ToStream), (b"fromstream", FromStream),
+            (b"truncate_stream", TruncateStream), (b"builtins", Builtins),
+            (b"debug", Debug), (b"input_line_number", InputLineNumber),
         ];
         for &(name, b) in TABLE {
             if name == s { return Some(b); }

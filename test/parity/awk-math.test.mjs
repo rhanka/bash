@@ -12,10 +12,10 @@ const casesDir = path("../cases/awk-math");
 const EXCLUSIONS = {
   divergences: {
     "S-L14a-1": "typed AWK runtime limit stops execution with exit 126; the halted shell leaves no `?` env slot",
-    "V127": "pre-existing format_awk_printf strips trailing zeros from %g/%G exponential form (matching GNU awk printf)",
+    "V143": "pre-existing format_awk_printf strips trailing zeros from %g/%G exponential form (matching GNU awk printf)",
   },
   cases: {
-    "awk-math/02-sprintf-fmt": "V127: step 0 %G exponential trailing zeros",
+    "awk-math/02-sprintf-fmt": "V143: step 0 %G exponential trailing zeros",
     "awk-math/03-sprintf-edge": "S-L14a-1: step 2 max float precision halt (exit 126)",
   },
 };
@@ -29,7 +29,7 @@ for (const entry of cases) {
     if (o.status === "excluded") t.skip(`excluded: ${o.reason}`);
   });
 }
-test("02-sprintf-fmt matches except V127 %G trailing zeros", async () => {
+test("02-sprintf-fmt matches except V143 %G trailing zeros", async () => {
   const entry = cases.find((c) => c.id === "awk-math/02-sprintf-fmt");
   const snap = JSON.parse(readFileSync(`${casesDir}/${entry.snapRel}.snap.json`, "utf8"));
   const r = await runCase(sentropic, entry.obj);

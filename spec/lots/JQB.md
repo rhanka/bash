@@ -36,10 +36,10 @@ parsing a prelude on every invocation).
 |---|---|---:|---:|---:|
 | **PR 1 (merged)** | Core values, lookups, conversions, strings, collections, entries, HOF/paths | 57 | 1,278 (actual) | +13,406 B (measured) |
 | **PR 2 (merged)** | Format strings (`@*`), codepoints, search (`index`/`rindex`/`indices`), regex (`test`/`match`/`capture`/`scan`/`splits`/`sub`/`gsub`) | 22 | 618 new (993 diff) | +6,645 B (measured) |
-| **PR 3 (this PR)** | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | 692 new (967 diff) | +4,313 B (measured) |
-| PR 4 | Math & IEEE-754 classification builtins | 12 | ~250-350 | ~+1.5-3 KB |
-| PR 5 | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | ~500-750 | ~+4-7 KB |
-| **Total** | | **122** | | **~+22-35 KB** |
+| **PR 3 (merged)** | Remaining helpers, control & structural combinators (`toboolean`, `trim*`, `bsearch`, `IN`, `INDEX`, `isempty`, `skip`, `until`, `while`, `repeat`, `recurse_down`, `walk`, `combinations`, `transpose`, `pick`, `isvalid`) | 18 | 692 new (967 diff) | +4,313 B (measured) |
+| **PR 4 (merged)** | Math & IEEE-754 classification builtins (`floor`, `sqrt`, `pow`, `log`, `infinite`, `nan`, `isinfinite`, `isnan`, `isnormal`, `frexp`, `ldexp`, `significand`) | 12 | 496 ins (553 diff) | +1,436 B (measured) |
+| **PR 5 (this PR)** | Dates, streaming (`*stream`), `builtins`, `debug`, `input_line_number` | 13 | 904 ins (917 diff) | +6,235 B (measured) |
+| **Total** | | **122** | | **+32,035 B (measured)** |
 
 ### PR 1 — Core high-usage builtins (57)
 
@@ -127,3 +127,28 @@ parsing a prelude on every invocation).
 - `until`/`while` use standard jq truthiness (`null`/`false` falsy; numbers including `0`/`1` are truthy — `while(.; .+1)` stops on strings/arrays/objects because `x + 1` evaluates to `null`) and take the first output of `update` (stopping if empty; `until` emits `cur` on empty `update`); `repeat` stops on `empty` (not `null`); `recurse_down` (0-arg) emits `null` too.
 - `walk(f)` runs bottom-up: on nested scalars it evaluates `f` (propagating errors) and discards the return value, keeping the original scalar (matching just-bash 3.6.0, unlike jq's `def walk(f)` which keeps `f`'s output); on arrays/objects it keeps the first output (unchanged on nested empty, `null` on root empty), and on scalar roots it keeps the first output (`null` on empty).
 - `pick` rebuilds nested containers over literal field/non-negative integer index chains (`pick(.)` returns the input via copy-on-write on mutation; `pick(empty)` returns `null`; conflicting container types error with `Cannot index array with string` / `Cannot index object with number`; negative indices, non-integer numeric indices noted in `V125`, slices, and `[]` return input unchanged).
+
+## PR 4 oracle-verified edge semantics
+
+- `floor`, `sqrt`, `log`, `frexp`, and `significand` return `null` on non-numeric inputs; `sqrt` uses a `no_std` correctly rounded `u128` integer square root in `kernel/src/num/math.rs`, which also shares `ln_f64`, `exp_f64`, `log2_f64`, `ldexp_f64`, and `pow_f64` with `awk`.
+- `infinite` and `nan` have `type == "number"`, render as `"null"` in `tostring`/`tojson`, and compare equal to each other and `null` via `comparable()`.
+- Host-language (JS) quirks reproduced byte-for-byte from `just-bash` 3.6.0 (differing from the jq 1.7 manual):
+  - `isinfinite` returns `true` for `infinite`, `-infinite`, and `nan` (`typeof v === "number" && !Number.isFinite(v)`).
+  - `isnormal` returns `true` for subnormals (`5e-324`, `2.225073858507201e-308`) as well as normal finite non-zero numbers (`Number.isFinite(v) && v !== 0`).
+  - `frexp` uses `e = floor(log2(|x|)) + 1` and `m = x / 2^e`, overflowing `2^e` to `Infinity` so `1e308` yields `[0, 1024]` and `1.7976931348623157e308` yields `[0, 1025]`; `significand` returns `NaN` on `0`/`-0` (`0 / 0 = NaN`) and non-finite inputs (`inf / inf = NaN`, rendering as `null` in JSON with `type == "number"` and `isnan == true`, propagating through arithmetic), and `0` near `Number.MAX_VALUE` (`1.7976931348623155e308`, `1.7976931348623157e308`).
+  - `frexp` on non-finite numbers returns `[x, x]` (`infinite` -> two infinities, `nan` -> two NaNs).
+  - `ldexp` takes the pipeline input as mantissa and its first argument as exponent (coerced via `to_num`, ignoring extra arguments) and computes `m * ldexp_f64(1.0, e)` to match `just-bash` 3.6.0's `m * Math.pow(2, e)` overflow/underflow boundaries (`0.5|ldexp(1024)` -> `Infinity`, `0|ldexp(1024)` -> `NaN`, `2|ldexp(-1075)` -> `0`, `3|ldexp(-1074.5)` -> `1.5e-323`); `pow(x; y)` takes two filter arguments (first output each, returning `null` on non-numbers, empty, or missing arguments) and uses `no_std` double-double `dd_exp(dd_mul(y, dd_ln(x)))` (with exact `ldexp_f64` for power-of-two bases and integer exponents) so subnormal results (`pow(2;-1074)` -> `5e-324`, `pow(10;-323)` -> `1e-323`) and large exponents with bases near `1` (`pow(1.0001;-10000)` -> `0.3678978343771642`, `pow(1.0000001;1000000000)` -> `2.6881038582144647e+43`) remain accurately rounded.
+  - `log`, `pow` (also shared by `awk`'s `^` at full `%.17g` precision), and non-integer `ldexp` use compact `no_std` double-double helpers in `kernel/src/num/math.rs` that can differ by 1 ulp where the oracle's host JS `Math.log`/`Math.pow` differs from the correctly rounded value (see `DIVERGENCES.md` `V126`–`V128`).
+
+## PR 5 oracle-verified edge semantics
+
+- `now` reads the sandbox clock (`HostReq::Clock` when `G_REAL_CLOCK` is granted, else `virt_ms`), scanned in `cli.rs` alongside `env`/`$ENV` so queries without `now` make no host calls.
+- `todate`/`gmtime`/`strftime` reuse `crate::format::civil_from_timestamp` and `date_parse::days_from_civil`, floor finite numeric timestamps within `[-8640000000000, 8640000000000]` seconds, and match `just-bash` 3.6.0 UTC/JS `Date.UTC` quirks:
+  - `todate` formats `0..=9999` as 4-digit years, `> 9999` as `+YYYYYY`, `< 0` as `-YYYYYY`; non-number inputs error with `todate requires a number input`.
+  - `gmtime` returns `null` on non-numbers, computes `yday` against `Date.UTC(year, 0, 1)` (years `0..=99` shift to `1900..=1999`, giving `-693961` for year `0`, and `-271821` yields `null`).
+  - `fromdate` and `strptime` strictly accept `%Y-%m-%dT%H:%M:%SZ` with years `>= 100` (other `strptime` formats error with `strptime format is not supported: <fmt>`).
+  - `mktime` and `strftime` accept arrays of length `>= 2` (defaulting day to `1`, time to `00:00:00`, shifting years `0..=99` to `1900..=1999`, normalizing overflowing months/days/times); year and month must be numbers, while day/hour/minute/second follow JS number coercion (a `null` day defaults to `1`, other `null` elements coerce to `0`, objects raise `Cannot convert object to primitive value`) and extreme year/month/hour/minute magnitudes return `null` before combining; `mktime` returns `null` on non-finite elements; `strftime` expands `%Y` (unpadded), `%m`, `%d`, `%H`, `%M`, `%S`, `%Z` (`UTC`), `%A`, `%B`, `%%` (the `%` from `%%` does not consume the following specifier, so `%%Y` expands the year; other specifiers stay literal; non-finite array elements render `NaN`/`undefined`).
+- `tostream` emits `[path, value]` for scalars and empty containers in insertion order, ending with `[[]]`.
+- `fromstream` emits one value (`null` when empty), skips closing markers, charges `maxQueryDepth` on each path length plus one work unit per component, validates every component (non-string/non-number components raise the catchable `stream path components must be strings or integers`; negative, fractional, non-finite, or over-limit numbers fail with the `maxArrayElements` limit), skips `__proto__`/`constructor`/`prototype` on objects and string keys on arrays while staying on the same container for the rest of the path, skips scalar descents, and stringifies numeric keys on existing objects.
+- `truncate_stream` strips `floor(n)` path elements from pipeline input (JS `slice(n)` for negative `n`; empty for `NaN`/`+Infinity`; `-Infinity` keeps full paths). Missing arguments: `fromstream` returns its input, `truncate_stream` emits nothing, and `strftime`/`strptime` emit `null`.
+- `builtins` emits the exact 135-entry oracle array; `debug` is an identity no-op (no stderr); `input_line_number` emits `1`.
