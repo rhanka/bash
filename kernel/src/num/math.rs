@@ -362,7 +362,9 @@ pub(crate) fn atan2_f64(y: f64, x: f64) -> f64 {
 /// Double-double `asin` for `|x| <= sqrt(1/2)` as `atan(x / sqrt(1 - x^2))` in double-double.
 fn asin_small_dd(x: (f64, f64)) -> (f64, f64) {
     let s = dd_sqrt(dd_add((1.0, 0.0), dd_mul((-x.0, -x.1), x)));
-    atan_dd(dd_div(x, s))
+    let ax = if x.0 < 0.0 { (-x.0, -x.1) } else { x };
+    let r = atan_dd(dd_div(ax, s));
+    if x.0 < 0.0 { (-r.0, -r.1) } else { r }
 }
 
 /// `no_std` `asin`; the `|x| > sqrt(1/2)` branch uses `asin(x) = pi/2 - 2*asin(sqrt((1-|x|)/2))`.
