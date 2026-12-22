@@ -381,15 +381,22 @@ fn declare_p_trailing_option_words() -> Result<(), String> {
 }
 
 #[test]
-fn unset_keeps_declared_unset_state() -> Result<(), String> {
-    check("declare -i x; unset x; declare -p x; echo s:$?", 0, "declare -i x\ns:0\n", "")?;
-    check("declare x; unset x; declare -p x; echo s:$?", 0, "declare -- x\ns:0\n", "")?;
-    check("declare -x q; unset q; declare -p q; echo s:$?", 0, "declare -- q\ns:0\n", "")?;
+fn unset_clears_declared_unset_state() -> Result<(), String> {
+    // V129 top-level half: a top-level `unset` clears the declared-unset state here
+    // (GNU form); just-bash 3.6.0 still lists the name afterwards.
+    check("declare -i x; unset x; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
+    check("declare x; unset x; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
+    check("declare -x q; unset q; declare -p q; echo s:$?", 0, "s:1\n", "bash: declare: q: not found\n")?;
     check("declare q=1; unset q; declare -p q; echo s:$?", 0, "s:1\n", "bash: declare: q: not found\n")?;
-    // V129: function-local declared-unset state is restored on return here (GNU form);
-    // just-bash 3.6.0 still lists it after the return.
+    // V129 function-return half: function-local declared-unset state is restored on
+    // return here (GNU form); just-bash 3.6.0 still lists it after the return.
     check("f(){ local x; }; f; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
-    check("f(){ declare x; }; f; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")
+    check("f(){ declare x; }; f; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
+    // After that clearing, a plain `unset` reaches a later function of the same name.
+    check("declare f; unset f; f(){ echo hi; }; unset f; f; echo s:$?", 0, "s:127\n", "bash: f: command not found\n")?;
+    check("declare f; f(){ echo hi; }; unset f; unset f; f; echo s:$?", 0, "s:127\n", "bash: f: command not found\n")?;
+    check("declare f; f=1; f(){ echo hi; }; unset f; unset f; f; echo s:$?", 0, "s:127\n", "bash: f: command not found\n")?;
+    check("declare -i f; unset f; f(){ echo hi; }; unset f; type -t f; echo $?", 0, "1\n", "")
 }
 
 #[test]

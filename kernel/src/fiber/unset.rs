@@ -133,7 +133,7 @@ impl Fiber {
         let unit = self.holder_work(t);
         match self.unset_holder(t) {
             None => {
-                self.wipe(t, false);
+                self.wipe(t, true);
                 Ok(())
             }
             Some(Holder::Undo(_)) => {
