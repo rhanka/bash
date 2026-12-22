@@ -1021,7 +1021,8 @@ impl GrepFrame {
                     if let Some(pos) = find_bytes(op.as_slice(), 0, b"**") {
                         let base = op.as_slice().get(..pos).unwrap_or(b"");
                         self.walk_cur_read = bytes_in(if base.is_empty() { b".".as_slice() } else { base }, &b)?;
-                        self.walk_cur_display = bytes_in(base, &b)?;
+                        // The paths below `./` are shown relative, as they are for `.`.
+                        self.walk_cur_display = bytes_in(if base == b"./" { b"".as_slice() } else { base }, &b)?;
                         self.walk_stage = 5;
                         continue;
                     }
@@ -1985,6 +1986,11 @@ mod tests {
             ("grep -l foo 't/**/*.txt'", b"", 0, "t/.git/e.txt\nt/.hid.txt\nt/a.txt\nt/sub/c.txt\n", ""),
             ("grep -l foo '**/b.md'", b"", 0, "t/b.md\n", ""),
             ("grep -l foo './t/**/*.md'", b"", 0, "./t/b.md\n", ""),
+            ("grep -l foo './**/*.md'", b"", 0, "t/b.md\n", ""),
+            ("grep -rl foo './**/*.md'", b"", 0, "t/b.md\n", ""),
+            ("(cd t; grep -l foo './**/*.md')", b"", 0, "b.md\n", ""),
+            ("grep -l foo '././**/*.md'", b"", 0, "././t/b.md\n", ""),
+            ("grep -l foo './/**/*.md'", b"", 0, ".//t/b.md\n", ""),
             ("grep -l foo '**'", b"", 1, "", ""),
             ("grep -l foo 't/**'", b"", 1, "", ""),
             ("grep -l foo '**/sub/c.txt'", b"", 1, "", ""),
