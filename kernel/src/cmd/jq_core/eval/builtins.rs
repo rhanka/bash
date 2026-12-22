@@ -47,6 +47,7 @@ pub(super) enum Builtin {
     Floor, Sqrt, Pow, Log, Infinite, Nan, IsInfinite, IsNan, IsNormal, Frexp, Ldexp, Significand,
     Abs, Ceil, Round, Nearbyint, Trunc, Fabs, Modf,
     Exp, Exp2, Log2, Log10, Logb, Expm1, Log1p, Cbrt,
+    Asin, Acos, Atan, Atan2,
     Now, ToDate, FromDate, GmTime, MkTime, StrfTime, StrpTime,
     ToStream, FromStream, TruncateStream, Builtins, Debug, InputLineNumber,
 }
@@ -96,6 +97,7 @@ impl Builtin {
             (b"nearbyint", Nearbyint), (b"trunc", Trunc), (b"modf", Modf),
             (b"exp", Exp), (b"exp2", Exp2), (b"log2", Log2), (b"log10", Log10),
             (b"logb", Logb), (b"expm1", Expm1), (b"log1p", Log1p), (b"cbrt", Cbrt),
+            (b"asin", Asin), (b"acos", Acos), (b"atan", Atan), (b"atan2", Atan2),
             (b"now", Now), (b"todate", ToDate), (b"fromdate", FromDate), (b"gmtime", GmTime),
             (b"mktime", MkTime), (b"strftime", StrfTime), (b"strptime", StrpTime),
             (b"tostream", ToStream), (b"fromstream", FromStream),

@@ -3,7 +3,7 @@ use super::super::super::query::{Args, Program};
 use super::super::super::value::{Value, Values};
 use super::super::{Eval, Meter, QueryFail};
 use super::{arg_at, Builtin};
-use crate::num::{cbrt_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_floor, f64_round, f64_trunc, ldexp_f64, ln_f64, log10_f64, log2_f64, log1p_f64, logb_f64, pow_f64, sqrt_f64};
+use crate::num::{acos_f64, asin_f64, atan2_f64, atan_f64, cbrt_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_floor, f64_round, f64_trunc, ldexp_f64, ln_f64, log10_f64, log2_f64, log1p_f64, logb_f64, pow_f64, sqrt_f64};
 
 fn log_val(n: f64) -> f64 {
     if n.is_nan() || n < 0.0 { f64::NAN }
@@ -43,6 +43,9 @@ fn apply_unary(b: Builtin, n: f64) -> f64 {
         Expm1 => expm1_f64(n),
         Log1p => log1p_f64(n),
         Cbrt => cbrt_f64(n),
+        Asin => asin_f64(n),
+        Acos => acos_f64(n),
+        Atan => atan_f64(n),
         _ => n,
     }
 }
@@ -69,9 +72,9 @@ impl Eval {
     pub(super) fn dispatch_mathx(&mut self, b: Builtin, args: Args, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         use Builtin::*;
-        let _ = (args, prog);
         let input = self.current.input;
         match b {
+            Atan2 => return self.atan2_op(args, prog),
             Modf => {
                 let v = match input { Value::Num(n) => modf_val(values, n, meter)?, _ => Value::Null };
                 self.emit(v)
@@ -137,6 +140,24 @@ impl Eval {
                 let e = self.to_num(values, arg, meter)?;
                 Value::Num(m * ldexp_f64(1.0, e))
             }
+            _ => Value::Null,
+        };
+        self.emit(out)
+    }
+
+    /// `atan2(y; x)`: both arguments are evaluated against the input (even when the first is empty, matching the oracle), the input itself is ignored, and extra arguments are never evaluated.
+    #[inline(never)]
+    fn atan2_op(&mut self, args: Args, prog: &Program) -> Result<(), QueryFail> {
+        if self.current.phase == 0 {
+            let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
+            return self.spawn(node, self.current.input);
+        }
+        if self.current.phase == 1 {
+            let Some(node) = arg_at(prog, args, 1) else { return self.emit(Value::Null) };
+            return self.spawn(node, self.current.input);
+        }
+        let out = match (self.get(0, 0), self.last(0)) {
+            (Some(Value::Num(y)), Some(Value::Num(x))) => Value::Num(atan2_f64(y, x)),
             _ => Value::Null,
         };
         self.emit(out)

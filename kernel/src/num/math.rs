@@ -259,6 +259,116 @@ pub(crate) fn ldexp_f64(mut x: f64, exp: f64) -> f64 {
     x * f64::from_bits(((n + 1023) as u64) << 52) * frac
 }
 
+const PI_DD: (f64, f64) = (3.141_592_653_589_793, 1.224_646_799_147_353_2e-16);
+const PIO2_DD: (f64, f64) = (1.570_796_326_794_896_6, 6.123_233_995_736_766e-17);
+
+fn dd_sqrt(a: (f64, f64)) -> (f64, f64) {
+    if a.0 == 0.0 { return (0.0, 0.0); }
+    let mut y = (sqrt_f64(a.0), 0.0);
+    for _ in 0..2 {
+        let q = dd_div(a, y);
+        y = dd_mul((0.5, 0.0), dd_add(y, q));
+    }
+    y
+}
+
+/// Double-double `atan` for a non-negative argument (half-angle reduction plus Taylor series).
+fn atan_dd(x: (f64, f64)) -> (f64, f64) {
+    if x.0 < 1.0e-290 { return x; }
+    if x.0 > 1.0 {
+        let r = atan_dd(dd_div((1.0, 0.0), x));
+        return dd_add(PIO2_DD, (-r.0, -r.1));
+    }
+    let mut t = x;
+    for _ in 0..3 {
+        let s = dd_sqrt(dd_add((1.0, 0.0), dd_mul(t, t)));
+        t = dd_div(t, dd_add((1.0, 0.0), s));
+    }
+    let u = dd_mul(t, t);
+    let nu = (-u.0, -u.1);
+    let (mut s, mut d) = (dd_div_f((1.0, 0.0), 17.0), 15.0);
+    while d >= 1.0 { s = dd_add(dd_div_f((1.0, 0.0), d), dd_mul(nu, s)); d -= 2.0; }
+    let r = dd_mul(t, s);
+    (8.0 * r.0, 8.0 * r.1)
+}
+
+/// `no_std` `atan` via the double-double core above.
+pub(crate) fn atan_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::NAN; }
+    if x.is_infinite() {
+        return if x > 0.0 { core::f64::consts::FRAC_PI_2 } else { -core::f64::consts::FRAC_PI_2 };
+    }
+    if x == 0.0 { return x; }
+    let r = atan_dd((x.abs(), 0.0));
+    let v = r.0 + r.1;
+    if x < 0.0 { -v } else { v }
+}
+
+/// `no_std` two-argument arctangent with the full quadrant and special-value table.
+pub(crate) fn atan2_f64(y: f64, x: f64) -> f64 {
+    if y.is_nan() || x.is_nan() { return f64::NAN; }
+    if y == 0.0 {
+        if x.is_sign_negative() {
+            return if y.is_sign_negative() { -core::f64::consts::PI } else { core::f64::consts::PI };
+        }
+        return y;
+    }
+    if x == 0.0 {
+        return if y.is_sign_negative() { -core::f64::consts::FRAC_PI_2 } else { core::f64::consts::FRAC_PI_2 };
+    }
+    if y.is_infinite() {
+        if x.is_infinite() {
+            let v = if x > 0.0 { core::f64::consts::FRAC_PI_4 } else { 3.0 * core::f64::consts::FRAC_PI_4 };
+            return if y < 0.0 { -v } else { v };
+        }
+        return if y < 0.0 { -core::f64::consts::FRAC_PI_2 } else { core::f64::consts::FRAC_PI_2 };
+    }
+    if x.is_infinite() {
+        if x > 0.0 { return if y.is_sign_negative() { -0.0 } else { 0.0 }; }
+        return if y.is_sign_negative() { -core::f64::consts::PI } else { core::f64::consts::PI };
+    }
+    let (ax, ay) = (x.abs(), y.abs());
+    let a = if ay <= ax {
+        atan_dd(dd_div((ay, 0.0), (ax, 0.0)))
+    } else {
+        let r = atan_dd(dd_div((ax, 0.0), (ay, 0.0)));
+        dd_add(PIO2_DD, (-r.0, -r.1))
+    };
+    let m = if x > 0.0 { a } else { dd_add(PI_DD, (-a.0, -a.1)) };
+    let v = m.0 + m.1;
+    if y.is_sign_negative() { -v } else { v }
+}
+
+fn asin_small(x: f64) -> f64 { atan2_f64(x, sqrt_f64(1.0 - x * x)) }
+
+/// `no_std` `asin`; the `|x| > sqrt(1/2)` branch uses `asin(x) = pi/2 - 2*asin(sqrt((1-|x|)/2))`.
+pub(crate) fn asin_f64(x: f64) -> f64 {
+    if x.is_nan() || x.abs() > 1.0 { return f64::NAN; }
+    if x == 1.0 { return core::f64::consts::FRAC_PI_2; }
+    if x == -1.0 { return -core::f64::consts::FRAC_PI_2; }
+    if x == 0.0 { return x; }
+    let ax = x.abs();
+    if ax <= core::f64::consts::FRAC_1_SQRT_2 {
+        return asin_small(x);
+    }
+    let v = core::f64::consts::FRAC_PI_2 - 2.0 * asin_small(sqrt_f64((1.0 - ax) * 0.5));
+    if x < 0.0 { -v } else { v }
+}
+
+/// `no_std` `acos`, using the small-angle form near `+1` and near `-1`.
+pub(crate) fn acos_f64(x: f64) -> f64 {
+    if x.is_nan() || x.abs() > 1.0 { return f64::NAN; }
+    if x == 1.0 { return 0.0; }
+    if x == -1.0 { return core::f64::consts::PI; }
+    if x > core::f64::consts::FRAC_1_SQRT_2 {
+        return 2.0 * asin_small(sqrt_f64((1.0 - x) * 0.5));
+    }
+    if x < -core::f64::consts::FRAC_1_SQRT_2 {
+        return core::f64::consts::PI - 2.0 * asin_small(sqrt_f64((1.0 + x) * 0.5));
+    }
+    atan2_f64(sqrt_f64(1.0 - x * x), x)
+}
+
 /// Correctly rounded IEEE-754 `f64` square root without `libm`.
 pub(crate) fn sqrt_f64(x: f64) -> f64 {
     if x.is_nan() || x < 0.0 { return f64::NAN; }
