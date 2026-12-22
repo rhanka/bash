@@ -1,6 +1,6 @@
 {
   "case": "jqb5/03-streams",
-  "caseHash": "00db3712b64cada2082a2576ae597baf84dd69be53ccf44e5a877673e921d687",
+  "caseHash": "be12142654517e5ec7e976f92ba11534db6675f621630eaa90cd935d934ea321",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -70,7 +70,55 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "[null,null,null,null,1]\n"
+      "stdout": "[null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[1]\n"
     }
   ]
 }
