@@ -38,14 +38,17 @@ fn dd_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     dd_add(q_two_sum(q1, q2), (r2.0 / b.0, 0.0))
 }
 
-fn dd_ln_parts(x: f64) -> (i32, (f64, f64)) {
-    let (mut m, mut k) = (x, 0i32);
-    if (x.to_bits() >> 52) & 0x7ff == 0 { m *= POW54; k -= 54; }
-    let bits = m.to_bits();
-    k += (((bits >> 52) & 0x7ff) as i32) - 1023;
-    let mut m = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
-    if m > core::f64::consts::SQRT_2 { m *= 0.5; k += 1; }
-    let u = dd_div((m - 1.0, 0.0), dd_add((m, 0.0), (1.0, 0.0)));
+fn dd_ln_parts(a: (f64, f64)) -> (i32, (f64, f64)) {
+    let (mut mh, mut ml, mut k) = (a.0, a.1, 0i32);
+    if (a.0.to_bits() >> 52) & 0x7ff == 0 { mh *= POW54; ml *= POW54; k -= 54; }
+    let bits = mh.to_bits();
+    let e = (((bits >> 52) & 0x7ff) as i32) - 1023;
+    k += e;
+    let mut mh = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
+    let mut ml = ldexp_f64(ml, -(e as f64));
+    if mh > core::f64::consts::SQRT_2 { mh *= 0.5; ml *= 0.5; k += 1; }
+    let m = (mh, ml);
+    let u = dd_div(dd_add(m, (-1.0, 0.0)), dd_add(m, (1.0, 0.0)));
     let u2 = dd_mul(u, u);
     let (mut s, mut d) = (dd_div_f((1.0, 0.0), 43.0), 41.0);
     while d >= 1.0 { s = dd_add(dd_div_f((1.0, 0.0), d), dd_mul(u2, s)); d -= 2.0; }
@@ -53,10 +56,12 @@ fn dd_ln_parts(x: f64) -> (i32, (f64, f64)) {
     (k, (2.0 * l.0, 2.0 * l.1))
 }
 
-fn dd_ln(x: f64) -> (f64, f64) {
-    let (k, s) = dd_ln_parts(x);
+fn dd_ln_dd(a: (f64, f64)) -> (f64, f64) {
+    let (k, s) = dd_ln_parts(a);
     dd_add(dd_mul((k as f64, 0.0), LN2_DD), s)
 }
+
+fn dd_ln(x: f64) -> (f64, f64) { dd_ln_dd((x, 0.0)) }
 
 pub(crate) fn ln_f64(x: f64) -> f64 { dd_ln(x).0 }
 
@@ -146,7 +151,8 @@ pub(crate) fn log1p_f64(x: f64) -> f64 {
         let r = dd_mul(t, s);
         2.0 * r.0 + 2.0 * r.1
     } else {
-        ln_f64(1.0 + x)
+        let r = dd_ln_dd(two_sum(1.0, x));
+        r.0 + r.1
     }
 }
 
@@ -195,7 +201,7 @@ pub(crate) fn log2_f64(x: f64) -> f64 {
     if x.is_nan() || x < 0.0 { return f64::NAN; }
     if x == 0.0 { return f64::NEG_INFINITY; }
     if x.is_infinite() { return f64::INFINITY; }
-    let (k, s) = dd_ln_parts(x);
+    let (k, s) = dd_ln_parts((x, 0.0));
     (k as f64) + s.0 * core::f64::consts::LOG2_E
 }
 
@@ -353,7 +359,11 @@ pub(crate) fn atan2_f64(y: f64, x: f64) -> f64 {
     if y.is_sign_negative() { -v } else { v }
 }
 
-fn asin_small(x: f64) -> f64 { atan2_f64(x, sqrt_f64(1.0 - x * x)) }
+/// Double-double `asin` for `|x| <= sqrt(1/2)` as `atan(x / sqrt(1 - x^2))` in double-double.
+fn asin_small_dd(x: (f64, f64)) -> (f64, f64) {
+    let s = dd_sqrt(dd_add((1.0, 0.0), dd_mul((-x.0, -x.1), x)));
+    atan_dd(dd_div(x, s))
+}
 
 /// `no_std` `asin`; the `|x| > sqrt(1/2)` branch uses `asin(x) = pi/2 - 2*asin(sqrt((1-|x|)/2))`.
 pub(crate) fn asin_f64(x: f64) -> f64 {
@@ -363,10 +373,14 @@ pub(crate) fn asin_f64(x: f64) -> f64 {
     if x == 0.0 { return x; }
     let ax = x.abs();
     if ax <= core::f64::consts::FRAC_1_SQRT_2 {
-        return asin_small(x);
+        let r = asin_small_dd((x, 0.0));
+        return r.0 + r.1;
     }
-    let v = core::f64::consts::FRAC_PI_2 - 2.0 * asin_small(sqrt_f64((1.0 - ax) * 0.5));
-    if x < 0.0 { -v } else { v }
+    let d = dd_add((1.0, 0.0), (-ax, 0.0));
+    let t = asin_small_dd(dd_sqrt((0.5 * d.0, 0.5 * d.1)));
+    let v = dd_add(PIO2_DD, (-2.0 * t.0, -2.0 * t.1));
+    let r = v.0 + v.1;
+    if x < 0.0 { -r } else { r }
 }
 
 /// `no_std` `acos`, using the small-angle form near `+1` and near `-1`.
@@ -374,13 +388,22 @@ pub(crate) fn acos_f64(x: f64) -> f64 {
     if x.is_nan() || x.abs() > 1.0 { return f64::NAN; }
     if x == 1.0 { return 0.0; }
     if x == -1.0 { return core::f64::consts::PI; }
+    if x == 0.0 { return core::f64::consts::FRAC_PI_2; }
     if x > core::f64::consts::FRAC_1_SQRT_2 {
-        return 2.0 * asin_small(sqrt_f64((1.0 - x) * 0.5));
+        let d = dd_add((1.0, 0.0), (-x, 0.0));
+        let t = asin_small_dd(dd_sqrt((0.5 * d.0, 0.5 * d.1)));
+        return 2.0 * t.0 + 2.0 * t.1;
     }
     if x < -core::f64::consts::FRAC_1_SQRT_2 {
-        return core::f64::consts::PI - 2.0 * asin_small(sqrt_f64((1.0 + x) * 0.5));
+        let d = dd_add((1.0, 0.0), (x, 0.0));
+        let t = asin_small_dd(dd_sqrt((0.5 * d.0, 0.5 * d.1)));
+        let v = dd_add(PI_DD, (-2.0 * t.0, -2.0 * t.1));
+        return v.0 + v.1;
     }
-    atan2_f64(sqrt_f64(1.0 - x * x), x)
+    let s = dd_sqrt(dd_add((1.0, 0.0), dd_mul((-x, 0.0), (x, 0.0))));
+    let a = atan_dd(dd_div(s, (x.abs(), 0.0)));
+    let v = if x > 0.0 { a } else { dd_add(PI_DD, (-a.0, -a.1)) };
+    v.0 + v.1
 }
 
 const PIO2_LO2: f64 = -1.497_384_904_859_169_8e-33;
