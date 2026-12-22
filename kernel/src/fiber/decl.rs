@@ -989,7 +989,7 @@ impl Fiber {
     fn decl_letters(&self, name: &[u8]) -> Result<KBytes, Fail> {
         let mut letters = KBytes::new_in(&self.live);
         let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
-        let ro = flags & VarAttrs::READONLY != 0 || self.is_readonly(name);
+        let ro = self.is_readonly(name);
         if flags & VarAttrs::NAMEREF != 0 {
             letters.try_push(b'n')?;
             if ro {

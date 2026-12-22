@@ -2860,9 +2860,6 @@ impl Fiber {
             let done = if word_has_brace(ast, w) {
                 self.brace_job(ast, w, &mut s.brace, &mut s.args)?
             } else if self.needs_mut(ast, w) {
-                if s.ev.is_none() && self.splits_at_entry(ast, w) {
-                    self.hit("bash:expansion:word_split")?;
-                }
                 self.fields_src_job(ast, Src::Word(w), &mut s.ev, &mut s.args)?
             } else {
                 if s.arg.is_none() {
@@ -2888,9 +2885,8 @@ impl Fiber {
         }
         let base = s.print_base;
         s.print_base = usize::MAX;
-        let r = self.exec_print(flags, &s.args[base..]);
+        self.exec_print(flags, &s.args[base..])?;
         s.args.truncate(base);
-        r?;
         Ok(true)
     }
 
