@@ -318,3 +318,85 @@ fn nameref_cycle_and_dangling() -> Result<(), String> {
     check("declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?", 0, "cyc:1\n", "bash: c1: circular name reference\n")?;
     check("declare -n r=missing; declare r=hi; echo \"$missing|$r\"", 0, "hi|hi\n", "")
 }
+
+#[test]
+fn declare_p_operands_split_and_brace_expand() -> Result<(), String> {
+    check("v=\"a b\"; a=1; b=2; declare -p $v; echo s:$?", 0, "declare -- a=\"1\"\ndeclare -- b=\"2\"\ns:0\n", "")?;
+    check("a=1; b=2; l=(a b); declare -p \"${l[@]}\"; echo s:$?", 0, "declare -- a=\"1\"\ndeclare -- b=\"2\"\ns:0\n", "")?;
+    check("a=1; b=2; declare -p {a,b}; echo s:$?", 0, "declare -- a=\"1\"\ndeclare -- b=\"2\"\ns:0\n", "")?;
+    check("f(){ :; }; g(){ :; }; v=\"f g\"; declare -F $v; echo s:$?", 0, "f\ng\ns:0\n", "")?;
+    check("e=; declare -p $e; echo s:$?", 0, "declare -- ?=\"0\"\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -- e=\"\"\ns:0\n", "")?;
+    check("v=\"a b\"; a=1; b=2; declare -p \"$v\"; echo s:$?", 0, "s:1\n", "bash: declare: a b: not found\n")
+}
+
+#[test]
+fn declare_p_declared_unset_case_flags_and_nameref() -> Result<(), String> {
+    check("declare -l q; declare -p q; echo s:$?", 0, "declare -l q\ns:0\n", "")?;
+    check("declare -u q; declare -p q; echo s:$?", 0, "declare -u q\ns:0\n", "")?;
+    check("declare -n r; declare -p r; echo s:$?", 0, "s:1\n", "bash: declare: r: not found\n")?;
+    check("declare -n r=; declare -p r; echo s:$?", 0, "declare -n r=\"\"\ns:0\n", "")?;
+    check("f(){ local -n r; declare -p r; echo s:$?; }; f", 0, "declare -n r\ns:0\n", "")
+}
+
+#[test]
+fn declare_p_local_declared_unset_in_subshell() -> Result<(), String> {
+    check("x=g; f(){ local x; (declare -p x); echo s:$?; }; f", 0, "declare -- x\ns:0\n", "")?;
+    check("x=g; f(){ local x; y=$(declare -p x); echo \"y:$y\"; }; f", 0, "y:declare -- x\n", "")
+}
+
+#[test]
+fn declare_p_letter_order_readonly_before_upper() -> Result<(), String> {
+    check("declare -ur q=a; declare -p q", 0, "declare -ru q=\"A\"\n", "")?;
+    check("declare -urx w=a; declare -p w", 0, "declare -rux w=\"A\"\n", "")?;
+    check("declare -iurx y=1; declare -p y", 0, "declare -irux y=\"1\"\n", "")
+}
+
+#[test]
+fn declare_p_shellopts_readonly_in_listing() -> Result<(), String> {
+    let env: &[(&[u8], &[u8], bool)] = &[(b"BASHOPTS", b"globskipdots", false), (b"SHELLOPTS", b"braceexpand:hashall:interactive-comments", false)];
+    let (res, o, e) = run_env_lim(&[], env, "declare -p BASHOPTS SHELLOPTS; echo s:$?; readonly; declare -pr")?;
+    let want = "declare -r BASHOPTS=\"globskipdots\"\ndeclare -r SHELLOPTS=\"braceexpand:hashall:interactive-comments\"\ns:0\ndeclare -r BASHOPTS=\"globskipdots\"\ndeclare -r SHELLOPTS=\"braceexpand:hashall:interactive-comments\"\ndeclare -r BASHOPTS=\"globskipdots\"\ndeclare -r SHELLOPTS=\"braceexpand:hashall:interactive-comments\"\n";
+    if (res.exit, o.as_str(), e.as_str()) != (0, want, "") {
+        return Err(format!("shellopts listing => exit {} out {o:?} err {e:?}", res.exit));
+    }
+    Ok(())
+}
+
+#[test]
+fn export_minus_n_unexports_in_place() -> Result<(), String> {
+    check("export x=1; export -n x; export -p; echo ---; declare -p x; echo \"v:$x\"", 0, "---\ndeclare -- x=\"1\"\nv:1\n", "")?;
+    check("export x=1; export -n; echo s:$?", 0, "s:0\n", "")?;
+    check("a=1; export -n ref=a; echo \"r:$?|$ref|$a\"", 0, "r:0|a|1\n", "")?;
+    check("export A=1 B=2; export -n 1bad B; rc=$?; export -p; echo \"s:$rc\"", 0, "declare -x A=\"1\"\ndeclare -x B=\"2\"\ns:1\n", "bash: export: `1bad': not a valid identifier\n")
+}
+
+#[test]
+fn declare_p_trailing_option_words() -> Result<(), String> {
+    check("x=1; declare -p x -i; echo s:$?", 0, "declare -- x=\"1\"\ns:0\n", "")?;
+    check("x=1; declare -p x -r; echo s:$?", 0, "declare -- x=\"1\"\ns:0\n", "")?;
+    check("x=1; declare -p x --; echo s:$?", 0, "declare -- x=\"1\"\ns:0\n", "")?;
+    check("x=1; declare -p x -z; echo s:$?", 0, "s:2\n", "bash: typeset: -z: invalid option\n")?;
+    check("declare -p -- -i; echo s:$?", 0, "s:1\n", "bash: declare: -i: not found\n")
+}
+
+#[test]
+fn unset_keeps_declared_unset_state() -> Result<(), String> {
+    check("declare -i x; unset x; declare -p x; echo s:$?", 0, "declare -i x\ns:0\n", "")?;
+    check("declare x; unset x; declare -p x; echo s:$?", 0, "declare -- x\ns:0\n", "")?;
+    check("declare -x q; unset q; declare -p q; echo s:$?", 0, "declare -- q\ns:0\n", "")?;
+    check("declare q=1; unset q; declare -p q; echo s:$?", 0, "s:1\n", "bash: declare: q: not found\n")?;
+    // V129: function-local declared-unset state is restored on return here (GNU form);
+    // just-bash 3.6.0 still lists it after the return.
+    check("f(){ local x; }; f; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")?;
+    check("f(){ declare x; }; f; declare -p x; echo s:$?", 0, "s:1\n", "bash: declare: x: not found\n")
+}
+
+#[test]
+fn declare_listing_divergent_edges_pinned() -> Result<(), String> {
+    // V130: function positional parameters are not mirrored into listings here.
+    check("f(){ declare; }; f x", 0, "?=0\n", "")?;
+    // V131: a prefix temp binding carries the export mark here.
+    check("x=1 declare -p x; echo s:$?", 0, "declare -x x=\"1\"\ns:0\n", "")?;
+    // V132: a declared-unset local shadows the saved array here (GNU form).
+    check("x=(1 2); f(){ local x; declare -p x; echo s:$?; }; f", 0, "declare -- x\ns:0\n", "")
+}
