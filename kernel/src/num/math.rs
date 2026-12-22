@@ -344,8 +344,9 @@ pub(crate) fn atan2_f64(y: f64, x: f64) -> f64 {
         return if y.is_sign_negative() { -core::f64::consts::PI } else { core::f64::consts::PI };
     }
     let (mut ax, mut ay) = (x.abs(), y.abs());
-    let sc = if ax > 1.0e300 || ay > 1.0e300 { 511 } else if (ax < 1.0e-290 || ay < 1.0e-290) && ax < 1.0e140 && ay < 1.0e140 { 1535 } else { 0 };
-    if sc != 0 { let s = f64::from_bits(sc << 52); ax *= s; ay *= s; }
+    let (mn, mx) = if ax < ay { (ax, ay) } else { (ay, ax) };
+    let s = if mx > 1.0e300 { f64::from_bits(511 << 52) } else if mn < 1.0e-290 && mx < 1.0e140 { f64::from_bits(1535 << 52) } else { 1.0 };
+    ax *= s; ay *= s;
     let a = if ay <= ax {
         atan_dd(dd_div((ay, 0.0), (ax, 0.0)))
     } else {
@@ -410,20 +411,15 @@ pub(crate) fn acos_f64(x: f64) -> f64 {
     v.0 + v.1
 }
 
-fn sin_poly(r: (f64, f64)) -> (f64, f64) {
+fn poly(r: (f64, f64), sin: bool) -> (f64, f64) {
     let u = dd_mul(r, r);
     let nu = (-u.0, -u.1);
-    let (mut s, mut k) = ((1.0, 0.0), 9.0);
-    while k >= 1.0 { s = dd_add((1.0, 0.0), dd_div_f(dd_mul(nu, s), (2.0 * k) * (2.0 * k + 1.0))); k -= 1.0; }
-    dd_mul(r, s)
-}
-
-fn cos_poly(r: (f64, f64)) -> (f64, f64) {
-    let u = dd_mul(r, r);
-    let nu = (-u.0, -u.1);
-    let (mut s, mut k) = ((1.0, 0.0), 10.0);
-    while k >= 1.0 { s = dd_add((1.0, 0.0), dd_div_f(dd_mul(nu, s), (2.0 * k - 1.0) * (2.0 * k))); k -= 1.0; }
-    s
+    let (mut s, mut k) = ((1.0, 0.0), if sin { 9.0 } else { 10.0 });
+    while k >= 1.0 {
+        let d = if sin { (2.0 * k) * (2.0 * k + 1.0) } else { (2.0 * k - 1.0) * (2.0 * k) };
+        s = dd_add((1.0, 0.0), dd_div_f(dd_mul(nu, s), d)); k -= 1.0;
+    }
+    if sin { dd_mul(r, s) } else { s }
 }
 
 /// `floor((2/pi) * 2^1152)` as little-endian limbs: the Payne-Hanek table for the large path.
@@ -463,7 +459,8 @@ fn reduce_large(x: f64) -> (u32, (f64, f64)) {
     let a = fld(&p, sh - 53, 53) as f64 * INV_POW53;
     let b = fld(&p, sh - 106, 53) as f64 * INV_POW53 * INV_POW53;
     let c = fld(&p, sh - 159, 53) as f64 * INV_POW53 * INV_POW53 * INV_POW53;
-    let f = if a >= 0.5 { q = (q + 1) & 3; dd_add(two_sum(a - 1.0, b), (c, 0.0)) } else { dd_add(two_sum(a, b), (c, 0.0)) };
+    let a = if a >= 0.5 { q = (q + 1) & 3; a - 1.0 } else { a };
+    let f = dd_add(two_sum(a, b), (c, 0.0));
     let r = dd_mul(f, PIO2_DD);
     if x < 0.0 { ((4 - q) & 3, (-r.0, -r.1)) } else { (q, r) }
 }
@@ -480,7 +477,7 @@ pub(crate) fn sin_f64(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() { return f64::NAN; }
     if x == 0.0 { return x; }
     let (q, r) = reduce_pio2(x);
-    let s = if q % 2 == 0 { sin_poly(r) } else { cos_poly(r) };
+    let s = poly(r, q % 2 == 0);
     let v = s.0 + s.1;
     if q >= 2 { -v } else { v }
 }
@@ -489,7 +486,7 @@ pub(crate) fn sin_f64(x: f64) -> f64 {
 pub(crate) fn cos_f64(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() { return f64::NAN; }
     let (q, r) = reduce_pio2(x);
-    let s = if q % 2 == 0 { cos_poly(r) } else { sin_poly(r) };
+    let s = poly(r, q % 2 == 1);
     let v = s.0 + s.1;
     if q == 1 || q == 2 { -v } else { v }
 }
@@ -499,8 +496,8 @@ pub(crate) fn tan_f64(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() { return f64::NAN; }
     if x == 0.0 { return x; }
     let (q, r) = reduce_pio2(x);
-    let sp = sin_poly(r);
-    let cp = cos_poly(r);
+    let sp = poly(r, true);
+    let cp = poly(r, false);
     let (s, c) = match q {
         0 => (sp, cp),
         1 => (cp, (-sp.0, -sp.1)),
