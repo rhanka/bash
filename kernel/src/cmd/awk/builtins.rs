@@ -50,18 +50,66 @@ pub(super) fn rng_mix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+// 2/pi bits 1..=1152 as eighteen big-endian u64 words (Payne-Hanek table).
+const INVPIO2: [u64; 18] = [
+    0xa2f9836e4e441529, 0xfc2757d1f534ddc0, 0xdb6295993c439041, 0xfe5163abdebbc561, 0xb7246e3a424dd2e0, 0x06492eea09d1921c,
+    0xfe1deb1cb129a73e, 0xe88235f52ebb4484, 0xe99c7026b45f7e41, 0x3991d639835339f4, 0x9c845f8bbdf9283b, 0x1ff897ffde05980f,
+    0xef2f118b5a0a6d1f, 0x6d367ecf27cb09b7, 0x4f463f669e5fea2d, 0x7527bac7ebe5f17b, 0x3d0739f78a5292ea, 0x6bfb5fb11f8d5d08,
+];
+
+/// Payne-Hanek reduction for finite `ax > 1e6`: with ax = n*pi/2 + r, |r| <= pi/4,
+/// returns (n mod 4, r). Extracts bits [2^2, 2^-70) of ax*2/pi from the table window
+/// covering the exponent, using u128 limb products (no allocation, fixed shifts).
+#[inline(never)]
+fn sincos_reduced(ax: f64) -> (u32, f64) {
+    let bits = ax.to_bits();
+    let e = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    let m = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+    let h: u128 = if e < 55 {
+        let s = (110 - e) as u32;
+        let p0 = m as u128 * INVPIO2[0] as u128;
+        let p1 = m as u128 * INVPIO2[1] as u128;
+        let qa = if s <= 64 { p0 << (64 - s) } else { p0 >> (s - 64) };
+        let ra = if s > 64 { (p0 & ((1u128 << (s - 64)) - 1)) << 64 } else { 0 };
+        (qa + (p1 >> s) + ((ra + (p1 & ((1u128 << s) - 1))) >> s)) & ((1u128 << 73) - 1)
+    } else {
+        let w = (((e - 55) >> 6) as usize) & 15;
+        let s = (64 * w as i32 + 174 - e) as u32;
+        let p0 = m as u128 * INVPIO2[w] as u128;
+        let p1 = m as u128 * INVPIO2[w + 1] as u128;
+        let p2 = m as u128 * INVPIO2[w + 2] as u128;
+        let qa = (p0 & ((1u128 << (s - 55)) - 1)) << (128 - s);
+        let qb = if s <= 64 { p1 << (64 - s) } else { p1 >> (s - 64) };
+        let rb = if s > 64 { (p1 & ((1u128 << (s - 64)) - 1)) << 64 } else { 0 };
+        (qa + qb + (p2 >> s) + ((rb + (p2 & ((1u128 << s) - 1))) >> s)) & ((1u128 << 73) - 1)
+    };
+    let fr = h & ((1u128 << 70) - 1);
+    let up = fr >= (1u128 << 69);
+    let q = (((h >> 70) as u32 & 3) + up as u32) & 3;
+    let f = (fr >> 35) as f64 * 2.9103830456733704e-11
+        + (fr & ((1u128 << 35) - 1)) as f64 * 8.470329472990461e-22
+        - if up { 1.0 } else { 0.0 };
+    (q, f * core::f64::consts::FRAC_PI_2)
+}
+
 #[inline(never)]
 fn sincos_f64(x: f64, is_cos: bool) -> f64 {
     if x.is_nan() || x.is_infinite() { return f64::NAN; }
     if x == 0.0 { return if is_cos { 1.0 } else { x }; }
-    let p1 = f64::from_bits(0x3ff9_21fb_5440_0000);
-    let p2 = f64::from_bits(0x3dd0_b461_1a60_0000);
-    let p3 = f64::from_bits(0x3ba3_198a_2e00_0000);
-    let p4 = f64::from_bits(0x397b_839a_2520_49c1);
-    let nf = crate::num::f64_floor(x * 0.63661977236758134308 + 0.5);
-    let r = (((x - nf * p1) - nf * p2) - nf * p3) - nf * p4;
+    let (q0, r, neg) = if x.abs() <= 1.0e6 {
+        let p1 = f64::from_bits(0x3ff9_21fb_5440_0000);
+        let p2 = f64::from_bits(0x3dd0_b461_1a60_0000);
+        let p3 = f64::from_bits(0x3ba3_198a_2e00_0000);
+        let p4 = f64::from_bits(0x397b_839a_2520_49c1);
+        let nf = crate::num::f64_floor(x * 0.63661977236758134308 + 0.5);
+        let r = (((x - nf * p1) - nf * p2) - nf * p3) - nf * p4;
+        ((nf - 4.0 * crate::num::f64_floor(nf * 0.25)) as i32, r, false)
+    } else {
+        let (q, r) = sincos_reduced(x.abs());
+        (q as i32, r, x < 0.0)
+    };
     let r2 = r * r;
-    let mut q = (nf - 4.0 * crate::num::f64_floor(nf * 0.25)) as i32;
+    let mut q = q0;
     if is_cos { q = (q + 1) & 3; }
     let (mut term, mut sum) = if q & 1 == 0 { (r, r) } else { (1.0, 1.0) };
     let off = if q & 1 == 0 { 0.0 } else { -1.0 };
@@ -70,7 +118,8 @@ fn sincos_f64(x: f64, is_cos: bool) -> f64 {
         term *= -r2 / (k * (k + 1.0));
         sum += term;
     }
-    if q & 2 != 0 { -sum } else { sum }
+    let s = if q & 2 != 0 { -sum } else { sum };
+    if neg && !is_cos { -s } else { s }
 }
 
 #[inline(never)]
@@ -120,9 +169,9 @@ fn run_math(st: &mut State, prog: &super::Program, bid: u8, pcount: u16, av: &[V
             ((rng_mix(st.rng_state) >> 11) as f64) * 1.1102230246251565e-16
         }
         _ => {
-            let s = if pcount == 0 { st.rng_seed + 1.0 } else if x == 0.0 { 0.0 } else { x };
+            let s = if pcount == 0 { st.rng_seed + 1.0 } else { x };
             st.rng_seed = s;
-            st.rng_state = rng_mix(s.to_bits());
+            st.rng_state = rng_mix((s + 0.0).to_bits());
             s
         }
     }
@@ -630,4 +679,40 @@ pub(super) fn eval_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, psta
     for &v in &av[..ev] { st.st.drop_val(v); }
     let out = st.res(r)?;
     st.push_v(vals, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sincos_f64;
+
+    #[test]
+    fn sincos_large_args_match_oracle() {
+        // (x, sin, cos) from just-bash 3.6.0 (V8 Math.sin/cos), incl. review-413-r1 B1 values.
+        let cases: &[(f64, f64, f64)] = &[
+            (8389905.0, -0.7984704998945319, 0.602033936583459),
+            (1e9, 0.5458434494486996, 0.8378871813639024),
+            (1e12, -0.6112387023768895, 0.7914463018528903),
+            (1e15, 0.8582727931702359, -0.5131937377869702),
+            (9007199254740992.0, -0.848925964814655, -0.5285117844130887),
+            (1e16, 0.7796880066069788, -0.6261681981330862),
+            (1e18, -0.9929693207404051, 0.11837199021871073),
+            (1e22, -0.8522008497671888, 0.523214785395139),
+            (1e50, -0.48050014349375886, 0.8769946477045781),
+            (1e300, -0.8178819121159085, -0.5753861119575491),
+            (f64::MAX, 0.004961954789184062, -0.9999876894265599),
+            (-1e12, 0.6112387023768895, 0.7914463018528903),
+            (-1e300, 0.8178819121159085, -0.5753861119575491),
+        ];
+        for &(x, s, c) in cases {
+            let (gs, gc) = (sincos_f64(x, false), sincos_f64(x, true));
+            assert!((gs - s).abs() < 1e-12 && gs.abs() <= 1.0, "sin({x}) = {gs}");
+            assert!((gc - c).abs() < 1e-12 && gc.abs() <= 1.0, "cos({x}) = {gc}");
+        }
+        assert_eq!(sincos_f64(0.0, false), 0.0);
+        assert!(sincos_f64(-0.0, false).is_sign_negative());
+        assert_eq!(sincos_f64(-0.0, true), 1.0);
+        assert!(sincos_f64(f64::NAN, false).is_nan());
+        assert!(sincos_f64(f64::INFINITY, true).is_nan());
+        assert!(sincos_f64(f64::NEG_INFINITY, false).is_nan());
+    }
 }
