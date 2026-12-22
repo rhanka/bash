@@ -65,6 +65,7 @@ pub(crate) struct Eval {
     // Populated by the caller when argument and environment roots are available.
     pub(crate) args: Option<ObjectId>,
     pub(crate) env: Option<ObjectId>,
+    pub(crate) now_ms: i64,
     locals: KVec<(TextId, Value)>,
     // Computed keys see the outer scope until every part of a pattern succeeds.
     staged: KVec<(TextId, Value)>,
@@ -248,6 +249,7 @@ impl Eval {
             other: KVec::new_in(budget),
             args: None,
             env: None,
+            now_ms: 0,
             locals: KVec::new_in(budget),
             staged: KVec::new_in(budget),
             key_arrays: KVec::new_in(budget),

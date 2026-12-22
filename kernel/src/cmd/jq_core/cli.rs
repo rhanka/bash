@@ -49,6 +49,7 @@ struct Job {
     program: Option<Program>,
     cursor: u64,
     inspect: usize,
+    clock: u8,
     values: Values,
     meter: Meter,
     eval: Eval,
@@ -72,7 +73,7 @@ pub(super) fn start(ctx: &mut CmdCtx<'_>, argv: KVec<KBytes>) -> Result<CmdPoll,
         bindings: KVec::new_in(b), files: KVec::new_in(b), binding: true, index: 0,
         read: None, aggregate: 0, sources: KVec::new_in(b), offset: 0,
         buffer: KBytes::new_in(b), scan: utf8::Utf8Scan::new(), line: KBytes::new_in(b),
-        reader: None, array: None, program: None, cursor: 0, inspect: 0, values,
+        reader: None, array: None, program: None, cursor: 0, inspect: 0, clock: 0, values,
         meter: Meter::new(Caps::of_limits(ctx.limits()), b), eval: Eval::new(b),
         results: KVec::new_in(b), result: 0, count: 0, writer: Writer::new(style, b),
         output: KChunks::new_in(b), written: 0,
@@ -455,18 +456,39 @@ impl Job {
         Ok(None)
     }
 
-    fn environment(&mut self, ctx: &mut CmdCtx<'_>) -> Step {
-        if self.eval.env.is_none() {
+    fn environment(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Step {
+        if self.clock == 2 {
+            self.eval.now_ms = match outcome {
+                Some(Outcome::Clock { wall_ms, .. }) => wall_ms,
+                _ => ctx.virt_ms() as i64,
+            };
+            self.clock = 3;
+        }
+        if self.eval.env.is_none() || self.clock == 0 {
             if let Some(node) = self.program.as_ref().and_then(|p| p.nodes.get(self.inspect)) {
                 self.inspect += 1;
-                let reads_env = match node {
-                    Node::Variable(id) => self.values.text(*id) == b"$ENV",
-                    Node::Call { name, .. } => self.values.text(*name) == b"env",
-                    _ => false,
-                };
-                if reads_env { self.eval.env = Some(self.values.try_object()?); }
+                match node {
+                    Node::Variable(id) if self.eval.env.is_none() && self.values.text(*id) == b"$ENV" => {
+                        self.eval.env = Some(self.values.try_object()?);
+                    }
+                    Node::Call { name, .. } if self.eval.env.is_none() && self.values.text(*name) == b"env" => {
+                        self.eval.env = Some(self.values.try_object()?);
+                    }
+                    Node::Call { name, .. } if self.clock == 0 && self.values.text(*name) == b"now" => {
+                        self.clock = 1;
+                    }
+                    _ => {}
+                }
                 return Ok(None);
             }
+        }
+        if self.clock == 1 {
+            if ctx.grants() & crate::shell::G_REAL_CLOCK != 0 {
+                self.clock = 2;
+                return Ok(Some(CmdPoll::Host(crate::fiber::HostReq::Clock)));
+            }
+            self.eval.now_ms = ctx.virt_ms() as i64;
+            self.clock = 3;
         }
         if let Some(obj) = self.eval.env {
             if let Some((name, value)) = ctx.env().entry(self.index) {
@@ -490,7 +512,7 @@ impl Job {
             Phase::Decode => self.decode(ctx),
             Phase::Compile => self.compile(ctx),
             Phase::Bind => self.bind(),
-            Phase::Environment => self.environment(ctx),
+            Phase::Environment => self.environment(ctx, outcome),
             Phase::Evaluate => self.evaluate(ctx),
             Phase::Render => self.render(),
             Phase::Flush => {

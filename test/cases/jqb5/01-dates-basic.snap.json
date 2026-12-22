@@ -1,0 +1,100 @@
+{
+  "case": "jqb5/01-dates-basic",
+  "caseHash": "53645a6e14b8c770f2705b93ac829abd196846187454e07b8c8fca2c54e33727",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"number\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"1970-01-01T00:00:00Z\",\"2023-11-14T22:13:20Z\",\"1969-12-31T23:59:59Z\",\"1970-01-01T00:00:01Z\",\"1969-12-31T23:59:58Z\",\"2023-11-14T22:13:20Z\",\"9999-12-31T23:59:59Z\",\"0000-01-01T00:00:00Z\",\"+275760-09-13T00:00:00Z\",\"-271821-04-20T00:00:00Z\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"todate timestamp is outside the supported range\",\"todate timestamp is outside the supported range\",\"todate timestamp is outside the supported range\",\"todate timestamp is outside the supported range\",\"todate timestamp is outside the supported range\",\"todate requires a number input\",\"todate requires a number input\",\"todate requires a number input\",\"todate requires a number input\",\"todate requires a number input\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[0,1700000000,1709164800,-1,-59011459200,253402300799]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"date \\\"2023-02-29T00:00:00Z\\\" does not match format \\\"%Y-%m-%dT%H:%M:%SZ\\\"\",\"date \\\"2023-11-14T22:13:20.5Z\\\" does not match format \\\"%Y-%m-%dT%H:%M:%SZ\\\"\",\"date \\\"2023-11-14\\\" does not match format \\\"%Y-%m-%dT%H:%M:%SZ\\\"\",\"date \\\"0000-01-01T00:00:00Z\\\" does not match format \\\"%Y-%m-%dT%H:%M:%SZ\\\"\",\"date \\\"0099-12-31T23:59:59Z\\\" does not match format \\\"%Y-%m-%dT%H:%M:%SZ\\\"\",\"date \\\"\\\" does not match format \\\"%Y-%m-%dT%H:%M:%SZ\\\"\",\"fromdate requires a string input\",\"fromdate requires a string input\",\"fromdate requires a string input\",\"fromdate requires a string input\",\"fromdate requires a string input\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[1970,0,1,0,0,0,4,0],[2023,10,14,22,13,20,2,317],[1969,11,31,0,0,0,3,364],[1970,0,1,0,0,1,4,0],[1969,11,31,23,59,58,3,364],[2000,0,1,0,0,0,6,0],[2000,1,29,0,0,0,2,59],[2024,1,29,0,0,0,4,59],[0,0,1,0,0,0,6,-693961],[1,0,1,0,0,0,1,-693960],[100,0,1,0,0,0,5,0],[275760,8,13,0,0,0,6,256],[-271821,3,20,0,0,0,2,null]]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[null,\"0\",true,[],{},\"gmtime timestamp is outside the supported range\",\"gmtime timestamp is outside the supported range\",\"gmtime timestamp is outside the supported range\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[0,1700000000,1700000000,1699920000,-86400,1709164800,1709251200,0,0,1704067200,1669852800,1672444800,1672621200,1672534860,1672531261,-2208988800,-616896000,946598400,-59011459200,-62198755200,1672531200]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"mktime requires parsed datetime inputs\",\"mktime requires parsed datetime inputs\",1698796800,\"mktime requires parsed datetime inputs\",\"mktime requires parsed datetime inputs\",\"mktime requires parsed datetime inputs\",\"mktime requires parsed datetime inputs\",\"mktime requires parsed datetime inputs\",null,null]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "\"2023-11-14T00:00:00Z\"\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"number\",true,true]\n"
+    }
+  ]
+}
