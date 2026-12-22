@@ -950,7 +950,6 @@ impl GrepFrame {
     /// before the recursive walk starts. Stages: 0 classify, 1/6 single-level listing
     /// and scan, 5/2 `**` listing issue and reply, 3 `**` scan, 4 symlink stat.
     #[inline(never)]
-    #[inline(never)]
     fn exp_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>, b: &Budget) -> Result<(), Fail> {
         match (self.walk_stage, reply) {
             (1, Ok(VfsReply::Entries(entries))) => {
