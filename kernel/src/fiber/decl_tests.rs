@@ -410,6 +410,28 @@ fn export_operands_expand_as_fields() -> Result<(), String> {
 }
 
 #[test]
+fn assign_shaped_prefix_words_stay_scalar() -> Result<(), String> {
+    // A literal part carrying `name=`/`name+=` anywhere keeps the word scalar,
+    // even behind an expanded prefix; the right-hand side never splits or globs.
+    check("p=CC; v='gcc -O2'; export ${p}_CMD=$v; echo $?; echo \"$CC_CMD\"", 0, "0\ngcc -O2\n", "")?;
+    check("set -e; p=MY; export ${p}_DATE=$(echo Mon 1 Jan); echo \"$MY_DATE\"", 0, "Mon 1 Jan\n", "")?;
+    check("n=foo; v='a b'; export ${n}_x=$v; declare -p foo_x; declare -p b; echo s:$?", 0, "declare -x foo_x=\"a b\"\ns:1\n", "bash: declare: b: not found\n")?;
+    check("n=foo; touch foo_x=1; export ${n}_x=*; echo \"$foo_x\"", 0, "*\n", "")?;
+    check("n=foo; v='a b'; export \"$n\"_x=$v; declare -p foo_x", 0, "declare -x foo_x=\"a b\"\n", "")?;
+    check("v='a b'; export $(echo foo)_x=$v; declare -p foo_x", 0, "declare -x foo_x=\"a b\"\n", "")?;
+    check("n=foo; v='a b'; export ${n}_x=pre; export ${n}_x+=$v; declare -p foo_x", 0, "declare -x foo_x=\"prea b\"\n", "")?;
+    check("n=foo; v='a b'; export ${n}_x=p$v; declare -p foo_x", 0, "declare -x foo_x=\"pa b\"\n", "")?;
+    check("n=foo; v='a b'; readonly ${n}_x=$v; declare -p foo_x; declare ${n}_y=$v; declare -p foo_y", 0, "declare -r foo_x=\"a b\"\ndeclare -- foo_y=\"a b\"\n", "")?;
+    check("f(){ n=foo; v='a b'; local ${n}_x=$v; declare -p foo_x; }; f", 0, "declare -- foo_x=\"a b\"\n", "")?;
+    // No literal `name=` head: the word still field-splits.
+    check("n=foo; v='a b'; export $n=$v; declare -p foo b", 0, "declare -x foo=\"a\"\ndeclare -x b=\"\"\n", "")?;
+    check("n=foo; v='a b'; export ${n}2=$v; declare -p foo2 b", 0, "declare -x foo2=\"a\"\ndeclare -x b=\"\"\n", "")?;
+    check("v='x y'; export \"a\"=$v; declare -p a y", 0, "declare -x a=\"x\"\ndeclare -x y=\"\"\n", "")?;
+    check("n=foo; v='a b'; export \"${n}_x\"=$v; declare -p foo_x b", 0, "declare -x foo_x=\"a\"\ndeclare -x b=\"\"\n", "")?;
+    check("i=0; v='x y'; export a[$i]=$v; declare -p a; declare -p y; echo s:$?", 0, "declare -x y=\"\"\ns:0\n", "bash: export: `a[$i]=x': not a valid identifier\nbash: declare: a: not found\n")
+}
+
+#[test]
 fn declare_p_xtrace_expands_operands_once() -> Result<(), String> {
     check(
         "set -x; i=0; a0=1; a1=2; declare -p a$((i++)); echo $i",

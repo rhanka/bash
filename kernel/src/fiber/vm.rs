@@ -3978,15 +3978,27 @@ pub(super) fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
     }
 }
 
-/// True when the word starts with a literal assignment head (`name=`, `name+=`,
-/// `name[sub]=`): its right-hand side expands as one scalar, never split.
-fn assign_shaped_word(ast: &Ast, parts: &[WordPart]) -> bool {
-    let Some(WordPart::Literal(first)) = parts.first() else { return false };
-    let fb = ast.bytes(*first);
-    let Some(eq) = fb.iter().position(|&c| c == b'=') else { return false };
-    let lhs = &fb[..eq];
-    let lhs = lhs.strip_suffix(b"+").unwrap_or(lhs);
-    identifier(split_sub(lhs).map_or(lhs, |(base, _)| base))
+/// True when any top-level unquoted literal part carries an assignment head
+/// (`name=`, `name+=`, `name[sub]=`): its right-hand side expands as one scalar,
+/// never split. Scanning every literal part keeps an expanded prefix scalar
+/// (`${p}_CMD=$v`); a lone `=` (`$n=$v`, `"a"=$v`) or a digit head (`${n}2=$v`)
+/// does not count.
+pub(super) fn assign_shaped_word(ast: &Ast, parts: &[WordPart]) -> bool {
+    parts
+        .iter()
+        .filter_map(|p| match p {
+            WordPart::Literal(s) => Some(ast.bytes(*s)),
+            _ => None,
+        })
+        .any(|fb| {
+            fb.iter().enumerate().any(|(eq, &c)| {
+                if c != b'=' {
+                    return false;
+                }
+                let lhs = fb[..eq].strip_suffix(b"+").unwrap_or(&fb[..eq]);
+                identifier(split_sub(lhs).map_or(lhs, |(base, _)| base))
+            })
+        })
 }
 
 /// Splits a builtin operand `name=(...)` / `name+=(...)` into its name, the append flag, and
