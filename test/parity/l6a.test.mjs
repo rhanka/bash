@@ -64,7 +64,9 @@ test("declare listings in the default shell (B5, V38 narrowed, V41 printed form)
   assert.deepEqual(await run("readonly r1=plain; readonly"), [
     "declare -r BASHOPTS=\"globskipdots\"\ndeclare -r SHELLOPTS=\"braceexpand:hashall:interactive-comments\"\ndeclare -r r1=\"plain\"\n", "", 0,
   ]);
-  assert.deepEqual(await run("export x=1; export -n x; export -p; declare -p x; echo \"v:$x\""), ["declare -- x=\"1\"\nv:1\n", "", 0]);
+  assert.deepEqual(await run("export x=1; export -n x; export -p; declare -p x; echo \"v:$x\""), [
+    "declare -x HOME=\"/home/user\"\ndeclare -x OLDPWD=\"/home/user\"\ndeclare -x PATH=\"/usr/bin:/bin\"\ndeclare -x PWD=\"/home/user\"\ndeclare -- x=\"1\"\nv:1\n", "", 0,
+  ]);
   assert.deepEqual(await run("declare u1; f(){ local lu; declare -p u1 lu; }; f"), ["declare -- u1\ndeclare -- lu\n", "", 0]);
 });
 
