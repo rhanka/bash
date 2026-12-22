@@ -531,7 +531,8 @@ impl<'a> Parser<'a> {
             },
         }
     }
-    fn field_operand(&mut self) -> PRes<u32> {
+    /// Includes `^` (`$2^2` is `$4`), whose exponent takes no unary operator.
+    fn field_operand(&mut self, unary: bool) -> PRes<u32> {
         use lex::Kind::*;
         if self.rec >= 512 {
             self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
@@ -542,10 +543,16 @@ impl<'a> Parser<'a> {
         let k = self.cur.kind;
         let res = if matches!(k, Plus | Minus | Not | Inc | Dec) {
             self.advance()?;
-            let rhs = self.field_operand()?;
+            let rhs = self.field_operand(true)?;
             self.unary_expr(k, rhs)
         } else {
-            self.parse_primary()
+            let mut lhs = self.parse_primary()?;
+            if matches!(self.cur.kind, Caret | StarStar) {
+                self.advance()?;
+                let rhs = self.field_operand(false)?;
+                lhs = self.push_expr(Expr::Binary(BinOp::Pow, lhs, rhs))?;
+            }
+            Ok(lhs)
         };
         self.rec -= 1;
         self.depth -= 1;
@@ -725,7 +732,7 @@ impl<'a> Parser<'a> {
             }
             Dollar => {
                 self.op_adv()?;
-                let inner = self.field_operand()?;
+                let inner = self.field_operand(true)?;
                 self.push_expr(Expr::Field(inner))
             }
             Getline => self.parse_getline(None),
