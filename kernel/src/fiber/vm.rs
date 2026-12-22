@@ -609,6 +609,9 @@ pub(super) struct Simple {
     decl_exit: i32,
     /// Start index in `args` of the listing word being expanded (`usize::MAX`: none in flight).
     print_base: usize,
+    /// Cumulative `args` offsets of the xtrace-pre-expanded assign operands,
+    /// relative to `print_base` (one per operand word; empty outside `set -x`).
+    op_offsets: KVec<usize>,
 
     /// Fields of the array-literal elements expanded so far (`Some`: holds a substitution).
     arr_vals: KVec<Option<KVec<KBytes>>>,
@@ -1087,6 +1090,7 @@ impl Fiber {
                         dispatch_ready: false,
                         decl_exit: 0,
                         print_base: usize::MAX,
+                        op_offsets: KVec::new_in(&self.live),
                         arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
@@ -2852,7 +2856,7 @@ impl Fiber {
 
     /// Expands one word as ordinary fields into `s.args`; `false` waits on a substitution.
     #[inline(never)]
-    fn word_fields_job(&mut self, ast: &Ast, program: &Program, w: WordId, s: &mut Simple) -> Result<bool, Fail> {
+    pub(super) fn word_fields_job(&mut self, ast: &Ast, program: &Program, w: WordId, s: &mut Simple) -> Result<bool, Fail> {
         if word_has_brace(ast, w) {
             return self.brace_job(ast, w, &mut s.brace, &mut s.args);
         }
@@ -2901,6 +2905,43 @@ impl Fiber {
         Ok(true)
     }
 
+    /// Applies the already-expanded items in `s.args[lo..hi]` one by one (each
+    /// replaced with an empty buffer); `true` stops the operand loop.
+    #[inline(never)]
+    fn apply_arg_items(&mut self, s: &mut Simple, lo: usize, hi: usize, mode: AssignMode) -> Result<bool, Fail> {
+        let mut stop = false;
+        for idx in lo..hi {
+            let item = core::mem::replace(&mut s.args[idx], KBytes::new_in(&self.live));
+            self.last_exit = 0;
+            match mode {
+                AssignMode::Legacy(flags) => {
+                    self.apply_declare_item(&item, flags)?;
+                    if self.last_exit != 0 && s.decl_exit == 0 {
+                        s.decl_exit = 1;
+                    }
+                    if flags.unexport && self.last_exit != 0 {
+                        stop = true;
+                        break;
+                    }
+                }
+                AssignMode::Decl(kind, flags) => {
+                    if kind.is_declare() && item.as_slice() == b"--" {
+                        continue;
+                    }
+                    if self.apply_operand(kind, flags, item.as_slice())? {
+                        s.decl_exit = 1;
+                        stop = true;
+                        break;
+                    }
+                    if self.last_exit != 0 {
+                        s.decl_exit = self.last_exit;
+                    }
+                }
+            }
+        }
+        Ok(stop)
+    }
+
     /// Runs the operand loop of an assignment builtin for either dispatch flavour
     /// (legacy `export`/`readonly` or the declaration kinds); `false` means an operand
     /// waits on a substitution (resumed by the caller at `s.arg_idx`).
@@ -2914,8 +2955,20 @@ impl Fiber {
                 // An operand with no assignment shape expands as ordinary fields
                 // (`export $e` vanishes, `$v` splits, `{x,y}=1` braces), each field
                 // then applied on its own. Assignment-shaped words stay scalar, so
-                // `export a=$v` never splits its right-hand side. Under `set -x` the
-                // scalar trace expansion is reused instead (see `take_assign_arg`).
+                // `export a=$v` never splits its right-hand side. Under `set -x`,
+                // `trace_assign_cmd` already expanded every operand once in that
+                // form and printed the trace line; apply from `s.args` by offset.
+                if !s.op_offsets.is_empty() {
+                    let ord = s.arg_idx - s.print_base;
+                    let lo = s.print_base + s.op_offsets[ord];
+                    let hi = s.op_offsets.get(ord + 1).map_or(s.args.len(), |o| s.print_base + o);
+                    let stop = self.apply_arg_items(s, lo, hi, mode)?;
+                    s.arg_idx += 1;
+                    if stop {
+                        break;
+                    }
+                    continue;
+                }
                 if !s.trace.done && !assign_shaped_word(ast, parts) {
                     if s.print_base == usize::MAX {
                         s.print_base = s.args.len();
@@ -2925,36 +2978,7 @@ impl Fiber {
                     }
                     let base = s.print_base;
                     s.print_base = usize::MAX;
-                    let mut stop = false;
-                    for idx in base..s.args.len() {
-                        let item = core::mem::replace(&mut s.args[idx], KBytes::new_in(&self.live));
-                        self.last_exit = 0;
-                        match mode {
-                            AssignMode::Legacy(flags) => {
-                                self.apply_declare_item(&item, flags)?;
-                                if self.last_exit != 0 && s.decl_exit == 0 {
-                                    s.decl_exit = 1;
-                                }
-                                if flags.unexport && self.last_exit != 0 {
-                                    stop = true;
-                                    break;
-                                }
-                            }
-                            AssignMode::Decl(kind, flags) => {
-                                if kind.is_declare() && item.as_slice() == b"--" {
-                                    continue;
-                                }
-                                if self.apply_operand(kind, flags, item.as_slice())? {
-                                    s.decl_exit = 1;
-                                    stop = true;
-                                    break;
-                                }
-                                if self.last_exit != 0 {
-                                    s.decl_exit = self.last_exit;
-                                }
-                            }
-                        }
-                    }
+                    let stop = self.apply_arg_items(s, base, s.args.len(), mode)?;
                     s.args.truncate(base);
                     s.arg_idx += 1;
                     if stop {

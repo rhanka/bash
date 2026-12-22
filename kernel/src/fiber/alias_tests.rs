@@ -312,6 +312,7 @@ fn coverage_drain_shifts_suspended_alias_indices() {
             dispatch_ready: false,
             decl_exit: 0,
             print_base: usize::MAX,
+            op_offsets: KVec::new_in(live),
             arr_vals: KVec::new_in(live),
             path: PathSearch::default(),
             ev: None,
