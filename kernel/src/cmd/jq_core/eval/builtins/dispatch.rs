@@ -86,7 +86,7 @@ impl Eval {
             Abs | Ceil | Round | Nearbyint | Trunc | Fabs | Modf | Exp | Exp2 | Log2 | Log10
             | Logb | Expm1 | Log1p | Cbrt | Asin | Acos | Atan | Atan2 | Sin | Cos | Tan
             | Sinh | Cosh | Tanh | Hypot | Copysign | Fmax | Fmin | Fdim | Remainder | Drem
-            | Scalbln => self.dispatch_mathx(b, args, prog, values, meter)?,
+            | Scalbln | Fma => self.dispatch_mathx(b, args, prog, values, meter)?,
             Now | ToDate | FromDate | GmTime | MkTime | StrfTime | StrpTime
             | ToStream | FromStream | TruncateStream | Builtins | Debug
             | InputLineNumber => self.dispatch_pr5(b, args, prog, values, meter)?,

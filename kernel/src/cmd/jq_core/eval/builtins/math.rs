@@ -1,8 +1,10 @@
 //! Math and IEEE-754 classification builtins (JQB PR 4).
+use super::super::super::json::message;
 use super::super::super::query::{Args, Program};
 use super::super::super::value::{Value, Values};
-use super::super::{Eval, Meter, QueryFail};
+use super::super::{count_units, Eval, Meter, QueryFail};
 use super::{arg_at, Builtin};
+use crate::mem::KBytes;
 use crate::num::{acos_f64, asin_f64, atan2_f64, atan_f64, cbrt_f64, cos_f64, cosh_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_floor, f64_round, f64_trunc, fdim_f64, fmax_f64, fmin_f64, hypot_f64, ldexp_f64, ln_f64, log10_f64, log2_f64, log1p_f64, logb_f64, pow_f64, remainder_f64, sign_f64, sin_f64, sinh_f64, sqrt_f64, tan_f64, tanh_f64};
 
 fn log_val(n: f64) -> f64 {
@@ -56,6 +58,15 @@ fn apply_unary(b: Builtin, n: f64) -> f64 {
     }
 }
 
+/// JS `prod + suffix` string concatenation for the `fma` addend (the oracle applies JS `+` to the raw addend value).
+fn fma_text(values: &mut Values, prod: f64, suffix: &[u8], meter: &mut Meter) -> Result<Value, QueryFail> {
+    let mut buf = crate::num::f64_to_js_text(prod, values.budget())?.into_bytes();
+    buf.try_extend_from_slice(suffix)?;
+    meter.charge(buf.len() as u64)?;
+    let units = count_units(buf.as_slice()) as u32;
+    Ok(Value::Text(values.try_text(buf.as_slice(), units)?))
+}
+
 fn modf_val(values: &mut Values, x: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
     let out = values.try_array()?;
     let t = f64_trunc(x);
@@ -83,6 +94,7 @@ impl Eval {
             Atan2 => return self.atan2_op(args, prog),
             Hypot | Copysign | Fmax | Fmin | Fdim | Remainder | Drem | Scalbln =>
                 return self.bin_op(b, args, prog, values, meter),
+            Fma => return self.fma_op(args, prog, values, meter),
             Modf => {
                 let v = match input { Value::Num(n) => modf_val(values, n, meter)?, _ => Value::Null };
                 self.emit(v)
@@ -196,5 +208,41 @@ impl Eval {
             _ => x,
         };
         self.emit(Value::Num(out))
+    }
+
+    /// `fma(y; z)` on input `x` computes the unfused `x * y + z` in JS semantics: `y` is `to_num`-coerced, while `z` keeps JS `+` behaviour on the raw value (string/array addends concatenate).
+    #[inline(never)]
+    fn fma_op(&mut self, args: Args, prog: &Program, values: &mut Values, meter: &mut Meter)
+        -> Result<(), QueryFail> {
+        let input = self.current.input;
+        if self.current.phase == 0 {
+            if !matches!(input, Value::Num(_)) { return self.emit(Value::Null); }
+            let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
+            return self.spawn(node, input);
+        }
+        if self.current.phase == 1 {
+            let Some(node) = arg_at(prog, args, 1) else { return self.emit(Value::Null) };
+            return self.spawn(node, input);
+        }
+        let Value::Num(x) = input else { return self.emit(Value::Null) };
+        let (Some(a), Some(z)) = (self.get(0, 0), self.last(0)) else { return self.emit(Value::Null) };
+        let prod = x * self.to_num(values, a, meter)?;
+        let out = match z {
+            Value::Num(n) => Value::Num(prod + n),
+            Value::Bool(b) => Value::Num(prod + if b { 1.0 } else { 0.0 }),
+            Value::Null | Value::Missing => Value::Num(prod),
+            Value::Text(tid) => {
+                let mut suf = KBytes::new_in(values.budget());
+                suf.try_extend_from_slice(values.text(tid))?;
+                fma_text(values, prod, suf.as_slice(), meter)?
+            }
+            Value::Array(aid) => {
+                let suf = self.js_str_buf(values, aid, meter)?;
+                fma_text(values, prod, suf.as_slice(), meter)?
+            }
+            Value::Object(_) =>
+                return Err(message(values.budget(), &[b"Cannot convert object to primitive value"])),
+        };
+        self.emit(out)
     }
 }

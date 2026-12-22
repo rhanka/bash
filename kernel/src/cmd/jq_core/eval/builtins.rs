@@ -49,7 +49,7 @@ pub(super) enum Builtin {
     Exp, Exp2, Log2, Log10, Logb, Expm1, Log1p, Cbrt,
     Asin, Acos, Atan, Atan2,
     Sin, Cos, Tan, Sinh, Cosh, Tanh,
-    Hypot, Copysign, Fmax, Fmin, Fdim, Remainder, Drem, Scalbln,
+    Hypot, Copysign, Fmax, Fmin, Fdim, Remainder, Drem, Scalbln, Fma,
     Now, ToDate, FromDate, GmTime, MkTime, StrfTime, StrpTime,
     ToStream, FromStream, TruncateStream, Builtins, Debug, InputLineNumber,
 }
@@ -104,6 +104,7 @@ impl Builtin {
             (b"cosh", Cosh), (b"tanh", Tanh),
             (b"hypot", Hypot), (b"copysign", Copysign), (b"fmax", Fmax), (b"fmin", Fmin),
             (b"fdim", Fdim), (b"remainder", Remainder), (b"drem", Drem), (b"scalbln", Scalbln),
+            (b"fma", Fma),
             (b"now", Now), (b"todate", ToDate), (b"fromdate", FromDate), (b"gmtime", GmTime),
             (b"mktime", MkTime), (b"strftime", StrfTime), (b"strptime", StrpTime),
             (b"tostream", ToStream), (b"fromstream", FromStream),
