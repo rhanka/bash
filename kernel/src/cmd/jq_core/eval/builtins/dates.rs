@@ -3,7 +3,7 @@ use super::super::super::json::message;
 use super::super::super::query::{Args, Program};
 use super::super::super::value::{Value, Values};
 use super::super::{Eval, Meter, QueryFail};
-use super::date_fmt::{array_to_sec, check_sec, format_dt, gmtime_yday, parse_iso_utc, tm_array, todate_val};
+use super::date_fmt::{check_sec, format_dt, gmtime_yday, parse_iso_utc, tm_array, todate_val};
 use super::{arg_at, Builtin};
 use crate::format::civil_from_timestamp;
 use crate::mem::KBytes;
@@ -67,10 +67,9 @@ impl Eval {
                 _ => self.emit(Value::Null),
             },
             MkTime => match input {
-                Value::Array(aid) => match array_to_sec(values, aid, true) {
-                    Ok(Some(sec)) => self.emit(Value::Num(sec as f64)),
-                    Ok(None) => self.emit(Value::Num(f64::NAN)),
-                    Err(()) => Err(message(values.budget(), &[b"mktime requires parsed datetime inputs"])),
+                Value::Array(aid) => match self.array_to_sec(values, aid, meter, b"mktime requires parsed datetime inputs")? {
+                    Some(sec) => self.emit(Value::Num(sec as f64)),
+                    None => self.emit(Value::Num(f64::NAN)),
                 },
                 _ => Err(message(values.budget(), &[b"mktime requires parsed datetime inputs"])),
             },
@@ -90,14 +89,14 @@ impl Eval {
             return self.spawn(node, input);
         }
         if b == Builtin::StrfTime {
-            let sec = match input {
-                Value::Num(n) => Some(check_sec(n).ok_or_else(|| message(values.budget(), &[b"strftime timestamp is outside the supported range"]))?),
-                Value::Array(aid) => array_to_sec(values, aid, false).map_err(|()| message(values.budget(), &[b"strftime/1 requires parsed datetime inputs"]))?,
-                _ => return Err(message(values.budget(), &[b"strftime/1 requires parsed datetime inputs"])),
-            };
             let Some(Value::Text(fid)) = self.last(0) else { return Err(message(values.budget(), &[b"strftime/1 requires a string format"])); };
             let mut fmt = KBytes::new_in(values.budget());
             fmt.try_extend_from_slice(values.text(fid))?;
+            let sec = match input {
+                Value::Num(n) => Some(check_sec(n).ok_or_else(|| message(values.budget(), &[b"strftime timestamp is outside the supported range"]))?),
+                Value::Array(aid) => self.array_to_sec(values, aid, meter, b"strftime/1 requires parsed datetime inputs")?,
+                _ => return Err(message(values.budget(), &[b"strftime/1 requires parsed datetime inputs"])),
+            };
             let v = format_dt(values, fmt.as_slice(), sec, meter)?;
             return self.emit(v);
         }

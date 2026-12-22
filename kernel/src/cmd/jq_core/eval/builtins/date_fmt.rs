@@ -1,7 +1,7 @@
 //! Date calendar, parsing, and formatting helpers (JQB PR 5).
 use super::super::super::json::message;
 use super::super::super::value::{ArrayId, Value, Values};
-use super::super::{count_units, Meter, QueryFail};
+use super::super::{count_units, Eval, Meter, QueryFail};
 use crate::cmd::support::date_parse::days_from_civil;
 use crate::format::civil_from_timestamp;
 use crate::mem::KBytes;
@@ -14,8 +14,7 @@ const MONTHS: [&[u8]; 12] = [b"January", b"February", b"March", b"April", b"May"
 fn js_utc_year(y: i64) -> i64 { if (0..=99).contains(&y) { y + 1900 } else { y } }
 
 pub(super) fn check_sec(n: f64) -> Option<i64> {
-    let s = f64_floor(n);
-    if n.is_finite() && (-MAX_SEC as f64..=MAX_SEC as f64).contains(&s) { Some(s as i64) } else { None }
+    if n.is_finite() && (-MAX_SEC as f64..=MAX_SEC as f64).contains(&n) { Some(f64_floor(n) as i64) } else { None }
 }
 
 fn push_u(buf: &mut KBytes, mut v: u64, width: usize) -> Result<(), QueryFail> {
@@ -75,25 +74,41 @@ pub(super) fn tm_array(values: &mut Values, y: i64, m0: u8, d: u8, h: u8, mi: u8
     Ok(Value::Array(out))
 }
 
-pub(super) fn array_to_sec(values: &Values, aid: ArrayId, allow_null: bool) -> Result<Option<i64>, ()> {
-    let arr = values.array(aid);
-    if arr.len() < 2 { return Err(()); }
-    let (mut f, mut nonfinite) = ([0i64, 0, 1, 0, 0, 0], false);
-    for i in 0..arr.len().min(6) {
-        let Some(slot) = f.get_mut(i) else { break };
-        match arr.get(i).copied().unwrap_or(Value::Null) {
-            Value::Num(n) if n.is_finite() => *slot = f64_trunc(n) as i64,
-            Value::Num(_) => nonfinite = true,
-            Value::Null if allow_null => *slot = 0,
-            _ => return Err(()),
+impl Eval {
+    pub(super) fn array_to_sec(&mut self, values: &Values, aid: ArrayId, meter: &mut Meter, msg: &[u8]) -> Result<Option<i64>, QueryFail> {
+        let arr = values.array(aid);
+        if arr.len() < 2 { return Err(message(values.budget(), &[msg])); }
+        let (mut f, mut nonfinite) = ([0i64, 0, 1, 0, 0, 0], false);
+        for i in 0..arr.len().min(6) {
+            let Some(slot) = f.get_mut(i) else { break };
+            let v = arr.get(i).copied().unwrap_or(Value::Null);
+            if i < 2 {
+                match v {
+                    Value::Num(n) if n.is_finite() => *slot = f64_trunc(n) as i64,
+                    Value::Num(_) => nonfinite = true,
+                    _ => return Err(message(values.budget(), &[msg])),
+                }
+            } else if i == 2 && v == Value::Null {
+                *slot = 1;
+            } else {
+                let n = self.to_num(values, v, meter)?;
+                if n.is_finite() { *slot = f64_trunc(n) as i64; } else { nonfinite = true; }
+            }
         }
+        if nonfinite { return Ok(None); }
+        let [yr, mo, dy, hr, mi, sc] = f;
+        if yr.unsigned_abs() > 300_000 || mo.unsigned_abs() > 3_600_000
+            || hr.unsigned_abs() > 1_000_000_000_000_000 || mi.unsigned_abs() > 1_000_000_000_000_000 {
+            return Ok(None);
+        }
+        let Some(tm) = js_utc_year(yr).checked_mul(12).and_then(|t| t.checked_add(mo)) else { return Ok(None) };
+        let Some(delta) = dy.checked_sub(1) else { return Ok(None) };
+        let Some(days) = days_from_civil(tm.div_euclid(12), (tm.rem_euclid(12) + 1) as u32, 1).checked_add(delta) else { return Ok(None) };
+        let Some(hsec) = hr.checked_mul(3_600) else { return Ok(None) };
+        let Some(msec) = mi.checked_mul(60) else { return Ok(None) };
+        let Some(tod) = hsec.checked_add(msec).and_then(|t| t.checked_add(sc)) else { return Ok(None) };
+        Ok(days.checked_mul(86_400).and_then(|d| d.checked_add(tod)).filter(|s| (-MAX_SEC..=MAX_SEC).contains(s)))
     }
-    if nonfinite { return Ok(None); }
-    let [yr, mo, dy, hr, mi, sc] = f;
-    let tm = js_utc_year(yr).saturating_mul(12).saturating_add(mo);
-    let days = days_from_civil(tm.div_euclid(12), (tm.rem_euclid(12) + 1) as u32, 1).saturating_add(dy.saturating_sub(1));
-    let tod = hr.saturating_mul(3_600).saturating_add(mi.saturating_mul(60)).saturating_add(sc);
-    Ok(days.checked_mul(86_400).and_then(|d| d.checked_add(tod)).filter(|s| (-MAX_SEC..=MAX_SEC).contains(s)))
 }
 
 pub(super) fn todate_val(values: &mut Values, input: Value, meter: &mut Meter) -> Result<Value, QueryFail> {
