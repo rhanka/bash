@@ -1,6 +1,6 @@
 {
   "case": "awk-str/04-review-fixes",
-  "caseHash": "3757e6601a009ec353a3049eaa52d7e9c76408e8289392f614298a4780dd6e59",
+  "caseHash": "cbf412e95bf693673f3426d05f61bf8f06d638c10632e6ab500b7b1ca7c71af0",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -28,11 +28,11 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "0 5 [a1 b2   ]\n0 5 [a1 b2   ]\n0:5:[a1:b2:::]\n0:2:[a1:b2]\n0:2:[a1 b2]\n0:2:[a1 b2]\n"
+      "stdout": "0 5 [a1 b2   ]\n0 5 [a1 b2   ]\n0:5:[a1:b2:::]\n0:2:[a1:b2]\n0:2:[a1 b2]\n0:2:[a1 b2]\n1-a-b\n0-2-a-b\n0-a   b\n0-a   b\n1-1-a\nnt<\n\tr>\nοδος σας ασ.α ας1 ǆς σ\n4 3 aab x\n"
     },
     {
       "env": {
-        "?": "0",
+        "?": "1",
         "BASHOPTS": "globskipdots",
         "HOME": "/home/user",
         "HOSTNAME": "localhost",
@@ -48,9 +48,9 @@
         "SHELLOPTS": "braceexpand:hashall:interactive-comments",
         "TZ": "UTC"
       },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "[] [a1] [a1] [b2] 2 [2] [a1 b2]\n2 [a1 b2]\n"
+      "exitCode": 1,
+      "stderr": "awk: Unexpected token in field index: MINUS at line 1:11\n",
+      "stdout": "[] [a1] [a1] [b2] 2 [2] [a1 b2]\n2 [a1 b2]\nd a d d d d  d b 0 2 2 0 2\na 1 c X e\na 1 c 1 e\n"
     }
   ]
 }
