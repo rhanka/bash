@@ -127,6 +127,11 @@ fn clear_arr(st: &mut State, aid: u32, runner: &mut dyn Runner) -> Res<()> {
     }
 }
 
+#[inline(never)]
+fn rx_err(werr: Option<Fail>, e: MatchError) -> Fail {
+    werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })
+}
+
 fn push_arr_elem(st: &mut State, aid: u32, idx: u64, val: &[u8]) -> Res<()> {
     let mut nb = [0u8; 20];
     let key = fmt_u64(idx, &mut nb);
@@ -155,7 +160,7 @@ fn do_split(st: &mut State, aid: u32, hay: &[u8], sep: &[u8], is_re: bool, runne
                     if search_at > hay.len() { set_oob_for(st, hay)?; return Ok(0.0); }
                     let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
                     match re.find_at(hay, search_at, &b, &mut fwork) {
-                        Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                        Err(e) => return Err(rx_err(werr, e)),
                         Ok(None) => { count += 1; push_arr_elem(st, aid, count, &hay[last_end..])?; return Ok(count as f64); }
                         Ok(Some(sp)) => {
                             search_at = if sp.end > sp.start { sp.end }
@@ -224,7 +229,7 @@ fn do_match(st: &mut State, hay: &[u8], pat: &[u8], runner: &mut dyn Runner) -> 
     let found = match cached_regex(&mut st.dyn_re, &mut st.dyn_pat, &mut st.dyn_set, pat, &b)? {
         Some(re) => {
             let mut fwork = |u| match runner.work(u) { Ok(()) => Ok(()), Err(e) => { werr = Some(e); Err(()) } };
-            re.find_at(hay, 0, &b, &mut fwork).map_err(|e| werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work }))?
+            re.find_at(hay, 0, &b, &mut fwork).map_err(|e| rx_err(werr, e))?
         }
         None => None,
     };
@@ -281,7 +286,7 @@ fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is
     while search_at <= hay.len() {
         let full = if is_gensub {
             match re.captures_at(hay, search_at, &b, &mut fwork) {
-                Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                Err(e) => return Err(rx_err(werr, e)),
                 Ok(None) => break,
                 Ok(Some(c)) => {
                     let full = c.full();
@@ -297,7 +302,7 @@ fn do_replace(st: &mut State, hay: &[u8], pat: &[u8], repl: &[u8], mode: i64, is
             }
         } else {
             match re.find_at(hay, search_at, &b, &mut fwork) {
-                Err(e) => return Err(werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })),
+                Err(e) => return Err(rx_err(werr, e)),
                 Ok(None) => break,
                 Ok(Some(full)) => {
                     mnum += 1;
