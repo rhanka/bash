@@ -703,49 +703,6 @@ impl GrepFrame {
         Ok(bytes_in(pat, b)?)
     }
 
-    fn exp_store_frame(&mut self, ctx: &mut CmdCtx<'_>, mut entries: KVec<(KBytes, Kind)>, read: &[u8], disp: &[u8], b: &Budget) -> Result<(), Fail> {
-        let start = self.walk_names.len();
-        let len = entries.len();
-        for slot in entries.as_mut_slice().iter_mut() {
-            let (n, k) = core::mem::replace(slot, (KBytes::new_in(b), Kind::File));
-            self.walk_names.try_push(n)?;
-            self.walk_kinds.try_push(kind_to_u8(k))?;
-        }
-        self.walk_read_stk.try_push(bytes_in(read, b)?)?;
-        self.walk_disp_stk.try_push(bytes_in(disp, b)?)?;
-        self.walk_meta.try_extend_from_slice(&[start, len, len / 2, SIFT_NONE, 0])?;
-        self.exp_sort_frame(ctx)
-    }
-
-    /// Heap-sorts the top expansion frame in place through the walk's `heap_step`
-    /// (no new sort instantiation), leaving the frame ready for a forward scan.
-    fn exp_sort_frame(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { return Err(Fail::Work); };
-        let (orig_start, orig_len) = match self.walk_meta.as_slice().get(base..base + 2) {
-            Some(s) => (s[0], s[1]),
-            None => return Err(Fail::Work),
-        };
-        loop {
-            let plen = match self.walk_meta.as_slice().get(base + 1) { Some(v) => *v, None => return Err(Fail::Work) };
-            if plen == 0 { break; }
-            while !heap_step(&mut self.walk_names, &mut self.walk_kinds, &mut self.walk_meta)? {
-                ctx.charge_work(1)?;
-            }
-            // The minimum sits at the window start; shrink the window from the front.
-            if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base) { *slot += 1; }
-            if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 1) { *slot = plen - 1; }
-            if plen > 1 {
-                if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 3) { *slot = 0; }
-            }
-            ctx.charge_work(1)?;
-        }
-        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base) { *slot = orig_start; }
-        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 1) { *slot = orig_len; }
-        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 2) { *slot = 0; }
-        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 3) { *slot = 0; }
-        Ok(())
-    }
-
     /// Pushes a directory frame for `walk_cur_read` / `walk_cur_display` over its unsorted entries.
     fn push_frame(&mut self, mut entries: KVec<(KBytes, Kind)>, b: &Budget) -> Result<(), Fail> {
         let (start, len) = (self.walk_names.len(), entries.len());
@@ -968,7 +925,8 @@ impl GrepFrame {
     /// Quoted file-pattern expansion. Reuses the walk scratch stacks (`walk_pending`,
     /// `walk_stage`, `walk_root`, names/kinds/meta frames) because expansion completes
     /// before the recursive walk starts. Stages: 0 classify, 1/6 single-level listing
-    /// and scan, 5/2 `**` listing issue and reply, 3 `**` scan, 4 symlink stat.
+    /// and scan, 5/2 `**` listing issue and reply, 3 `**` scan, 4 symlink stat. Both scans take
+    /// one heap step per turn of the poll loop, so a wide directory yields like the walk does.
     #[inline(never)]
     fn exp_reply(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>, b: &Budget) -> Result<(), Fail> {
         match (self.walk_stage, reply) {
@@ -978,9 +936,7 @@ impl GrepFrame {
             }
             (1, _) => { self.walk_root += 1; self.walk_stage = 0; }
             (2, Ok(VfsReply::Entries(entries))) => {
-                let read = bytes_in(self.walk_cur_read.as_slice(), b)?;
-                let disp = bytes_in(self.walk_cur_display.as_slice(), b)?;
-                self.exp_store_frame(ctx, entries, read.as_slice(), disp.as_slice(), b)?;
+                self.push_frame(entries, b)?;
                 self.walk_stage = 3;
             }
             (2, _) => {
@@ -1008,65 +964,6 @@ impl GrepFrame {
         Ok(())
     }
 
-    #[inline(never)]
-    fn exp_scan_star(&mut self, ctx: &mut CmdCtx<'_>, b: &Budget) -> Result<(), Fail> {
-        let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { return Err(Fail::Work); };
-        let Some(frame) = self.walk_meta.as_slice().get(base..base + META_STRIDE) else { return Err(Fail::Work); };
-        let (start, len, pos) = (frame[0], frame[1], frame[2]);
-        if pos >= len {
-            self.walk_names.truncate(start);
-            self.walk_kinds.truncate(start);
-            self.walk_meta.truncate(base);
-            self.walk_read_stk.pop();
-            self.walk_disp_stk.pop();
-            if self.walk_meta.is_empty() { self.walk_root += 1; self.walk_stage = 0; }
-            return Ok(());
-        }
-        if let Some(slot) = self.walk_meta.as_mut_slice().get_mut(base + 2) { *slot = pos + 1; }
-        let name = match self.walk_names.get(start + pos) {
-            Some(n) => bytes_in(n.as_slice(), b)?,
-            None => return Err(Fail::Work),
-        };
-        let kind = match self.walk_kinds.get(start + pos) {
-            Some(k) => u8_to_kind(*k),
-            None => return Err(Fail::Work),
-        };
-        self.glob_tick(ctx)?;
-        match kind {
-            Kind::File => {
-                let suf = one_pat(self.exp_pattern(b)?, b)?;
-                if accept_file(ctx, name.as_slice(), suf.as_slice(), &[], None)? {
-                    let dp = match self.walk_disp_stk.last() {
-                        Some(d) => bytes_in(d.as_slice(), b)?,
-                        None => return Err(Fail::Work),
-                    };
-                    let disp = join_disp(dp.as_slice(), name.as_slice(), b)?;
-                    self.exp_push(ctx, disp)?;
-                }
-            }
-            Kind::Dir | Kind::Symlink => {
-                let rp = match self.walk_read_stk.last() {
-                    Some(r) => bytes_in(r.as_slice(), b)?,
-                    None => return Err(Fail::Work),
-                };
-                let dp = match self.walk_disp_stk.last() {
-                    Some(d) => bytes_in(d.as_slice(), b)?,
-                    None => return Err(Fail::Work),
-                };
-                self.walk_cur_read = join_path(rp.as_slice(), name.as_slice(), false, b)?;
-                self.walk_cur_display = join_disp(dp.as_slice(), name.as_slice(), b)?;
-                if kind == Kind::Dir {
-                    self.walk_stage = 5;
-                } else {
-                    let readp = bytes_in(self.walk_cur_read.as_slice(), b)?;
-                    self.walk_pending = Some(VfsAccess::stat(ctx, &readp, true)?);
-                    self.walk_stage = 4;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Takes the next entry of the top expansion frame in name order, or one sort step.
     #[inline(never)]
     fn exp_scan(&mut self, ctx: &mut CmdCtx<'_>, b: &Budget) -> Result<(), Fail> {
@@ -1078,11 +975,21 @@ impl GrepFrame {
             }
             _ => {}
         }
-        let (Some(name), Some(_)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
+        let (Some(name), Some(ktag)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
         self.glob_tick(ctx)?;
-        if !accept_file(ctx, &name, one_pat(self.exp_pattern(b)?, b)?.as_slice(), &[], None)? { return Ok(()); }
+        let kind = u8_to_kind(ktag);
+        let select = self.walk_stage == 6 || kind == Kind::File;
+        if select && !accept_file(ctx, &name, one_pat(self.exp_pattern(b)?, b)?.as_slice(), &[], None)? { return Ok(()); }
         let disp = join_disp(self.walk_disp_stk.last().ok_or(Fail::Work)?, &name, b)?;
-        self.exp_push(ctx, disp)
+        if select { return self.exp_push(ctx, disp); }
+        self.walk_cur_read = join_path(self.walk_read_stk.last().ok_or(Fail::Work)?, &name, false, b)?;
+        self.walk_cur_display = disp;
+        self.walk_stage = 5;
+        if kind == Kind::Symlink {
+            self.walk_pending = Some(VfsAccess::stat(ctx, &self.walk_cur_read, true)?);
+            self.walk_stage = 4;
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -1127,12 +1034,10 @@ impl GrepFrame {
                 }
                 5 => {
                     self.glob_tick(ctx)?;
-                    let readp = bytes_in(self.walk_cur_read.as_slice(), &b)?;
-                    self.walk_pending = Some(VfsAccess::read_dir(ctx, &readp, false)?);
+                    self.walk_pending = Some(VfsAccess::read_dir(ctx, &self.walk_cur_read, false)?);
                     self.walk_stage = 2;
                 }
-                3 => { self.exp_scan_star(ctx, &b)?; }
-                6 => self.exp_scan(ctx, &b)?,
+                3 | 6 => self.exp_scan(ctx, &b)?,
                 _ => return Err(Fail::Work),
             }
         }
