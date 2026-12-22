@@ -128,6 +128,11 @@ fn convert_case(s: &[u8], upper: bool, max_str: u64, budget: &Budget, out: &mut 
 }
 
 #[inline(never)]
+fn rx_err(werr: Option<Fail>, e: MatchError) -> Fail {
+    werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })
+}
+
+#[inline(never)]
 pub(super) fn set_oob_for(st: &mut State, s: &[u8]) -> Res<()> {
     st.err_msg.clear();
     st.err_msg.try_extend_from_slice(b"awk: start index out of bounds: ").map_err(Fail::Mem)?;
@@ -147,11 +152,6 @@ fn clear_arr(st: &mut State, aid: u32, runner: &mut dyn Runner) -> Res<()> {
         st.arr_remove(head);
         n += 1;
     }
-}
-
-#[inline(never)]
-fn rx_err(werr: Option<Fail>, e: MatchError) -> Fail {
-    werr.unwrap_or_else(|| match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work })
 }
 
 fn push_arr_elem(st: &mut State, aid: u32, idx: u64, val: &[u8]) -> Res<()> {
@@ -400,23 +400,23 @@ fn run_sub(
     let pat = pat_of(st, e0, tv)?;
     let rv = av.get(*k).copied().unwrap_or(Val::Uninit); *k += 1;
     let repl = copy_val(st.st, strs, rv)?;
-    let fidx = if pcount >= 3 && matches!(e2, Some(Expr::Field(_))) {
+    let fidx = if pcount < 3 { Some(0.0) } else if matches!(e2, Some(Expr::Field(_))) {
         let fv = av.get(*k).copied().unwrap_or(Val::Uninit); *k += 1; Some(to_num(st.st, st.prog, fv))
     } else { None };
-    let hay = if pcount < 3 {
-        let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
-    } else if let Some(Expr::Var(vid)) = e2 {
+    let hay = if let Some(Expr::Var(vid)) = e2 {
         copy_val(st.st, strs, st.st.vars[vid as usize])?
     } else if let Some(idx) = fidx {
         copy_val(st.st, strs, st.st.read_field(idx))?
     } else { return Ok(Val::Num(0.0)); };
     let mode = if bid == B_GSUB { 0 } else { 1 };
     let (out, count, re_ok) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), mode, false, st.runner)?;
-    // Referencing a field >= 1 with a valid pattern writes back even on 0 matches (extends NF / rebuilds $0).
-    if count > 0 || (re_ok && matches!(fidx, Some(i) if f64_trunc(i) >= 1.0)) {
-        if pcount < 3 || fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
+    // Any field but $0 with a valid pattern writes back even on 0 matches: >= 1 extends NF, < 0 only rebuilds $0.
+    let neg = matches!(fidx, Some(i) if i < 0.0);
+    if count > 0 || (re_ok && (neg || matches!(fidx, Some(i) if i >= 1.0))) {
+        if fidx.is_some() { st.st.pin_recs(vals.as_mut_slice())?; }
         let sv = slot_val(st.st, out.as_slice())?;
-        let wr = if pcount < 3 { st.st.write_field(st.prog, 0.0, sv, &mut |u| st.runner.work(u)) }
+        let nf = Val::Num(st.st.fields.len() as f64);
+        let wr = if neg { st.st.write_var(st.prog, super::VAR_NF, nf) }
             else if let Some(Expr::Var(vid)) = e2 { st.st.write_var(st.prog, vid as usize, sv) }
             else { st.st.write_field(st.prog, fidx.unwrap_or(0.0), sv, &mut |u| st.runner.work(u)) };
         st.st.drop_val(sv);
@@ -500,9 +500,7 @@ fn run_builtin(st: &mut Ctx<'_>, vals: &mut KVec<Val>, bid: u8, pstart: u32, pco
             let pat = pat_of(st, e0, tv)?;
             let repl = copy_val(st.st, strs, take())?;
             let how = copy_val(st.st, strs, take())?;
-            let hay = if pcount >= 4 { copy_val(st.st, strs, take())? } else {
-                let mut h = KBytes::new_in(st.budget); h.try_extend_from_slice(st.st.rec0.as_slice()).map_err(Fail::Mem)?; h
-            };
+            let hay = if pcount >= 4 { copy_val(st.st, strs, take())? } else { copy_val(st.st, strs, st.st.read_field(0.0))? };
             let (out, _, _) = do_replace(st.st, hay.as_slice(), pat.as_slice(), repl.as_slice(), gensub_mode(how.as_slice()), true, st.runner)?;
             slot_val(st.st, out.as_slice())
         }

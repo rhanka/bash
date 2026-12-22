@@ -589,14 +589,14 @@ impl State {
     }
     fn read_field(&self, idx: f64) -> Val {
         let t = f64_trunc(idx);
-        if t.is_nan() || t < 0.0 { return Val::Uninit; }
+        if t.is_nan() || idx < 0.0 { return Val::Uninit; }
         if t == 0.0 { return Val::Rec(0, self.rec0.len() as u32); }
         if t > (usize::MAX as f64) { return Val::Uninit; }
         match self.fields.get((t as usize) - 1) { Some(&p) => { let (s, e) = unpack_u64(p); Val::Rec(s, e) } None => Val::Uninit }
     }
     fn write_field(&mut self, prog: &Program, idx: f64, val: Val, work: &mut dyn FnMut(u64) -> Res<()>) -> Res<()> {
         let t = f64_trunc(idx);
-        if t.is_nan() || t < 0.0 { return Ok(()); }
+        if t.is_nan() || idx < 0.0 { return Ok(()); }
         self.tmp_a.clear();
         if let Some(xs) = raw_slice(self.str_pool.as_slice(), self.rec0.as_slice(), prog.strs.as_slice(), val) {
             self.tmp_a.try_extend_from_slice(xs).map_err(Fail::Mem)?;
