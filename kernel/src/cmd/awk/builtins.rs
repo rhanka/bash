@@ -269,7 +269,10 @@ fn expand_repl(repl: &[u8], hay: &[u8], full: Span, caps: Option<&Captures>, max
                 if let Some(sp) = caps.and_then(|cp| cp.group((c - b'0') as usize)) {
                     out.try_extend_from_slice(&hay[sp.start..sp.end]).map_err(Fail::Mem)?;
                 }
-            } else { out.try_push(c).map_err(Fail::Mem)?; }
+            } else {
+                let c = match c { b'n' if caps.is_some() => b'\n', b't' if caps.is_some() => b'\t', _ => c };
+                out.try_push(c).map_err(Fail::Mem)?;
+            }
             i += 2;
         } else { out.try_push(b).map_err(Fail::Mem)?; i += 1; }
         check_str(out.len(), max_str, budget)?;
