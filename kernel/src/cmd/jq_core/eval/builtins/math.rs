@@ -3,7 +3,7 @@ use super::super::super::query::{Args, Program};
 use super::super::super::value::{Value, Values};
 use super::super::{Eval, Meter, QueryFail};
 use super::{arg_at, Builtin};
-use crate::num::{acos_f64, asin_f64, atan2_f64, atan_f64, cbrt_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_floor, f64_round, f64_trunc, ldexp_f64, ln_f64, log10_f64, log2_f64, log1p_f64, logb_f64, pow_f64, sqrt_f64};
+use crate::num::{acos_f64, asin_f64, atan2_f64, atan_f64, cbrt_f64, cos_f64, cosh_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_floor, f64_round, f64_trunc, ldexp_f64, ln_f64, log10_f64, log2_f64, log1p_f64, logb_f64, pow_f64, sin_f64, sinh_f64, sqrt_f64, tan_f64, tanh_f64};
 
 fn log_val(n: f64) -> f64 {
     if n.is_nan() || n < 0.0 { f64::NAN }
@@ -46,6 +46,12 @@ fn apply_unary(b: Builtin, n: f64) -> f64 {
         Asin => asin_f64(n),
         Acos => acos_f64(n),
         Atan => atan_f64(n),
+        Sin => sin_f64(n),
+        Cos => cos_f64(n),
+        Tan => tan_f64(n),
+        Sinh => sinh_f64(n),
+        Cosh => cosh_f64(n),
+        Tanh => tanh_f64(n),
         _ => n,
     }
 }

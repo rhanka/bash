@@ -369,6 +369,126 @@ pub(crate) fn acos_f64(x: f64) -> f64 {
     atan2_f64(sqrt_f64(1.0 - x * x), x)
 }
 
+const PIO2_LO2: f64 = -1.497_384_904_859_169_8e-33;
+const INV_PIO2: f64 = 0.636_619_772_367_581_4;
+
+fn sin_poly(r: (f64, f64)) -> (f64, f64) {
+    let u = dd_mul(r, r);
+    let nu = (-u.0, -u.1);
+    let (mut s, mut k) = ((1.0, 0.0), 9.0);
+    while k >= 1.0 { s = dd_add((1.0, 0.0), dd_div_f(dd_mul(nu, s), (2.0 * k) * (2.0 * k + 1.0))); k -= 1.0; }
+    dd_mul(r, s)
+}
+
+fn cos_poly(r: (f64, f64)) -> (f64, f64) {
+    let u = dd_mul(r, r);
+    let nu = (-u.0, -u.1);
+    let (mut s, mut k) = ((1.0, 0.0), 10.0);
+    while k >= 1.0 { s = dd_add((1.0, 0.0), dd_div_f(dd_mul(nu, s), (2.0 * k - 1.0) * (2.0 * k))); k -= 1.0; }
+    s
+}
+
+fn sub_k_pio2(x: (f64, f64), k: i64) -> (f64, f64) {
+    if k == 0 { return x; }
+    let mag = k.unsigned_abs();
+    let sgn = if k < 0 { -1.0 } else { 1.0 };
+    let kd = two_sum(sgn * ((mag >> 32) as f64 * 4294967296.0), sgn * ((mag & 0xffff_ffff) as f64));
+    let mut r = dd_add(x, { let t = dd_mul(kd, (PIO2_DD.0, 0.0)); (-t.0, -t.1) });
+    r = dd_add(r, { let t = dd_mul(kd, (PIO2_DD.1, 0.0)); (-t.0, -t.1) });
+    dd_add(r, { let t = dd_mul(kd, (PIO2_LO2, 0.0)); (-t.0, -t.1) })
+}
+
+/// Argument reduction modulo `pi/2` in double-double arithmetic; returns the quadrant and the reduced argument.
+/// The `i64` quadrant count covers `|x| <= 1.4e19`; beyond that a plain `f64` reduction is used (see `V131`).
+fn reduce_pio2(x: f64) -> (u32, (f64, f64)) {
+    if x.abs() > 1.4e19 {
+        let r = x - f64_trunc(x * INV_PIO2) * PIO2_DD.0;
+        return (0, (r, 0.0));
+    }
+    let k1 = f64_trunc(x * INV_PIO2) as i64;
+    let mut r = sub_k_pio2((x, 0.0), k1);
+    let k2 = f64_round(r.0 * INV_PIO2) as i64;
+    r = sub_k_pio2(r, k2);
+    (k1.wrapping_add(k2).rem_euclid(4) as u32, r)
+}
+
+/// `no_std` `sin` via double-double argument reduction and Taylor polynomials on `[-pi/4, pi/4]`.
+pub(crate) fn sin_f64(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() { return f64::NAN; }
+    if x == 0.0 { return x; }
+    let (q, r) = reduce_pio2(x);
+    let s = if q % 2 == 0 { sin_poly(r) } else { cos_poly(r) };
+    let v = s.0 + s.1;
+    if q >= 2 { -v } else { v }
+}
+
+/// `no_std` `cos` via the same reduction (quadrants rotated by one).
+pub(crate) fn cos_f64(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() { return f64::NAN; }
+    let (q, r) = reduce_pio2(x);
+    let s = if q % 2 == 0 { cos_poly(r) } else { sin_poly(r) };
+    let v = s.0 + s.1;
+    if q == 1 || q == 2 { -v } else { v }
+}
+
+/// `no_std` `tan` as a double-double quotient of the reduced sine and cosine.
+pub(crate) fn tan_f64(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() { return f64::NAN; }
+    if x == 0.0 { return x; }
+    let (q, r) = reduce_pio2(x);
+    let sp = sin_poly(r);
+    let cp = cos_poly(r);
+    let (s, c) = match q {
+        0 => (sp, cp),
+        1 => (cp, (-sp.0, -sp.1)),
+        2 => ((-sp.0, -sp.1), (-cp.0, -cp.1)),
+        _ => ((-cp.0, -cp.1), sp),
+    };
+    let t = dd_div(s, c);
+    t.0 + t.1
+}
+
+/// `no_std` `sinh`: `expm1` difference below `20`, shifted exponential above (finite through `710`).
+pub(crate) fn sinh_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::NAN; }
+    if x == 0.0 || x.is_infinite() { return x; }
+    if x.abs() < 20.0 {
+        let a = expm1_dd((x, 0.0));
+        let b = expm1_dd((-x, 0.0));
+        let d = dd_add(a, (-b.0, -b.1));
+        return 0.5 * d.0 + 0.5 * d.1;
+    }
+    let e = dd_exp_dd(dd_add((x.abs(), 0.0), (-LN2_DD.0, -LN2_DD.1)));
+    let v = e.0 + e.1;
+    if x < 0.0 { -v } else { v }
+}
+
+/// `no_std` `cosh`: `1 + expm1` sum below `20`, shifted exponential above.
+pub(crate) fn cosh_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::NAN; }
+    if x.is_infinite() { return f64::INFINITY; }
+    if x.abs() < 20.0 {
+        let a = expm1_dd((x, 0.0));
+        let b = expm1_dd((-x, 0.0));
+        let s = dd_add(a, b);
+        let d = dd_add((1.0, 0.0), (0.5 * s.0, 0.5 * s.1));
+        return d.0 + d.1;
+    }
+    let e = dd_exp_dd(dd_add((x.abs(), 0.0), (-LN2_DD.0, -LN2_DD.1)));
+    e.0 + e.1
+}
+
+/// `no_std` `tanh` as `expm1(2x) / (expm1(2x) + 2)` in double-double.
+pub(crate) fn tanh_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::NAN; }
+    if x == 0.0 { return x; }
+    if x.is_infinite() { return if x > 0.0 { 1.0 } else { -1.0 }; }
+    if x.abs() >= 20.0 { return if x < 0.0 { -1.0 } else { 1.0 }; }
+    let e = expm1_dd((2.0 * x, 0.0));
+    let q = dd_div(e, dd_add(e, (2.0, 0.0)));
+    q.0 + q.1
+}
+
 /// Correctly rounded IEEE-754 `f64` square root without `libm`.
 pub(crate) fn sqrt_f64(x: f64) -> f64 {
     if x.is_nan() || x < 0.0 { return f64::NAN; }
