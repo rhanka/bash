@@ -6,6 +6,7 @@ const LN2_DD: (f64, f64) = (0.693_147_180_559_945_3, 2.319_046_813_846_299_6e-17
 const LN10_DD: (f64, f64) = (2.302_585_092_994_046, -2.170_756_223_382_249_4e-16);
 const POW54: f64 = 18_014_398_509_481_984.0;
 const INV_POW54: f64 = 5.551_115_123_125_783e-17;
+const INV_POW53: f64 = 1.110_223_024_625_156_5e-16;
 
 #[inline]
 fn q_two_sum(a: f64, b: f64) -> (f64, f64) { let s = a + b; (s, b - (s - a)) }
@@ -411,13 +412,49 @@ fn sub_k_pio2(x: (f64, f64), k: i64) -> (f64, f64) {
     dd_add(r, { let t = dd_mul(kd, (PIO2_LO2, 0.0)); (-t.0, -t.1) })
 }
 
-/// Argument reduction modulo `pi/2` in double-double arithmetic; returns the quadrant and the reduced argument.
-/// The `i64` quadrant count covers `|x| <= 1.4e19`; beyond that a plain `f64` reduction is used (see `V144`).
-fn reduce_pio2(x: f64) -> (u32, (f64, f64)) {
-    if x.abs() > 1.4e19 {
-        let r = x - f64_trunc(x * INV_PIO2) * PIO2_DD.0;
-        return (0, (r, 0.0));
+/// `floor((2/pi) * 2^1152)` as little-endian limbs: the exact Payne-Hanek table for the large path.
+const INVPIO2_1152: [u64; 18] = [
+    0x6bfb5fb11f8d5d08, 0x3d0739f78a5292ea, 0x7527bac7ebe5f17b, 0x4f463f669e5fea2d,
+    0x6d367ecf27cb09b7, 0xef2f118b5a0a6d1f, 0x1ff897ffde05980f, 0x9c845f8bbdf9283b,
+    0x3991d639835339f4, 0xe99c7026b45f7e41, 0xe88235f52ebb4484, 0xfe1deb1cb129a73e,
+    0x06492eea09d1921c, 0xb7246e3a424dd2e0, 0xfe5163abdebbc561, 0xdb6295993c439041,
+    0xfc2757d1f534ddc0, 0xa2f9836e4e441529,
+];
+
+/// Exact Payne-Hanek reduction for `|x| > 1.4e19` (normal inputs only): with `|x| = m * 2^(e-52)`
+/// (`m` the 53-bit significand), `p = m * floor((2/pi) * 2^1152)` gives `|x| * 2/pi` to 1152 bits;
+/// the integer part modulo 4 is the quadrant and the top 106 fractional bits give `f`, so `r = f * pi/2`.
+fn reduce_large(x: f64) -> (u32, (f64, f64)) {
+    let bits = x.to_bits();
+    let e = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    let m = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+    let mut p = [0u64; 19];
+    let mut carry = 0u128;
+    for i in 0..18 {
+        let v = m as u128 * INVPIO2_1152[i] as u128 + carry;
+        p[i] = v as u64;
+        carry = v >> 64;
     }
+    p[18] = carry as u64;
+    let bit = |pos: usize| -> u64 { (p[pos >> 6] >> (pos & 63)) & 1 };
+    let fld = |lo: usize, n: usize| -> u64 {
+        let mut v = 0u64;
+        for i in (0..n).rev() { v = (v << 1) | bit(lo + i); }
+        v
+    };
+    let sh = (1204 - e) as usize;
+    let mut q = (fld(sh, 2) as u32) & 3;
+    let a = fld(sh - 53, 53) as f64 * INV_POW53;
+    let b = fld(sh - 106, 53) as f64 * INV_POW53 * INV_POW53;
+    let f = if a >= 0.5 { q = (q + 1) & 3; two_sum(a - 1.0, b) } else { two_sum(a, b) };
+    let r = dd_mul(f, PIO2_DD);
+    if x < 0.0 { ((4 - q) & 3, (-r.0, -r.1)) } else { (q, r) }
+}
+
+/// Argument reduction modulo `pi/2` in double-double arithmetic; returns the quadrant and the reduced argument.
+/// The `i64` quadrant count covers `|x| <= 1.4e19`; beyond that the exact Payne-Hanek path above is used.
+fn reduce_pio2(x: f64) -> (u32, (f64, f64)) {
+    if x.abs() > 1.4e19 { return reduce_large(x); }
     let k1 = f64_trunc(x * INV_PIO2) as i64;
     let mut r = sub_k_pio2((x, 0.0), k1);
     let k2 = f64_round(r.0 * INV_PIO2) as i64;
