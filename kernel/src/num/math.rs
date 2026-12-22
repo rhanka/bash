@@ -368,6 +368,9 @@ fn asin_small_dd(x: (f64, f64)) -> (f64, f64) {
     if x.0 < 0.0 { (-r.0, -r.1) } else { r }
 }
 
+/// `asin_small_dd(sqrt(d / 2))` for a double-double `d` near zero (the `acos`/`asin` half-angle step).
+fn asin_half_dd(d: (f64, f64)) -> (f64, f64) { asin_small_dd(dd_sqrt((0.5 * d.0, 0.5 * d.1))) }
+
 /// `no_std` `asin`; the `|x| > sqrt(1/2)` branch uses `asin(x) = pi/2 - 2*asin(sqrt((1-|x|)/2))`.
 pub(crate) fn asin_f64(x: f64) -> f64 {
     if x.is_nan() || x.abs() > 1.0 { return f64::NAN; }
@@ -380,7 +383,7 @@ pub(crate) fn asin_f64(x: f64) -> f64 {
         return r.0 + r.1;
     }
     let d = dd_add((1.0, 0.0), (-ax, 0.0));
-    let t = asin_small_dd(dd_sqrt((0.5 * d.0, 0.5 * d.1)));
+    let t = asin_half_dd(d);
     let v = dd_add(PIO2_DD, (-2.0 * t.0, -2.0 * t.1));
     let r = v.0 + v.1;
     if x < 0.0 { -r } else { r }
@@ -394,12 +397,12 @@ pub(crate) fn acos_f64(x: f64) -> f64 {
     if x == 0.0 { return core::f64::consts::FRAC_PI_2; }
     if x > core::f64::consts::FRAC_1_SQRT_2 {
         let d = dd_add((1.0, 0.0), (-x, 0.0));
-        let t = asin_small_dd(dd_sqrt((0.5 * d.0, 0.5 * d.1)));
+        let t = asin_half_dd(d);
         return 2.0 * t.0 + 2.0 * t.1;
     }
     if x < -core::f64::consts::FRAC_1_SQRT_2 {
         let d = dd_add((1.0, 0.0), (x, 0.0));
-        let t = asin_small_dd(dd_sqrt((0.5 * d.0, 0.5 * d.1)));
+        let t = asin_half_dd(d);
         let v = dd_add(PI_DD, (-2.0 * t.0, -2.0 * t.1));
         return v.0 + v.1;
     }
