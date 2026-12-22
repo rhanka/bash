@@ -51,21 +51,6 @@ pub(super) fn rng_mix(mut z: u64) -> u64 {
 }
 
 #[inline(never)]
-fn sqrt_f64(x: f64) -> f64 {
-    if x.is_nan() || x < 0.0 { return f64::NAN; }
-    if x == 0.0 || x.is_infinite() { return x; }
-    let (mut m, mut e) = (x, 0i32);
-    if (x.to_bits() >> 52) & 0x7ff == 0 { m *= 1.8014398509481984e16; e -= 54; }
-    let bits = m.to_bits();
-    let exp = (((bits >> 52) & 0x7ff) as i32) - 1023 + e;
-    let mut y = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
-    if exp & 1 != 0 { y *= 2.0; }
-    let mut g = 0.5 * (y + 1.0);
-    for _ in 0..6 { g = 0.5 * (g + y / g); }
-    g * f64::from_bits((((exp >> 1) + 1023) as u64) << 52)
-}
-
-#[inline(never)]
 fn sincos_f64(x: f64, is_cos: bool) -> f64 {
     if x.is_nan() || x.is_infinite() { return f64::NAN; }
     if x == 0.0 { return if is_cos { 1.0 } else { x }; }
@@ -124,7 +109,7 @@ fn run_math(st: &mut State, prog: &super::Program, bid: u8, pcount: u16, av: &[V
     let x = if pcount >= 1 { to_num(st, prog, a0) } else { 0.0 };
     match bid {
         B_INT => if x.is_finite() { crate::num::f64_floor(x) } else { x },
-        B_SQRT => if pcount == 0 { 0.0 } else { sqrt_f64(x) },
+        B_SQRT => if pcount == 0 { 0.0 } else { crate::num::sqrt_f64(x) },
         B_EXP => if x.is_nan() { f64::NAN } else { crate::num::exp_f64(x) },
         B_LOG => if pcount == 0 { 0.0 } else if x < 0.0 || x.is_nan() { f64::NAN } else if x == 0.0 { f64::NEG_INFINITY } else if x.is_infinite() { f64::INFINITY } else { crate::num::ln_f64(x) },
         B_SIN => if pcount == 0 { 0.0 } else { sincos_f64(x, false) },
