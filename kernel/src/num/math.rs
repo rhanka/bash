@@ -1,8 +1,9 @@
 //! Shared `libm`-free `f64` transcendental helpers reused by `awk` and `jq_core`.
-use super::f64_trunc;
+use super::{f64_floor, f64_trunc};
 
 const DD_SPLIT: f64 = 134_217_729.0;
 const LN2_DD: (f64, f64) = (0.693_147_180_559_945_3, 2.319_046_813_846_299_6e-17);
+const LN10_DD: (f64, f64) = (2.302_585_092_994_046, -2.170_756_223_382_249_4e-16);
 const POW54: f64 = 18_014_398_509_481_984.0;
 const INV_POW54: f64 = 5.551_115_123_125_783e-17;
 
@@ -91,7 +92,59 @@ fn dd_exp(t: (f64, f64)) -> f64 {
     (s.0 + s.1) * f64::from_bits(((sk + 1023) as u64) << 52) * tail
 }
 
-pub(crate) fn exp_f64(x: f64) -> f64 { dd_exp((x, 0.0)) }
+fn dd_exp_dd(t: (f64, f64)) -> (f64, f64) {
+    if t.0 > 709.782_712_893_384_1 { return (f64::INFINITY, 0.0); }
+    if t.0 < -745.133_219_101_941_3 { return (0.0, 0.0); }
+    let k = f64_trunc(t.0 * core::f64::consts::LOG2_E + if t.0 >= 0.0 { 0.5 } else { -0.5 }) as i32;
+    let r = dd_add(t, dd_mul((-(k as f64), 0.0), LN2_DD));
+    let (mut s, mut d) = ((1.0, 0.0), 24.0);
+    while d >= 1.0 { s = dd_add((1.0, 0.0), dd_div_f(dd_mul(r, s), d)); d -= 1.0; }
+    let (sk, tail) = if k < -1022 {
+        (k + 54, INV_POW54)
+    } else if k > 1023 {
+        (k - 54, POW54)
+    } else {
+        (k, 1.0)
+    };
+    (ldexp_f64(s.0, sk as f64) * tail, ldexp_f64(s.1, sk as f64) * tail)
+}
+
+pub(crate) fn exp_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::NAN; }
+    dd_exp((x, 0.0))
+}
+
+fn expm1_dd(t: (f64, f64)) -> (f64, f64) {
+    if t.0.is_nan() { return (f64::NAN, 0.0); }
+    if t.0 == f64::INFINITY { return (f64::INFINITY, 0.0); }
+    if t.0 == f64::NEG_INFINITY { return (-1.0, 0.0); }
+    dd_add(dd_exp_dd(t), (-1.0, 0.0))
+}
+
+/// `no_std` `expm1` via the double-double exponential (accurate for tiny arguments).
+pub(crate) fn expm1_f64(x: f64) -> f64 {
+    if x == 0.0 { return x; }
+    let d = expm1_dd((x, 0.0));
+    d.0 + d.1
+}
+
+/// `no_std` `log1p`: `atanh` series for `|x| <= 0.5`, otherwise `ln(1 + x)`.
+pub(crate) fn log1p_f64(x: f64) -> f64 {
+    if x.is_nan() || x < -1.0 { return f64::NAN; }
+    if x == -1.0 { return f64::NEG_INFINITY; }
+    if x.is_infinite() { return f64::INFINITY; }
+    if x == 0.0 { return x; }
+    if x.abs() <= 0.5 {
+        let t = dd_div((x, 0.0), dd_add((2.0, 0.0), (x, 0.0)));
+        let u = dd_mul(t, t);
+        let (mut s, mut d) = (dd_div_f((1.0, 0.0), 35.0), 33.0);
+        while d >= 1.0 { s = dd_add(dd_div_f((1.0, 0.0), d), dd_mul(u, s)); d -= 2.0; }
+        let r = dd_mul(t, s);
+        2.0 * r.0 + 2.0 * r.1
+    } else {
+        ln_f64(1.0 + x)
+    }
+}
 
 fn pow_pos(base: f64, exp: f64, is_int: bool) -> f64 {
     if is_int {
@@ -135,8 +188,49 @@ pub(crate) fn pow_f64(base: f64, exp: f64) -> f64 {
 }
 
 pub(crate) fn log2_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 { return f64::NAN; }
+    if x == 0.0 { return f64::NEG_INFINITY; }
+    if x.is_infinite() { return f64::INFINITY; }
     let (k, s) = dd_ln_parts(x);
     (k as f64) + s.0 * core::f64::consts::LOG2_E
+}
+
+/// `no_std` `log10` via the double-double natural logarithm divided by `ln(10)`.
+pub(crate) fn log10_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 { return f64::NAN; }
+    if x == 0.0 { return f64::NEG_INFINITY; }
+    if x.is_infinite() { return f64::INFINITY; }
+    let q = dd_div(dd_ln(x), LN10_DD);
+    q.0 + q.1
+}
+
+/// `no_std` `logb` as `floor(log2(|x|))`, matching the oracle on near-power inputs.
+pub(crate) fn logb_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::NAN; }
+    if x == 0.0 { return f64::NEG_INFINITY; }
+    if x.is_infinite() { return f64::INFINITY; }
+    f64_floor(log2_f64(x.abs()))
+}
+
+/// `no_std` `exp2` via exact binary scaling (`2^x` through `ldexp_f64`).
+pub(crate) fn exp2_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::NAN; }
+    if x.is_infinite() { return if x > 0.0 { f64::INFINITY } else { 0.0 }; }
+    ldexp_f64(1.0, x)
+}
+
+/// `no_std` cube root: `pow` seed plus two double-double Newton steps.
+pub(crate) fn cbrt_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::NAN; }
+    if x == 0.0 || x.is_infinite() { return x; }
+    let ax = x.abs();
+    let mut y = (pow_f64(ax, 1.0 / 3.0), 0.0);
+    for _ in 0..2 {
+        let q = dd_div((ax, 0.0), dd_mul(y, y));
+        y = dd_div_f(dd_add(dd_mul((2.0, 0.0), y), q), 3.0);
+    }
+    let r = y.0 + y.1;
+    if x < 0.0 { -r } else { r }
 }
 
 fn exp2_frac(r: f64) -> f64 {

@@ -3,7 +3,7 @@ use super::super::super::query::{Args, Program};
 use super::super::super::value::{Value, Values};
 use super::super::{Eval, Meter, QueryFail};
 use super::{arg_at, Builtin};
-use crate::num::{f64_ceil, f64_floor, f64_round, f64_trunc, ldexp_f64, ln_f64, log2_f64, pow_f64, sqrt_f64};
+use crate::num::{cbrt_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_floor, f64_round, f64_trunc, ldexp_f64, ln_f64, log10_f64, log2_f64, log1p_f64, logb_f64, pow_f64, sqrt_f64};
 
 fn log_val(n: f64) -> f64 {
     if n.is_nan() || n < 0.0 { f64::NAN }
@@ -35,6 +35,14 @@ fn apply_unary(b: Builtin, n: f64) -> f64 {
         Ceil => f64_ceil(n),
         Round | Nearbyint => f64_round(n),
         Trunc => f64_trunc(n),
+        Exp => exp_f64(n),
+        Exp2 => exp2_f64(n),
+        Log2 => log2_f64(n),
+        Log10 => log10_f64(n),
+        Logb => logb_f64(n),
+        Expm1 => expm1_f64(n),
+        Log1p => log1p_f64(n),
+        Cbrt => cbrt_f64(n),
         _ => n,
     }
 }
