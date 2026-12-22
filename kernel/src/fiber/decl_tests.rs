@@ -326,7 +326,8 @@ fn declare_p_operands_split_and_brace_expand() -> Result<(), String> {
     check("a=1; b=2; declare -p {a,b}; echo s:$?", 0, "declare -- a=\"1\"\ndeclare -- b=\"2\"\ns:0\n", "")?;
     check("f(){ :; }; g(){ :; }; v=\"f g\"; declare -F $v; echo s:$?", 0, "f\ng\ns:0\n", "")?;
     check("e=; declare -p $e; echo s:$?", 0, "declare -- ?=\"0\"\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -- e=\"\"\ns:0\n", "")?;
-    check("v=\"a b\"; a=1; b=2; declare -p \"$v\"; echo s:$?", 0, "s:1\n", "bash: declare: a b: not found\n")
+    check("v=\"a b\"; a=1; b=2; declare -p \"$v\"; echo s:$?", 0, "s:1\n", "bash: declare: a b: not found\n")?;
+    check("x=1; declare -p x $((x=2)); echo \"after:$x\"", 0, "declare -- x=\"2\"\nafter:2\n", "bash: declare: 2: not found\n")
 }
 
 #[test]

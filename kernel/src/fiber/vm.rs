@@ -609,10 +609,7 @@ pub(super) struct Simple {
     decl_exit: i32,
     /// Start index in `args` of the listing word being expanded (`usize::MAX`: none in flight).
     print_base: usize,
-    /// A listing operand field was already processed (an all-empty expansion lists everything).
-    print_seen: bool,
-    /// A listing operand word was already completed (trailing option words are ignored).
-    print_beyond: bool,
+
     /// Fields of the array-literal elements expanded so far (`Some`: holds a substitution).
     arr_vals: KVec<Option<KVec<KBytes>>>,
     pub(super) path: PathSearch,
@@ -1090,8 +1087,6 @@ impl Fiber {
                         dispatch_ready: false,
                         decl_exit: 0,
                         print_base: usize::MAX,
-                        print_seen: false,
-                        print_beyond: false,
                         arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
@@ -2853,41 +2848,21 @@ impl Fiber {
     }
 
     /// Runs the operand loop of a `-p`/`-f`/`-F` listing: operands expand like ordinary
-    /// argument words (brace expansion, field splitting, globbing); `false` means an
-    /// operand waits on a substitution (resumed by the caller at `s.arg_idx`). A word
-    /// expanding to no fields leaves no operand, so an all-empty expansion (`declare -p $e`)
-    /// prints the full listing.
+    /// argument words (brace expansion, field splitting, globbing) into `s.args`, then
+    /// print together; `false` means an operand waits on a substitution (resumed by the
+    /// caller at `s.arg_idx`). An all-empty expansion (`declare -p $e`) prints the full listing.
     #[inline(never)]
     fn print_assign_operands(&mut self, ast: &Ast, program: &Program, words: &[WordId], s: &mut Simple, flags: &decl::DeclFlags) -> Result<bool, Fail> {
-        let mode = flags.print_mode();
-        if !s.print_beyond && !s.print_seen {
-            // A trailing literal option word is validated before any operand prints.
-            for &w in words.iter().skip(s.arg_idx + 1) {
-                if let [WordPart::Literal(lit)] = &ast.parts[ast.words[w.0 as usize].parts.range()] {
-                    let word = ast.bytes(*lit);
-                    if decl::is_trailing_flag(word) {
-                        if let Some((plus, c)) = decl::flag_word_err(word) {
-                            let sign = if plus { b'+' } else { b'-' };
-                            s.decl_exit = 2;
-                            self.diag(&[b"typeset: ", [sign, c].as_slice(), b": invalid option"], 2)?;
-                            self.last_exit = s.decl_exit;
-                            return Ok(true);
-                        }
-                    }
-                }
-            }
+        if s.print_base == usize::MAX {
+            s.print_base = s.args.len();
         }
         while let Some(&w) = words.get(s.arg_idx) {
-            if s.print_base == usize::MAX {
-                s.print_base = s.args.len();
-                if !word_has_brace(ast, w) && self.needs_mut(ast, w) && self.splits_at_entry(ast, w) {
-                    self.hit("bash:expansion:word_split")?;
-                }
-            }
-            let base = s.print_base;
             let done = if word_has_brace(ast, w) {
                 self.brace_job(ast, w, &mut s.brace, &mut s.args)?
             } else if self.needs_mut(ast, w) {
+                if s.ev.is_none() && self.splits_at_entry(ast, w) {
+                    self.hit("bash:expansion:word_split")?;
+                }
                 self.fields_src_job(ast, Src::Word(w), &mut s.ev, &mut s.args)?
             } else {
                 if s.arg.is_none() {
@@ -2910,43 +2885,12 @@ impl Fiber {
                 return Ok(false);
             }
             s.arg_idx += 1;
-            s.print_base = usize::MAX;
-            let beyond = s.print_beyond;
-            s.print_beyond = true;
-            let mut idx = base;
-            while idx < s.args.len() {
-                let pos = idx - base;
-                idx += 1;
-                let (trail, err) = {
-                    let item = &s.args[idx - 1];
-                    let trail = (beyond || s.print_seen || pos > 0) && decl::is_trailing_flag(item.as_slice());
-                    (trail, trail.then(|| decl::flag_word_err(item.as_slice())).flatten())
-                };
-                if trail {
-                    if let Some((plus, c)) = err {
-                        s.args.truncate(base);
-                        s.decl_exit = 2;
-                        let sign = if plus { b'+' } else { b'-' };
-                        self.diag(&[b"typeset: ", [sign, c].as_slice(), b": invalid option"], 2)?;
-                        self.last_exit = s.decl_exit;
-                        return Ok(true);
-                    }
-                    continue;
-                }
-                s.print_seen = true;
-                self.last_exit = 0;
-                let item = &s.args[idx - 1];
-                if self.print_operand(mode, item.as_slice())? && s.decl_exit == 0 {
-                    s.decl_exit = 1;
-                }
-            }
-            s.args.truncate(base);
         }
-        if !s.print_seen {
-            self.exec_print(flags, &[])?;
-            return Ok(true);
-        }
-        self.last_exit = s.decl_exit;
+        let base = s.print_base;
+        s.print_base = usize::MAX;
+        let r = self.exec_print(flags, &s.args[base..]);
+        s.args.truncate(base);
+        r?;
         Ok(true)
     }
 
