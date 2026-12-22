@@ -17,17 +17,13 @@ if (existsSync(casesDir)) {
     const o = await evaluateCase({ adapter: sentropic, entry, snapshotsDir: casesDir, exclusions: exclusionsPath });
     outcomes.push(o); if (o.status === "failed") throw new Error(o.message); if (o.status === "excluded") t.skip(`excluded: ${o.reason}`);
   });
-  test("01-reserved-dispatch matches except sprintf fails loudly", async () => {
+  test("01-reserved-dispatch matches snapshot (sprintf implemented)", async () => {
     const entry = cases.find((c) => c.id === CASE_ID);
     const snap = JSON.parse(readFileSync(`${casesDir}/${entry.snapRel}.snap.json`, "utf8"));
     assert.equal(snap.caseHash, entry.hash);
     const actual = await runCase(sentropic, entry.obj);
     assert.equal(actual.outcome, "ok");
-    assert.deepEqual(actual.result.steps[0], snap.steps[0]);
-    assert.deepEqual(actual.result.steps[2], snap.steps[2]);
-    assert.deepEqual(actual.result.steps[3], snap.steps[3]);
-    assert.equal(actual.result.steps[1].exitCode, 2);
-    assert.equal(actual.result.steps[1].stderr, "awk: function 'sprintf()' is not implemented\n");
+    assert.deepEqual(actual.result.steps, snap.steps);
   });
   test("l14a-s6-fix parity report", () => {
     const r = buildReport(outcomes, invalid); writeReport(r, path("../../tmp/parity-report-l14a-s6-fix.json"));
