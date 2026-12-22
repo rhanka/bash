@@ -1,0 +1,92 @@
+{
+  "case": "jqb5/04-introspect",
+  "caseHash": "d478a005a823d520ca0d2b9fc2c5a3a6da58c46bdbbe0e9fb9ee5cc8459a715b",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"add/0\",\"all/0\",\"all/1\",\"all/2\",\"any/0\",\"any/1\",\"any/2\",\"arrays/0\",\"ascii/0\",\"ascii_downcase/0\",\"ascii_upcase/0\",\"booleans/0\",\"bsearch/1\",\"builtins/0\",\"combinations/0\",\"combinations/1\",\"contains/1\",\"debug/0\",\"del/1\",\"delpaths/1\",\"empty/0\",\"env/0\",\"error/0\",\"error/1\",\"explode/0\",\"first/0\",\"first/1\",\"flatten/0\",\"flatten/1\",\"floor/0\",\"from_entries/0\",\"fromdate/0\",\"fromjson/0\",\"getpath/1\",\"gmtime/0\",\"group_by/1\",\"gsub/2\",\"gsub/3\",\"has/1\",\"implode/0\",\"IN/1\",\"IN/2\",\"INDEX/1\",\"INDEX/2\",\"index/1\",\"indices/1\",\"infinite/0\",\"inside/1\",\"isempty/1\",\"isnan/0\",\"isnormal/0\",\"isvalid/1\",\"iterables/0\",\"join/1\",\"keys/0\",\"keys_unsorted/0\",\"last/0\",\"last/1\",\"length/0\",\"limit/2\",\"ltrimstr/1\",\"map/1\",\"map_values/1\",\"match/1\",\"match/2\",\"max/0\",\"max_by/1\",\"min/0\",\"min_by/1\",\"mktime/0\",\"modulemeta/1\",\"nan/0\",\"not/0\",\"nth/1\",\"nth/2\",\"null/0\",\"nulls/0\",\"numbers/0\",\"objects/0\",\"path/1\",\"paths/0\",\"paths/1\",\"pick/1\",\"range/1\",\"range/2\",\"range/3\",\"recurse/0\",\"recurse/1\",\"recurse_down/0\",\"repeat/1\",\"reverse/0\",\"rindex/1\",\"rtrimstr/1\",\"scalars/0\",\"scan/1\",\"scan/2\",\"select/1\",\"setpath/2\",\"skip/2\",\"sort/0\",\"sort_by/1\",\"split/1\",\"splits/1\",\"splits/2\",\"sqrt/0\",\"startswith/1\",\"strftime/1\",\"strings/0\",\"strptime/1\",\"sub/2\",\"sub/3\",\"test/1\",\"test/2\",\"to_entries/0\",\"toboolean/0\",\"todate/0\",\"tojson/0\",\"tostream/0\",\"fromstream/1\",\"truncate_stream/1\",\"tonumber/0\",\"tostring/0\",\"transpose/0\",\"trim/0\",\"ltrim/0\",\"rtrim/0\",\"type/0\",\"unique/0\",\"unique_by/1\",\"until/2\",\"utf8bytelength/0\",\"values/0\",\"walk/1\",\"while/2\",\"with_entries/1\"]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "{\"a\":1}\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "11\n12\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "42\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\n1\n1\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[{\"a\":1},1]\n[{\"b\":2},1]\n[{\"c\":3},1]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[[1,2,3],1]\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "1\n"
+    },
+    {
+      "env": {
+        "?": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[\"a\",1]\n[\"b\",1]\n[\"c\",1]\n"
+    }
+  ]
+}

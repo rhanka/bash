@@ -12,12 +12,12 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "sort",
     kind: CommandKind::Standard,
     flags: &[
-        "-r", "-n", "-u", "-f", "-h", "-V", "-d", "-M", "-b", "-s", "-k", "-t",
+        "-r", "-n", "-u", "-f", "-h", "-V", "-d", "-M", "-b", "-s", "-c", "-o", "-k", "-t",
     ],
     start,
 }];
 
-const HELP: &str = "sort - sort lines of text files\n\nUsage: sort [OPTION]... [FILE]...\n\nDescription:\n  KEYDEF is F[.C][OPTS][,F[.C][OPTS]]\n    F is a field number (1-indexed)\n    C is a character position within the field (1-indexed)\n    OPTS can be: b d f h M n r V (per-key modifiers)\n\n  Examples:\n    -k1        sort by first field\n    -k2,2      sort by second field only\n    -k1.3      sort by first field starting at 3rd character\n    -k1,2n     sort by fields 1-2 numerically\n    -k2 -k1    sort by field 2, then by field 1\n\nOptions:\n  -b, --ignore-leading-blanks  ignore leading blanks\n  -d, --dictionary-order  consider only blanks and alphanumeric characters\n  -f, --ignore-case    fold lower case to upper case characters\n  -h, --human-numeric-sort  compare human readable numbers (e.g., 2K 1G)\n  -M, --month-sort     compare (unknown) < 'JAN' < ... < 'DEC'\n  -n, --numeric-sort   compare according to string numerical value\n  -r, --reverse        reverse the result of comparisons\n  -V, --version-sort   natural sort of (version) numbers within text\n  -s, --stable         stabilize sort by disabling last-resort comparison\n  -u, --unique         output only unique lines\n  -k, --key=KEYDEF     sort via a key; KEYDEF gives location and type\n  -t, --field-separator=SEP  use SEP as field separator\n      --help           display this help and exit\n";
+const HELP: &str = "sort - sort lines of text files\n\nUsage: sort [OPTION]... [FILE]...\n\nDescription:\n  KEYDEF is F[.C][OPTS][,F[.C][OPTS]]\n    F is a field number (1-indexed)\n    C is a character position within the field (1-indexed)\n    OPTS can be: b d f h M n r V (per-key modifiers)\n\n  Examples:\n    -k1        sort by first field\n    -k2,2      sort by second field only\n    -k1.3      sort by first field starting at 3rd character\n    -k1,2n     sort by fields 1-2 numerically\n    -k2 -k1    sort by field 2, then by field 1\n\nOptions:\n  -b, --ignore-leading-blanks  ignore leading blanks\n  -d, --dictionary-order  consider only blanks and alphanumeric characters\n  -f, --ignore-case    fold lower case to upper case characters\n  -h, --human-numeric-sort  compare human readable numbers (e.g., 2K 1G)\n  -M, --month-sort     compare (unknown) < 'JAN' < ... < 'DEC'\n  -n, --numeric-sort   compare according to string numerical value\n  -r, --reverse        reverse the result of comparisons\n  -V, --version-sort   natural sort of (version) numbers within text\n  -c, --check          check for sorted input; do not sort\n  -o, --output=FILE    write result to FILE instead of stdout\n  -s, --stable         stabilize sort by disabling last-resort comparison\n  -u, --unique         output only unique lines\n  -k, --key=KEYDEF     sort via a key; KEYDEF gives location and type\n  -t, --field-separator=SEP  use SEP as field separator\n      --help           display this help and exit\n";
 
 // Option bits. B is also a per-part key letter; the other bits are ordering options.
 const B: u16 = 1;
@@ -30,6 +30,7 @@ const V: u16 = 64;
 const R: u16 = 128;
 const S: u16 = 256;
 const U: u16 = 512;
+const C: u16 = 1024;
 const ORDERING_FROM_GLOBAL: u16 = D | F | N | H | M | V | R;
 
 #[derive(Clone, Copy)]
@@ -50,6 +51,7 @@ struct Parsed {
     key_b: KVec<(u32, u32)>,
     key_opts: KVec<u32>,
     sep: Option<KBytes>,
+    output: Option<KBytes>,
     operands: KVec<KBytes>,
 }
 
@@ -191,6 +193,7 @@ fn short_bit(b: u8) -> Option<u16> {
         b'r' => R,
         b's' => S,
         b'u' => U,
+        b'c' => C,
         _ => return None,
     })
 }
@@ -216,6 +219,8 @@ fn long_bit(name: &[u8]) -> Option<u16> {
         S
     } else if name == b"--unique" {
         U
+    } else if name == b"--check" {
+        C
     } else {
         return None;
     };
@@ -231,7 +236,7 @@ fn parse_args(
         return Ok(Err(support::help(ctx, HELP)?));
     }
     let budget = ctx.live_budget().clone();
-    let (mut global, mut sep) = (0u16, None);
+    let (mut global, mut sep, mut output) = (0u16, None, None);
     let mut key_a = KVec::new_in(&budget);
     let mut key_b = KVec::new_in(&budget);
     let mut key_opts = KVec::new_in(&budget);
@@ -247,7 +252,7 @@ fn parse_args(
                     return Ok(Err(support::unknown_option(ctx, "sort", arg)?));
                 }
                 global |= bit;
-            } else if name == b"--key" || name == b"--field-separator" {
+            } else if name == b"--key" || name == b"--field-separator" || name == b"--output" {
                 let value: Option<&[u8]> = match eq {
                     Some(p) => arg.get(p + 1..),
                     None => match args.get(i + 1) {
@@ -258,18 +263,23 @@ fn parse_args(
                         None => None,
                     },
                 };
-                if let Some(v) = value {
-                    if name == b"--key" {
+                if name == b"--key" {
+                    if let Some(v) = value {
                         if let Some(k) = parse_keydef(v) {
                             let (a, b, o) = pack_key(&k);
                             key_a.try_push(a)?;
                             key_b.try_push(b)?;
                             key_opts.try_push(o)?;
                         }
-                    } else if name == b"--field-separator" {
-                        if !v.is_empty() {
-                            sep = Some(bytes_in(v, &budget)?);
-                        }
+                    }
+                } else if name == b"--output" {
+                    output = match value {
+                        Some(v) if !v.is_empty() => Some(bytes_in(v, &budget)?),
+                        _ => None,
+                    };
+                } else if let Some(v) = value {
+                    if !v.is_empty() {
+                        sep = Some(bytes_in(v, &budget)?);
                     }
                 }
             } else {
@@ -277,7 +287,7 @@ fn parse_args(
             }
         } else if arg.len() >= 2
             && arg.first() == Some(&b'-')
-            && arg.get(1).is_some_and(|&c| matches!(c, b'k' | b't'))
+            && arg.get(1).is_some_and(|&c| matches!(c, b'k' | b't' | b'o'))
         {
             let first = arg.get(1).copied().unwrap_or(0);
             let value: Option<&[u8]> = if arg.len() > 2 {
@@ -291,18 +301,23 @@ fn parse_args(
                     None => None,
                 }
             };
-            if let Some(v) = value {
-                if first == b'k' {
+            if first == b'k' {
+                if let Some(v) = value {
                     if let Some(k) = parse_keydef(v) {
                         let (a, b, o) = pack_key(&k);
                         key_a.try_push(a)?;
                         key_b.try_push(b)?;
                         key_opts.try_push(o)?;
                     }
-                } else if first == b't' {
-                    if !v.is_empty() {
-                        sep = Some(bytes_in(v, &budget)?);
-                    }
+                }
+            } else if first == b'o' {
+                output = match value {
+                    Some(v) if !v.is_empty() => Some(bytes_in(v, &budget)?),
+                    _ => None,
+                };
+            } else if let Some(v) = value {
+                if !v.is_empty() {
+                    sep = Some(bytes_in(v, &budget)?);
                 }
             }
         } else if arg.len() >= 2 && arg.first() == Some(&b'-') {
@@ -325,7 +340,7 @@ fn parse_args(
         }
         i += 1;
     }
-    Ok(Ok(Parsed { global, key_a, key_b, key_opts, sep, operands }))
+    Ok(Ok(Parsed { global, key_a, key_b, key_opts, sep, output, operands }))
 }
 
 fn is_blank(b: u8) -> bool {
@@ -724,9 +739,11 @@ fn cmp_typed(sa: &[u8], sb: &[u8], opts: u16) -> Ordering {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Read,
+    Check,
     Sort,
     Unique,
     WriteStdout,
+    WriteFile,
     Done,
 }
 
@@ -737,12 +754,14 @@ struct SortFrame {
     key_b: KVec<(u32, u32)>,
     key_opts: KVec<u32>,
     sep: Option<KBytes>,
+    output: Option<KBytes>,
     operands: KVec<KBytes>,
     lines: KVec<KBytes>,
     phase: Phase,
     status: i32,
     read_cursor: usize,
     read_in_flight: Option<VfsAccess>,
+    write_in_flight: Option<VfsAccess>,
     stdin_taken: bool,
     sorted: KVec<u32>,
     aux: KVec<u32>,
@@ -805,12 +824,14 @@ impl SortFrame {
             key_b,
             key_opts,
             sep: parsed.sep,
+            output: parsed.output,
             operands: parsed.operands,
             lines: KVec::new_in(&budget),
             phase: Phase::Read,
             status: 0,
             read_cursor: 0,
             read_in_flight: None,
+            write_in_flight: None,
             stdin_taken: false,
             sorted: KVec::new_in(&budget),
             aux: KVec::new_in(&budget),
@@ -945,9 +966,25 @@ impl SortFrame {
     }
 
     fn file_error(&self, ctx: &mut CmdCtx<'_>, operand: &[u8]) -> Result<CmdPoll, Fail> {
+        self.path_error(ctx, operand, Code::NotFound)
+    }
+
+    /// The `-o FILE` diagnostic of a failed write (spec L9a-1 section 5.3.2).
+    fn write_error(&self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<CmdPoll, Fail> {
+        let shown = match code {
+            Code::IsDirectory | Code::NotDirectory => code,
+            Code::Permission | Code::ReadOnly => Code::Permission,
+            _ => Code::NotFound,
+        };
+        let out = self.output.as_ref().map(|o| o.as_slice()).unwrap_or(b"");
+        self.path_error(ctx, out, shown)
+    }
+
+    fn path_error(&self, ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPoll, Fail> {
         let mut text = KBytes::new_in(&self.budget);
         text.try_extend_from_slice(operand)?;
-        text.try_extend_from_slice(b": No such file or directory")?;
+        text.try_extend_from_slice(b": ")?;
+        text.try_extend_from_slice(support::fs_err::reason(code).as_bytes())?;
         support::usage_error(ctx, "sort", text.as_slice(), 1)
     }
 
@@ -1084,7 +1121,45 @@ impl SortFrame {
     }
 
     fn finish_read(&mut self, _ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        if self.global & C != 0 {
+            if self.lines.len() <= 1 {
+                self.phase = Phase::Done;
+                self.status = 0;
+            } else {
+                self.precompute_ranges()?;
+                self.unique_pos = 1;
+                self.phase = Phase::Check;
+            }
+            return Ok(());
+        }
         self.begin_sort()
+    }
+
+    #[inline(never)]
+    fn step_check(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let last_resort = self.global & S == 0;
+        while self.unique_pos < self.lines.len() {
+            if self.yield_due(ctx) {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            let cur = self.unique_pos as u32;
+            let c = self.cmp_at_ranges(cur.saturating_sub(1), cur, last_resort)?;
+            self.after_cmp(ctx)?;
+            if c == Ordering::Greater {
+                let label = self.operands.first().map(|o| o.as_slice()).unwrap_or(b"-");
+                let line = self.lines.get(self.unique_pos).map(|l| l.as_slice()).unwrap_or(b"");
+                let mut num_buf = [0u8; 20];
+                let lno = support::fmt_u64((self.unique_pos + 1) as u64, &mut num_buf);
+                support::write_stderr_parts(ctx, &[b"sort: ", label, b":", lno, b": disorder: ", line, b"\n"])?;
+                self.phase = Phase::Done;
+                self.status = 1;
+                return Ok(Some(CmdPoll::Done(1)));
+            }
+            self.unique_pos += 1;
+        }
+        self.phase = Phase::Done;
+        self.status = 0;
+        Ok(Some(CmdPoll::Done(0)))
     }
 }
 
@@ -1095,6 +1170,7 @@ impl SortFrame {
         }
     }
 
+    #[inline(never)]
     fn step_sort(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
         let n = self.sorted.len();
         let last_resort = self.last_resort();
@@ -1197,7 +1273,7 @@ impl SortFrame {
             let len = self.lines.get(idx).map(|l| l.len()).unwrap_or(0) as u64;
             total = total.saturating_add(len).saturating_add(1);
         }
-        if !ctx.fiber.out_len_ok(total) {
+        if self.output.is_none() && !ctx.fiber.out_len_ok(total) {
             return Err(Fail::Output);
         }
         if total > 0 {
@@ -1205,7 +1281,49 @@ impl SortFrame {
         }
         self.write_pos = 0;
         self.write_off = 0;
-        self.phase = Phase::WriteStdout;
+        self.phase = if self.output.is_some() { Phase::WriteFile } else { Phase::WriteStdout };
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn step_write_file(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        outcome: &mut Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        if let Some(vfs) = self.write_in_flight.as_mut() {
+            return match vfs.poll(ctx, outcome.take())? {
+                VfsPoll::Pending(p) => Ok(Some(p)),
+                VfsPoll::Ready(reply) => {
+                    self.write_in_flight = None;
+                    match reply {
+                        Ok(_) => {
+                            self.phase = Phase::Done;
+                            self.status = 0;
+                            Ok(Some(CmdPoll::Done(0)))
+                        }
+                        Err(Code::NoSpace) => Err(Fail::Mem(MemError::Ceiling)),
+                        Err(code) => self.write_error(ctx, code).map(Some),
+                    }
+                }
+            };
+        }
+        if ctx.should_yield() {
+            return Ok(Some(CmdPoll::Yield));
+        }
+        let path = self.output.as_ref().map(|o| o.as_slice()).unwrap_or(b"");
+        if path.contains(&0) {
+            return self.file_error(ctx, path).map(Some);
+        }
+        let mut data = KBytes::new_in(&self.budget);
+        for pos in 0..self.order_len() {
+            let idx = self.order_at(pos) as usize;
+            let line = self.lines.get(idx).map(|l| l.as_slice()).unwrap_or(b"");
+            data.try_extend_from_slice(line)?;
+            data.try_push(b'\n')?;
+        }
+        let access = VfsAccess::write_all(ctx, path, data.as_slice(), false, true, None, None)?;
+        self.write_in_flight = Some(access);
         Ok(None)
     }
 
@@ -1242,9 +1360,11 @@ impl CmdFrame for SortFrame {
         loop {
             let poll = match self.phase {
                 Phase::Read => self.step_read(ctx, &mut outcome)?,
+                Phase::Check => self.step_check(ctx)?,
                 Phase::Sort => self.step_sort(ctx)?,
                 Phase::Unique => self.step_unique(ctx)?,
                 Phase::WriteStdout => self.step_write_stdout(ctx)?,
+                Phase::WriteFile => self.step_write_file(ctx, &mut outcome)?,
                 Phase::Done => Some(CmdPoll::Done(self.status)),
             };
             if let Some(p) = poll {
@@ -1544,6 +1664,77 @@ mod tests {
             if code != 0 || out.as_slice() != *want || !err.is_empty() {
                 return Err("single-line case differs");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn check_option_cases() -> Result<(), &'static str> {
+        let cases: &[(&[u8], i32, &[u8], &[u8])] = &[
+            (b"printf 'a\\nb\\nc\\n' > s.txt; sort -c s.txt", 0, b"", b""),
+            (b"printf 'a\\nb\\nc\\n' > s.txt; sort --check s.txt", 0, b"", b""),
+            (b"printf 'b\\na\\n' > w.txt; sort -c w.txt", 1, b"", b"sort: w.txt:2: disorder: a\n"),
+            (b"printf 'b\\na\\n' | sort -c", 1, b"", b"sort: -:2: disorder: a\n"),
+            (b"printf '10\\n9\\n' > n.txt; sort -c -n n.txt", 1, b"", b"sort: n.txt:2: disorder: 9\n"),
+            (b"printf 'a\\nb\\n' > s.txt; sort -c -r s.txt", 1, b"", b"sort: s.txt:2: disorder: b\n"),
+            (b"printf 'z 1\\na 1\\n' | sort -c -k2,2n", 1, b"", b"sort: -:2: disorder: a 1\n"),
+            (b"printf 'z 1\\na 1\\n' | sort -c -s -k2,2n", 0, b"", b""),
+            (b"printf 'a\\na\\n' | sort -cu", 0, b"", b""),
+            (b"printf 'z 1\\na 1\\n' | sort -c -u -k2,2n", 1, b"", b"sort: -:2: disorder: a 1\n"),
+            (b"printf 'a\\nc\\n' > a.txt; printf 'b\\n' > b.txt; sort -c a.txt b.txt", 1, b"", b"sort: a.txt:3: disorder: b\n"),
+            (b"printf 'b\\na\\n' > w.txt; sort -c -o o.txt w.txt; echo $?; cat o.txt", 1, b"1\n", b"sort: w.txt:2: disorder: a\ncat: o.txt: No such file or directory\n"),
+            (b"sort -c missing.txt", 1, b"", b"sort: missing.txt: No such file or directory\n"),
+            (b"printf '' | sort -c", 0, b"", b""),
+            (b"printf 'only\\n' | sort -c", 0, b"", b""),
+        ];
+        for (script, want_code, want_out, want_err) in cases {
+            let (code, out, err) = run_sort_script(script, 100_000)?;
+            if code != *want_code || out.as_slice() != *want_out || err.as_slice() != *want_err {
+                return Err("check option case differs");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn output_option_and_clusters() -> Result<(), &'static str> {
+        let cases: &[(&[u8], i32, &[u8], &[u8])] = &[
+            (b"printf 'c\\na\\nb\\n' > w.txt; sort -o out.txt w.txt; cat out.txt", 0, b"a\nb\nc\n", b""),
+            (b"printf 'c\\na\\nb\\n' > w.txt; sort -o w.txt w.txt; cat w.txt", 0, b"a\nb\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort -o d/sub/out.txt w.txt; cat d/sub/out.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort --output=o1.txt w.txt; cat o1.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort --output o2.txt w.txt; cat o2.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort -oo3.txt w.txt; cat o3.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort -o '' w.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort w.txt -o", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > w.txt; sort -o a.txt -o b.txt w.txt; cat b.txt", 0, b"a\nc\n", b""),
+            (b"printf 'c\\na\\n' > s.txt; sort -o a.txt -o '' s.txt; echo $?; cat a.txt", 1, b"a\nc\n0\n", b"cat: a.txt: No such file or directory\n"),
+            (b"printf 'b\\na\\n' | sort -o a.txt -o; echo $?; cat a.txt", 1, b"a\nb\n0\n", b"cat: a.txt: No such file or directory\n"),
+            (b"printf 'c\\na\\n' > s.txt; sort --output a.txt --output= s.txt; echo $?; cat a.txt", 1, b"a\nc\n0\n", b"cat: a.txt: No such file or directory\n"),
+            (b"sort -o nope.out missing.txt; echo $?; cat nope.out", 1, b"1\n", b"sort: missing.txt: No such file or directory\ncat: nope.out: No such file or directory\n"),
+            (b"printf 'b\\na\\n' > f; sort -o / f; echo $?; cat f", 0, b"1\nb\na\n", b"sort: /: Is a directory\n"),
+            (b"printf 'a\\nb\\n' > s.txt; sort -robad.txt s.txt", 1, b"", b"sort: invalid option -- 'robad.txt'\n"),
+            (b"sort --help | grep -c -- '-c, --check'", 0, b"1\n", b""),
+            (b"sort -r --help missing.txt | grep -c -- '-o, --output=FILE'", 0, b"1\n", b""),
+        ];
+        for (script, want_code, want_out, want_err) in cases {
+            let (code, out, err) = run_sort_script(script, 100_000)?;
+            if code != *want_code || out.as_slice() != *want_out || err.as_slice() != *want_err {
+                return Err("output option or cluster case differs");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn check_and_output_resume_small_fuel() -> Result<(), &'static str> {
+        let (c1, o1, e1) = run_sort_script(b"printf 'b\\na\\n' | sort -c", 1)?;
+        if c1 != 1 || !o1.is_empty() || e1 != b"sort: -:2: disorder: a\n" {
+            return Err("check small fuel differs");
+        }
+        let (c2, o2, e2) = run_sort_script(b"printf 'c\\na\\nb\\n' > w.txt; sort -o w.txt w.txt; cat w.txt", 1)?;
+        if c2 != 0 || o2 != b"a\nb\nc\n" || !e2.is_empty() {
+            return Err("output small fuel differs");
         }
         Ok(())
     }

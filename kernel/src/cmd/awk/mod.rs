@@ -1200,7 +1200,7 @@ mod tests {
             ("{ OFS=\":\"; n=sub(\"[\",\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:2:[a1 b2]\n", "")),
             // B2: unary operators directly after $.
             ("{ x=3; print \"[\" $-1 \"]\", \"[\" $+1 \"]\", \"[\" $!0 \"]\", \"[\" $--x \"]\", x, \"[\" $-1+2 \"]\", \"[\" $$-1 \"]\"; $-1=\"z\"; print NF, \"[\" $0 \"]\" }", "a1 b2\n", (0, "[] [a1] [a1] [b2] 2 [2] [a1 b2]\n2 [a1 b2]\n", "")),
-            // B3a: astral surrogate-half rendering emits U+FFFD (V129).
+            // B3a: astral surrogate-half rendering emits U+FFFD (V131).
             ("BEGIN { n=split(\"a😀b\",a,\"\"); print n, length(a[2]), a[2]==\"\u{fffd}\", a[3]==\"\u{fffd}\", substr(\"a😀b\",2,1)==\"\u{fffd}\" }", "", (0, "4 1 1 1 1\n", "")),
             // Round 2: ^ inside the $ operand, gensub \n and \t, final sigma, negative field write-back.
             ("{ x=2; print $+2^2, $!0^2, $x^2, $(2)^2, $++x^2, $2^3^0, $x++^2, $+2*2, $-1+2, x; $+2^2=\"z\"; $2^2++; print }", "a b c d e\n", (0, "d a d d d b 0 2 2 2\na 1 c 1 e\n", "")),
