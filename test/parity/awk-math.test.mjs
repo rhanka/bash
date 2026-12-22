@@ -12,7 +12,7 @@ const casesDir = path("../cases/awk-math");
 const EXCLUSIONS = {
   divergences: {
     "S-L14a-1": "typed AWK runtime limit stops execution with exit 126; the halted shell leaves no `?` env slot",
-    "V143": "pre-existing format_awk_printf strips trailing zeros from %g/%G exponential form (matching GNU awk printf)",
+    "V143": "pre-existing format_awk_printf strips trailing fractional zeros from %G exponential form only; the %g/OFMT exponent trailing-zero drop is an oracle upstream-defect (see V143)",
   },
   cases: {
     "awk-math/02-sprintf-fmt": "V143: step 0 %G exponential trailing zeros",
@@ -37,6 +37,11 @@ test("02-sprintf-fmt matches except V143 %G trailing zeros", async () => {
   assert.deepEqual(r.result.steps.slice(1), snap.steps.slice(1));
   assert.equal(r.result.steps[0].exitCode, 0);
   assert.equal(r.result.steps[0].stdout, "[3.141590][%F][3.141590e+0][1.234500E+3][1234.5][1.234E-5]\n");
+});
+test("V143 %g exponent trailing zeros are an oracle upstream-defect; ours matches C", async () => {
+  const r = await runCase(sentropic, { steps: [{ script: "awk 'BEGIN{print sprintf(\"%g\",1e10), sprintf(\"%g\",1e-300), int(1e300)}'" }] });
+  assert.equal(r.outcome, "ok");
+  assert.equal(r.result.steps[0].stdout, "1e+10 1e-300 1e+300\n");
 });
 test("03-sprintf-edge matches stdout/stderr/exitCode across all steps", async () => {
   const entry = cases.find((c) => c.id === "awk-math/03-sprintf-edge");
