@@ -3,7 +3,7 @@ use super::super::super::query::{Args, Program};
 use super::super::super::value::{Value, Values};
 use super::super::{Eval, Meter, QueryFail};
 use super::{arg_at, Builtin};
-use crate::num::{acos_f64, asin_f64, atan2_f64, atan_f64, cbrt_f64, cos_f64, cosh_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_floor, f64_round, f64_trunc, ldexp_f64, ln_f64, log10_f64, log2_f64, log1p_f64, logb_f64, pow_f64, sin_f64, sinh_f64, sqrt_f64, tan_f64, tanh_f64};
+use crate::num::{acos_f64, asin_f64, atan2_f64, atan_f64, cbrt_f64, cos_f64, cosh_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_floor, f64_round, f64_trunc, fdim_f64, fmax_f64, fmin_f64, hypot_f64, ldexp_f64, ln_f64, log10_f64, log2_f64, log1p_f64, logb_f64, pow_f64, remainder_f64, sign_f64, sin_f64, sinh_f64, sqrt_f64, tan_f64, tanh_f64};
 
 fn log_val(n: f64) -> f64 {
     if n.is_nan() || n < 0.0 { f64::NAN }
@@ -81,6 +81,8 @@ impl Eval {
         let input = self.current.input;
         match b {
             Atan2 => return self.atan2_op(args, prog),
+            Hypot | Copysign | Fmax | Fmin | Fdim | Remainder | Drem | Scalbln =>
+                return self.bin_op(b, args, prog, values, meter),
             Modf => {
                 let v = match input { Value::Num(n) => modf_val(values, n, meter)?, _ => Value::Null };
                 self.emit(v)
@@ -167,5 +169,32 @@ impl Eval {
             _ => Value::Null,
         };
         self.emit(out)
+    }
+
+    /// Binary input-plus-argument math: a non-number input emits `null` without evaluating the argument (oracle order); otherwise the argument is `to_num`-coerced.
+    #[inline(never)]
+    fn bin_op(&mut self, b: Builtin, args: Args, prog: &Program, values: &mut Values, meter: &mut Meter)
+        -> Result<(), QueryFail> {
+        use Builtin::*;
+        let input = self.current.input;
+        if self.current.phase == 0 {
+            if !matches!(input, Value::Num(_)) { return self.emit(Value::Null); }
+            let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
+            return self.spawn(node, input);
+        }
+        let Value::Num(x) = input else { return self.emit(Value::Null) };
+        let Some(arg) = self.last(0) else { return self.emit(Value::Null) };
+        let y = self.to_num(values, arg, meter)?;
+        let out = match b {
+            Hypot => hypot_f64(x, y),
+            Copysign => x.abs() * sign_f64(y),
+            Fmax => fmax_f64(x, y),
+            Fmin => fmin_f64(x, y),
+            Fdim => fdim_f64(x, y),
+            Remainder | Drem => remainder_f64(x, y),
+            Scalbln => x * ldexp_f64(1.0, y),
+            _ => x,
+        };
+        self.emit(Value::Num(out))
     }
 }

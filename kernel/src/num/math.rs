@@ -489,6 +489,51 @@ pub(crate) fn tanh_f64(x: f64) -> f64 {
     q.0 + q.1
 }
 
+/// JS `Math.sign`: `1`, `-1`, the preserved signed zero, or NaN.
+pub(crate) fn sign_f64(x: f64) -> f64 {
+    if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else if x == 0.0 { x } else { f64::NAN }
+}
+
+/// Overflow-safe `hypot` (an infinite operand wins over NaN, as in JS `Math.hypot`).
+pub(crate) fn hypot_f64(x: f64, y: f64) -> f64 {
+    if x.is_infinite() || y.is_infinite() { return f64::INFINITY; }
+    if x.is_nan() || y.is_nan() { return f64::NAN; }
+    let (ax, ay) = (x.abs(), y.abs());
+    let m = if ax >= ay { ax } else { ay };
+    if m == 0.0 { return 0.0; }
+    let r = (if ax >= ay { ay } else { ax }) / m;
+    m * sqrt_f64(1.0 + r * r)
+}
+
+/// JS `Math.max` (NaN propagates; `max(-0, +0)` is `+0`).
+pub(crate) fn fmax_f64(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return f64::NAN; }
+    if x > y { return x; }
+    if y > x { return y; }
+    if x == 0.0 && y == 0.0 && x.is_sign_negative() && y.is_sign_negative() { return -0.0; }
+    if x == 0.0 && y == 0.0 { return 0.0; }
+    x
+}
+
+/// JS `Math.min` (NaN propagates; `min(-0, +0)` is `-0`).
+pub(crate) fn fmin_f64(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return f64::NAN; }
+    if x < y { return x; }
+    if y < x { return y; }
+    if x == 0.0 && y == 0.0 && (x.is_sign_negative() || y.is_sign_negative()) { return -0.0; }
+    if x == 0.0 && y == 0.0 { return 0.0; }
+    x
+}
+
+/// `fdim` as `max(x - y, 0)` (NaN propagates).
+pub(crate) fn fdim_f64(x: f64, y: f64) -> f64 {
+    let d = x - y;
+    if d.is_nan() || d > 0.0 { d } else { 0.0 }
+}
+
+/// The oracle `remainder`/`drem` formula in plain doubles: `x - round(x / y) * y` with `Math.round`.
+pub(crate) fn remainder_f64(x: f64, y: f64) -> f64 { x - f64_round(x / y) * y }
+
 /// Correctly rounded IEEE-754 `f64` square root without `libm`.
 pub(crate) fn sqrt_f64(x: f64) -> f64 {
     if x.is_nan() || x < 0.0 { return f64::NAN; }
