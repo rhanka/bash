@@ -740,6 +740,37 @@ impl GrepFrame {
         Ok(())
     }
 
+    /// Pushes a directory frame for `walk_cur_read` / `walk_cur_display` over its unsorted entries.
+    fn push_frame(&mut self, mut entries: KVec<(KBytes, Kind)>, b: &Budget) -> Result<(), Fail> {
+        let (start, len) = (self.walk_names.len(), entries.len());
+        while let Some((n, k)) = entries.pop() {
+            self.walk_names.try_push(n)?;
+            self.walk_kinds.try_push(kind_to_u8(k))?;
+        }
+        let r = core::mem::replace(&mut self.walk_cur_read, KBytes::new_in(b));
+        let d = core::mem::replace(&mut self.walk_cur_display, KBytes::new_in(b));
+        self.walk_read_stk.try_push(r)?;
+        self.walk_disp_stk.try_push(d)?;
+        self.walk_meta.try_extend_from_slice(&[start, len, len / 2, SIFT_NONE, usize::from(self.walk_cur_linked)])?;
+        Ok(())
+    }
+
+    /// One bounded step over the top frame's heap. 0: sift work is left; 1: the frame was empty
+    /// and is popped; 2: its smallest entry is now last in `walk_names` and `walk_kinds`.
+    #[inline(never)]
+    fn heap_min(&mut self) -> Result<u8, Fail> {
+        if !heap_step(&mut self.walk_names, &mut self.walk_kinds, &mut self.walk_meta)? { return Ok(0); }
+        let base = self.walk_meta.len().checked_sub(META_STRIDE).ok_or(Fail::Work)?;
+        let [start, len, _, sift, _] = self.walk_meta.as_mut_slice().get_mut(base..).ok_or(Fail::Work)? else { return Err(Fail::Work); };
+        if *len == 0 { self.walk_meta.truncate(base); self.walk_read_stk.pop(); self.walk_disp_stk.pop(); return Ok(1); }
+        *len -= 1;
+        if *len > 0 { *sift = 0; }
+        let (first, last) = (*start, *start + *len);
+        self.walk_names.as_mut_slice().swap(first, last);
+        self.walk_kinds.as_mut_slice().swap(first, last);
+        Ok(2)
+    }
+
     fn push_pattern(&mut self, ctx: &CmdCtx<'_>, pat: KBytes, max_arr: u64) -> Result<(), Fail> {
         self.patterns.try_push(pat)?;
         if self.patterns.len() as u64 > max_arr {
@@ -856,17 +887,8 @@ impl GrepFrame {
                                     _ => {}
                                 }
                             }
-                            (3, Ok(VfsReply::Entries(mut entries))) => {
-                                let (start, len) = (self.walk_names.len(), entries.len());
-                                while let Some((n, k)) = entries.pop() {
-                                    self.walk_names.try_push(n)?;
-                                    self.walk_kinds.try_push(kind_to_u8(k))?;
-                                }
-                                let r = core::mem::replace(&mut self.walk_cur_read, KBytes::new_in(&b));
-                                let d = core::mem::replace(&mut self.walk_cur_display, KBytes::new_in(&b));
-                                self.walk_read_stk.try_push(r)?;
-                                self.walk_disp_stk.try_push(d)?;
-                                self.walk_meta.try_extend_from_slice(&[start, len, len / 2, SIFT_NONE, usize::from(self.walk_cur_linked)])?;
+                            (3, Ok(VfsReply::Entries(entries))) => {
+                                self.push_frame(entries, &b)?;
                             }
                             _ => {}
                         }
@@ -910,18 +932,10 @@ impl GrepFrame {
                     self.walk_stage = 1;
                 }
                 4 => {
-                    let Some(base) = self.walk_meta.len().checked_sub(META_STRIDE) else { self.walk_stage = 0; continue; };
-                    if !heap_step(&mut self.walk_names, &mut self.walk_kinds, &mut self.walk_meta)? { return Ok(Some(CmdPoll::Yield)); }
-                    let [start, len, _, sift, linked_p] = self.walk_meta.as_mut_slice().get_mut(base..).ok_or(Fail::Work)? else { return Err(Fail::Work); };
-                    let (start, prev_len, linked_p) = (*start, *len, *linked_p != 0);
-                    if prev_len == 0 { self.walk_meta.truncate(base); self.walk_read_stk.pop(); self.walk_disp_stk.pop(); continue; }
-                    *len = prev_len - 1;
-                    if prev_len > 1 { *sift = 0; }
-                    let (Some(ln), Some(lk)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
-                    let (name, ktag) = if prev_len == 1 { (ln, lk) } else {
-                        let (tn, tk) = (self.walk_names.as_mut_slice().get_mut(start).ok_or(Fail::Work)?, self.walk_kinds.as_mut_slice().get_mut(start).ok_or(Fail::Work)?);
-                        (core::mem::replace(tn, ln), core::mem::replace(tk, lk))
-                    };
+                    if self.walk_meta.is_empty() { self.walk_stage = 0; continue; }
+                    match self.heap_min()? { 0 => return Ok(Some(CmdPoll::Yield)), 1 => continue, _ => {} }
+                    let linked_p = self.walk_meta.last().is_some_and(|&v| v != 0);
+                    let (Some(name), Some(ktag)) = (self.walk_names.pop(), self.walk_kinds.pop()) else { return Err(Fail::Work); };
                     self.walk_count(ctx)?;
                     self.glob_tick(ctx)?;
                     let (rp, dp) = (self.walk_read_stk.last().ok_or(Fail::Work)?, self.walk_disp_stk.last().ok_or(Fail::Work)?);
