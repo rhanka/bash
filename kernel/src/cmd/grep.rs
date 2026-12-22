@@ -701,12 +701,14 @@ impl GrepFrame {
         self.count_walk_file(ctx)
     }
 
-    /// The name pattern of the operand being expanded: the last component, or the text after `**`.
+    /// The name pattern of the operand being expanded: the last component, or the text
+    /// between the first `**` and the next one.
     fn exp_pattern(&self, b: &Budget) -> Result<KBytes, Fail> {
         let op = self.operands.get(self.walk_root).ok_or(Fail::Work)?.as_slice();
         let pat = match find_bytes(op, 0, b"**") {
             Some(pos) => {
                 let rest = op.get(pos + 2..).unwrap_or(b"");
+                let rest = rest.get(..find_bytes(rest, 0, b"**").unwrap_or(rest.len())).unwrap_or(b"");
                 rest.strip_prefix(b"/").unwrap_or(rest)
             }
             None => op.rsplit(|&c| c == b'/').next().unwrap_or(b""),
@@ -2034,6 +2036,23 @@ mod tests {
             ("grep -rl --include='[!a]' foo g", b"", 0, "g/!\ng/a\n", ""),
             ("grep -rl --include='a\\*b' foo g", b"", 1, "", ""),
             ("grep -rl --exclude='[!a]' foo g", b"", 0, "g/a*b\ng/b\n", ""),
+        ])
+    }
+
+    #[test]
+    fn file_pattern_second_globstar() -> Result<(), String> {
+        let files = ["/w/test", "/w/test1.txt", "/w/a", "/w/ab", "/w/s/a", "/w/s/b.x", "/w/s/yy"].map(|p| (p.as_bytes(), b"foo\n".as_slice()));
+        let sh = make_tree(&[b"/w/s"], &files, &[])?;
+        check_cases(&sh, &[
+            ("grep -l foo '**/test**'", b"", 0, "test\n", ""),
+            ("grep -l foo '**/a**b'", b"", 0, "a\ns/a\n", ""),
+            ("grep -l foo '**/*.x**/y'", b"", 0, "s/b.x\n", ""),
+            ("grep -l foo '**/a***'", b"", 0, "a\ns/a\n", ""),
+            ("grep -l foo '***a'", b"", 0, "a\ns/a\n", ""),
+            ("grep -l foo 's/**/a**b**c'", b"", 0, "s/a\n", ""),
+            ("grep -l foo '**/***'", b"", 1, "", ""),
+            ("grep -l foo '****'", b"", 1, "", ""),
+            ("grep -l foo '**/a/**'", b"", 1, "", ""),
         ])
     }
 
