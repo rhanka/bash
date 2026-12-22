@@ -3,7 +3,7 @@ use super::super::super::query::{Args, Program};
 use super::super::super::value::{Value, Values};
 use super::super::{Eval, Meter, QueryFail};
 use super::{arg_at, Builtin};
-use crate::num::{f64_floor, ldexp_f64, ln_f64, log2_f64, pow_f64, sqrt_f64};
+use crate::num::{f64_ceil, f64_floor, f64_round, f64_trunc, ldexp_f64, ln_f64, log2_f64, pow_f64, sqrt_f64};
 
 fn log_val(n: f64) -> f64 {
     if n.is_nan() || n < 0.0 { f64::NAN }
@@ -28,6 +28,27 @@ fn frexp_val(values: &mut Values, x: f64, meter: &mut Meter) -> Result<Value, Qu
     Ok(Value::Array(out))
 }
 
+fn apply_unary(b: Builtin, n: f64) -> f64 {
+    use Builtin::*;
+    match b {
+        Abs | Fabs => n.abs(),
+        Ceil => f64_ceil(n),
+        Round | Nearbyint => f64_round(n),
+        Trunc => f64_trunc(n),
+        _ => n,
+    }
+}
+
+fn modf_val(values: &mut Values, x: f64, meter: &mut Meter) -> Result<Value, QueryFail> {
+    let out = values.try_array()?;
+    let t = f64_trunc(x);
+    meter.member(true, 0)?;
+    values.try_push(out, Value::Num(x - t))?;
+    meter.member(true, 1)?;
+    values.try_push(out, Value::Num(t))?;
+    Ok(Value::Array(out))
+}
+
 fn significand_val(x: f64) -> f64 {
     if !x.is_finite() || x == 0.0 { return f64::NAN; }
     let e = f64_floor(log2_f64(x.abs()));
@@ -35,6 +56,22 @@ fn significand_val(x: f64) -> f64 {
 }
 
 impl Eval {
+    /// Extra math builtins (slice 7): unary input-only functions never evaluate their arguments.
+    #[inline(never)]
+    pub(super) fn dispatch_mathx(&mut self, b: Builtin, args: Args, prog: &Program,
+        values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
+        use Builtin::*;
+        let _ = (args, prog);
+        let input = self.current.input;
+        match b {
+            Modf => {
+                let v = match input { Value::Num(n) => modf_val(values, n, meter)?, _ => Value::Null };
+                self.emit(v)
+            }
+            _ => self.emit(match input { Value::Num(n) => Value::Num(apply_unary(b, n)), _ => Value::Null }),
+        }
+    }
+
     #[inline(never)]
     pub(super) fn dispatch_pr4(&mut self, b: Builtin, args: Args, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {

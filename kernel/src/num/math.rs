@@ -58,6 +58,22 @@ fn dd_ln(x: f64) -> (f64, f64) {
 
 pub(crate) fn ln_f64(x: f64) -> f64 { dd_ln(x).0 }
 
+/// `no_std` ceiling toward `+Infinity` (preserves `-0`, infinities, and NaN).
+pub(crate) fn f64_ceil(x: f64) -> f64 {
+    if !x.is_finite() { return x; }
+    let t = f64_trunc(x);
+    if x > t { t + 1.0 } else { t }
+}
+
+/// `no_std` `Math.round`: nearest integer, halves toward `+Infinity`, and a `-0` result for negative inputs that round to zero.
+pub(crate) fn f64_round(x: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 { return x; }
+    let t = f64_trunc(x);
+    let f = x - t;
+    let r = if f >= 0.5 { t + 1.0 } else if f < -0.5 { t - 1.0 } else { t };
+    if r == 0.0 { f64::from_bits(x.to_bits() & (1u64 << 63)) } else { r }
+}
+
 fn dd_exp(t: (f64, f64)) -> f64 {
     if t.0 > 709.782_712_893_384_1 { return f64::INFINITY; }
     if t.0 < -745.133_219_101_941_3 { return 0.0; }
