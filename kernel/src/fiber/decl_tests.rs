@@ -377,7 +377,17 @@ fn declare_p_trailing_option_words() -> Result<(), String> {
     check("x=1; declare -p x -r; echo s:$?", 0, "declare -- x=\"1\"\ns:0\n", "")?;
     check("x=1; declare -p x --; echo s:$?", 0, "declare -- x=\"1\"\ns:0\n", "")?;
     check("x=1; declare -p x -z; echo s:$?", 0, "s:2\n", "bash: typeset: -z: invalid option\n")?;
-    check("declare -p -- -i; echo s:$?", 0, "s:1\n", "bash: declare: -i: not found\n")
+    check("declare -p -- -i; echo s:$?", 0, "s:1\n", "bash: declare: -i: not found\n")?;
+    // Words after `--` are operand names; `-f`/`-F` switch the listing mode; `-1` is
+    // an invalid option. The dynamic-command forms pin the expanded dispatch path.
+    check("x=1; declare -p -- x -i; echo s:$?", 0, "declare -- x=\"1\"\ns:1\n", "bash: declare: -i: not found\n")?;
+    check("x=1; declare -p x -- -i; echo s:$?", 0, "declare -- x=\"1\"\ns:1\n", "bash: declare: -i: not found\n")?;
+    check("x=1; declare -p x -f; echo s:$?", 0, "s:1\n", "")?;
+    check("x=1; declare -p x -F; echo s:$?", 0, "s:1\n", "")?;
+    check("f(){ :; }; declare -f f -F; echo s:$?", 0, "f\ns:0\n", "")?;
+    check("x=1; declare -p x -1; echo s:$?", 0, "s:2\n", "bash: typeset: -1: invalid option\n")?;
+    check("d=declare; x=1; $d -p -- x -i; echo s:$?", 0, "declare -- x=\"1\"\ns:1\n", "bash: declare: -i: not found\n")?;
+    check("d=declare; x=1; $d -p x -1; echo s:$?", 0, "s:2\n", "bash: typeset: -1: invalid option\n")
 }
 
 #[test]

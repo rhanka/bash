@@ -61,11 +61,13 @@ pub(super) struct DeclFlags {
     pub(super) seen: u8,
     /// First invalid option char as `(plus, char)` (declare/typeset).
     pub(super) err: Option<(bool, u8)>,
+    /// A leading `--` was consumed: later words are operands, not options.
+    pub(super) after_dd: bool,
 }
 
 impl DeclFlags {
     fn blank() -> Self {
-        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, print: false, func: false, func_names: false, seen: 0, err: None }
+        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, print: false, func: false, func_names: false, seen: 0, err: None, after_dd: false }
     }
 
     /// Listing mode: 3 (`-F`) over 2 (`-f`) over 1 (`-p`); 0 assigns.
@@ -98,6 +100,7 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
         match kind {
             DeclKind::Declare | DeclKind::Typeset => {
                 if arg == b"--" {
+                    flags.after_dd = true;
                     i += 1;
                     break;
                 }
@@ -187,17 +190,6 @@ fn decl_quote(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
         }
     }
     Ok(out.try_push(b'\'')?)
-}
-
-/// True for a trailing option word of a listing (`-i`, `-r`, `--`): flag-shaped operands
-/// after the first are options the oracle ignores, not variable names.
-pub(super) fn is_trailing_flag(op: &[u8]) -> bool {
-    op == b"--" || (op.len() >= 2 && matches!(op[0], b'-' | b'+') && op[1..].iter().all(|b| b.is_ascii_alphabetic()))
-}
-
-/// The first invalid option of a trailing flag word, under the leading-word rules.
-pub(super) fn flag_word_err(op: &[u8]) -> Option<(bool, u8)> {
-    parse_flag_words(DeclKind::Declare, &[op]).0.err
 }
 
 fn valid_ref_target(s: &[u8]) -> bool {
@@ -837,7 +829,7 @@ impl Fiber {
 
     /// `declare -p`/`-f`/`-F` with already-expanded operands (empty: the full listing).
     pub(super) fn exec_print(&mut self, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
-        let mode = flags.print_mode();
+        let mut mode = flags.print_mode();
         if operands.is_empty() {
             match mode {
                 3 => {
@@ -858,20 +850,39 @@ impl Fiber {
             self.last_exit = 0;
             return Ok(());
         }
+        // Trailing option words still parse as options (`declare -p x -i` ignores `-i`,
+        // `-f`/`-F` switch the mode, an invalid letter aborts before printing), until a
+        // `--` word: words after it are operand names.
+        let mut after_dd = flags.after_dd;
         for op in operands.iter().skip(1) {
-            if is_trailing_flag(op.as_slice()) {
-                if let Some((plus, c)) = flag_word_err(op.as_slice()) {
+            let op = op.as_slice();
+            if !after_dd && op == b"--" {
+                after_dd = true;
+            } else if !after_dd && is_flag_word(op) {
+                let tf = parse_flag_words(DeclKind::Declare, &[op]).0;
+                if let Some((plus, c)) = tf.err {
                     let sign = if plus { b'+' } else { b'-' };
                     self.diag(&[b"typeset: ", [sign, c].as_slice(), b": invalid option"], 2)?;
                     return Ok(());
                 }
+                if tf.func_names {
+                    mode = 3;
+                } else if tf.func && mode < 3 {
+                    mode = 2;
+                }
             }
         }
         let mut sticky = 0;
+        let mut after_dd = flags.after_dd;
         for (idx, op) in operands.iter().enumerate() {
-            // Trailing option words (`declare -p x -i`) are ignored by the oracle.
-            if idx > 0 && is_trailing_flag(op.as_slice()) {
-                continue;
+            if idx > 0 && !after_dd {
+                if op.as_slice() == b"--" {
+                    after_dd = true;
+                    continue;
+                }
+                if is_flag_word(op.as_slice()) {
+                    continue;
+                }
             }
             self.last_exit = 0;
             if self.print_operand(mode, op.as_slice())? {
