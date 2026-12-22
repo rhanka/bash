@@ -118,7 +118,9 @@ fn expm1_dd(t: (f64, f64)) -> (f64, f64) {
     if t.0.is_nan() { return (f64::NAN, 0.0); }
     if t.0 == f64::INFINITY { return (f64::INFINITY, 0.0); }
     if t.0 == f64::NEG_INFINITY { return (-1.0, 0.0); }
-    dd_add(dd_exp_dd(t), (-1.0, 0.0))
+    let e = dd_exp_dd(t);
+    if e.0.is_infinite() { return e; }
+    dd_add(e, (-1.0, 0.0))
 }
 
 /// `no_std` `expm1` via the double-double exponential (accurate for tiny arguments).
@@ -134,6 +136,7 @@ pub(crate) fn log1p_f64(x: f64) -> f64 {
     if x == -1.0 { return f64::NEG_INFINITY; }
     if x.is_infinite() { return f64::INFINITY; }
     if x == 0.0 { return x; }
+    if x.abs() < INV_POW54 { return x; }
     if x.abs() <= 0.5 {
         let t = dd_div((x, 0.0), dd_add((2.0, 0.0), (x, 0.0)));
         let u = dd_mul(t, t);
@@ -220,16 +223,22 @@ pub(crate) fn exp2_f64(x: f64) -> f64 {
 }
 
 /// `no_std` cube root: `pow` seed plus two double-double Newton steps.
+/// Huge inputs are scaled by `2^-3k` first so the iteration stays near 1 (no overflow beside `f64::MAX`).
 pub(crate) fn cbrt_f64(x: f64) -> f64 {
     if x.is_nan() { return f64::NAN; }
     if x == 0.0 || x.is_infinite() { return x; }
-    let ax = x.abs();
+    let ax0 = x.abs();
+    let (ax, k) = if ax0 > 1.0e300 {
+        let e = (((ax0.to_bits() >> 52) & 0x7ff) as i32) - 1023;
+        let k = e.div_euclid(3);
+        (ldexp_f64(ax0, -(3.0 * k as f64)), k)
+    } else { (ax0, 0) };
     let mut y = (pow_f64(ax, 1.0 / 3.0), 0.0);
     for _ in 0..2 {
         let q = dd_div((ax, 0.0), dd_mul(y, y));
         y = dd_div_f(dd_add(dd_mul((2.0, 0.0), y), q), 3.0);
     }
-    let r = y.0 + y.1;
+    let r = ldexp_f64(y.0 + y.1, k as f64);
     if x < 0.0 { -r } else { r }
 }
 
@@ -295,7 +304,7 @@ fn atan_dd(x: (f64, f64)) -> (f64, f64) {
 /// `no_std` `atan` via the double-double core above.
 pub(crate) fn atan_f64(x: f64) -> f64 {
     if x.is_nan() { return f64::NAN; }
-    if x.is_infinite() {
+    if x.is_infinite() || x.abs() > 1.0e300 {
         return if x > 0.0 { core::f64::consts::FRAC_PI_2 } else { -core::f64::consts::FRAC_PI_2 };
     }
     if x == 0.0 { return x; }
@@ -327,7 +336,11 @@ pub(crate) fn atan2_f64(y: f64, x: f64) -> f64 {
         if x > 0.0 { return if y.is_sign_negative() { -0.0 } else { 0.0 }; }
         return if y.is_sign_negative() { -core::f64::consts::PI } else { core::f64::consts::PI };
     }
-    let (ax, ay) = (x.abs(), y.abs());
+    let (mut ax, mut ay) = (x.abs(), y.abs());
+    if ax > 1.0e300 || ay > 1.0e300 {
+        let s = f64::from_bits(511 << 52);
+        ax *= s; ay *= s;
+    }
     let a = if ay <= ax {
         atan_dd(dd_div((ay, 0.0), (ax, 0.0)))
     } else {
