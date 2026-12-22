@@ -1141,7 +1141,7 @@ mod tests {
         eq("BEGIN { print close(\"x\"), close() }", &caps, (0, "0 0\n", ""))?;
         eq("BEGIN { n = 0; print close(n++), fflush(n++), n }", &caps, (0, "0 0 0\n", ""))?;
         eq("function length(x) { return 99 } BEGIN { print \"[\" length(\"abc\") \"]\" }", &caps, (0, "[3]\n", ""))?;
-        eq("function sprintf(f) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%d\", 42) \"]\" }", &caps, (2, "", "awk: function 'sprintf()' is not implemented\n"))?;
+        eq("function sprintf(f) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%d\", 42) \"]\" }", &caps, (0, "[42]\n", ""))?;
         eq("function g(a) { f(a) } function f(b) { b[1] = \"X\" } BEGIN { g(z); print z[1] }", &caps, (0, "X\n", ""))?;
         eq("function f(a, b) { a[1] = \"A\"; print \"[\" b[1] \"]\" } BEGIN { f(1, 2) }", &caps, (0, "[]\n", ""))?;
         eq("function f(NR) { return NR } BEGIN { NR = 5; print f(9), NR }", &caps, (0, "5 5\n", ""))?;
@@ -1188,9 +1188,21 @@ mod tests {
             ("BEGIN { s=\"a1b2c3\"; print gensub(/[0-9]/,\"X\",\"g\",s),s,gensub(/[0-9]/,\"X\",2,s),gensub(/[0-9]/,\"X\",0,s),gensub(/[0-9]/,\"X\",-1,s),gensub(/([a-z])([0-9])/,\"\\\\2:\\\\1:\\\\0:&\",\"g\",s) }", "", (0, "aXbXcX a1b2c3 a1bXc3 aXb2c3 a1b2c3 1:a:a1:a12:b:b2:b23:c:c3:c3\n", "")),
             ("function r() { return \"Z\" } { print $1, sub(/a/, r(), $0), $0 }", "ab\n", (0, "ab 1 Zb\n", "")),
             ("BEGIN { n=sub(/^/,\"X\",u); print n,\"[\" u \"]\" }", "", (0, "1 [X]\n", "")),
-            ("BEGIN { print int(3.9) }", "", (2, "", "awk: function 'int()' is not implemented\n")),
-            ("BEGIN { print sqrt(16) }", "", (2, "", "awk: function 'sqrt()' is not implemented\n")),
-            ("BEGIN { print sprintf(\"%d\", 1) }", "", (2, "", "awk: function 'sprintf()' is not implemented\n")),
+            ("BEGIN { print int(3.9), int(-3.9), int(\"42.7abc\"), int() }", "", (0, "3 -4 42 0\n", "")),
+            ("BEGIN { print sqrt(16), sqrt(0), sqrt(-1), sqrt() }", "", (0, "4 0 0 0\n", "")),
+            ("BEGIN { print sprintf(\"%d|%i|%o|%x|%X|%c|%s|%%\",42,-7,8,255,255,65,\"hi\") }", "", (0, "42|-7|10|ff|FF|A|hi|%\n", "")),
+            ("BEGIN { print sprintf(\"[%*d][%.*f][%2$s-%1$03d]\",5,7,2,3.14159), sprintf(\"[%s]\",sprintf(\"%04d\",42)) }", "", (0, "[    7][3.14][7-005] [0042]\n", "")),
+            ("BEGIN { print sprintf(\"%d,%d,%d,%d,%d,%d,%d\",1,2,3,4,5,6,7), sprintf() }", "", (0, "1,2,3,4,5,6,7 \n", "")),
+            ("BEGIN { print exp(0), sprintf(\"%.6f\", exp(1)), exp(-1000), exp(1000), exp() }", "", (0, "1 2.718282 0 Infinity 1\n", "")),
+            ("BEGIN { print log(1), sprintf(\"%.6f\", log(exp(1))), log(0), log(-1), log() }", "", (0, "0 1.000000 -Infinity 0 0\n", "")),
+            ("BEGIN { print sin(0), cos(0), sprintf(\"%.6f %.6f\", sin(1), cos(1)), sin(), cos() }", "", (0, "0 1 0.841471 0.540302 0 0\n", "")),
+            ("BEGIN { print sin(1e9), cos(1e9), sin(8389905), cos(8389905), sin(1e12), cos(1e12), sin(1e15), cos(1e15), sin(2^53), cos(2^53) }", "", (0, "0.545843 0.837887 -0.79847 0.602034 -0.611239 0.791446 0.858273 -0.513194 -0.848926 -0.528512\n", "")),
+            ("BEGIN { print sin(1e16), cos(1e16), sin(1e18), cos(1e18), sin(1e22), cos(1e22), sin(1e50), cos(1e50), sin(1e300), cos(1e300), sin(1.7976931348623157e308), cos(1.7976931348623157e308), sin(-1e12), cos(-1e300), (sin(1e18)>=-1 && sin(1e18)<=1) }", "", (0, "0.779688 -0.626168 -0.992969 0.118372 -0.852201 0.523215 -0.4805 0.876995 -0.817882 -0.575386 0.00496195 -0.999988 0.611239 -0.575386 1\n", "")),
+            ("BEGIN { m=-1*0; print (atan2(srand(m),-1) < 0) }", "", (0, "1\n", "")),
+            ("BEGIN { print sprintf(\"%.6f %.6f %.6f\", atan2(0,1), atan2(1,0), atan2(0,-1)), atan2() }", "", (0, "0.000000 1.570796 3.141593 0\n", "")),
+            ("BEGIN { a=srand(42); r1=rand(); r2=rand(); b=srand(42); r3=rand(); r4=rand(); print a,b,(r1==r3),(r2==r4),(r1>=0&&r1<1),(r2!=r1) }", "", (0, "42 42 1 1 1 1\n", "")),
+            ("BEGIN { a=srand(1); b=srand(2); c=srand(); print a,b,(c!=b) }", "", (0, "1 2 1\n", "")),
+            ("BEGIN { print sprintf(\"%.101f\", 1) }", "", (126, "", "awk: printf floating-point precision limit exceeded (100 digits)\n")),
             // B1: sub/gsub on field >= 1 writes back even on 0 matches when regex is valid.
             ("{ n=sub(/[0-9]/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0 5 [a1 b2   ]\n", "")),
             ("{ n=gsub(/[0-9]/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0 5 [a1 b2   ]\n", "")),
@@ -1209,11 +1221,6 @@ mod tests {
             ("{ OFS=\"-\"; n=sub(/^/,\"X\",$(-0.5)); print n,$0; $0=\"a   b\"; n=gsub(/q/,\"X\",$-1); print n,NF,$0; $0=\"a   b\"; n=sub(/q/,\"X\",$0.5); print n,$0 }", "a   b\n", (0, "1-a-b\n0-2-a-b\n0-a   b\n", "")),
             ("BEGIN { print index(\"aabaabaac\",\"aabaac\"), split(\"aabaabaacxaabaac\",q,\"aabaac\"), q[1], q[2], split(\"aaa\",q,\"aa\"), q[2] }", "", (0, "4 3 aab x 2 a\n", "")),
         ])?;
-        for fn_name in ["exp", "log", "sin", "cos", "atan2", "rand", "srand"] {
-            let src = format!("BEGIN {{ print {fn_name}(1) }}");
-            let want = format!("awk: function '{fn_name}()' is not implemented\n");
-            eq(&src, &caps, (2, "", &want))?;
-        }
         // Pool stays bounded across repeated string builtin calls.
         let budget = Budget::root(crate::mem::LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
         let src = b"BEGIN { s=\"a1b2\"; for(i=0;i<500;i++) { t=tolower(toupper(substr(gensub(/[0-9]/,\"X\",\"g\",s),1,4))); n=split(t,a,\"\"); m=match(t,/x/); } print n,m }";
