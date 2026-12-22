@@ -125,8 +125,8 @@ fn run_math(st: &mut State, prog: &super::Program, bid: u8, pcount: u16, av: &[V
     match bid {
         B_INT => if x.is_finite() { crate::num::f64_floor(x) } else { x },
         B_SQRT => if pcount == 0 { 0.0 } else { sqrt_f64(x) },
-        B_EXP => if x.is_nan() { f64::NAN } else { super::exp_f64(x) },
-        B_LOG => if pcount == 0 { 0.0 } else if x < 0.0 || x.is_nan() { f64::NAN } else if x == 0.0 { f64::NEG_INFINITY } else if x.is_infinite() { f64::INFINITY } else { super::ln_f64(x) },
+        B_EXP => if x.is_nan() { f64::NAN } else { crate::num::exp_f64(x) },
+        B_LOG => if pcount == 0 { 0.0 } else if x < 0.0 || x.is_nan() { f64::NAN } else if x == 0.0 { f64::NEG_INFINITY } else if x.is_infinite() { f64::INFINITY } else { crate::num::ln_f64(x) },
         B_SIN => if pcount == 0 { 0.0 } else { sincos_f64(x, false) },
         B_COS => if pcount == 0 { 0.0 } else { sincos_f64(x, true) },
         B_ATAN2 => if pcount == 0 { 0.0 } else { atan2_f64(x, if pcount >= 2 { to_num(st, prog, a1) } else { 0.0 }) },
