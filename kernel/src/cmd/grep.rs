@@ -1583,7 +1583,7 @@ impl GrepFrame {
 mod tests {
     use super::*;
     use crate::fiber::{ExecResult, Fiber, HostReq, Opts, Status, Step};
-    use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, Op, Vfs};
+    use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, HostKind, Op, Vfs};
     use crate::mem::{KRc, LimitId};
     use crate::shell::{Config, Shell, G_HOST_FS};
 
@@ -2013,6 +2013,56 @@ mod tests {
             ("grep -rl --include='a\\*b' foo g", b"", 1, "", ""),
             ("grep -rl --exclude='[!a]' foo g", b"", 0, "g/a*b\ng/b\n", ""),
         ])
+    }
+
+    /// A host listing in creation order `z y x ... a`, then `foo` as the content of every file.
+    struct ZaReply(bool);
+    impl<'a> BatchList<'a, BatchResult<'a>> for ZaReply {
+        fn len(&self) -> usize { 1 }
+        fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+            (i == 0).then_some(Ok(if self.0 { BatchOk::Entries(self) } else { BatchOk::Data(b"foo\n") }))
+        }
+    }
+    impl<'a> BatchList<'a, (&'a [u8], HostKind)> for ZaReply {
+        fn len(&self) -> usize { 26 }
+        fn at(&'a self, i: usize) -> Option<(&'a [u8], HostKind)> {
+            b"zyxwvutsrqponmlkjihgfedcba".get(i..i + 1).map(|n| (n, HostKind::File))
+        }
+    }
+
+    #[test]
+    fn file_pattern_sort_order_and_yield() -> Result<(), String> {
+        let want: String = ('a'..='z').map(|c| format!("/m/{c}\n")).collect();
+        for script in ["grep -l foo '/m/*'", "grep -l foo '/m/**/*'"] {
+            let sh = make_shell(&[], &[], Some(b"/m"));
+            let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).map_err(|_| "spawn")?;
+            let (mut step, mut listed, mut reads, mut sorting) = (f.run(1), 0, 0, 0);
+            let exit = loop {
+                step = match step {
+                    Step::Done(r) => break r.exit,
+                    Step::OutOfFuel => { if listed == 1 && reads == 0 { sorting += 1; } f.run(1) }
+                    Step::Host { epoch, req: HostReq::FsBatch { ops, .. } } => {
+                        let dir = matches!(ops.as_slice(), [BatchOp::ReadDir(_)]);
+                        if dir { listed += 1; } else { reads += 1; }
+                        f.resume(epoch, Outcome::Fs(&ZaReply(dir))).map_err(|_| "resume")?
+                    }
+                    Step::Host { .. } => return Err(format!("{script}: host request")),
+                };
+            };
+            let out = drain(&mut f, false);
+            // One unit of fuel is 16 turns of the poll loop. Taking 26 sorted entries needs at most
+            // 2 slices; a heap that also spends one turn per sort step needs more than 5.
+            if (exit, listed, reads) != (0, 1, 26) || out != want.as_bytes() || sorting < 6 {
+                return Err(format!("{script}: {exit} {listed} {reads} {sorting} {:?}", String::from_utf8_lossy(&out)));
+            }
+        }
+        // UTF-16 order differs from the byte order of the in-memory listing here.
+        let names = ["z", "\u{e9}", "\u{1f600}", "\u{e000}", "\u{fb01}", "\u{ff21}", "\u{fffd}"];
+        let paths: std::vec::Vec<String> = names.iter().map(|n| format!("/w/u/{n}")).collect();
+        let files: std::vec::Vec<(&[u8], &[u8])> = paths.iter().map(|p| (p.as_bytes(), b"foo\n".as_slice())).collect();
+        let want: String = names.iter().map(|n| format!("u/{n}\n")).collect();
+        let sh = make_tree(&[b"/w/u"], &files, &[])?;
+        check_cases(&sh, &["grep -rl foo u", "grep -l foo 'u/*'", "grep -l foo '**/*'"].map(|c| (c, b"".as_slice(), 0, want.as_str(), "")))
     }
 
     fn make_tree_lim(dirs: &[&[u8]], files: &[(&[u8], &[u8])], overrides: &[(&str, u64)]) -> Result<KRc<Shell>, &'static str> {
