@@ -68,9 +68,10 @@ function buildCore(c, def) {
 /** Runs the pinned wasm-opt on a core module in place, before the snapshot is captured, so the image
  * matches the shipped code. The result must validate within the declared feature set: the optimizer
  * never introduces a proposal the input did not use. The flags come from tools/components.json:
- * `--no-inline=*` runs first because Binaryen inlining folds the cold arms outlined with
+ * `--no-inline=*` precedes `-Oz` because Binaryen inlining folds the cold arms outlined with
  * `#[inline(never)]` back into hot functions, which V8 then compiles lazily on the first exec (+3 ms M1
- * measured with plain `-Oz`, see plan/reports/GATE_L2.md). */
+ * measured with plain `-Oz`, see plan/reports/GATE_L2.md). ABORT_PASSES come before both, so their inlining
+ * ignores `--no-inline=*`; the size caps `-aimfs/-fimfs/-ocimfs 1` alone keep the cold arms outlined there. */
 function optimizeCore(c, def, core) {
   const opt = core + ".opt", stubbed = core + ".stub";
   try {

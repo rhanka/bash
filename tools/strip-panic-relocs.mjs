@@ -5,8 +5,16 @@
 // panic helpers trap at entry. Input: a core linked with "--emit-relocs" (sections linking, reloc.CODE and
 // reloc.DATA). Nothing here looks at the shape or the text of the data.
 //
-// Invariant: a data byte is zeroed only if no execution can read it, proven on the linked module, before
-// Binaryen runs and drops the relocations.
+// Contract: a data byte is zeroed only if no use that the linked module makes visible can reach it. The visible
+// uses are the relocations, the i32 constants and memory offsets, the global initializers and, in the final
+// module, every 4-byte window of the data. Rules 1 to 5 run on the linked module, before Binaryen drops the
+// relocations; the audit described after them runs on the final module.
+// This is not a proof about every address that code can compute. It assumes what Rust and LLVM require of a
+// valid pointer: a read of a data symbol uses an address derived from that symbol, not a walk out of a neighbour
+// or a number that never held the address. An address computed at run time from such numbers (an integer in
+// linear memory plus a constant, a host argument, an i64 constant) is seen by neither barrier. Excluding it would
+// take a value analysis of every load, memory contents included. A mutable global hides an address from constant
+// folding in the same way, so every one but __stack_pointer is refused; rustc keeps "static mut" in memory.
 //  1. Helpers. A function is stubbed only if every symbol naming it matches HELPER_RE and its body cannot
 //     return: no result, no return, no branch to the function label, last instruction unreachable.
 //  2. Dead operand. A stub never reads its parameters. The expressions right before a direct call to a stub
@@ -24,8 +32,10 @@
 //  5. A symbol that shares a byte with a live symbol is live (a string that the linker or LLVM merged into
 //     another one stays whole). Zeroed bytes = bytes of the symbols that are still not live.
 // Binaryen then drops the dead operands. As a second barrier, any address of the zeroed set that still
-// appears as a constant, a memory offset, a global or an aligned data word in the final module becomes a root
-// and the step runs again, so the shipped module holds no address of a zeroed byte.
+// appears as an i32 constant, a memory offset, a global initializer or a data word at any byte offset in the
+// final module becomes a root and the step runs again, so the shipped module holds no address of a zeroed byte
+// in these forms. A hit does not mean that rules 1 to 5 were wrong: Binaryen folds "&table + 112 + index", with a
+// negative index, into the address just past a live table, which is where a dead symbol can start.
 // Every missing, malformed, stale or unsupported input throws: there is no fallback.
 import { demangle } from "./wasm-sections.mjs";
 
@@ -44,7 +54,9 @@ export const HELPER_RE = new RegExp("^(?:core::panicking::.+|(?:" + [
   "alloc::alloc::handle_alloc_error",
 ].join("|") + ")$)");
 
-// Passes to run on the stubbed module before the usual ones: every call site loses its operands.
+// Passes to run on the stubbed module before the usual ones: every call site loses its operands. wasm-opt applies
+// its options in order, so this inlining runs before the "--no-inline=*" of tools/components.json takes effect.
+// Only the size caps of 1 keep it to the stubs and away from the cold arms that must stay outlined.
 export const ABORT_PASSES = ["--inlining", "-aimfs", "1", "-fimfs", "1", "-ocimfs", "1", "--vacuum", "--dce"];
 
 const fail = (msg) => { throw new Error("strip-panic-relocs: " + msg); };
@@ -138,7 +150,7 @@ function constExpr(r) {
 
 function parse(buf) {
   if (buf.length < 8 || buf.readUInt32LE(0) !== 0x6d736100 || buf.readUInt32LE(4) !== 1) fail("not a core module");
-  const m = { buf, sections: [], params: [], results: [], imports: 0, typeOf: [], globals: [], roots: new Set(), bodies: [], data: [], custom: new Map() };
+  const m = { buf, sections: [], params: [], results: [], imports: 0, typeOf: [], globals: [], mutable: [], roots: new Set(), bodies: [], data: [], custom: new Map() };
   const top = new Reader(buf, 8, buf.length);
   while (top.p < top.e) {
     const start = top.p, id = top.u8(), size = top.uleb(), at = top.p;
@@ -162,7 +174,7 @@ function parse(buf) {
       m.typeOf.push(r.uleb()); m.imports++;
     });
     else if (id === 3) each(() => m.typeOf.push(r.uleb()));
-    else if (id === 6) each(() => { r.u8(); r.u8(); m.globals.push(constExpr(r)); });
+    else if (id === 6) each((i) => { r.u8(); if (r.u8() !== 0) m.mutable.push(i); m.globals.push(constExpr(r)); });
     else if (id === 7) each(() => { r.str(); const kind = r.u8(), i = r.uleb(); if (kind === 0) m.roots.add(i); });
     else if (id === 8) { m.roots.add(r.uleb()); r.done("start section"); }
     else if (id === 9) each(() => {
@@ -250,11 +262,17 @@ function parseRelocs(m, symbols, name, id) {
     if (type === 6) continue;
     const sym = symbols[index];
     if (!ALLOWED[name][type].includes(sym?.kind)) fail(name + " relocation type " + type + " refers to symbol kind " + sym?.kind);
-    if (address && !sym.layout) {
-      if (sym.va === undefined) fail("undefined data symbol " + sym.name);
-      // The linked value must match: this rejects stale sections and wrong symbol addresses.
+    if (address) {
       const v = new Reader(m.buf, at, target.end);
       const got = type === 5 ? (v.skip(4), m.buf.readUInt32LE(at)) : type === 3 ? v.uleb() : v.sleb() >>> 0;
+      if (sym.layout) {
+        // A layout symbol names no data object, so nothing would keep the bytes that such an address designates.
+        if (m.data.some((s) => got >= s.va && got < s.va + s.size)) fail("layout symbol " + sym.name + " is used as a data address");
+        out.push({ type, at, sym });
+        continue;
+      }
+      if (sym.va === undefined) fail("undefined data symbol " + sym.name);
+      // The linked value must match: this rejects stale sections and wrong symbol addresses.
       // (A type 11 value is relative to __memory_base, which is 0 here or this check fails.)
       if (got !== (sym.va + addend) >>> 0) fail(name + " is stale: " + sym.name + " is not the linked address");
       sym.referenced = true;
@@ -329,6 +347,8 @@ function deadUses(m, code, stubs) {
 export function analyze(buf, { extraRoots = [] } = {}) {
   const m = parse(buf), symbols = parseLinking(m);
   const codeRelocs = parseRelocs(m, symbols, "reloc.CODE", 10), dataRelocs = parseRelocs(m, symbols, "reloc.DATA", 11);
+  // See the contract: an address computed from a mutable global is invisible to the rules and to the audit.
+  for (const i of m.mutable) if (!symbols.some((y) => y.kind === 2 && y.index === i && y.name === "__stack_pointer")) fail("unsupported mutable global " + i);
   const names = new Map();
   for (const y of symbols) if (y.kind === 0 && y.name) names.set(y.index, [...(names.get(y.index) ?? []), demangle(y.name)]);
 
@@ -362,6 +382,8 @@ export function analyze(buf, { extraRoots = [] } = {}) {
         else if (!rel && v >= lo && v < hi) f.bare.push(v);
       } else if (rel && isAddress(rel.type)) fail("address relocation on opcode 0x" + op.toString(16));
       if (rel?.type === 7 && rel.sym.kind === 1) f.live.push(rel.sym);
+      // lld synthesizes the __wasm_* functions (__wasm_call_ctors) and emits no relocation for their calls. The
+      // callee above comes from the linked immediate, so it stays reachable; only this staleness check is skipped.
       if (op === 0x10 && rel?.type !== 0 && names.get(k + m.imports)?.[0]?.startsWith("__wasm_") !== true) fail("call without a relocation");
       sites.delete(imm);
     }
@@ -456,12 +478,20 @@ export function stubHelpers({ module: m, stubs }) {
   return Buffer.concat(parts);
 }
 
-/** Addresses inside the ranges that a constant, a memory offset, a global or a data word still holds. */
+/** Addresses inside the ranges (sorted) that an i32 constant, a memory offset, a global or a data word still holds. */
 export function survivingAddresses(buf, ranges) {
   const m = parse(buf), hits = new Set();
-  const check = (v) => { if (v !== null && ranges.some(([a, b]) => v >= a && v < b)) hits.add(v); };
+  if (!ranges.length) return [];
+  const min = ranges[0][0], max = ranges.at(-1)[1];
+  const check = (v) => { if (v !== null && v >= min && v < max && ranges.some(([a, b]) => v >= a && v < b)) hits.add(v); };
   m.globals.forEach(check);
-  for (const s of m.data) for (let va = Math.ceil(s.va / 4) * 4; va + 4 <= s.va + s.size; va += 4) check(buf.readUInt32LE(s.at + va - s.va));
+  // Every byte offset of the memory image: a pointer can be unaligned, and Binaryen trims the zero bytes at the
+  // edges of a segment, so its first or last bytes can be missing from the segment.
+  if (m.data.length) {
+    const from = m.data[0].va - 3, image = Buffer.alloc(m.data.at(-1).va + m.data.at(-1).size + 3 - from);
+    for (const s of m.data) buf.copy(image, s.va - from, s.at, s.at + s.size);
+    for (let i = 0; i + 4 <= image.length; i++) check(image.readUInt32LE(i));
+  }
   for (const f of m.bodies) for (const { op, v } of decode(buf, f.at, f.end)) if (op === 0x41 || (op >= 0x28 && op <= 0x3e)) check(v);
   return [...hits].sort((a, b) => a - b);
 }

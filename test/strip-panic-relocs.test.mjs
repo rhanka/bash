@@ -18,44 +18,51 @@ const section = (id, bytes) => [id, ...leb(bytes.length), ...bytes];
 const custom = (name, bytes) => section(0, [...str(name), ...bytes]);
 const legacy = (path) => "_ZN" + path.split("::").map((p) => p.length + p).join("") + "17h0123456789abcdefE";
 
-const CONST = 0x41, CALL = 0x10, GET = 0x20, SET = 0x21, TEE = 0x22, END = 0x0b, UNREACHABLE = 0x00, DROP = 0x1a, LOAD8 = 0x2d, ADD = 0x6a;
+const CONST = 0x41, CALL = 0x10, GET = 0x20, SET = 0x21, TEE = 0x22, END = 0x0b, UNREACHABLE = 0x00, GLOBAL = 0x23, DROP = 0x1a, LOAD8 = 0x2d, ADD = 0x6a;
 const addr = (sym, type = 4) => [CONST, { type, sym }];
 const call = (sym) => [CALL, { type: 0, sym }];
 const PANIC = legacy("core::panicking::panic");
-const TYPES = [[0, 0], [1, 0], [2, 0], [0, 1], [2, 1]]; // [params, results], all i32
+const TYPES = [[0, 0], [1, 0], [2, 0], [0, 1], [2, 1], [1, 1]]; // [params, results], all i32
 
-/** funcs: { name, type, code, locals, exported }; symbols: [name, offset, size]; relocs: [offset, symbol]. */
-function link({ funcs, bytes, symbols, relocs = [], tamper = {} }) {
+/** funcs: { name, type, code, locals, exported }; symbols: [name, offset, size]; relocs: [offset, symbol];
+ * globals: { name, mut, init }; elements: the functions of the table, from index 1. */
+function link({ funcs, bytes, symbols, relocs = [], globals = [], elements = [], tamper = {} }) {
   const data = Buffer.from(bytes), dataAt = new Map(symbols.map(([n, o]) => [n, BASE + o]));
-  const all = [...funcs.map((f) => f.name), ...symbols.map(([n]) => n)];
+  const named = globals.filter((g) => g.name);
+  const all = [...funcs.map((f) => f.name), ...symbols.map(([n]) => n), ...named.map((g) => g.name)];
   const codeRelocs = [], code = [...leb(funcs.length)];
   for (const f of funcs) {
     const body = f.locals ? [1, ...leb(f.locals), 0x7f] : [0], marks = [];
     for (const x of [...f.code.flat(Infinity), END]) {
       if (typeof x === "number") { body.push(x); continue; }
       marks.push([body.length, x]);
-      body.push(...pad5(x.type === 0 ? funcs.findIndex((g) => g.name === x.sym) : dataAt.get(x.sym)));
+      body.push(...pad5(x.value ?? (x.type === 0 ? funcs.findIndex((g) => g.name === x.sym) : dataAt.get(x.sym))));
     }
     const size = leb(body.length);
-    for (const [at, x] of marks) codeRelocs.push([x.type, ...leb(code.length + size.length + at), ...leb(all.indexOf(x.sym)), ...(x.type === 0 ? [] : [0])]);
+    for (const [at, x] of marks) codeRelocs.push([x.type, ...leb(code.length + size.length + at), ...leb(all.indexOf(x.sym)), ...([3, 4, 11].includes(x.type) ? [0] : [])]);
     code.push(...size, ...body);
   }
   const head = [...leb(1), 0x00, CONST, 0x80, 0x08, END, ...leb(data.length)];
   const dataRelocs = relocs.map(([off, sym]) => { data.writeUInt32LE(dataAt.get(sym), off); return [5, ...leb(head.length + off), ...leb(all.indexOf(sym)), 0]; });
+  const codeAt = 4 + (globals.length ? 1 : 0) + (elements.length ? 2 : 0); // index of the code section
   const table = vec([
     ...funcs.map((f, i) => [0, 0, ...leb(i), ...str(f.name)]),
     ...symbols.map(([n, o, size]) => [1, 0, ...str(n), 0, ...leb(o), ...leb(size)]),
+    ...named.map((g) => [2, 0, ...leb(globals.indexOf(g)), ...str(g.name)]),
   ]);
   const parts = {
     type: section(1, vec(TYPES.map(([p, r]) => [0x60, ...vec(Array(p).fill([0x7f])), ...vec(Array(r).fill([0x7f]))]))),
     function: section(3, vec(funcs.map((f) => [f.type]))),
+    table: elements.length ? section(4, [1, 0x70, 0, ...leb(elements.length + 1)]) : [],
     memory: section(5, [1, 0, 1]),
+    global: globals.length ? section(6, vec(globals.map((g) => [0x7f, g.mut ? 1 : 0, CONST, ...pad5(g.init), END]))) : [],
     export: section(7, vec([[...str("memory"), 2, 0], ...funcs.flatMap((f, i) => (f.exported ? [[...str(f.exported), 0, i]] : []))])),
+    element: elements.length ? section(9, [1, 0, CONST, 1, END, ...vec(elements.map((n) => [funcs.findIndex((f) => f.name === n)]))]) : [],
     code: section(10, code),
     data: section(11, [...head, ...data]),
     linking: custom("linking", [2, 8, ...leb(table.length), ...table]),
-    relocCode: custom("reloc.CODE", [4, ...vec(codeRelocs)]),
-    relocData: custom("reloc.DATA", [5, ...vec(dataRelocs)]),
+    relocCode: custom("reloc.CODE", [codeAt, ...vec(codeRelocs)]),
+    relocData: custom("reloc.DATA", [codeAt + 1, ...vec(dataRelocs)]),
     name: custom("name", []),
     ...tamper,
   };
@@ -196,6 +203,82 @@ test("the audit also reads the data words", () => {
   assert.deepEqual([stats.keptByAudit, stats.bytes.zeroed], [[BASE + 8], 0]);
 });
 
+test("B2: the audit reads unaligned data words", () => {
+  // A live symbol holds, at offset 2 and without a relocation, a pointer to the dead Location.
+  const raw = Buffer.concat([bytes(), Buffer.alloc(8)]), symbols = [...SYMBOLS, ["holder", 32, 8]];
+  raw.writeUInt32LE(BASE + 8, 34);
+  const p = { ...program(user([addr("holder"), LOAD8, 0, 0])), bytes: raw, symbols };
+  assert.deepEqual(analyze(link(p)).ranges, DEAD);
+  for (const optimize of [dropOperands, pinnedBinaryen]) {
+    const { stats } = stripPanicData(link(p), optimize);
+    assert.deepEqual([stats.keptByAudit, stats.bytes.zeroed], [[BASE + 8], 0]);
+  }
+});
+
+test("B2: the audit reads a data word whose zero bytes were trimmed from the segment", () => {
+  const raw = bytes(), symbols = [...SYMBOLS.slice(0, 3), ["table", 28, 2]];
+  raw.writeUInt32LE(BASE + 8, 28);
+  const wasm = link({ ...program({ symbols, relocs: [[8, "path"]] }), bytes: raw.subarray(0, 30) });
+  assert.deepEqual(survivingAddresses(wasm, [[BASE + 8, BASE + 24]]), [BASE + 8]);
+  // Leading bytes: 0x00040000 at BASE - 2 shows only its last two bytes, 04 00, in the segment.
+  const lead = link({ ...program({ symbols: [], relocs: [], funcs: [] }), funcs: [], bytes: Buffer.from([4, 0]) });
+  assert.deepEqual(survivingAddresses(lead, [[0x40000, 0x40010]]), [0x40000]);
+});
+
+test("B1: a folded bound of a live table is not a use of the dead symbol next to it", () => {
+  // The shapes behind the kernel hits 1202092 (end of a table, negative index) and 1217360 (start - 8, then a
+  // pre-increment). The rules are right that the Location is dead; the audit keeps it because of the literal.
+  const at = (sym, offset) => ({ funcs: [{ name: "user", type: 5, exported: "user", code: [addr(sym), GET, 0, ADD, CONST, ...pad5(offset), ADD, LOAD8, 0, 0] }] });
+  for (const [sym, offset, hit, index, char] of [["path", 8, BASE + 8, -8, "s"], ["keep", -8, BASE + 16, 8, "k"]]) {
+    const wasm = link(program(at(sym, offset)));
+    assert.ok(analyze(wasm).ranges.some(([a, b]) => hit >= a && hit < b), sym);
+    const out = stripPanicData(wasm, pinnedBinaryen);
+    assert.deepEqual(out.stats.keptByAudit, [hit]);
+    assert.equal(new WebAssembly.Instance(new WebAssembly.Module(out.wasm)).exports.user(index), char.charCodeAt(0));
+  }
+});
+
+test("B1: an address computed from a mutable global is refused", () => {
+  // 500 + 536 is inside the dead Location, and neither number is a data address.
+  const p = program(user([GLOBAL, 0, CONST, ...pad5(536), ADD, LOAD8, 0, 0]));
+  for (const name of [undefined, "counter"]) {
+    assert.throws(() => stripPanicData(link({ ...p, globals: [{ name, mut: true, init: 500 }] }), pinnedBinaryen), /unsupported mutable global 0/);
+  }
+  assert.deepEqual(analyze(link({ ...program(), globals: [{ name: "__stack_pointer", mut: true, init: 512 }] })).ranges, DEAD);
+});
+
+test("B1, outside the contract: an address computed from an integer in memory is not seen", () => {
+  // Pins the documented limit, not a wanted result. If this fails because the bytes are kept, update the contract.
+  const raw = bytes();
+  raw.writeUInt32LE(500, 28);
+  const p = { ...program({ ...user([addr("table"), 0x28, 0, 0, CONST, ...pad5(536), ADD, LOAD8, 0, 0]), relocs: [[8, "path"]] }), bytes: raw };
+  const { wasm, stats } = stripPanicData(link(p), pinnedBinaryen);
+  assert.deepEqual([stats.keptByAudit, stats.bytes.zeroed], [[], 24]);
+  assert.equal(new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports.user(), 0); // 8 before the step
+});
+
+test("position independent relocations: address (11), GOT entry (7), table index (12)", () => {
+  assert.deepEqual(ranges(user([CONST, 0, addr("loc", 11), ADD, LOAD8, 0, 0])), []);
+  assert.throws(() => ranges(user([CONST, { type: 11, sym: "loc", value: BASE + 9 }, LOAD8, 0, 0])), /is stale/);
+  // The relocation keeps the symbol whatever the initializer says, and the initializer is a root by itself.
+  const got = (init, code) => analyze(link({ ...program(user(code)), globals: [{ init }] })).ranges;
+  assert.deepEqual(got(0, [GLOBAL, { type: 7, sym: "loc", value: 0 }, LOAD8, 0, 0]), []);
+  assert.deepEqual(got(BASE + 8, [CONST, 0]), []);
+  assert.deepEqual(got(0, [CONST, 0]), DEAD);
+  // A function that only the table reaches keeps its data.
+  const indirect = { name: "indirect", type: 3, code: [addr("loc"), LOAD8, 0, 0] };
+  const pointer = { name: "user", type: 3, exported: "user", code: [CONST, { type: 12, sym: "indirect", value: 1 }] };
+  const table = (elements) => analyze(link({ ...program({ funcs: [indirect, pointer] }), elements })).ranges;
+  assert.deepEqual(table(["indirect"]), []);
+  assert.deepEqual(table(["read_keep"]), DEAD);
+});
+
+test("a layout symbol used as a data address fails closed", () => {
+  const at = (offset) => ranges({ ...user([addr("__data_end"), LOAD8, 0, 0]), symbols: [...SYMBOLS, ["__data_end", offset, 0]] });
+  assert.throws(() => at(8), /layout symbol __data_end is used as a data address/);
+  assert.deepEqual(at(32), DEAD);
+});
+
 test("linker sections never reach the output", () => {
   const out = stubHelpers(analyze(link(program({ tamper: { extra: custom("component-type:x", [1]) } })))).toString("latin1");
   for (const name of ["linking", "reloc.", "name"]) assert.ok(!out.includes(name), name);
@@ -204,12 +287,7 @@ test("linker sections never reach the output", () => {
 });
 
 test("with the pinned Binaryen the zeroed module still runs", () => {
-  const dir = scratch("strip-panic"), input = join(dir, "in.wasm"), output = join(dir, "out.wasm");
-  const { wasm, stats } = stripPanicData(link(program()), (w) => {
-    writeFileSync(input, w);
-    execFileSync(toolBin("binaryen"), ["--mvp-features", ...ABORT_PASSES, "-Oz", input, "-o", output]);
-    return readFileSync(output);
-  });
+  const { wasm, stats } = stripPanicData(link(program()), pinnedBinaryen);
   assert.equal(stats.bytes.zeroed, 24);
   assert.deepEqual(survivingAddresses(wasm, DEAD), []);
   const { exports } = new WebAssembly.Instance(new WebAssembly.Module(wasm));
@@ -229,6 +307,12 @@ function dropOperands(wasm) {
   const out = Buffer.from(wasm), needle = Buffer.from([CONST, ...pad5(BASE + 8)]);
   for (let i; (i = out.indexOf(needle)) >= 0;) out.set([CONST, ...pad5(0)], i);
   return out;
+}
+function pinnedBinaryen(wasm) {
+  const dir = scratch("strip-panic"), input = join(dir, "in.wasm"), output = join(dir, "out.wasm");
+  writeFileSync(input, wasm);
+  execFileSync(toolBin("binaryen"), ["--mvp-features", "--enable-mutable-globals", ...ABORT_PASSES, "-Oz", input, "-o", output]);
+  return readFileSync(output);
 }
 /** The bytes of the only data segment. */
 function analyzeData(wasm) { return wasm.subarray(wasm.length - 32); }
