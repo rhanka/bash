@@ -340,7 +340,8 @@ Conventions:
   `01M7G4KVMH4GVS2JBBYNJ67841` (names), `01M7ZPBKPTT4KJEBYK1E19937M` (JS packages).
 - **Rationale.** TS consumers get everything from npm; wasmCloud deployments pull from OCI.
 - **Acceptance.** Pack/install each tarball alone offline and execute through both entries.
-  Compare component, loader-core and WIT hashes, including the local OCI payload input. At release
+  Compare loader-core and WIT hashes across both npm packages, and compare the component hash of
+  `@sentropic/bash-jco` against the local OCI payload input. At release
   verify the fetched OCI component layer's SHA-256 against `@sentropic/bash-jco` and its WIT against both
   npm payloads.
 - **Binds.** L0, L2b, L2c, L17a, release.
