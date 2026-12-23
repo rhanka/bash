@@ -10,7 +10,8 @@
 // Caps under test come from the PR budget; every value must equal the base or
 // be a ratchet lowering or an authorized raise. The named core wasm is rebuilt
 // here (base copy) from PR sources at the base budget's path, so a dummy wasm
-// in the PR tree is never used; --named is a test hook CI never passes.
+// in the PR tree is never used; --named and --base-named are test hooks CI never
+// passes. The base named core is built only for a fresh rules.<k> raise.
 // Simplified model: no growth over base for every budgeted node (PR gz <= base
 // gz on the same runner) except a node authorized by a Track decision consumed
 // in this same PR; a raise travels with the code that needs it as
@@ -20,8 +21,9 @@
 // A raise record whose decision the base raiseHistory already carries is
 // consumed: it is reported and ignored, never validated. A PR carries at most
 // ONE fresh record (a decision absent from the base history), it must raise a
-// node that also grew in the PR (PR gz > base gz: a raise travels with the code
-// that needs it), and it is the only entry a duplicate check sees. The ratchet
+// node that also grew in the PR (PR gz > base gz, or PR count > base count for a
+// rules.<k> ceiling: a raise travels with the code that needs it), and it is the
+// only entry a duplicate check sees. The ratchet
 // only reports suggested lower caps and never fails. Shipping an unbuilt family
 // flips it from unbuilt to built with its cap set to the measured gz exactly
 // (the allocation is spent, not kept), where a null base gz counts as a new
@@ -505,6 +507,19 @@ export function freshRaises(budget, base) {
   return normalizeRaise(budget).list.filter((r) => r.bad || !baseHist.has(r.decision));
 }
 
+// Growth of rule `k` between the base and the PR. `measures` is {pr, base}: the
+// PR counts by rule, and a function measuring one base count on demand (it may
+// build the base named core, so it runs only for a fresh rule raise). A count
+// missing on either side is reported as `missing` and never as growth.
+export function ruleGrowth(k, measures) {
+  const pr = measures?.pr?.[k];
+  if (!Number.isInteger(pr)) return { grown: false, missing: `no measured PR count of rules.${k}` };
+  let count, why = "";
+  try { count = measures.base(k); } catch (e) { why = ` (${e.message})`; }
+  if (!Number.isInteger(count)) return { grown: false, missing: `no measured base count of rules.${k}${why}` };
+  return { grown: pr > count, missing: null };
+}
+
 // Raise records (SZ §8.2): {decision, node, bytes}, validated only when they
 // are FRESH (decision absent from the base raiseHistory). A record whose
 // decision the base history already carries was consumed by the PR that merged
@@ -515,11 +530,12 @@ export function freshRaises(budget, base) {
 // a well-formed shape, the decision appended to the PR raiseHistory, the cap of
 // its node raised by exactly bytes, and a base owner decision naming the node
 // with the same bytes. A raise travels with its code: the raised node must also
-// grow in this PR (PR gz > base gz). rec.bytes then propagates up the budget
-// DAG, so every ancestor of the raised node may grow by at most rec.bytes and
+// grow in this PR (PR gz > base gz; a rules.<k> ceiling compares rule
+// counts, see ruleGrowth, and stays outside the byte DAG). rec.bytes then
+// propagates up the budget DAG, so every ancestor of the raised node may grow by at most rec.bytes and
 // its cap may rise at most that much, independent of which other caps moved or
 // of a ratchet lowering.
-export function checkRaise(budget, base, resolve, measured = null, baseRoot = null) {
+export function checkRaise(budget, base, resolve, measured = null, baseRoot = null, ruleMeasures = null) {
   const { list, problems: shapeProblems } = normalizeRaise(budget);
   if (!base) return { notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a", problems: shapeProblems, consumed: [], authorized: [], bytesById: new Map() };
   const problems = [...shapeProblems], consumed = [], authorized = [], bytesById = new Map();
@@ -554,15 +570,19 @@ export function checkRaise(budget, base, resolve, measured = null, baseRoot = nu
     }
     // The raise travels with the code that needs it: without a measured PR
     // build the node growth cannot be shown, so the gate fails closed.
-    const grown = measured && baseRoot
+    const isRule = rec.node.startsWith("rules.");
+    const rule = isRule ? ruleGrowth(rec.node.slice("rules.".length), ruleMeasures) : null;
+    const grown = isRule ? rule.grown : measured && baseRoot
       ? (measured.rows.find((x) => x.id === rec.node)?.gz ?? 0) > (evalBudget(base, baseRoot).rows.find((x) => x.id === rec.node)?.gz ?? 0)
       : false;
     if (!grown) {
-      problems.push({ fail: `${rec.node}: raise ${rec.decision} finds ${measured && baseRoot ? `no growth of ${rec.node} in this PR` : "no measured build to show growth"}; a raise travels with the code that needs it` });
+      const reason = rule?.missing ?? (isRule || (measured && baseRoot) ? `no growth of ${rec.node} in this PR` : "no measured build to show growth");
+      problems.push({ fail: `${rec.node}: raise ${rec.decision} finds ${reason}; a raise travels with the code that needs it` });
       continue;
     }
     if (!authorized.includes(rec.node)) authorized.push(rec.node);
-    bytesById.set(rec.node, rec.bytes);
+    // A rule ceiling is a count, not bytes: it never enters the byte allowances.
+    if (!isRule) bytesById.set(rec.node, rec.bytes);
   }
   for (const r of raised) {
     if (implied.has(r.id)) {
@@ -964,7 +984,7 @@ const opt = (name, dflt) => {
 const has = (name) => argv.includes(name);
 
 if (argv[0] === "--help") {
-  console.log("usage: node tools/size-gate.mjs --base-root dir [--pr-root dir] [--budget path] [--named path] [--allow-g0-bootstrap]");
+  console.log("usage: node tools/size-gate.mjs --base-root dir [--pr-root dir] [--budget path] [--named path] [--base-named path] [--allow-g0-bootstrap]");
   process.exit(0);
 }
 
@@ -1039,7 +1059,17 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   if (newRaises.length > 0 && !existsSync(join(baseDir, ".track", "events.jsonl"))) {
     fails.push(`raise: raises claimed but the base Track store is unreadable; failing closed`);
   }
-  const { problems: raiseProblems, notice, consumed, authorized, bytesById } = checkRaise(budget, base, resolveDecision, measured, baseDir);
+  // Base rule counts, measured only when a fresh rules.<k> raise asks for them.
+  let baseRules = null;
+  const ruleMeasures = {
+    pr: { ...rules, r4: panicSites },
+    base: (k) => {
+      if (k === "r4") return countPanicSites(join(baseDir, "kernel", "src"));
+      baseRules ??= ruleCounts(readRegular(opt("--base-named", null) ?? buildNamedCore(baseDir, base)), { maxBytes: base.rules?.r6?.maxBytes, exceptions: base.rules?.r6?.exceptions });
+      return baseRules[k];
+    },
+  };
+  const { problems: raiseProblems, notice, consumed, authorized, bytesById } = checkRaise(budget, base, resolveDecision, measured, baseDir, ruleMeasures);
   if (notice) console.log(`note: ${notice}`);
   for (const c of consumed) console.log(`note: raise ${c.decision} on ${c.node} (${c.bytes} B) is consumed (already in the base raise history); ignored`);
   if (newRaises.length > 0) {
