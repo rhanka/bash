@@ -1,6 +1,6 @@
 {
   "case": "l6a/01-declare-print-scalars",
-  "caseHash": "e2ba8dad8105f7434f0b0b3bc15c756bee6957a765e15ca2b490a42477a999ed",
+  "caseHash": "163f84ee7fc58e19b0c464395ba953b6ee055318175fa72bc3f97bd3a17b731c",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"

@@ -607,6 +607,12 @@ pub(super) struct Simple {
     dispatch_ready: bool,
     /// A `declare`-family operand failed: the status stays across later substitutions.
     decl_exit: i32,
+    /// Start index in `args` of the listing word being expanded (`usize::MAX`: none in flight).
+    print_base: usize,
+    /// Cumulative `args` offsets of the xtrace-pre-expanded assign operands,
+    /// relative to `print_base` (one per operand word; empty outside `set -x`).
+    op_offsets: KVec<usize>,
+
     /// Fields of the array-literal elements expanded so far (`Some`: holds a substitution).
     arr_vals: KVec<Option<KVec<KBytes>>>,
     pub(super) path: PathSearch,
@@ -1083,6 +1089,8 @@ impl Fiber {
                         last_arg: KBytes::new_in(&self.live),
                         dispatch_ready: false,
                         decl_exit: 0,
+                        print_base: usize::MAX,
+                        op_offsets: KVec::new_in(&self.live),
                         arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
@@ -2120,7 +2128,7 @@ impl Fiber {
         }
         if !s.alias_pending {
             if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
-                return self.simple_literal_assign(ast, builtin, scmd, s);
+                return self.simple_literal_assign(ast, program, builtin, scmd, s);
             }
         }
 
@@ -2276,15 +2284,15 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn simple_literal_assign(&mut self, ast: &Ast, builtin: &[u8], scmd: SimpleCmd, s: &mut Simple) -> Result<Option<Flow>, Fail> {
+    fn simple_literal_assign(&mut self, ast: &Ast, program: &Program, builtin: &[u8], scmd: SimpleCmd, s: &mut Simple) -> Result<Option<Flow>, Fail> {
         if !s.name_done {
             self.restore_after_command(s)?; s.name_done = true;
             if !scmd.redirs.is_empty() { self.vm.redir_req = Some((scmd.redirs, RedirPolicy::Scoped)); return Ok(None); }
         }
-        if self.opts.xtrace && !s.trace.done && !self.trace_assign_cmd(ast, builtin, &ast.word_lists[scmd.args.range()], s)? { return Ok(None); }
+        if self.opts.xtrace && !s.trace.done && !self.trace_assign_cmd(ast, program, builtin, &ast.word_lists[scmd.args.range()], s)? { return Ok(None); }
         if self.opts.posix && matches!(builtin, b"export" | b"readonly") { self.cancel_prefix_restore(); }
         self.start_builtin_io(builtin)?;
-        let done = self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s).inspect_err(|_| { self.finish_cmd_io(1); })?;
+        let done = self.exec_assign_builtin(ast, program, builtin, &ast.word_lists[scmd.args.range()], s).inspect_err(|_| { self.finish_cmd_io(1); })?;
         if !done { if self.finish_cmd_io(0) != 0 && s.decl_exit == 0 { s.decl_exit = 1; } return Ok(None); }
         self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(Flow::Next))
     }
@@ -2717,11 +2725,22 @@ impl Fiber {
                 if !self.local_prelude(&flags, start < args.len())? {
                     return Ok(Some(Flow::Next));
                 }
+                if start >= args.len() {
+                    if flags.unexport {
+                        self.last_exit = 0;
+                    } else {
+                        self.print_legacy_listing(name == b"readonly")?;
+                    }
+                    return Ok(Some(Flow::Next));
+                }
                 let mut failed = false;
                 for arg in &args[start..] {
                     self.last_exit = 0;
                     self.apply_declare_item(arg, &flags)?;
                     failed |= self.last_exit != 0;
+                    if flags.unexport && self.last_exit != 0 {
+                        break;
+                    }
                 }
                 i32::from(failed)
             }
@@ -2757,7 +2776,7 @@ impl Fiber {
     /// `declare`-family operands, expanded one at a time; `false` means an operand waits on a
     /// substitution (resumed at `s.arg_idx`).
     #[inline(never)]
-    fn exec_assign_builtin(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
+    fn exec_assign_builtin(&mut self, ast: &Ast, program: &Program, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
         if !s.dispatch_ready {
             s.dispatch_ready = true;
             if self.shell.coverage {
@@ -2794,8 +2813,16 @@ impl Fiber {
             if !self.local_prelude(&flags, i < words.len())? {
                 return Ok(true);
             }
+            if i >= words.len() {
+                if flags.unexport {
+                    self.last_exit = 0;
+                } else {
+                    self.print_legacy_listing(builtin == b"readonly")?;
+                }
+                return Ok(true);
+            }
             s.arg_idx = s.arg_idx.max(i);
-            return self.assign_operands(ast, words, s, AssignMode::Legacy(&flags));
+            return self.assign_operands(ast, program, words, s, AssignMode::Legacy(&flags));
         }
         let kind = decl::DeclKind::from_name(builtin).unwrap_or(decl::DeclKind::Declare);
         let mut flag_words: KVec<&[u8]> = KVec::new_in(&self.scratch);
@@ -2807,6 +2834,9 @@ impl Fiber {
             }
         }
         let (flags, consumed) = decl::parse_flag_words(kind, flag_words.as_slice());
+        if flags.err.is_some() && self.opts.xtrace && !s.trace.done && !self.trace_simple_cmd(s)? {
+            return Ok(false);
+        }
         if self.decl_precheck(kind, &flags, &mut s.decl_exit)? {
             return Ok(true);
         }
@@ -2818,19 +2848,144 @@ impl Fiber {
             }
             return Ok(true);
         }
-        self.assign_operands(ast, words, s, AssignMode::Decl(kind, &flags))
+        if flags.print_mode() != 0 {
+            return self.print_assign_operands(ast, program, words, s, &flags);
+        }
+        self.assign_operands(ast, program, words, s, AssignMode::Decl(kind, &flags))
+    }
+
+    /// Expands one word as ordinary fields into `s.args`; `false` waits on a substitution.
+    #[inline(never)]
+    pub(super) fn word_fields_job(&mut self, ast: &Ast, program: &Program, w: WordId, s: &mut Simple) -> Result<bool, Fail> {
+        if word_has_brace(ast, w) {
+            return self.brace_job(ast, w, &mut s.brace, &mut s.args);
+        }
+        if self.needs_mut(ast, w) {
+            return self.fields_src_job(ast, Src::Word(w), &mut s.ev, &mut s.args);
+        }
+        if s.arg.is_none() {
+            let (split, positional) = self.expander(program).splitting(w);
+            if split && !positional {
+                self.hit("bash:expansion:word_split")?;
+            }
+            s.arg = Some(Argument::new(&self.expander(program), w, split));
+        }
+        let arg_done = {
+            let arg = s.arg.as_mut().expect("argument expansion started");
+            arg.run(&self.expander(program), w, &mut s.delims, &mut s.args)?
+        };
+        if arg_done {
+            s.arg = None;
+        }
+        Ok(arg_done)
+    }
+
+    /// Runs the operand loop of a `-p`/`-f`/`-F` listing: operands expand like ordinary
+    /// argument words (brace expansion, field splitting, globbing) into `s.args`, then
+    /// print together; `false` means an operand waits on a substitution (resumed by the
+    /// caller at `s.arg_idx`). An all-empty expansion (`declare -p $e`) prints the full listing.
+    #[inline(never)]
+    fn print_assign_operands(&mut self, ast: &Ast, program: &Program, words: &[WordId], s: &mut Simple, flags: &decl::DeclFlags) -> Result<bool, Fail> {
+        if s.print_base == usize::MAX {
+            s.print_base = s.args.len();
+        }
+        while let Some(&w) = words.get(s.arg_idx) {
+            if !self.word_fields_job(ast, program, w, s)? {
+                return Ok(false);
+            }
+            s.arg_idx += 1;
+        }
+        let base = s.print_base;
+        if self.opts.xtrace && !s.trace.done && !self.trace_simple_cmd(s)? {
+            return Ok(false);
+        }
+        s.print_base = usize::MAX;
+        self.exec_print(flags, &s.args[base..])?;
+        s.args.truncate(base);
+        Ok(true)
+    }
+
+    /// Applies the already-expanded items in `s.args[lo..hi]` one by one (each
+    /// replaced with an empty buffer); `true` stops the operand loop.
+    #[inline(never)]
+    fn apply_arg_items(&mut self, s: &mut Simple, lo: usize, hi: usize, mode: AssignMode) -> Result<bool, Fail> {
+        let mut stop = false;
+        for idx in lo..hi {
+            let item = core::mem::replace(&mut s.args[idx], KBytes::new_in(&self.live));
+            self.last_exit = 0;
+            match mode {
+                AssignMode::Legacy(flags) => {
+                    self.apply_declare_item(&item, flags)?;
+                    if self.last_exit != 0 && s.decl_exit == 0 {
+                        s.decl_exit = 1;
+                    }
+                    if flags.unexport && self.last_exit != 0 {
+                        stop = true;
+                        break;
+                    }
+                }
+                AssignMode::Decl(kind, flags) => {
+                    if kind.is_declare() && item.as_slice() == b"--" {
+                        continue;
+                    }
+                    if self.apply_operand(kind, flags, item.as_slice())? {
+                        s.decl_exit = 1;
+                        stop = true;
+                        break;
+                    }
+                    if self.last_exit != 0 {
+                        s.decl_exit = self.last_exit;
+                    }
+                }
+            }
+        }
+        Ok(stop)
     }
 
     /// Runs the operand loop of an assignment builtin for either dispatch flavour
     /// (legacy `export`/`readonly` or the declaration kinds); `false` means an operand
     /// waits on a substitution (resumed by the caller at `s.arg_idx`).
     #[inline(never)]
-    fn assign_operands(&mut self, ast: &Ast, words: &[WordId], s: &mut Simple, mode: AssignMode) -> Result<bool, Fail> {
+    fn assign_operands(&mut self, ast: &Ast, program: &Program, words: &[WordId], s: &mut Simple, mode: AssignMode) -> Result<bool, Fail> {
         while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
             let suppress = matches!(mode, AssignMode::Decl(_, f) if f.suppress_array);
             let split = if suppress { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? };
             let Some((name, append, groups)) = split else {
+                // An operand with no assignment shape expands as ordinary fields
+                // (`export $e` vanishes, `$v` splits, `{x,y}=1` braces), each field
+                // then applied on its own. Assignment-shaped words stay scalar, so
+                // `export a=$v` never splits its right-hand side. Under `set -x`,
+                // `trace_assign_cmd` already expanded every operand once in that
+                // form and printed the trace line; apply from `s.args` by offset.
+                if !s.op_offsets.is_empty() {
+                    let ord = s.arg_idx - s.print_base;
+                    let lo = s.print_base + s.op_offsets[ord];
+                    let hi = s.op_offsets.get(ord + 1).map_or(s.args.len(), |o| s.print_base + o);
+                    let stop = self.apply_arg_items(s, lo, hi, mode)?;
+                    s.arg_idx += 1;
+                    if stop {
+                        break;
+                    }
+                    continue;
+                }
+                if !s.trace.done && !assign_shaped_word(ast, parts) {
+                    if s.print_base == usize::MAX {
+                        s.print_base = s.args.len();
+                    }
+                    if !self.word_fields_job(ast, program, w, s)? {
+                        return Ok(false);
+                    }
+                    let base = s.print_base;
+                    s.print_base = usize::MAX;
+                    let stop = self.apply_arg_items(s, base, s.args.len(), mode)?;
+                    s.args.truncate(base);
+                    s.arg_idx += 1;
+                    if stop {
+                        break;
+                    }
+                    continue;
+                }
                 let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
                 s.arg_idx += 1;
                 match mode {
@@ -2839,6 +2994,9 @@ impl Fiber {
                         self.apply_declare_item(&item, flags)?;
                         if self.last_exit != 0 && s.decl_exit == 0 {
                             s.decl_exit = 1;
+                        }
+                        if flags.unexport && self.last_exit != 0 {
+                            break;
                         }
                     }
                     AssignMode::Decl(kind, flags) => {
@@ -2950,6 +3108,9 @@ impl Fiber {
             if flags.is_local {
                 return self.diag(&[b"local: `", item, b"': not a valid identifier"], 1);
             }
+            if flags.is_export {
+                return self.diag(&[b"export: `", item, b"': not a valid identifier"], 1);
+            }
             return Ok(());
         }
         if let Some(t) = rhs.filter(|t| flags.set & VarAttrs::NAMEREF != 0 && !t.is_empty()) {
@@ -2979,9 +3140,9 @@ impl Fiber {
             self.arrays.ensure_indexed(lhs, &self.live)?;
         }
         let previous = self.env.get(lhs).map(|e| (bytes_in(&e.value, &self.live), e.exported));
-        let exported = self.opts.allexport
+        let exported = (self.opts.allexport && !flags.unexport)
             || self.arrays.has_attr(lhs, VarAttrs::EXPORTED)
-            || previous.as_ref().is_some_and(|p| p.1);
+            || (previous.as_ref().is_some_and(|p| p.1) && flags.clear & VarAttrs::EXPORTED == 0);
         let value = match (rhs, previous) {
             (Some(val), Some((prev, _))) if append => {
                 let mut buf = prev?;
@@ -2990,6 +3151,7 @@ impl Fiber {
             }
             (Some(val), _) => bytes_in(val, &self.live)?,
             (None, Some((prev, _))) if flags.set & VarAttrs::EXPORTED != 0 => prev?,
+            (None, Some((prev, _))) if flags.unexport => prev?,
             (None, None) if flags.set & VarAttrs::EXPORTED != 0 && !self.arrays.arrays.contains_key(lhs) => {
                 KBytes::new_in(&self.live)
             }
@@ -3840,6 +4002,29 @@ pub(super) fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
     }
 }
 
+/// True when any top-level unquoted literal part carries an assignment head
+/// (`name=`, `name+=`, `name[sub]=`): its right-hand side expands as one scalar,
+/// never split. Scanning every literal part keeps an expanded prefix scalar
+/// (`${p}_CMD=$v`); a lone `=` (`$n=$v`, `"a"=$v`) or a digit head (`${n}2=$v`)
+/// does not count.
+pub(super) fn assign_shaped_word(ast: &Ast, parts: &[WordPart]) -> bool {
+    parts
+        .iter()
+        .filter_map(|p| match p {
+            WordPart::Literal(s) => Some(ast.bytes(*s)),
+            _ => None,
+        })
+        .any(|fb| {
+            fb.iter().enumerate().any(|(eq, &c)| {
+                if c != b'=' {
+                    return false;
+                }
+                let lhs = fb[..eq].strip_suffix(b"+").unwrap_or(&fb[..eq]);
+                identifier(split_sub(lhs).map_or(lhs, |(base, _)| base))
+            })
+        })
+}
+
 /// Splits a builtin operand `name=(...)` / `name+=(...)` into its name, the append flag, and
 /// the element part groups (literal text splits on blanks).
 #[allow(clippy::type_complexity)]
@@ -3907,6 +4092,10 @@ struct DeclareFlags {
     local: bool,
     /// `local`: only `-n` and `-a` act; `-A` gives an indexed array, other flags are ignored.
     is_local: bool,
+    /// `export` (invalid operands are diagnosed; `readonly` rejects them silently).
+    is_export: bool,
+    /// `export -n`: un-export operands in place instead of marking them exported.
+    unexport: bool,
 }
 
 impl DeclareFlags {
@@ -3917,7 +4106,7 @@ impl DeclareFlags {
             _ => 0,
         };
         let local = in_function && matches!(builtin, b"local" | b"declare" | b"typeset");
-        Self { set, clear: 0, indexed: false, assoc: false, local, is_local: builtin == b"local" }
+        Self { set, clear: 0, indexed: false, assoc: false, local, is_local: builtin == b"local", is_export: builtin == b"export", unexport: false }
     }
 
     fn builtin(&self) -> &'static [u8] {
@@ -3931,6 +4120,14 @@ impl DeclareFlags {
         }
         let add = arg[0] == b'-';
         for &f in &arg[1..] {
+            if self.is_export && f == b'n' {
+                if add {
+                    self.set &= !VarAttrs::EXPORTED;
+                    self.clear |= VarAttrs::EXPORTED;
+                    self.unexport = true;
+                }
+                continue;
+            }
             let bit = match f {
                 b'a' | b'A' if self.is_local => {
                     self.indexed |= add;

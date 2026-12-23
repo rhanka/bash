@@ -284,9 +284,21 @@ impl Fiber {
         // `readonly`/`export` are `declare -r`/`declare -x`: the kind implies the attribute bit.
         if kind == D_READONLY { flags |= F_READONLY; }
         if kind == D_EXPORT { flags |= F_EXPORT; }
-        // `readonly`/`export` ignore a subscript operand.
+        // `readonly`/`export` ignore a subscript operand, except that `export`
+        // diagnoses it as not a valid identifier.
         if matches!(kind, D_READONLY | D_EXPORT) && base.len() != name.len() {
+            if kind == D_EXPORT {
+                self.diag(&[b"export: `", &name, b"': not a valid identifier"], 1)?;
+                (self.vm.bc.run.dfail, self.last_exit) = (true, 1);
+                return Ok(());
+            }
             self.last_exit = i32::from(self.vm.bc.run.dfail);
+            return Ok(());
+        }
+        // A valueless subscript operand of `declare`/`typeset` is not a valid identifier.
+        if kind == D_DECLARE && flags & F_VAL == 0 && base.len() != name.len() {
+            self.diag(&[b"typeset: `", &name, b"': not a valid identifier"], 1)?;
+            (self.vm.bc.run.dfail, self.last_exit) = (true, 1);
             return Ok(());
         }
         if kind == D_LOCAL {
@@ -368,6 +380,16 @@ impl Fiber {
         // `readonly -a`/`export -a` leave an empty indexed array beside a scalar.
         if kind != D_DECLARE && flags & F_INDEX != 0 && !self.arrays.arrays.contains_key(base) { self.arrays.ensure_indexed(base, &self.live)?; }
         self.last_exit = i32::from(self.vm.bc.run.dfail);
+        Ok(())
+    }
+
+    /// Appends the names of every bc2-defined function (for `declare -f`/`-F` listings).
+    pub(in crate::fiber) fn bc_fn_names(&self, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        for &(a, b, _, u) in self.vm.bc.fns.iter() {
+            if let Some(name) = self.bc_unit_slice(u, a, b) {
+                out.try_push(bytes_in(name, &self.live)?)?;
+            }
+        }
         Ok(())
     }
 

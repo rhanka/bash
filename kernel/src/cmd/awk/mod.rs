@@ -515,14 +515,48 @@ impl<'a> Parser<'a> {
     }
     /// The `$` operand: one bounded primary continuation, charged to the depth
     /// and stack guards before it is pushed (section 5.8).
-    fn field_operand(&mut self) -> PRes<u32> {
+    fn unary_expr(&mut self, k: lex::Kind, rhs: u32) -> PRes<u32> {
+        use lex::Kind::*;
+        match k {
+            Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs)),
+            Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs)),
+            Not => self.push_expr(Expr::Unary(UnOp::Not, rhs)),
+            _ => match self.lvalue(rhs) {
+                Some(lv) => self.push_expr(Expr::Inc(lv, k == Inc, false)),
+                None => {
+                    let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
+                    let inner = self.push_expr(Expr::Unary(u, rhs))?;
+                    self.push_expr(Expr::Unary(u, inner))
+                }
+            },
+        }
+    }
+    /// Includes `^` (`$2^2` is `$4`), whose exponent takes no unary operator.
+    fn field_operand(&mut self, unary: bool) -> PRes<u32> {
+        use lex::Kind::*;
         if self.rec >= 512 {
             self.set_fail(cmd_limit(self.budget, b"parser depth", self.caps.depth, "maxAwkParserDepth"));
             return Err(());
         }
         self.enter()?;
         self.rec += 1;
-        let res = self.parse_primary();
+        let k = self.cur.kind;
+        let res = if unary && matches!(k, Plus | Minus | Not | Inc | Dec) {
+            self.advance()?;
+            let rhs = self.field_operand(true)?;
+            self.unary_expr(k, rhs)
+        } else if !matches!(k, Number | Str | Name | Dollar | LParen | Other) {
+            let mut tok = self.cur; if k == Regex { tok.kind = Slash; }
+            self.diag(b"Unexpected token in field index: ", b"", b"", &tok); Err(())
+        } else {
+            let mut lhs = self.parse_primary()?;
+            if matches!(self.cur.kind, Caret | StarStar) {
+                self.advance()?;
+                let rhs = self.field_operand(false)?;
+                lhs = self.push_expr(Expr::Binary(BinOp::Pow, lhs, rhs))?;
+            }
+            Ok(lhs)
+        };
         self.rec -= 1;
         self.depth -= 1;
         res
@@ -533,19 +567,7 @@ impl<'a> Parser<'a> {
             let k = self.cur.kind;
             self.advance()?;
             let rhs = self.parse_expr(21, in_print)?;
-            match k {
-                Plus => self.push_expr(Expr::Unary(UnOp::Plus, rhs))?,
-                Minus => self.push_expr(Expr::Unary(UnOp::Neg, rhs))?,
-                Not => self.push_expr(Expr::Unary(UnOp::Not, rhs))?,
-                _ => match self.lvalue(rhs) {
-                    Some(lv) => self.push_expr(Expr::Inc(lv, k == Inc, false))?,
-                    None => {
-                        let u = if k == Inc { UnOp::Plus } else { UnOp::Neg };
-                        let inner = self.push_expr(Expr::Unary(u, rhs))?;
-                        self.push_expr(Expr::Unary(u, inner))?
-                    }
-                },
-            }
+            self.unary_expr(k, rhs)?
         } else {
             self.parse_primary()?
         };
@@ -713,7 +735,7 @@ impl<'a> Parser<'a> {
             }
             Dollar => {
                 self.op_adv()?;
-                let inner = self.field_operand()?;
+                let inner = self.field_operand(true)?;
                 self.push_expr(Expr::Field(inner))
             }
             Getline => self.parse_getline(None),
@@ -1118,8 +1140,8 @@ mod tests {
         eq("BEGIN { n = 0; print \"[\" nosuch(n++) \"]\"; print \"n=\" n }", &caps, (0, "[]\nn=0\n", ""))?;
         eq("BEGIN { print close(\"x\"), close() }", &caps, (0, "0 0\n", ""))?;
         eq("BEGIN { n = 0; print close(n++), fflush(n++), n }", &caps, (0, "0 0 0\n", ""))?;
-        eq("function length(x) { return 99 } BEGIN { print \"[\" length(\"abc\") \"]\" }", &caps, (0, "[]\n", ""))?;
-        eq("function sprintf(f) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%d\", 42) \"]\" }", &caps, (0, "[]\n", ""))?;
+        eq("function length(x) { return 99 } BEGIN { print \"[\" length(\"abc\") \"]\" }", &caps, (0, "[3]\n", ""))?;
+        eq("function sprintf(f) { return \"mine\" } BEGIN { print \"[\" sprintf(\"%d\", 42) \"]\" }", &caps, (0, "[42]\n", ""))?;
         eq("function g(a) { f(a) } function f(b) { b[1] = \"X\" } BEGIN { g(z); print z[1] }", &caps, (0, "X\n", ""))?;
         eq("function f(a, b) { a[1] = \"A\"; print \"[\" b[1] \"]\" } BEGIN { f(1, 2) }", &caps, (0, "[]\n", ""))?;
         eq("function f(NR) { return NR } BEGIN { NR = 5; print f(9), NR }", &caps, (0, "5 5\n", ""))?;
@@ -1143,6 +1165,69 @@ mod tests {
         eq("BEGIN { printf }", &caps, (1, "", "awk: Unexpected token: RBRACE at line 1:16\n"))?;
         eq("BEGIN { printf() }", &caps, (1, "", "awk: Unexpected token: RPAREN at line 1:16\n"))?;
         eq("BEGIN { print >> \"f\" }", &caps, (0, "", ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn string_and_regex_builtins() -> Result<(), String> {
+        let caps = roomy();
+        check_in(&[
+            ("{ print length(), length($0), length, length + 1 }", "hello\n", (0, "5 5  1\n", "")),
+            ("BEGIN { a[1]=1; print length(\"\"), length(123), length(a), length(\"café\"), length(\"😀\") }", "", (0, "0 3 0 4 2\n", "")),
+            ("BEGIN { print tolower(\"HeLLo!\"), toupper(\"café\"), toupper(\"ß\"), \"[\" tolower() toupper() \"]\" }", "", (0, "hello! CAFÉ SS []\n", "")),
+            ("BEGIN { print \"[\" substr(\"abcdef\",2,3) \"]\", \"[\" substr(\"abcdef\",3) \"]\", \"[\" substr(\"abcdef\",0,2) \"]\", \"[\" substr(\"abcdef\",2,0) \"]\", \"[\" substr(\"abcdef\",9,2) \"]\" }", "", (0, "[bcd] [cdef] [ab] [] []\n", "")),
+            ("BEGIN { print index(\"hello\",\"ll\"), index(\"hello\",\"z\"), index(\"hello\",\"\"), index(\"😀ab\",\"a\"), index(\"hi\") }", "", (0, "3 0 1 3 0\n", "")),
+            ("BEGIN { a[9]=1; n=split(\"a:b\",a,\":\"); print n,(9 in a),a[1],a[2]; print split(\"\",a,\":\"),(1 in a),split(\"\",a,\"\") }", "", (0, "2 0 a b\n1 1 0\n", "")),
+            ("BEGIN { n=split(\"  a  b\\tc  \",a); print n,\"[\" a[1] \"]\",\"[\" a[2] \"]\",\"[\" a[5] \"]\"; print split(\"a1b2c\",a,/[0-9]+/),a[2],split(\"a1b\",a,\"[0-9]+\"),split(\"a.b\",a,\".\"),a[2] }", "", (0, "5 [] [a] []\n3 b 1 2 b\n", "")),
+            ("BEGIN { split(\"a1b\",a,/z*/) }", "", (2, "", "awk: start index out of bounds: 4\n")),
+            ("BEGIN { r=match(\"foo123bar\",/[0-9]+/); print r,RSTART,RLENGTH; r=match(\"😀abc\",/abc/); print r,RSTART,RLENGTH; print match(\"abc\",\"[\"),RSTART,RLENGTH }", "", (0, "4 4 3\n3 3 3\n0 0 -1\n", "")),
+            ("BEGIN { s=\"a1b2\"; print sub(/[0-9]/,\"X\",s),s; print gsub(/[0-9]/,\"Y\",s),s; a[1]=\"x\"; print gsub(/x/,\"y\",a[1]),a[1] }", "", (0, "1 aXb2\n1 aXbY\n0 x\n", "")),
+            ("{ n=sub(/[0-9]/,\"X\"); print n,$0; OFS=\":\"; n=gsub(/[0-9]/,\"Y\",$2); print n,$0,NF }", "a1 b2 c3\n", (0, "1 aX b2 c3\n1:aX:bY:c3:3\n", "")),
+            ("BEGIN { s=\"abc\"; print sub(/b/,\"[&]\",s),s; s=\"abc\"; print sub(/b/,\"\\\\&\",s),s; s=\"abc\"; print sub(/b/,\"\\\\\\\\&\",s),s }", "", (0, "1 a[b]c\n1 a&c\n1 a\\bc\n", "")),
+            ("BEGIN { s=\"ab\"; print gsub(/z*/,\"X\",s),s; s=\"ab\"; print gsub(/^/,\"X\",s),s; s=\"ab\"; print gsub(/$/,\"X\",s),s; print sub(\"[\",\"X\",s),s }", "", (0, "3 XaXbX\n1 Xab\n1 abX\n0 abX\n", "")),
+            ("BEGIN { s=\"a1b2c3\"; print gensub(/[0-9]/,\"X\",\"g\",s),s,gensub(/[0-9]/,\"X\",2,s),gensub(/[0-9]/,\"X\",0,s),gensub(/[0-9]/,\"X\",-1,s),gensub(/([a-z])([0-9])/,\"\\\\2:\\\\1:\\\\0:&\",\"g\",s) }", "", (0, "aXbXcX a1b2c3 a1bXc3 aXb2c3 a1b2c3 1:a:a1:a12:b:b2:b23:c:c3:c3\n", "")),
+            ("function r() { return \"Z\" } { print $1, sub(/a/, r(), $0), $0 }", "ab\n", (0, "ab 1 Zb\n", "")),
+            ("BEGIN { n=sub(/^/,\"X\",u); print n,\"[\" u \"]\" }", "", (0, "1 [X]\n", "")),
+            ("BEGIN { print int(3.9), int(-3.9), int(\"42.7abc\"), int() }", "", (0, "3 -4 42 0\n", "")),
+            ("BEGIN { print sqrt(16), sqrt(0), sqrt(-1), sqrt() }", "", (0, "4 0 0 0\n", "")),
+            ("BEGIN { print sprintf(\"%d|%i|%o|%x|%X|%c|%s|%%\",42,-7,8,255,255,65,\"hi\") }", "", (0, "42|-7|10|ff|FF|A|hi|%\n", "")),
+            ("BEGIN { print sprintf(\"[%*d][%.*f][%2$s-%1$03d]\",5,7,2,3.14159), sprintf(\"[%s]\",sprintf(\"%04d\",42)) }", "", (0, "[    7][3.14][7-005] [0042]\n", "")),
+            ("BEGIN { print sprintf(\"%d,%d,%d,%d,%d,%d,%d\",1,2,3,4,5,6,7), sprintf() }", "", (0, "1,2,3,4,5,6,7 \n", "")),
+            ("BEGIN { print exp(0), sprintf(\"%.6f\", exp(1)), exp(-1000), exp(1000), exp() }", "", (0, "1 2.718282 0 Infinity 1\n", "")),
+            ("BEGIN { print log(1), sprintf(\"%.6f\", log(exp(1))), log(0), log(-1), log() }", "", (0, "0 1.000000 -Infinity 0 0\n", "")),
+            ("BEGIN { print sin(0), cos(0), sprintf(\"%.6f %.6f\", sin(1), cos(1)), sin(), cos() }", "", (0, "0 1 0.841471 0.540302 0 0\n", "")),
+            ("BEGIN { print sin(1e9), cos(1e9), sin(8389905), cos(8389905), sin(1e12), cos(1e12), sin(1e15), cos(1e15), sin(2^53), cos(2^53) }", "", (0, "0.545843 0.837887 -0.79847 0.602034 -0.611239 0.791446 0.858273 -0.513194 -0.848926 -0.528512\n", "")),
+            ("BEGIN { print sin(1e16), cos(1e16), sin(1e18), cos(1e18), sin(1e22), cos(1e22), sin(1e50), cos(1e50), sin(1e300), cos(1e300), sin(1.7976931348623157e308), cos(1.7976931348623157e308), sin(-1e12), cos(-1e300), (sin(1e18)>=-1 && sin(1e18)<=1) }", "", (0, "0.779688 -0.626168 -0.992969 0.118372 -0.852201 0.523215 -0.4805 0.876995 -0.817882 -0.575386 0.00496195 -0.999988 0.611239 -0.575386 1\n", "")),
+            ("BEGIN { m=-1*0; print (atan2(srand(m),-1) < 0) }", "", (0, "1\n", "")),
+            ("BEGIN { print sprintf(\"%.6f %.6f %.6f\", atan2(0,1), atan2(1,0), atan2(0,-1)), atan2() }", "", (0, "0.000000 1.570796 3.141593 0\n", "")),
+            ("BEGIN { a=srand(42); r1=rand(); r2=rand(); b=srand(42); r3=rand(); r4=rand(); print a,b,(r1==r3),(r2==r4),(r1>=0&&r1<1),(r2!=r1) }", "", (0, "42 42 1 1 1 1\n", "")),
+            ("BEGIN { a=srand(1); b=srand(2); c=srand(); print a,b,(c!=b) }", "", (0, "1 2 1\n", "")),
+            ("BEGIN { print sprintf(\"%.101f\", 1) }", "", (126, "", "awk: printf floating-point precision limit exceeded (100 digits)\n")),
+            // B1: sub/gsub on field >= 1 writes back even on 0 matches when regex is valid.
+            ("{ n=sub(/[0-9]/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0 5 [a1 b2   ]\n", "")),
+            ("{ n=gsub(/[0-9]/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0 5 [a1 b2   ]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:5:[a1:b2:::]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$2); print n,NF,\"[\" $0 \"]\" }", "a1   b2\n", (0, "0:2:[a1:b2]\n", "")),
+            ("{ OFS=\":\"; n=sub(/z/,\"X\",$0); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:2:[a1 b2]\n", "")),
+            ("{ OFS=\":\"; n=sub(\"[\",\"X\",$5); print n,NF,\"[\" $0 \"]\" }", "a1 b2\n", (0, "0:2:[a1 b2]\n", "")),
+            // B2: unary operators directly after $.
+            ("{ x=3; print \"[\" $-1 \"]\", \"[\" $+1 \"]\", \"[\" $!0 \"]\", \"[\" $--x \"]\", x, \"[\" $-1+2 \"]\", \"[\" $$-1 \"]\"; $-1=\"z\"; print NF, \"[\" $0 \"]\" }", "a1 b2\n", (0, "[] [a1] [a1] [b2] 2 [2] [a1 b2]\n2 [a1 b2]\n", "")),
+            // B3a: astral surrogate-half rendering emits U+FFFD (V131).
+            ("BEGIN { n=split(\"a😀b\",a,\"\"); print n, length(a[2]), a[2]==\"\u{fffd}\", a[3]==\"\u{fffd}\", substr(\"a😀b\",2,1)==\"\u{fffd}\" }", "", (0, "4 1 1 1 1\n", "")),
+            // Round 2: ^ inside the $ operand, gensub \n and \t, final sigma, negative field write-back.
+            ("{ x=2; print $+2^2, $!0^2, $x^2, $(2)^2, $++x^2, $2^3^0, $x++^2, $+2*2, $-1+2, x; $+2^2=\"z\"; $2^2++; print }", "a b c d e\n", (0, "d a d d d b 0 2 2 2\na 1 c 1 e\n", "")),
+            ("{ print $2^-1 }", "a\n", (1, "", "awk: Unexpected token in field index: MINUS at line 1:12\n")),
+            ("BEGIN { s=\"b\"; sub(/b/,\"\\\\n\\\\t\",s); print s gensub(/b/,\"<\\\\n\\\\t\\\\r>\",\"g\",\"b\"); print tolower(\"ΟΔΟΣ ΣΑΣ ΑΣ.Α ǅΣ Σ\") }", "", (0, "nt<\n\tr>\nοδος σας ασ.α ǆς σ\n", "")),
+            ("{ OFS=\"-\"; n=sub(/^/,\"X\",$(-0.5)); print n,$0; $0=\"a   b\"; n=gsub(/q/,\"X\",$-1); print n,NF,$0; $0=\"a   b\"; n=sub(/q/,\"X\",$0.5); print n,$0 }", "a   b\n", (0, "1-a-b\n0-2-a-b\n0-a   b\n", "")),
+            ("BEGIN { print index(\"aabaabaac\",\"aabaac\"), split(\"aabaabaacxaabaac\",q,\"aabaac\"), q[1], q[2], split(\"aaa\",q,\"aa\"), q[2] }", "", (0, "4 3 aab x 2 a\n", "")),
+        ])?;
+        // Pool stays bounded across repeated string builtin calls.
+        let budget = Budget::root(crate::mem::LimitId::HEADROOM, 64 << 20).map_err(|_| "budget")?;
+        let src = b"BEGIN { s=\"a1b2\"; for(i=0;i<500;i++) { t=tolower(toupper(substr(gensub(/[0-9]/,\"X\",\"g\",s),1,4))); n=split(t,a,\"\"); m=match(t,/x/); } print n,m }";
+        let (code, out, err) = run_sources(src, &[], &budget, &caps);
+        if (code, out.as_slice(), err.as_slice()) != (0, b"4 2\n", b"") {
+            return Err(format!("loop failed: {code} {out:?} {err:?}"));
+        }
         Ok(())
     }
 

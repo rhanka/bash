@@ -26,16 +26,6 @@ const L9A1_S3_EXCLUSIONS = {
     "l9a1/s3-39-div-sort-version": "P-L9a1-3",
     "l9a1/s3-40-div-sort-input": "P-L9a1-9",
     "l9a1/s3-41-div-sort-bytes": "P-L9a1-2",
-    // -c/-o moved to a follow-up slice (spec 2.2 relief valve); recorded snapshots stay for that slice.
-    "l9a1/s3-12-sort-flag-c": "deferred-c-o-follow-up",
-    "l9a1/s3-15-sort-flag-o": "deferred-c-o-follow-up",
-    "l9a1/s3-16-sort-long-options": "deferred-c-o-follow-up",
-    "l9a1/s3-17-sort-clusters-attached": "deferred-c-o-follow-up",
-    "l9a1/s3-22-sort-check-forms": "deferred-c-o-follow-up",
-    "l9a1/s3-25-sort-err-file": "deferred-c-o-follow-up",
-    "l9a1/s3-27-sort-lenient-options": "deferred-c-o-follow-up",
-    "l9a1/s3-28-sort-help": "deferred-c-o-follow-up",
-    "l9a1/s3-31-sort-limit-output-size": "deferred-c-o-follow-up",
     ...baseExclusions.cases,
   },
 };

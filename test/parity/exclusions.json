@@ -22,7 +22,6 @@
     "l6a/33-read-timeout-prompt-and-flags": "V37",
     "l6a/37-mapfile-sparse-origin-and-ignored-flags": "V37",
     "l6b1/test-bracket-invalid-integer": "V47",
-    "l6b1/test-file-symlink": "pending-fs-fixture: symlink fixtures land with the conductor fixture shape",
     "l6b1/test-file-unary-matrix": "V46",
     "l16ca/22-empty-operand-a": "V42",
     "l6b1/div-let-readonly": "V48",
@@ -59,7 +58,6 @@
     "V32": "upstream-defect",
     "V33": "deferred-l6a-1b",
     "V34": "upstream-defect",
-    "V35": "upstream-defect",
     "V36": "sandbox",
     "V37": "upstream-defect",
     "V38": "upstream-defect",
@@ -73,8 +71,6 @@
     "V28": "sandbox",
     "V29": "upstream-defect",
     "V30": "upstream-defect",
-    "V39": "upstream-defect",
-    "V40": "upstream-defect",
     "V48": "upstream-defect",
     "V49": "upstream-defect",
     "V50": "upstream-defect",
@@ -97,7 +93,6 @@
     "V83": "sandbox",
     "V84": "sandbox",
     "V97": "upstream-defect",
-    "V98": "sandbox",
     "V99": "upstream-defect",
     "V100": "upstream-defect",
     "V101": "upstream-defect",
@@ -111,6 +106,10 @@
     "V113": "upstream-defect",
     "V114": "sandbox",
     "V115": "sandbox",
-    "V116": "upstream-defect"
+    "V116": "upstream-defect",
+    "V138": "upstream-defect",
+    "V139": "kernel-divergence",
+    "V140": "kernel-divergence",
+    "V141": "upstream-defect"
   }
 }

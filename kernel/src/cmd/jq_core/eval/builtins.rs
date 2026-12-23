@@ -9,9 +9,12 @@ mod cmp;
 mod contains;
 mod conv;
 mod ctrl;
+mod date_fmt;
+mod dates;
 mod dispatch;
 mod fmt;
 mod fmt_seq;
+mod fromstream;
 mod helpers;
 mod hof;
 mod loops;
@@ -22,6 +25,7 @@ mod regex;
 mod search;
 mod simple;
 mod stream;
+mod streams;
 mod walk;
 mod walk_op;
 #[cfg(test)]
@@ -41,6 +45,13 @@ pub(super) enum Builtin {
     ToBoolean, Trim, LTrim, RTrim, BSearch, Combinations, Transpose,
     InStream, IndexMap, IsEmpty, IsValid, Skip, Until, While, Repeat, RecurseDown, Walk, Pick,
     Floor, Sqrt, Pow, Log, Infinite, Nan, IsInfinite, IsNan, IsNormal, Frexp, Ldexp, Significand,
+    Abs, Ceil, Round, Nearbyint, Trunc, Fabs, Modf,
+    Exp, Exp2, Log2, Log10, Logb, Expm1, Log1p, Cbrt,
+    Asin, Acos, Atan, Atan2,
+    Sin, Cos, Tan, Sinh, Cosh, Tanh,
+    Hypot, Copysign, Fmax, Fmin, Fdim, Remainder, Drem, Scalbln, Fma,
+    Now, ToDate, FromDate, GmTime, MkTime, StrfTime, StrpTime,
+    ToStream, FromStream, TruncateStream, Builtins, Debug, InputLineNumber,
 }
 
 impl Builtin {
@@ -84,6 +95,21 @@ impl Builtin {
             (b"infinite", Infinite), (b"nan", Nan), (b"isinfinite", IsInfinite),
             (b"isnan", IsNan), (b"isnormal", IsNormal), (b"frexp", Frexp),
             (b"ldexp", Ldexp), (b"significand", Significand),
+            (b"abs", Abs), (b"fabs", Fabs), (b"ceil", Ceil), (b"round", Round),
+            (b"nearbyint", Nearbyint), (b"trunc", Trunc), (b"modf", Modf),
+            (b"exp", Exp), (b"exp2", Exp2), (b"log2", Log2), (b"log10", Log10),
+            (b"logb", Logb), (b"expm1", Expm1), (b"log1p", Log1p), (b"cbrt", Cbrt),
+            (b"asin", Asin), (b"acos", Acos), (b"atan", Atan), (b"atan2", Atan2),
+            (b"sin", Sin), (b"cos", Cos), (b"tan", Tan), (b"sinh", Sinh),
+            (b"cosh", Cosh), (b"tanh", Tanh),
+            (b"hypot", Hypot), (b"copysign", Copysign), (b"fmax", Fmax), (b"fmin", Fmin),
+            (b"fdim", Fdim), (b"remainder", Remainder), (b"drem", Drem), (b"scalbln", Scalbln),
+            (b"fma", Fma),
+            (b"now", Now), (b"todate", ToDate), (b"fromdate", FromDate), (b"gmtime", GmTime),
+            (b"mktime", MkTime), (b"strftime", StrfTime), (b"strptime", StrpTime),
+            (b"tostream", ToStream), (b"fromstream", FromStream),
+            (b"truncate_stream", TruncateStream), (b"builtins", Builtins),
+            (b"debug", Debug), (b"input_line_number", InputLineNumber),
         ];
         for &(name, b) in TABLE {
             if name == s { return Some(b); }

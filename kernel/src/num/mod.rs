@@ -5,7 +5,7 @@
 mod bigint;
 mod math;
 
-pub(crate) use math::{exp_f64, ldexp_f64, ln_f64, log2_f64, pow_f64, sqrt_f64};
+pub(crate) use math::{acos_f64, asin_f64, atan2_f64, atan_f64, cbrt_f64, cos_f64, cosh_f64, exp2_f64, exp_f64, expm1_f64, f64_ceil, f64_round, fdim_f64, fmax_f64, fmin_f64, hypot_f64, ldexp_f64, ln_f64, log10_f64, log2_f64, logb_f64, log1p_f64, pow_f64, remainder_f64, sign_f64, sin_f64, sinh_f64, sqrt_f64, tan_f64, tanh_f64};
 
 use crate::mem::{Budget, KString, MemError};
 use bigint::BigUint;
