@@ -325,12 +325,14 @@ Conventions:
 - **Binds.** L0, L2b, L2c.
 
 ### D18 — Published artefacts
-- **Decision.** The primary npm package `@sentropic/bash` contains the component, WIT, loader core,
+- **Decision.** The primary npm package `@sentropic/bash` contains the WIT, loader core,
   first-party binding, shared minified facade and declarations, with unplugged session drivers and the
   `stpsh` binary at their planned release stage (D26). A separate, independently installable
-  `@sentropic/bash-jco` ships the corresponding library entries with the guarded Option D jco glue.
+  `@sentropic/bash-jco` ships the component and the corresponding library entries with the guarded
+  Option D jco glue.
   Both have empty dependencies and no install script. The default tarball excludes the optional glue.
-  Both npm packages and the OCI release carry the same zero-import component bytes and WIT contract.
+  Both npm packages carry the same loader core bytes and WIT contract; `@sentropic/bash-jco` and the OCI
+  release carry the same zero-import component bytes.
   The OCI artifact is `sentropic-bash` (for example `ghcr.io/rhanka/sentropic-bash`). `*.wasm` is
   never committed; consumers use published packages. Pre-release `0.x` under the `next` tag once tier A/B
   parity passes.
@@ -339,7 +341,8 @@ Conventions:
 - **Rationale.** TS consumers get everything from npm; wasmCloud deployments pull from OCI.
 - **Acceptance.** Pack/install each tarball alone offline and execute through both entries.
   Compare component, loader-core and WIT hashes, including the local OCI payload input. At release
-  verify the fetched OCI component layer's SHA-256 and WIT against the npm payloads.
+  verify the fetched OCI component layer's SHA-256 against `@sentropic/bash-jco` and its WIT against both
+  npm payloads.
 - **Binds.** L0, L2b, L2c, L17a, release.
 
 ### D19 — Oracle and parity protocol

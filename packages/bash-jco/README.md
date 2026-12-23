@@ -14,6 +14,7 @@ console.log((await bash.exec("echo hi")).stdout);
 ```
 
 The package installs alone and offline: no dependencies, no install script. It carries the same
-component bytes and WIT contract as `@sentropic/bash`; only the JavaScript binding differs.
+loader core bytes and WIT contract as `@sentropic/bash`, with a different JavaScript binding, and it
+alone ships the WebAssembly component (`dist/kernel.component.wasm`).
 The default shell uses ordinary initialization over the same final component (no snapshot
 restore). See `DIVERGENCES.md` for the intended differences from the reference behavior.
