@@ -1369,3 +1369,85 @@ test("one raise per node: two grown leaves each carry a record and ancestors tak
   assert.equal(r.bytesById.get("p-total"), 3);
   assert.equal(r.bytesById.get("p-cold"), 3);
 });
+
+// A PR raising rule `k` by `bytes`, judged with injected counts.
+function ruleRaise({ k = "r10", bytes = 5, delta = bytes, pr = 271, base = 266, decision = { node: `rules.${k}`, bytes }, mutate = () => {}, ...over } = {}) {
+  const baseBudget = fixtureBudget(), budget = fixtureBudget({ raise: [{ decision: "D1", node: `rules.${k}`, bytes }], raiseHistory: ["D1"] });
+  if (budget.rules[k]) budget.rules[k].ceiling += delta;
+  mutate(budget, baseBudget);
+  const measures = "measures" in over ? over.measures : { pr: { [k]: pr }, base: () => base };
+  const r = checkRaise(budget, baseBudget, () => decision, { rows: [] }, null, measures);
+  return { ...r, budget, baseBudget, fails: r.problems.map((p) => p.fail).join("\n") };
+}
+
+test("a rule raise passes only when the measured rule count grows", () => {
+  for (const [k, pr, base] of [["r10", 271, 266], ["r4", 3414, 3409]]) {
+    const ok = ruleRaise({ k, pr, base });
+    assert.deepEqual(ok.problems, [], k);
+    assert.deepEqual(ok.authorized, [`rules.${k}`]);
+    assert.deepEqual(checkStructure(ok.budget, ok.baseBudget, ok.authorized), []);
+    for (const flat of [base, base - 1]) {
+      const r = ruleRaise({ k, pr: flat, base });
+      assert.match(r.fails, new RegExp(`rules.${k}: raise D1 finds no growth of rules.${k} in this PR; a raise travels with the code that needs it`));
+      assert.deepEqual(r.authorized, []);
+    }
+  }
+});
+
+test("a rule raise fails closed on a missing count, a wrong decision or a wrong delta", () => {
+  for (const pr of [undefined, null, NaN]) assert.match(ruleRaise({ measures: { pr: { r10: pr }, base: () => 266 } }).fails, /no measured PR count of rules\.r10/);
+  assert.match(ruleRaise({ measures: null }).fails, /no measured PR count of rules\.r10/);
+  for (const base of [undefined, null, NaN]) assert.match(ruleRaise({ measures: { pr: { r10: 271 }, base: () => base } }).fails, /no measured base count of rules\.r10/);
+  assert.match(ruleRaise({ measures: { pr: { r10: 271 }, base: () => { throw new Error("no cargo"); } } }).fails, /no measured base count of rules\.r10 \(no cargo\)/);
+  for (const decision of [null, { node: "core", bytes: 5 }, { node: "rules.r10", bytes: 4 }]) assert.match(ruleRaise({ decision }).fails, /does not resolve to a base owner decision/);
+  assert.match(ruleRaise({ delta: 6 }).fails, /matches no cap increase of exactly bytes/);
+  // An unknown rule fails whether the PR adds it or both budgets already carry it.
+  assert.match(ruleRaise({ k: "r99" }).fails, /matches no cap increase/);
+  const carried = (b, base) => { b.rules.r99 = { ceiling: 6 }; base.rules.r99 = { ceiling: 1 }; };
+  assert.match(ruleRaise({ k: "r99", mutate: carried, measures: { pr: { r10: 271 }, base: () => 1 } }).fails, /no measured PR count of rules\.r99/);
+});
+
+test("a rule raise authorizes no byte node", () => {
+  const r = ruleRaise({ mutate: (b) => { b.nodes.find((n) => n.id === "core").cap += 5; } });
+  assert.match(r.fails, /core: cap raised 1000 -> 1005 B without an exact raise record/);
+  assert.deepEqual(r.authorized, ["rules.r10"]);
+  assert.equal(r.bytesById.size, 0);
+  assert.match(checkStructure(r.budget, r.baseBudget, r.authorized).map((p) => p.fail).join(), /core: cap raised 1000 -> 1005 B without an authorized raise/);
+});
+
+test("the CLI measures the base named core only for a fresh rule raise", (t) => {
+  const one = tinyWasm([["drop_in_place<A>", 2], ["b", 2]]), two = tinyWasm([["drop_in_place<A>", 2], ["drop_in_place<B>", 2]]);
+  const raise = { node: "rules.r10", bytes: 1 };
+  const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
+  const tree = { "js/eager.js": "x", "js/core.wasm": one, "kernel/src/a.rs": "fn f() {}\n" };
+  const dir = fixtureRoot(t, {
+    ...Object.fromEntries(["base", "pr"].flatMap((r) => Object.entries(tree).map(([f, c]) => [`${r}/${f}`, c]))),
+    "one.wasm": one, "two.wasm": two, "base/tools/size-gate.mjs": "", "base/tools/wasm-sections.mjs": "",
+    "base/.track/events.jsonl": ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }),
+  });
+  const budget = (ceiling, over) => {
+    const b = fixtureBudget(over);
+    b.familiesNode.cap = 7000;
+    b.nodes.find((n) => n.id === "p-total").cap = 14500;
+    b.rules.r10.ceiling = ceiling;
+    return JSON.stringify(b);
+  };
+  writeFileSync(join(dir, "base", "size-budget.json"), budget(1));
+  // An empty PATH hides cargo and the track CLI: any base build attempt fails.
+  const run = (pr, named, ...extra) => {
+    writeFileSync(join(dir, "pr", "size-budget.json"), pr);
+    const r = spawnSync(process.execPath, [join(ROOT, "tools", "size-gate.mjs"), "--base-root", join(dir, "base"), "--pr-root", join(dir, "pr"), "--named", join(dir, named), ...extra], { encoding: "utf8", env: { PATH: "" } });
+    return { status: r.status, out: r.stdout + r.stderr };
+  };
+  const raised = budget(2, { raise: [{ decision: "D1", ...raise }], raiseHistory: ["D1"] });
+  const ordinary = run(budget(1), "one.wasm");
+  assert.equal(ordinary.status, 0, ordinary.out);
+  const grown = run(raised, "two.wasm", "--base-named", join(dir, "one.wasm"));
+  assert.equal(grown.status, 0, grown.out);
+  const flat = run(raised, "two.wasm", "--base-named", join(dir, "two.wasm"));
+  assert.equal(flat.status, 1);
+  assert.match(flat.out, /FAIL raise: rules\.r10: raise D1 finds no growth of rules\.r10 in this PR/);
+  const unbuilt = run(raised, "two.wasm");
+  assert.equal(unbuilt.status, 1);
+  assert.match(unbuilt.out, /no measured base count of rules\.r10 \(named core build failed/);
+});

@@ -144,11 +144,11 @@ name.
   both packages.
 - Use the normal build/pack path for each deliverable. Compare the installed trees from
   `npm pack --offline --json --ignore-scripts` with their manifests. Run G2/G5 on shipped paths as well as
-  source/build gates. Each contains the same `dist/kernel.component.wasm` and `wit/sentropic-bash.wit` byte for
-  byte. Assert SHA-256 equality with the local OCI *payload* input and normalized embedded world equality
-  (G1/G4). Compare both loader cores with the main core extracted from that component. At release compare the
-  downloaded OCI layer payload digest with the npm component, and check WIT content. Leave registry publication
-  to the release gate.
+  source/build gates. Each contains the same `wit/sentropic-bash.wit` byte for byte. Only
+  `@sentropic/bash-jco` contains `dist/kernel.component.wasm`. Assert its SHA-256 equality with the local OCI
+  *payload* input and normalized embedded world equality (G1/G4). Compare both loader cores with the main core
+  extracted from that component. At release compare the downloaded OCI layer payload digest with the
+  `@sentropic/bash-jco` component, and check WIT content. Leave registry publication to the release gate.
 - Compute `B` = raw bytes in the browser-reachable shipped JS graph including shared code, glue and registry. Let
   `N` be the raw bytes of all remaining shipped JS. Resolve literal imports, re-exports and lazy chunks, count each
   shipped path once, and reconcile to the complete pack manifest. `T = B + N`, `Z` = sum of gzip level-9 byte
@@ -240,7 +240,8 @@ separately on the green release artifacts.
 4. **Packages and guard.** Install each of the two packed files independently in an empty consumer, exercise
    Node ESM/CJS, browser precompile/async/sync, and `tsc --noEmit`. Compare each installed Node/browser
    declaration and its relative imports byte for byte with the corresponding root `types/**` files.
-   Zero third-party dependencies or install scripts, identical component and WIT hashes, G1–G8/K1 pass.
+   Zero third-party dependencies or install scripts, identical loader-core and WIT hashes; the component hash is
+   asserted for `@sentropic/bash-jco` only, G1–G8/K1 pass.
    In both guard shapes test JSPI absent, present and throwing, and a changed count/shape fixture that fails
    generation. Replay 30/30 cases through each
    package. All four limit profiles and the L2b differential suite pass.

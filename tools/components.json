@@ -19,8 +19,12 @@
           "--enable-bulk-memory",
           "--enable-nontrapping-float-to-int",
           "--enable-reference-types",
+          "--dealign",
           "--no-inline=*",
-          "-Oz"
+          "-Oz",
+          "--converge",
+          "--zero-filled-memory",
+          "--strip-producers"
         ],
         "features": "mvp,floats,mutable-global,sign-extension,bulk-memory,saturating-float-to-int,reference-types"
       },
@@ -51,8 +55,12 @@
           "--enable-bulk-memory",
           "--enable-nontrapping-float-to-int",
           "--enable-reference-types",
+          "--dealign",
           "--no-inline=*",
-          "-Oz"
+          "-Oz",
+          "--converge",
+          "--zero-filled-memory",
+          "--strip-producers"
         ],
         "features": "mvp,floats,mutable-global,sign-extension,bulk-memory,saturating-float-to-int,reference-types"
       },
