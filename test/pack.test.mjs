@@ -23,7 +23,6 @@ const EXPECTED_DEFAULT = [
   "dist/js/node/adapters.js",
   "dist/js/node/load.js",
   "dist/js/shared.js",
-  "dist/kernel.component.wasm",
   "package.json",
   "types/agent-browser.d.ts",
   "types/agent.d.ts",
@@ -181,8 +180,9 @@ for (const { name, dir, expected, agent } of PACKS) {
     for (const s of ["preinstall", "install", "postinstall", "prepare"]) {
       assert.equal(packed.scripts?.[s], undefined);
     }
-    // The component, WIT and loader core match the build byte for byte.
-    for (const path of ["dist/kernel.component.wasm", "wit/sentropic-bash.wit", "dist/js/kernel/kernel.core.wasm"]) {
+    // The WIT, loader core and (jco package only) component match the build byte for byte.
+    const component = expected.includes("dist/kernel.component.wasm") ? ["dist/kernel.component.wasm"] : [];
+    for (const path of [...component, "wit/sentropic-bash.wit", "dist/js/kernel/kernel.core.wasm"]) {
       assert.equal(sha256File(join(pkgRoot, path)), sha256File(join(repoRoot, path)), path);
     }
     // Each installed declaration matches its root types/** file byte for byte.
