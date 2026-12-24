@@ -69,7 +69,7 @@ fn push_param(ast: &mut Ast, raw: &[u8], i: &mut usize, braced: bool) -> Result<
     if !(syntax::identifier(name) || matches!(name, b"?" | b"#")) { return Ok(None); }
     let parameter = ast.push_bytes(name)?;
     *i = next;
-    Ok(Some(WordPart::ParamExpand(ast.push_param(syntax::ParamExpand { parameter, op: None })?)))
+    Ok(Some(WordPart::ParamExpand(ast.push_param(syntax::ParamExpand { parameter, key: None, op: None })?)))
 }
 #[inline(never)]
 fn parse_dq(ast: &mut Ast, raw: &[u8], i: &mut usize, end: usize, live: &Budget) -> Result<Option<WordPart>, Fail> {

@@ -5,10 +5,10 @@ use super::array::{ArrayStore, ShellArray, ShellOpts, ShoptOpts, VarAttrs, I_LOO
 use super::param::{split_sub, Src, WordEval};
 use super::brace::word_has_brace;
 use super::expand::{
-    strip_key_quotes, word_has_colon_tilde, Argument, Delimiters, Expander, Fields, Scalar,
+    word_has_colon_tilde, Argument, Delimiters, Expander, Fields, Scalar,
     BYTE_CHUNK,
 };
-use super::syntax::{
+use super::syntax::{ KeyWord,
     identifier, ArithId, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span,
     StmtId, WordId, WordPart,
 };
@@ -119,6 +119,9 @@ mod let_tests;
 #[path = "getopts_tests.rs"]
 mod getopts_tests;
 #[cfg(test)]
+#[path = "assoc_key_tests.rs"]
+mod assoc_key_tests;
+#[cfg(test)]
 #[path = "trap_tests.rs"]
 mod trap_tests;
 #[cfg(test)]
@@ -199,6 +202,8 @@ pub(super) struct Vm {
     pub(super) initial_env_from_shell: bool,
     /// The substitution a suspended word waits on, and its captured output once it ran.
     pub(super) subst_req: Option<WordPart>,
+    /// Nested `text_key` calls.
+    pub(super) key_depth: u8,
     pub(super) subst_out: Option<KBytes>,
     subst_depth: u64,
     last_subst_exit: Option<i32>,
@@ -255,6 +260,7 @@ impl Vm {
             report_initial_env: false,
             initial_env_from_shell: false,
             subst_req: None,
+            key_depth: 0,
             subst_out: None,
             subst_depth: 0,
             last_subst_exit: None,
@@ -1952,7 +1958,9 @@ impl Fiber {
                 continue;
             }
             if let (Some(sub), Some(val_word)) = (assign.subscript, a.value_word) {
-                self.exec_subscript_assign(ast, name, ast.bytes(sub), val_word, assign.append)?;
+                if !self.exec_subscript_assign(ast, &assign, ast.bytes(sub), val_word, &mut s.args, &mut s.ev)? {
+                    return Ok(false);
+                }
                 s.assignment = None;
                 s.assign_idx += 1;
                 continue;
@@ -2460,33 +2468,52 @@ impl Fiber {
         Err(Fail::Arith(msg.into_bytes()))
     }
 
-    /// Executes `name[sub]=value` / `name[sub]+=value`, promoting a scalar to element 0.
+    /// Executes `name[sub]=value` / `name[sub]+=value`, promoting a scalar to element 0. The value
+    /// expands before an associative key; `false` means one of them waits on a substitution, the value
+    /// in `parked` (the argument list, still empty).
     fn exec_subscript_assign(
         &mut self,
         ast: &Ast,
-        name: &[u8],
+        assign: &super::syntax::Assign,
         sub_raw: &[u8],
         val_word: WordId,
-        append: bool,
-    ) -> Result<(), Fail> {
+        parked: &mut KVec<KBytes>,
+        ev: &mut Option<KBox<WordEval>>,
+    ) -> Result<bool, Fail> {
+        let name = ast.bytes(assign.name);
         if sub_raw.is_empty() {
             let ns = core::str::from_utf8(name).unwrap_or("?");
             let msg = fmt_in(&self.live, |w| write!(w, "{ns}[]: bad array subscript"))?;
             return Err(Fail::Arith(msg.into_bytes()));
         }
-        let val = self.expand_word_l4(ast, val_word, true, false)?;
+        let val = match parked.pop() {
+            Some(val) => val,
+            None => {
+                let Some(val) = self.scalar_word_job(ast, ev, val_word, true)? else { return Ok(false) };
+                val
+            }
+        };
+        let mut key = None;
+        if let Some(word) = assign.key.map(KeyWord::get).filter(|_| self.arrays.is_assoc(name)) {
+            let Some(k) = self.scalar_word_job(ast, ev, word, false)? else {
+                parked.try_push(val)?;
+                return Ok(false);
+            };
+            key = Some(self.joined(&[b"'", &k, b"'"])?);
+        }
         let val = self.apply_var_attrs(name, val)?;
-        self.assign_subscript(name, sub_raw, &val, append)
+        self.assign_subscript(name, key.as_deref().unwrap_or(sub_raw), &val, assign.append)?;
+        Ok(true)
     }
 
     /// Stores `name[sub_raw]=val` (or `+=`), promoting a scalar `name` to an indexed array.
     pub(super) fn assign_subscript(&mut self, name: &[u8], sub_raw: &[u8], val: &[u8], append: bool) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         if self.arrays.is_assoc(name) {
-            let key = strip_key_quotes(sub_raw);
-            self.append_fits(name, Err(key), val, append)?;
+            let key = self.text_key(sub_raw)?;
+            self.append_fits(name, Err(&key), val, append)?;
             let arr = self.arrays.ensure_assoc(name, &self.live)?;
-            return arr.set_assoc(key, val, append, cap, &self.live);
+            return arr.set_assoc(&key, val, append, cap, &self.live);
         }
         let idx = self.array_index(name, sub_raw)?;
         self.append_fits(name, Ok(idx), val, append)?;
@@ -2601,9 +2628,10 @@ impl Fiber {
                 let val = self.expand_part_slice_l4(ast, &parts, true, true)?;
                 let val = self.apply_var_attrs(name, val)?;
                 if assoc {
-                    self.append_fits(name, Err(strip_key_quotes(&key)), &val, elem_append)?;
+                    let key = self.text_key(&key)?;
+                    self.append_fits(name, Err(&key), &val, elem_append)?;
                     let arr = self.arrays.ensure_assoc(name, &self.live)?;
-                    arr.set_assoc(strip_key_quotes(&key), &val, elem_append, cap, &self.live)?;
+                    arr.set_assoc(&key, &val, elem_append, cap, &self.live)?;
                 } else {
                     let idx = self.array_index(name, &key)?;
                     self.append_fits(name, Ok(idx), &val, elem_append)?;

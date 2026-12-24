@@ -1,0 +1,21 @@
+{
+  "id": "assoc-key/arith",
+  "steps": [
+    {
+      "script": "declare -A m; k=q; ((m[$k]++)); ((m[$k]+=4)); echo \"${!m[@]}=${m[q]}\""
+    },
+    {
+      "script": "declare -A m; for w in a b a c a; do ((m[$w]++)); done; for k in a b c; do echo \"$k=${m[$k]}\"; done"
+    },
+    {
+      "script": "declare -A m; for w in a b a c a; do m[$w]=$((m[$w]+1)); done; for k in a b c; do echo \"$k=${m[$k]}\"; done"
+    },
+    {
+      "script": "declare -A m; k=q; let 'm[$k]+=2'; let \"m[$k]+=2\"; echo \"${!m[@]}=${m[q]}\""
+    },
+    {
+      "script": "a=(1 2 3); i=1; a[$i]=x; a[i+1]=y; a[$((i-1))]=z; echo \"${a[@]}\" \"${a[$i]}\" \"${a[$i+1]}\"; ((a[$i]=5)); echo \"${a[1]}\""
+    }
+  ],
+  "title": "keys expanded in arithmetic"
+}

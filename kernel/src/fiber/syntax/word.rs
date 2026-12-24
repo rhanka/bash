@@ -1,12 +1,13 @@
 //! Explicit-stack word, parameter expansion (all 15 forms), brace, tilde, glob, and array literal parsers.
 use super::ast::{
     ArithExpr, ArithId, BraceItem, CaseDir, ParamExpand, ParamOp, Pos, RemovalSide, ReplaceAnchor,
-    Span, WordId, WordPart,
+    Span, KeyWord, WordId, WordPart,
 };
 use super::lexer::{decode_ansic, make_parser_err};
 use super::parser::{opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, SliceRef, NONE_U32};
-use super::{ident_byte, ident_start, identifier};
+use super::{has_key_meta, ident_byte, ident_start, identifier};
 use crate::mem::{KBytes, KVec};
+use crate::util::bytes_in;
 
 #[inline]
 pub(super) fn is_plain_word(raw: &[u8], allow_tilde: bool) -> bool {
@@ -119,6 +120,8 @@ enum ParamPending {
     ReplaceRep { pattern: WordId, all: bool, anchor: Option<ReplaceAnchor> },
     SubstrOff { aux_idx: u32 },
     SubstrLen { offset: ArithId },
+    /// The subscript of parameter `idx`, parsed as a word.
+    Key { idx: u32 },
 }
 
 #[derive(Clone, Copy)]
@@ -699,6 +702,15 @@ impl ParseCtx<'_, '_> {
 
     pub(super) fn step_param_expand(&mut self, f: ParamExpandFrame) -> PRes {
         let op = match f.pending {
+            ParamPending::Key { idx } => {
+                let word = self.ret_word();
+                if let Some(p) = self.ast.param_expands.as_mut_slice().get_mut(idx as usize) {
+                    p.key = KeyWord::new(word);
+                }
+                self.leave_depth();
+                self.set_u32(idx);
+                return Ok(());
+            }
             ParamPending::Indirection => {
                 let inner_op = self.ret_u32();
                 ParamOp::Indirection { inner_op: Some(inner_op) }
@@ -765,10 +777,37 @@ impl ParseCtx<'_, '_> {
     }
 
     fn finish_param(&mut self, parameter: Span, op: Option<ParamOp>) -> PRes {
-        let idx = self.push_param(ParamExpand { parameter, op })?;
+        let idx = self.push_param(ParamExpand { parameter, key: None, op })?;
+        self.finish_param_key(idx)
+    }
+
+    /// Ends parameter `idx`, once the subscript of `name[sub]` is parsed as a word if it needs one.
+    fn finish_param_key(&mut self, idx: u32) -> PRes {
+        if let Some(&ParamExpand { parameter, op, .. }) = self.ast.param_expands.get(idx as usize) {
+            let name = self.ast.bytes(parameter);
+            let open = name.iter().position(|&c| c == b'[').filter(|_| name.ends_with(b"]"));
+            if let Some(open) = open.filter(|_| !matches!(op, Some(ParamOp::BadSubstitution { .. }))) {
+                let sub = Span::new(parameter.start as usize + open + 1, parameter.end as usize - 1);
+                if self.needs_key_word(sub) {
+                    self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame { parameter, pending: ParamPending::Key { idx } }))?;
+                    return self.start_key_word(sub);
+                }
+            }
+        }
         self.leave_depth();
         self.set_u32(idx);
         Ok(())
+    }
+
+    /// True for a subscript whose text is not its own key. Site analysis reads only the raw text.
+    pub(super) fn needs_key_word(&self, sub: Span) -> bool {
+        !self.analyzing() && has_key_meta(self.ast.bytes(sub))
+    }
+
+    pub(super) fn start_key_word(&mut self, sub: Span) -> PRes {
+        let raw = bytes_in(self.ast.bytes(sub), self.budget).map_err(|e| self.fail_mem(e))?;
+        let raw = self.push_temp_raw(raw)?;
+        self.start_word(raw, self.cur_pos(), OriginInfo::NONE, false, false, false, true)
     }
 
     fn finish_bad_subst(&mut self, inner: SliceRef, parameter: Option<Span>) -> PRes {
@@ -792,10 +831,13 @@ impl ParseCtx<'_, '_> {
             };
             match first {
                 b'#' => {
-                    let res = self.parse_param_hash_leaf(inner, err_pos);
-                    self.leave_depth();
-                    self.set_u32(res?);
-                    return Ok(());
+                    return match self.parse_param_hash_leaf(inner, err_pos) {
+                        Ok(idx) => self.finish_param_key(idx),
+                        Err(()) => {
+                            self.leave_depth();
+                            Err(())
+                        }
+                    };
                 }
                 b'!' => {
                     if bytes.len() == 1 {
@@ -1026,7 +1068,7 @@ impl ParseCtx<'_, '_> {
         let bytes = self.slice(inner);
         if bytes.len() == 1 {
             let p = self.push_bytes(b"#")?;
-            return self.push_param(ParamExpand { parameter: p, op: None });
+            return self.push_param(ParamExpand { parameter: p, key: None, op: None });
         }
         let rest = bytes.get(1..).unwrap_or(b"");
         let (name_end, multi_sub) = scan_param_name(rest);
@@ -1034,16 +1076,17 @@ impl ParseCtx<'_, '_> {
             let text = self.push_slice_bytes(inner)?;
             return self.push_param(ParamExpand {
                 parameter: text,
+                key: None,
                 op: Some(ParamOp::BadSubstitution { text }),
             });
         }
         if name_end == rest.len() {
             let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
-            return self.push_param(ParamExpand { parameter, op: Some(ParamOp::Length) });
+            return self.push_param(ParamExpand { parameter, key: None, op: Some(ParamOp::Length) });
         }
         if rest.get(name_end) == Some(&b':') {
             let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
-            return self.push_param(ParamExpand { parameter, op: Some(ParamOp::LengthSliceError) });
+            return self.push_param(ParamExpand { parameter, key: None, op: Some(ParamOp::LengthSliceError) });
         }
         Err(self.fail_bad_subst(err_pos, inner))
     }
@@ -1141,12 +1184,12 @@ impl ParseCtx<'_, '_> {
                     end += 1;
                 }
                 let param = self.push_slice_bytes(raw.sub(next, end))?;
-                let idx = self.push_param(ParamExpand { parameter: param, op: None })?;
+                let idx = self.push_param(ParamExpand { parameter: param, key: None, op: None })?;
                 Ok(DollarChild::Ready(WordPart::ParamExpand(idx), end))
             }
             Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
                 let param = self.push_slice_bytes(raw.sub(next, next + 1))?;
-                let idx = self.push_param(ParamExpand { parameter: param, op: None })?;
+                let idx = self.push_param(ParamExpand { parameter: param, key: None, op: None })?;
                 Ok(DollarChild::Ready(WordPart::ParamExpand(idx), next + 1))
             }
             _ => {
@@ -1935,7 +1978,7 @@ fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize,
     None
 }
 
-pub(super) fn find_matching_bracket(raw: &[u8], open: usize) -> Option<usize> {
+pub(in crate::fiber) fn find_matching_bracket(raw: &[u8], open: usize) -> Option<usize> {
     let mut i = open + 1;
     let mut depth = 1u32;
     while i < raw.len() {

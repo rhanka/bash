@@ -1,6 +1,6 @@
 //! Binary and variable/option evaluators for `[[ ... ]]` (`cond.rs`, §5.7.2–§5.7.3).
 use super::super::array::{index_from_end, ShellArray};
-use super::super::expand::{number, strip_key_quotes, BYTE_CHUNK};
+use super::super::expand::{number, BYTE_CHUNK};
 use super::super::param::split_sub;
 use super::super::predicate::{cmp_utf16_bytes, parse_cond_int_fallback};
 use super::super::syntax::CondBinOp;
@@ -41,7 +41,7 @@ impl Fiber {
             }
             if sub == b"@" || sub == b"*" { return Ok(self.has_var_or_nonempty_array(base)); }
             if self.arrays.is_assoc(base) {
-                return Ok(self.arrays.arrays.get(base).and_then(|a| a.get_assoc(strip_key_quotes(sub))).is_some());
+                return Ok(self.has_key(base, sub) || { let key = self.text_key(sub)?; self.has_key(base, &key) });
             }
             let i = crate::num::f64_trunc(self.eval_arith_str(sub)?) as i64;
             let arr = self.arrays.arrays.get(base);
@@ -56,6 +56,12 @@ impl Fiber {
         if resolved.as_slice() == b"_" { return Ok(self.last_arg.is_some()); }
         if let Some(n) = crate::util::parse_u64(&resolved) { return Ok(n == 0 || n <= self.params.len() as u64); }
         Ok(self.has_var_or_nonempty_array(&resolved))
+    }
+
+    /// True when `key` is set in the associative array `base`. Operands are already expanded, so a
+    /// key that exists as written is never read a second time.
+    pub(super) fn has_key(&self, base: &[u8], key: &[u8]) -> bool {
+        self.arrays.arrays.get(base).is_some_and(|a| a.get_assoc(key).is_some())
     }
 
     #[inline(never)]

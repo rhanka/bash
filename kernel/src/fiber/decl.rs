@@ -403,7 +403,7 @@ impl Fiber {
                 end
             }
         };
-        // V36: associative declaration subscripts keep the raw key (plain-assign path).
+        // V36: associative declaration subscripts name a key (plain-assign path).
         let assoc_sub = sub.is_some() && rhs.is_some() && self.assoc_eff_pre(kind, flags, target.as_slice(), local_eff);
         let mut idx_opt: Option<u64> = None;
         if let (Some((_, raw_sub)), Some(_)) = (sub, rhs) {
@@ -451,8 +451,8 @@ impl Fiber {
             }
         }
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-        let sub_args: Option<(ElemKey, Option<&[u8]>, u64, bool, u8)> = if assoc_sub {
-            let key = super::super::expand::strip_key_quotes(sub.map_or(b"", |(_, s)| s));
+        let key = if assoc_sub { Some(self.text_key(sub.map_or(b"", |(_, s)| s))?) } else { None };
+        let sub_args: Option<(ElemKey, Option<&[u8]>, u64, bool, u8)> = if let Some(key) = key.as_deref() {
             Some((ElemKey::Key(key), Some(key), 0, true, 0))
         } else {
             idx_opt.map(|idx| {

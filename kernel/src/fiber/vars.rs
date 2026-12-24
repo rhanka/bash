@@ -2,10 +2,13 @@
 //! length, substring slicing, array keys and name prefixes (L4-2).
 use super::array::{index_from_end, ShellArray, VarAttrs};
 use super::expand::{number, strip_key_quotes, BYTE_CHUNK};
-use super::param::{split_sub, target, PVal, Target};
-use super::syntax::{identifier, ArithId, Ast};
+use super::param::{split_sub, target, PVal, Src, Target};
+use super::syntax::{has_key_meta, identifier, ArithId, Ast, Error, WordId};
 use super::xform::{char_count, char_slice};
 use super::{Fail, Fiber};
+
+/// Cap on nested `text_key` calls.
+const MAX_KEY_DEPTH: u8 = 16;
 
 fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)) | 1
@@ -59,6 +62,32 @@ impl Fiber {
         Some(e)
     }
 
+    /// The associative key that subscript text names: `'...'` holds a key as is (expanded keys are
+    /// passed on in that form), other text with a quote or an expansion is read as a word.
+    pub(super) fn text_key(&mut self, raw: &[u8]) -> Result<KBytes, Fail> {
+        let lit = strip_key_quotes(raw);
+        if (raw.first() == Some(&b'\'') && lit.len() < raw.len()) || !has_key_meta(lit) {
+            return Ok(bytes_in(lit, &self.live)?);
+        }
+        // Text can name itself (`r='m[${!r}]'`), so its nesting on the Rust stack is bounded.
+        if self.vm.key_depth >= MAX_KEY_DEPTH {
+            return Err(Fail::Arith(bytes_in(b"maximum variable indirection depth exceeded", &self.live)?));
+        }
+        let mut word = WordId(0);
+        let parsed = Ast::parse_word(raw, &self.live, &mut |u| self.charge_work(u).map_err(|_| ()), &mut word);
+        let ast = match parsed {
+            Ok(ast) => ast,
+            Err(Error::Memory(e)) => return Err(Fail::Mem(e)),
+            Err(Error::Work) => return Err(Fail::Work),
+            // Not a word (`it's`): the text is the key.
+            Err(_) => return Ok(bytes_in(lit, &self.live)?),
+        };
+        self.vm.key_depth += 1;
+        let key = self.eval_scalar(&ast, Src::Word(word), false, false);
+        self.vm.key_depth -= 1;
+        key
+    }
+
     /// The value of a scalar, special or positional parameter or array element (`None`: unset).
     pub(super) fn scalar(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         let (base, sub) = split_sub(name).unwrap_or((name, b"0"));
@@ -72,7 +101,8 @@ impl Fiber {
         }
         if let Some((base, sub)) = split_sub(name) {
             if self.arrays.is_assoc(base) {
-                let v = self.arrays.arrays.get(base).and_then(|a| a.get_assoc(strip_key_quotes(sub)));
+                let key = self.text_key(sub)?;
+                let v = self.arrays.arrays.get(base).and_then(|a| a.get_assoc(&key));
                 return Ok(v.map(|v| bytes_in(v, &self.live)).transpose()?);
             }
             let i = crate::num::f64_trunc(self.eval_arith_str(sub)?) as i64;
