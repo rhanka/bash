@@ -1,0 +1,36 @@
+{
+  "id": "bracket-expand/words",
+  "steps": [
+    {
+      "script": "A=9; echo [$A] x[$A]y [${A}] [$A][$A]"
+    },
+    {
+      "script": "echo [$(echo 9)] [`echo 9`] [$((1+8))]"
+    },
+    {
+      "script": "touch 1; echo [$((1+8))]"
+    },
+    {
+      "script": "A=1; touch f1.txt; ls f[$A].txt; echo f[$A]*"
+    },
+    {
+      "script": "A=a-c; touch fa fb fz; echo f[$A]*"
+    },
+    {
+      "script": "A=9; echo hi > f[$A]; ls; cat \"f[9]\""
+    },
+    {
+      "script": "A=9; v=[$A]; echo \"$v\"; a=(x[$A] [$A]); echo \"${a[0]} ${a[1]}\""
+    },
+    {
+      "script": "A='x y'; echo [$A] [$empty] x[$empty]y"
+    },
+    {
+      "script": "A=9; echo item[$A]=ok; for i in [$A] b; do echo $i; done"
+    },
+    {
+      "script": "set -f; A=9; echo [$A] f[$A]*"
+    }
+  ],
+  "title": "expansions inside an unquoted bracket argument"
+}

@@ -1068,7 +1068,7 @@ fn word_brace_and_extglob_lookahead_is_linear() {
         (ast, units)
     }
 
-    let cases: [(&str, fn(usize) -> std::string::String, usize); 7] = [
+    let cases: [(&str, fn(usize) -> std::string::String, usize); 9] = [
         (
             "brace_trailing_rbrace",
             |n| std::format!("echo {}{}", "{".repeat(n), "}"),
@@ -1103,6 +1103,16 @@ fn word_brace_and_extglob_lookahead_is_linear() {
             "extglob_interleaved",
             |n| std::format!("echo {}", "@(@(a)".repeat(n)),
             2_500,
+        ),
+        (
+            "extglob_nested_var",
+            |n| std::format!("[[ a == {}$A{} ]]", "@(".repeat(n), ")".repeat(n)),
+            10_000,
+        ),
+        (
+            "bracket_open_var",
+            |n| std::format!("echo {}]", "[$A".repeat(n)),
+            10_000,
         ),
     ];
     for (label, gen, n) in cases {

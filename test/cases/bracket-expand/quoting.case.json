@@ -1,0 +1,15 @@
+{
+  "id": "bracket-expand/quoting",
+  "steps": [
+    {
+      "script": "A=9; echo \"[$A]\" [\"$A\"] ['x'$A]"
+    },
+    {
+      "script": "A=9; echo [\\$A] \\[$A\\] ['$A']"
+    },
+    {
+      "script": "A=9; f() { echo $1; }; f [$A]; printf '%s\\n' [$A]"
+    }
+  ],
+  "title": "quotes and escapes inside a bracket argument"
+}

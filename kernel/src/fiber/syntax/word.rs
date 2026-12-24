@@ -58,6 +58,8 @@ pub(super) struct WordFrame {
     i: u32,
     scan_idx: u32,
     meta_idx: u32,
+    /// End of an open `[...]` or `@(...)` read as ordinary parts: no nested glob scan before it.
+    glob_end: u32,
     flags: u8,
     pending: u8,
 }
@@ -180,6 +182,7 @@ impl ParseCtx<'_, '_> {
             i: i as u32,
             scan_idx: NONE_U32,
             meta_idx,
+            glob_end: 0,
             flags,
             pending: WP_NONE,
         }))
@@ -423,17 +426,31 @@ impl ParseCtx<'_, '_> {
                             }
                         }
                     }
-                    b'@' | b'*' | b'+' | b'?' | b'!' | b'[' if f.has(WF_GLOB) => {
-                        let mut can_rb = f.has(WF_RBRACK);
-                        let res = self.parse_word_glob(f.raw, i, &mut f.scan_idx, &mut can_rb)?;
-                        if !can_rb {
-                            f.flags &= !WF_RBRACK;
-                        }
-                        if let Some((part, next_i)) = res {
+                    b'@' | b'*' | b'+' | b'?' | b'!' | b'[' if f.has(WF_GLOB) && f.i >= f.glob_end => {
+                        if let Some(end) = self.parse_word_glob(&mut f)? {
                             self.flush_lit_slice(f.raw, lit_start, i)?;
-                            self.push_part(part)?;
-                            f.i = next_i as u32;
-                            lit_start = next_i;
+                            // Quotes and expansions inside a group are ordinary parts: only its
+                            // opener is a glob part, and the evaluated text forms the pattern.
+                            let bytes = self.slice(f.raw);
+                            let group = bytes.get(i..end).unwrap_or(b"");
+                            // `[key]=` opening an array element, here or inside `declare a=(...)`,
+                            // stays raw: the array code reads the key itself.
+                            let opens = if i == 0 {
+                                matches!(self.frames.last(), Some(ParseFrame::ArrayElems(_)))
+                            } else {
+                                matches!(bytes.get(lit_start..i), Some([.., b' ' | b'\t' | b'\r' | b'\n'] | [.., b'=', b'(']))
+                            };
+                            let keyed = opens && matches!(bytes.get(end..), Some([b'=', ..] | [b'+', b'=', ..]));
+                            let stop = if !keyed && group.iter().any(|c| b"$`\\'\"".contains(c)) {
+                                f.glob_end = end as u32;
+                                i + if b == b'[' { 1 } else { 2 }
+                            } else {
+                                end
+                            };
+                            let pattern = self.push_slice_bytes(f.raw.sub(i, stop))?;
+                            self.push_part(WordPart::Glob { pattern })?;
+                            f.i = stop as u32;
+                            lit_start = stop;
                         } else {
                             f.i += 1;
                         }
@@ -1309,13 +1326,10 @@ impl ParseCtx<'_, '_> {
         Ok(*scan_idx as usize)
     }
 
-    fn parse_word_glob(
-        &mut self,
-        raw: SliceRef,
-        i: usize,
-        scan_idx: &mut u32,
-        can_have_rbracket: &mut bool,
-    ) -> PRes<Option<(WordPart, usize)>> {
+    /// The end of the glob at `f.i`: `*`, `?`, a closed `[...]` or a closed extglob group.
+    fn parse_word_glob(&mut self, f: &mut WordFrame) -> PRes<Option<usize>> {
+        let (raw, i) = (f.raw, f.i as usize);
+        let scan_idx = &mut f.scan_idx;
         let b = self.slice(raw).get(i).copied().unwrap_or(0);
         if matches!(b, b'@' | b'*' | b'+' | b'?' | b'!')
             && self.slice(raw).get(i + 1) == Some(&b'(')
@@ -1337,25 +1351,17 @@ impl ParseCtx<'_, '_> {
                 found
             };
             if let Some(end) = matched {
-                let pattern = self.push_slice_bytes(raw.sub(i, end + 1))?;
-                return Ok(Some((WordPart::Glob { pattern }, end + 1)));
+                return Ok(Some(end + 1));
             }
-            if matches!(b, b'*' | b'?') {
-                let pattern = self.push_slice_bytes(raw.sub(i, i + 1))?;
-                return Ok(Some((WordPart::Glob { pattern }, i + 1)));
-            }
-            return Ok(None);
         }
         if matches!(b, b'*' | b'?') {
-            let pattern = self.push_slice_bytes(raw.sub(i, i + 1))?;
-            return Ok(Some((WordPart::Glob { pattern }, i + 1)));
+            return Ok(Some(i + 1));
         }
-        if b == b'[' && *can_have_rbracket {
+        if b == b'[' && (f.flags & WF_RBRACK) != 0 {
             if let Some(end) = find_glob_bracket(self.slice(raw), i) {
-                let pattern = self.push_slice_bytes(raw.sub(i, end + 1))?;
-                return Ok(Some((WordPart::Glob { pattern }, end + 1)));
+                return Ok(Some(end + 1));
             }
-            *can_have_rbracket = false;
+            f.flags &= !WF_RBRACK;
         }
         Ok(None)
     }
