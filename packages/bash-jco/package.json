@@ -1,6 +1,7 @@
 {
   "name": "@sentropic/bash-jco",
   "version": "0.0.0",
+  "private": true,
   "description": "Option D binding of @sentropic/bash: the same WASM-first bash sandbox over the pinned guarded jco glue.",
   "license": "MIT",
   "type": "module",

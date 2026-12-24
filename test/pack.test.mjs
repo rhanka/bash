@@ -167,6 +167,12 @@ function installedAdapter(Bash) {
   };
 }
 
+test("@sentropic/bash-jco: the manifest is private so it cannot be published by accident", () => {
+  const manifest = JSON.parse(readFileSync(join(repoRoot, "packages", "bash-jco", "package.json"), "utf8"));
+  assert.equal(manifest.name, "@sentropic/bash-jco");
+  assert.equal(manifest.private, true);
+});
+
 for (const { name, dir, expected, agent } of PACKS) {
   test(name + ": the tarball holds exactly the expected files and installs offline", () => {
     const { tarball, files } = pack(dir);
