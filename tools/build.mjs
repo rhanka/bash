@@ -263,7 +263,7 @@ async function stageJcoPackage(bundlePackage) {
   mkdirSync(join(jcoJs, "kernel"), { recursive: true });
   copyFileSync(join(oracle, "kernel.js"), join(jcoJs, "jco", "kernel.js"));
   copyFileSync(join(oracle, "kernel.shims.js"), join(jcoJs, "jco", "kernel.shims.js"));
-  // The same component and loader core bytes as the default package.
+  // The default build's component (shipped only here) and the same loader core bytes as the default package.
   copyFileSync(join(out, "js", "kernel", "kernel.core.wasm"), join(jcoJs, "kernel", "kernel.core.wasm"));
   copyFileSync(join(out, "kernel.component.wasm"), join(dist, "kernel.component.wasm"));
   // Declarations staged directly from the root types tree at pack time; no separately

@@ -38,7 +38,6 @@
     "dist/js/node/adapters.js",
     "dist/js/node/load.js",
     "dist/js/kernel/kernel.core.wasm",
-    "dist/kernel.component.wasm",
     "types/",
     "wit/",
     "DIVERGENCES.md"

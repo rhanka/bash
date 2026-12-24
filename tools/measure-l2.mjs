@@ -149,11 +149,13 @@ function sizes(tree, env) {
   const corePath = existsSync(join(tree, "dist", "kernel.core.wasm"))
     ? "dist/kernel.core.wasm"
     : "dist/js/kernel/kernel.core.wasm";
+  // Only @sentropic/bash-jco ships the component; the installed default tree has none.
+  const componentPath = "dist/kernel.component.wasm";
   return {
     wasm: {
       loader: size(tree, "dist/js/kernel/kernel.core.wasm"),
       core: size(tree, corePath),
-      component: size(tree, "dist/kernel.component.wasm"),
+      component: existsSync(join(tree, componentPath)) ? size(tree, componentPath) : null,
     },
     js: {
       groups: groupSizes,
@@ -494,6 +496,7 @@ async function main(args) {
     rmSync(tree, { recursive: true, force: true });
     stagePackage(repoRoot, tree, env);
     cpSync(join(repoRoot, "dist", "kernel.core.wasm"), join(tree, "dist", "kernel.core.wasm"));
+    cpSync(join(repoRoot, "dist", "kernel.component.wasm"), join(tree, "dist", "kernel.component.wasm"));
     await transpileComponent(join(tree, "dist", "kernel.component.wasm"), generated, { minify: variant === "minified" });
     cpSync(generated, join(tree, "dist", "js", "kernel"), { recursive: true });
   }
