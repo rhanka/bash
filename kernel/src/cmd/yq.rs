@@ -128,6 +128,26 @@ fn single(value: Value, doc: &mut Doc<'_>) -> Result<Phase, QueryFail> {
     Ok(Phase::Compile(Value::Array(id)))
 }
 
+// Outlined so the format arms stay out of Job::step (r6).
+#[inline(never)]
+fn decode(doc: &mut Doc<'_>, caps: Caps, input: Option<&[u8]>) -> Result<Phase, QueryFail> {
+    match (input, doc.options.input) {
+        (None, _) => single(Value::Null, doc),
+        (_, Format::Yaml) => Ok(Phase::DecodeYaml(YamlReader::new(doc, caps))),
+        (_, Format::Json) => Ok(Phase::DecodeJson(JsonReader::default())),
+        #[cfg(y_xt)]
+        (Some(src), f @ (Format::Xml | Format::Toml)) => {
+            single(super::parts::y_xt::read(f, src, doc)?, doc)
+        }
+        #[cfg(y_ic)]
+        (Some(src), f @ (Format::Ini | Format::Csv)) => {
+            single(super::parts::y_ic::read(f, src, doc)?, doc)
+        }
+        #[cfg(not(all(y_ic, y_xt)))]
+        _ => Err(doc.unsupported()),
+    }
+}
+
 #[inline(never)]
 fn compile(root: Value, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>, at: &mut usize,
     units: &mut u64) -> Result<Option<Run>, QueryFail> {
@@ -196,23 +216,7 @@ impl Job {
         self.phase = match &mut self.phase {
             Phase::Acquire => {
                 if let Some(p) = acquire(&mut self.input, ctx, reply, &mut doc)? { return Ok(Some(p)); }
-                match (self.input.document(), options.input) {
-                    (None, _) => single(Value::Null, &mut doc)?,
-                    (_, Format::Yaml) => Phase::DecodeYaml(YamlReader::new(&doc, caps)),
-                    (_, Format::Json) => Phase::DecodeJson(JsonReader::default()),
-                    #[cfg(y_xt)]
-                    (Some(src), f @ (Format::Xml | Format::Toml)) => {
-                        let value = super::parts::y_xt::read(f, src, &mut doc)?;
-                        single(value, &mut doc)?
-                    }
-                    #[cfg(y_ic)]
-                    (Some(src), f @ (Format::Ini | Format::Csv)) => {
-                        let value = super::parts::y_ic::read(f, src, &mut doc)?;
-                        single(value, &mut doc)?
-                    }
-                    #[cfg(not(all(y_ic, y_xt)))]
-                    _ => return Err(doc.unsupported()),
-                }
+                decode(&mut doc, caps, self.input.document())?
             }
             Phase::DecodeYaml(reader) => {
                 let input = self.input.document().ok_or(Fail::Input)?;
