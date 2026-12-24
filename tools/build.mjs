@@ -9,6 +9,7 @@ import { repoRoot, components, coreImports, foreignImports, run, tryRun, sha256F
 import { bindingsProblems } from "./bindings.mjs";
 import { transpileComponent, JCO_VERSION } from "./transpile.mjs";
 import { verifyEngineAbi } from "./abi-check.mjs";
+import { ABORT_PASSES, stripPanicData } from "./strip-panic-relocs.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -43,6 +44,8 @@ function buildCore(c, def) {
     "-C link-arg=--no-entry",
     "-C link-arg=--skip-wit-component",
     `--remap-path-prefix=${repoRoot}=.`,
+    // Exact relocations for tools/strip-panic-relocs.mjs; optimizeCore removes them again.
+    ...(def.wasmOpt && wasmOpt ? ["-C link-arg=--emit-relocs"] : []),
   ].join(" ");
   const target = join(out, "target");
   const features = def.features?.length ? ["--features", def.features.join(",")] : [];
@@ -65,19 +68,26 @@ function buildCore(c, def) {
 /** Runs the pinned wasm-opt on a core module in place, before the snapshot is captured, so the image
  * matches the shipped code. The result must validate within the declared feature set: the optimizer
  * never introduces a proposal the input did not use. The flags come from tools/components.json:
- * `--no-inline=*` runs first because Binaryen inlining folds the cold arms outlined with
+ * `--no-inline=*` precedes `-Oz` because Binaryen inlining folds the cold arms outlined with
  * `#[inline(never)]` back into hot functions, which V8 then compiles lazily on the first exec (+3 ms M1
- * measured with plain `-Oz`, see plan/reports/GATE_L2.md). */
+ * measured with plain `-Oz`, see plan/reports/GATE_L2.md). ABORT_PASSES come before both, so their inlining
+ * ignores `--no-inline=*`; the size caps `-aimfs/-fimfs/-ocimfs 1` alone keep the cold arms outlined there. */
 function optimizeCore(c, def, core) {
-  const opt = core + ".opt";
+  const opt = core + ".opt", stubbed = core + ".stub";
   try {
-    run(toolBin("binaryen"), [...def.wasmOpt.args, core, "-o", opt], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+    const { stats } = stripPanicData(readFileSync(core), (wasm) => {
+      writeFileSync(stubbed, wasm);
+      run(toolBin("binaryen"), [...ABORT_PASSES, ...def.wasmOpt.args, stubbed, "-o", opt], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+      return readFileSync(opt);
+    });
+    console.log(`panic strip ${c}: ${JSON.stringify(stats)}`);
     run(wasmTools, ["validate", "--features", def.wasmOpt.features, opt]);
     const before = statSync(core).size;
     renameSync(opt, core);
     console.log(`wasm-opt ${c}: ${before} -> ${statSync(core).size} bytes (${def.wasmOpt.args.filter((a) => !a.includes("features") && !a.startsWith("--enable-")).join(" ")})`);
   } finally {
     rmSync(opt, { force: true });
+    rmSync(stubbed, { force: true });
   }
 }
 
