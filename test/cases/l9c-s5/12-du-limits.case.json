@@ -1,0 +1,28 @@
+{
+  "id": "l9c-s5/12-du-limits",
+  "title": "traversal entry limit (sandbox row S-L9c-3)",
+  "tags": [
+    "l9c-s5",
+    "du",
+    "limits",
+    "sandbox"
+  ],
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxTraversalEntries": 2
+    }
+  },
+  "files": {
+    "/home/user/a.txt": "123456",
+    "/home/user/e.txt": "",
+    "/home/user/d/f.txt": "123",
+    "/home/user/d/sub/g.txt": "1234",
+    "/home/user/d/sub/deep/h.txt": "12345"
+  },
+  "steps": [
+    {
+      "script": "du d"
+    }
+  ]
+}

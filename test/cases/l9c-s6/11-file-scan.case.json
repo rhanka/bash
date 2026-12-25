@@ -1,0 +1,41 @@
+{
+  "id": "l9c-s6/11-file-scan",
+  "title": "option scan errors and bundles",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\nworld\n"
+  },
+  "steps": [
+    {
+      "script": "file -x a.txt"
+    },
+    {
+      "script": "file --bogus a.txt"
+    },
+    {
+      "script": "file -f names.txt"
+    },
+    {
+      "script": "file -k a.txt"
+    },
+    {
+      "script": "file --keep-going a.txt"
+    },
+    {
+      "script": "file --mime-encoding a.txt"
+    },
+    {
+      "script": "file --mime-type=x a.txt"
+    },
+    {
+      "script": "file -bi a.txt"
+    },
+    {
+      "script": "file --brief --mime a.txt"
+    }
+  ]
+}

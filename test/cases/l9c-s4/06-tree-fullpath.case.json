@@ -1,0 +1,42 @@
+{
+  "id": "l9c-s4/06-tree-fullpath",
+  "title": "-f prints resolved absolute entry paths under the typed root",
+  "tags": [
+    "l9c-s4",
+    "tree"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/d/a.txt": "a\n",
+    "/home/user/d/sub/b.txt": "b\n",
+    "/home/user/d/sub/deep/c.txt": "c\n",
+    "/home/user/d/.hidden": "h\n",
+    "/home/user/d/.hd/x.txt": "x\n",
+    "/home/user/.dotfile": "dot\n",
+    "/home/user/Apple.txt": "A\n",
+    "/home/user/banana.txt": "b\n",
+    "/home/user/Cherry.txt": "C\n",
+    "/home/user/B.txt": "B\n",
+    "/home/user/a2.txt": "2\n",
+    "/home/user/C.txt": "C2\n",
+    "/home/user/10.txt": "1\n",
+    "/home/user/2.txt": "2\n",
+    "/home/user/Z.txt": "Z\n",
+    "/home/user/z.txt": "z\n",
+    "/home/user/e.txt": "e\n"
+  },
+  "steps": [
+    {
+      "script": "tree -f d"
+    },
+    {
+      "script": "tree -f /home/user/d"
+    },
+    {
+      "script": "tree -f e.txt"
+    },
+    {
+      "script": "tree -f d/sub"
+    }
+  ]
+}

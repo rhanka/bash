@@ -1,0 +1,37 @@
+{
+  "id": "l9c-s5/02-coverage",
+  "title": "exact flag words of section 5.33 for S5",
+  "tags": [
+    "l9c-s5",
+    "du",
+    "coverage"
+  ],
+  "cwd": "/home/user",
+  "capture": {
+    "coverage": true
+  },
+  "files": {
+    "/home/user/a.txt": "123456",
+    "/home/user/e.txt": "",
+    "/home/user/d/f.txt": "123",
+    "/home/user/d/sub/g.txt": "1234",
+    "/home/user/d/sub/deep/h.txt": "12345"
+  },
+  "steps": [
+    {
+      "script": "du -a d"
+    },
+    {
+      "script": "du -h d"
+    },
+    {
+      "script": "du -s d"
+    },
+    {
+      "script": "du -c d"
+    },
+    {
+      "script": "du --max-depth=1 d"
+    }
+  ]
+}

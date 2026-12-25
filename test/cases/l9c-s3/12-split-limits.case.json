@@ -1,0 +1,24 @@
+{
+  "id": "l9c-s3/12-split-limits",
+  "title": "aggregate input limit (sandbox row S-L9c-2)",
+  "tags": [
+    "l9c-s3",
+    "split",
+    "limits",
+    "sandbox"
+  ],
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxInputBytes": 12
+    }
+  },
+  "files": {
+    "/home/user/big13.txt": "abcdefghijklm"
+  },
+  "steps": [
+    {
+      "script": "split big13.txt plim; echo \"[$?]\""
+    }
+  ]
+}

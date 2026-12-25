@@ -1,0 +1,68 @@
+{
+  "id": "l9c-s6/07-file-scripts",
+  "title": "shebang interpreter names",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/sh.sh": "#!/bin/sh\necho hi\n",
+    "/home/user/bash.sh": "#!/bin/bash\necho hi\n",
+    "/home/user/zsh.sh": "#!/bin/zsh\necho hi\n",
+    "/home/user/spaces": "#! /bin/sh\necho hi\n",
+    "/home/user/py3": "#!/usr/bin/python3\nprint(1)\n",
+    "/home/user/py311": "#!/usr/bin/python3.11\nprint(1)\n",
+    "/home/user/perl": "#!/usr/bin/perl\nprint 1\n",
+    "/home/user/node": "#!/usr/bin/env node\nconsole.log(1)\n",
+    "/home/user/deno": "#!/usr/bin/deno\nconsole.log(1)\n",
+    "/home/user/ruby": "#!/usr/bin/ruby\nputs 1\n",
+    "/home/user/unknowns": "#!/opt/thing/run\necho hi\n",
+    "/home/user/phps": "#!/usr/bin/php\n<?php echo 1;\n",
+    "/home/user/exectext": {
+      "content": "plain text\n",
+      "mode": 493
+    }
+  },
+  "steps": [
+    {
+      "script": "file sh.sh"
+    },
+    {
+      "script": "file bash.sh"
+    },
+    {
+      "script": "file zsh.sh"
+    },
+    {
+      "script": "file spaces"
+    },
+    {
+      "script": "file py3"
+    },
+    {
+      "script": "file py311"
+    },
+    {
+      "script": "file perl"
+    },
+    {
+      "script": "file node"
+    },
+    {
+      "script": "file deno"
+    },
+    {
+      "script": "file ruby"
+    },
+    {
+      "script": "file unknowns"
+    },
+    {
+      "script": "file phps"
+    },
+    {
+      "script": "file exectext"
+    }
+  ]
+}

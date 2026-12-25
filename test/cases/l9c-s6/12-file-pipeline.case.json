@@ -1,0 +1,23 @@
+{
+  "id": "l9c-s6/12-file-pipeline",
+  "title": "file as a pipeline stage",
+  "tags": [
+    "l9c-s6",
+    "file"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\nworld\n",
+    "/home/user/elf64.dat": {
+      "base64": "f0VMRgIBAQAAAAAAAAAAAAIAPgABAAAA"
+    }
+  },
+  "steps": [
+    {
+      "script": "file a.txt | cat"
+    },
+    {
+      "script": "file -i a.txt elf64.dat | head -n 1"
+    }
+  ]
+}

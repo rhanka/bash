@@ -1,0 +1,52 @@
+{
+  "case": "l9c-s2/01-help",
+  "caseHash": "1ce2192d9d0c6548f8b59e2e2d4836d6fb98bd814af0eb271d3c04db2ac80031",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "strings - print the sequences of printable characters in files\n\nUsage: strings [OPTION]... [FILE]...\n\nDescription:\n  For each FILE, print the printable character sequences that are at least MIN characters long. If no FILE is specified, standard input is read.\n\nOptions:\n  -n MIN       Print sequences of at least MIN characters (default: 4)\n  -t FORMAT    Print offset before each string (o=octal, x=hex, d=decimal)\n  -a           Scan the entire file (default behavior)\n  -e ENCODING  Select character encoding (s=7-bit, S=8-bit)\n\nExamples:\n  strings file.bin          # Extract strings (min 4 chars)\n  strings -n 8 file.bin     # Extract strings (min 8 chars)\n  strings -t x file.bin     # Show hex offset\n  echo 'hello' | strings    # Read from stdin\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "strings: invalid option -- 'h'\n",
+      "stdout": ""
+    }
+  ]
+}

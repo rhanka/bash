@@ -1,0 +1,72 @@
+{
+  "case": "l9c-s4/07-tree-sort",
+  "caseHash": "8bb09f2e9c4c5f7dd3e173c84596abfefa5756ea4d09ab3b5adf8245150f9bb4",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": ".\n|-- _u.txt\n|-- 10.txt\n|-- 2.txt\n|-- Ä.txt\n|-- a2.txt\n|-- ab.txt\n|-- aB.txt\n|-- Ab.txt\n|-- AB.txt\n|-- Apple.txt\n|-- B.txt\n|-- banana.txt\n|-- BB.txt\n|-- C.txt\n|-- Cherry.txt\n|-- d\n|   |-- a.txt\n|   `-- sub\n|       |-- b.txt\n|       `-- deep\n|           `-- c.txt\n|-- e.txt\n|-- é.txt\n|-- e2.txt\n|-- z.txt\n`-- Z.txt\n\n3 directories, 23 files\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "z.txt\nZ.txt\n\n0 directories, 2 files\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ab.txt\naB.txt\nAb.txt\nAB.txt\n\n0 directories, 4 files\n"
+    }
+  ]
+}
