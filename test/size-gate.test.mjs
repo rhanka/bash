@@ -800,7 +800,7 @@ test("structure pins namedBuild, projection, history, merged and reserve caps", 
   assert.match(checkStructure(lowUnbuilt, fixtureBudget(), []).map((p) => p.fail).join(), /fs/);
 });
 
-test("decision flow: last event wins, reject clears, actor must be the owner, corrupt lines fail", (t) => {
+test("decision flow: last outcome wins, one selection only, actor must be the owner, corrupt lines fail", (t) => {
   const track = fixtureRoot(t, {});
   const raise = { node: "core", bytes: 1 };
   const ev = (type, payload, by = "human:owner") => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by, type, payload }) + "\n";
@@ -812,10 +812,139 @@ test("decision flow: last event wins, reject clears, actor must be the owner, co
   const run = (lines) => { writeFileSync(join(track, "events.jsonl"), lines); return resolveRaiseDecision(track, "D1", { runCli: () => null }); };
   assert.deepEqual(run(created + approve + go + blocked), null);
   assert.deepEqual(run(created + approve + reject + go), null);
-  assert.deepEqual(run(created + reject + approve + go), { ...raise, via: "file" });
+  assert.deepEqual(run(created + reject + approve + go), null);
+  assert.deepEqual(run(created + approve + go), { ...raise, via: "file" });
   assert.deepEqual(run(created + approve + ev("decision.outcome", { to: "go" }, "human:intruder")), null);
   assert.deepEqual(run(created + ev("decision.option-selected", { optionId: "approve" }, "human:intruder") + go), null);
   assert.deepEqual(run(created + "{ not json\n" + approve + go), null);
+});
+
+// Events as `track decision new` + `track decision select` write them (PR #426):
+// the raise sits only in the selected dossier option. Each refusal test below
+// changes one thing from this resolving baseline.
+const CORE = { node: "core", bytes: 2560 };
+const HUMAN = "human:owner@example.org";
+const trackEvent = (type, payload, over = {}) => ({ aggregate: "decision", aggregateId: "D1", by: HUMAN, type, payload, prov: { auth: "local-user", proposed: false, transport: "cli" }, ...over });
+const createdEvent = ({ raise = CORE, root, options, accountable = "owner", ...over } = {}) => trackEvent("decision.created", {
+  accountable, decisionKind: "commitment",
+  dossier: { options: options ?? [{ id: "approve", sizeRaise: raise }, { id: "reject" }], recommendation: { optionId: "approve" } },
+  ...(root === undefined ? {} : { sizeRaise: root }),
+}, over);
+const selectEvent = (optionId = "approve", { sizeRaise, ...over } = {}) => trackEvent("decision.option-selected", { optionId, ...(sizeRaise === undefined ? {} : { sizeRaise }) }, over);
+const outcomeEvent = (to = "go", over = {}) => trackEvent("decision.outcome", { to }, over);
+// Both read paths (base file, CLI output) must agree on every case.
+const resolveBoth = (t, events) => {
+  const track = fixtureRoot(t, {});
+  writeFileSync(join(track, "events.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const file = resolveRaiseDecision(track, "D1", { runCli: () => null });
+  const cli = resolveRaiseDecision(track, "D1", { runCli: () => JSON.stringify({ events }) });
+  assert.deepEqual(cli && { ...cli, via: "file" }, file);
+  return file;
+};
+const refuses = (name, cases) => test(`raise decision refused: ${name}`, (t) => {
+  assert.deepEqual(resolveBoth(t, [createdEvent(), selectEvent(), outcomeEvent()]), { ...CORE, via: "file" });
+  for (const [label, events] of Object.entries(cases)) assert.equal(resolveBoth(t, events), null, label);
+});
+
+test("raise decision resolves with matching root and option raises (#406 shape)", (t) => {
+  const raise = { node: "core", bytes: 30208 };
+  assert.deepEqual(resolveBoth(t, [createdEvent({ raise, root: raise }), selectEvent(), outcomeEvent()]), { ...raise, via: "file" });
+});
+
+test("raise decision resolves from the selected option alone (#426 shape)", (t) => {
+  const numbered = trackEvent("decision.owner-numbered", { number: 27 });
+  assert.deepEqual(resolveBoth(t, [createdEvent(), numbered, selectEvent(), outcomeEvent()]), { ...CORE, via: "file" });
+  // A matching copy on the selection event agrees; a deferral later lifted by go resolves.
+  assert.deepEqual(resolveBoth(t, [createdEvent(), selectEvent("approve", { sizeRaise: CORE }), outcomeEvent("deferred"), outcomeEvent()]), { ...CORE, via: "file" });
+});
+
+refuses("accountable is not the owner", {
+  agent: [createdEvent({ accountable: "agent" }), selectEvent(), outcomeEvent()],
+  missing: [createdEvent({ accountable: null }), selectEvent(), outcomeEvent()],
+});
+const AGENT = { by: "agent:conductor" };
+refuses("a non-human actor", {
+  created: [createdEvent(AGENT), selectEvent(), outcomeEvent()],
+  selected: [createdEvent(), selectEvent("approve", AGENT), outcomeEvent()],
+  outcome: [createdEvent(), selectEvent(), outcomeEvent("go", AGENT)],
+  "all three": [createdEvent(AGENT), selectEvent("approve", AGENT), outcomeEvent("go", AGENT)],
+  "no actor": [createdEvent({ by: undefined }), selectEvent("approve", { by: undefined }), outcomeEvent("go", { by: undefined })],
+});
+const OTHER = { by: "human:intruder" };
+refuses("another human than the creator", {
+  selected: [createdEvent(), selectEvent("approve", OTHER), outcomeEvent()],
+  outcome: [createdEvent(), selectEvent(), outcomeEvent("go", OTHER)],
+});
+const PROPOSED = { prov: { auth: "local-user", proposed: true } };
+refuses("a proposed event", {
+  created: [createdEvent(PROPOSED), selectEvent(), outcomeEvent()],
+  selected: [createdEvent(), selectEvent("approve", PROPOSED), outcomeEvent()],
+  outcome: [createdEvent(), selectEvent(), outcomeEvent("go", PROPOSED)],
+});
+refuses("the last outcome is not go", {
+  missing: [createdEvent(), selectEvent()],
+  "no-go": [createdEvent(), selectEvent(), outcomeEvent("no-go")],
+  deferred: [createdEvent(), selectEvent(), outcomeEvent("deferred")],
+  "go then no-go": [createdEvent(), selectEvent(), outcomeEvent(), outcomeEvent("no-go")],
+  "go then deferred": [createdEvent(), selectEvent(), outcomeEvent(), outcomeEvent("deferred")],
+});
+refuses("the root raise contradicts the selected option", {
+  bytes: [createdEvent({ root: { node: "core", bytes: 2561 } }), selectEvent(), outcomeEvent()],
+  node: [createdEvent({ root: { node: "fs", bytes: 2560 } }), selectEvent(), outcomeEvent()],
+});
+refuses("the selected option carries no raise", {
+  "no root": [createdEvent({ options: [{ id: "approve" }, { id: "reject" }] }), selectEvent(), outcomeEvent()],
+  "with root": [createdEvent({ root: CORE, options: [{ id: "approve" }, { id: "reject" }] }), selectEvent(), outcomeEvent()],
+  "with root and selection event": [createdEvent({ root: CORE, options: [{ id: "approve" }] }), selectEvent("approve", { sizeRaise: CORE }), outcomeEvent()],
+});
+refuses("no selection, or an unknown option", {
+  "no selection": [createdEvent(), outcomeEvent()],
+  unknown: [createdEvent(), selectEvent("missing"), outcomeEvent()],
+  "unknown with root": [createdEvent({ root: CORE }), selectEvent("missing", { sizeRaise: CORE }), outcomeEvent()],
+  "non-string id": [createdEvent(), selectEvent(7), outcomeEvent()],
+});
+refuses("the selection event contradicts the option or the root", {
+  "option bytes": [createdEvent(), selectEvent("approve", { sizeRaise: { node: "core", bytes: 1 } }), outcomeEvent()],
+  "option node": [createdEvent(), selectEvent("approve", { sizeRaise: { node: "fs", bytes: 2560 } }), outcomeEvent()],
+  "root, without options": [createdEvent({ root: CORE, options: [] }), selectEvent("approve", { sizeRaise: { node: "core", bytes: 1 } }), outcomeEvent()],
+});
+refuses("no dossier options and a raise missing on the root or the selection", {
+  root: [createdEvent({ options: [] }), selectEvent("approve", { sizeRaise: CORE }), outcomeEvent()],
+  selection: [createdEvent({ root: CORE, options: [] }), selectEvent(), outcomeEvent()],
+  both: [createdEvent({ options: [] }), selectEvent(), outcomeEvent()],
+});
+refuses("duplicate option ids", {
+  selected: [createdEvent({ options: [{ id: "approve", sizeRaise: CORE }, { id: "approve", sizeRaise: { node: "core", bytes: 9999 } }] }), selectEvent(), outcomeEvent()],
+  identical: [createdEvent({ options: [{ id: "approve", sizeRaise: CORE }, { id: "approve", sizeRaise: CORE }] }), selectEvent(), outcomeEvent()],
+});
+refuses("more than one selection", {
+  "approve then reject": [createdEvent(), selectEvent(), selectEvent("reject"), outcomeEvent()],
+  "reject then approve": [createdEvent(), selectEvent("reject"), selectEvent(), outcomeEvent()],
+  "same option twice": [createdEvent(), selectEvent(), selectEvent(), outcomeEvent()],
+  "conflicting raises": [createdEvent(), selectEvent("approve", { sizeRaise: CORE }), selectEvent("approve", { sizeRaise: { node: "core", bytes: 1 } }), outcomeEvent()],
+});
+refuses("a second creation, whoever writes it", {
+  "same human": [createdEvent(), createdEvent({ raise: { node: "core", bytes: 9999 } }), selectEvent(), outcomeEvent()],
+  "other human": [createdEvent(), createdEvent({ raise: { node: "core", bytes: 9999 }, ...OTHER }), selectEvent("approve", OTHER), outcomeEvent("go", OTHER)],
+  "after go": [createdEvent(), selectEvent(), outcomeEvent(), createdEvent({ raise: { node: "core", bytes: 9999 } })],
+  "agent first": [createdEvent(AGENT), createdEvent(), selectEvent(), outcomeEvent()],
+});
+const revised = trackEvent("dossier.revised", { dossier: { options: [{ id: "approve", sizeRaise: { node: "core", bytes: 1 } }, { id: "reject" }] } });
+refuses("the dossier was revised after creation", {
+  "before the selection": [createdEvent(), revised, selectEvent(), outcomeEvent()],
+  "after go": [createdEvent(), selectEvent(), outcomeEvent(), revised],
+});
+const BAD_RAISES = { zero: { node: "core", bytes: 0 }, negative: { node: "core", bytes: -1 }, fraction: { node: "core", bytes: 1.5 }, string: { node: "core", bytes: "2560" }, "no bytes": { node: "core" }, "no node": { bytes: 2560 }, "empty node": { node: "", bytes: 2560 }, null: null, array: ["core", 2560] };
+refuses("a malformed raise", Object.fromEntries(Object.entries(BAD_RAISES).flatMap(([k, bad]) => [
+  [`${k} on the option`, [createdEvent({ raise: bad }), selectEvent(), outcomeEvent()]],
+  [`${k} on the option and the root`, [createdEvent({ raise: bad, root: bad }), selectEvent(), outcomeEvent()]],
+  [`${k} on the root only`, [createdEvent({ root: bad }), selectEvent(), outcomeEvent()]],
+  [`${k} on the selection event`, [createdEvent(), selectEvent("approve", { sizeRaise: bad }), outcomeEvent()]],
+])));
+refuses("reject selected while approve carries the raise", {
+  "no root": [createdEvent(), selectEvent("reject"), outcomeEvent()],
+  "with root": [createdEvent({ root: CORE }), selectEvent("reject"), outcomeEvent()],
+  "raise smuggled on the selection event": [createdEvent({ root: CORE }), selectEvent("reject", { sizeRaise: CORE }), outcomeEvent()],
 });
 
 test("stripGenerics strips associated-type projections inside generic args", () => {
