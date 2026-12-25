@@ -78,6 +78,9 @@ mod decl_tests;
 #[path = "unset_tests.rs"]
 mod unset_tests;
 #[cfg(test)]
+#[path = "bracket_tests.rs"]
+mod bracket_tests;
+#[cfg(test)]
 #[path = "case_tests.rs"]
 mod case_tests;
 #[cfg(test)]

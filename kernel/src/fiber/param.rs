@@ -178,12 +178,13 @@ impl WordEval {
             return Ok(());
         }
         l.quoted |= kind == Kind::Quoted;
-        match l.mode {
-            LevelMode::Pattern if kind == Kind::Quoted => push_escaped(&mut l.buf, bytes, b"*?[]\\()|!^-@+")?,
-            LevelMode::RegexLit => push_escaped(&mut l.buf, bytes, b"\\^$.*+?()[]{}|")?,
-            LevelMode::Regex if regex_esc => push_escaped(&mut l.buf, bytes, b"\\^$.*+?()[]{}|")?,
-            _ => l.buf.try_extend_from_slice(bytes)?,
-        }
+        let meta: &[u8] = match l.mode {
+            LevelMode::Pattern if kind == Kind::Quoted => GLOB_META,
+            LevelMode::RegexLit => b"\\^$.*+?()[]{}|",
+            LevelMode::Regex if regex_esc => b"\\^$.*+?()[]{}|",
+            _ => b"",
+        };
+        push_escaped(&mut l.buf, bytes, meta)?;
         l.units += utf16_len(bytes);
         if l.units > fiber.shell.lim.vals[I_STRING_LENGTH] {
             return Err(Fail::StringLength);
@@ -192,8 +193,14 @@ impl WordEval {
     }
 }
 
+/// Bytes a quoted piece escapes in a glob pattern: the operators, and what is active in `[...]`.
+pub(crate) const GLOB_META: &[u8] = b"*?[]\\()|!^-@+";
+
 #[inline(never)]
 pub(crate) fn push_escaped(buf: &mut KBytes, bytes: &[u8], meta: &[u8]) -> Result<(), Fail> {
+    if meta.is_empty() {
+        return Ok(buf.try_extend_from_slice(bytes)?);
+    }
     for &c in bytes {
         if meta.contains(&c) {
             buf.try_push(b'\\')?;

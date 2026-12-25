@@ -428,7 +428,7 @@ fn assign_shaped_prefix_words_stay_scalar() -> Result<(), String> {
     check("n=foo; v='a b'; export ${n}2=$v; declare -p foo2 b", 0, "declare -x foo2=\"a\"\ndeclare -x b=\"\"\n", "")?;
     check("v='x y'; export \"a\"=$v; declare -p a y", 0, "declare -x a=\"x\"\ndeclare -x y=\"\"\n", "")?;
     check("n=foo; v='a b'; export \"${n}_x\"=$v; declare -p foo_x b", 0, "declare -x foo_x=\"a\"\ndeclare -x b=\"\"\n", "")?;
-    check("i=0; v='x y'; export a[$i]=$v; declare -p a; declare -p y; echo s:$?", 0, "declare -x y=\"\"\ns:0\n", "bash: export: `a[$i]=x': not a valid identifier\nbash: declare: a: not found\n")
+    check("i=0; v='x y'; export a[$i]=$v; declare -p a; declare -p y; echo s:$?", 0, "declare -x y=\"\"\ns:0\n", "bash: export: `a[0]=x': not a valid identifier\nbash: declare: a: not found\n")
 }
 
 #[test]

@@ -1,0 +1,21 @@
+{
+  "id": "bracket-expand/patterns",
+  "steps": [
+    {
+      "script": "A=1; case 1 in [$A]) echo set;; *) echo no;; esac"
+    },
+    {
+      "script": "A=9; [[ 9 == [$A] ]]; echo $?; [[ 8 == [$A] ]]; echo $?"
+    },
+    {
+      "script": "A=x; [[ x == @($A) ]]; echo $?; [[ y == @($A) ]]; echo $?"
+    },
+    {
+      "script": "A=x; [[ xx == +($A) ]]; echo $?; [[ '' == ?($A) ]]; echo $?; [[ xxx == *($A) ]]; echo $?"
+    },
+    {
+      "script": "A=a; [[ a =~ ^[$A]$ ]]; echo $?; [[ b =~ ^[$A]$ ]]; echo $?"
+    }
+  ],
+  "title": "expansions inside case, [[ ]] and extglob patterns"
+}

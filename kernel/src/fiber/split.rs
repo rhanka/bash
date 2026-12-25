@@ -1,6 +1,6 @@
 //! `IFS` word splitting of expanded segments and the `"$@"` / `${a[@]}` word matrix (L4-2).
 use super::expand::{Delimiters, Expander, Fields, Piece, BYTE_CHUNK};
-use super::param::{Kind, Seg, Src, WordEval};
+use super::param::{push_escaped, Kind, Seg, Src, WordEval, GLOB_META};
 use super::syntax::{utf16_len, Ast, WordId, WordPart};
 use super::{Fail, Fiber};
 use crate::limits::I_STRING_LENGTH;
@@ -107,12 +107,7 @@ impl Fiber {
         let mut escaped = KVec::new_in(&self.live);
         for s in segs {
             let mut bytes = KBytes::new_in(&self.live);
-            for &c in s.bytes.iter() {
-                if s.kind == Kind::Quoted && b"*?[]\\()|".contains(&c) {
-                    bytes.try_push(b'\\')?;
-                }
-                bytes.try_push(c)?;
-            }
+            push_escaped(&mut bytes, &s.bytes, if s.kind == Kind::Quoted { GLOB_META } else { b"" })?;
             escaped.try_push(Seg { kind: s.kind, bytes })?;
         }
         let mut pats = KVec::new_in(&self.live);
