@@ -359,13 +359,16 @@ export function loadBaseJudges(baseRoot, { bootstrap = false } = {}) {
 // --json`, syntax per `track --help`) when it is on PATH. Fallback: the base
 // .track/events.jsonl parsed read-only, only when the CLI is absent. The
 // record carries `via: "cli" | "file"` so the caller logs which path resolved
-// it. Either path must show: a decision.created with accountable owner
-// carrying an exact sizeRaise {node, bytes} (SZ §8.2 record shape), a
-// decision.option-selected whose option approves that exact raise (the
-// selected dossier option or the selection event itself carries the same
-// sizeRaise), and a decision.outcome to go. Anything else — including a
-// commit-message substring, a missing selection, or a selection approving a
-// different option — does not resolve.
+// it. Either path must show: exactly one decision.created, by a human with
+// accountable owner; exactly one decision.option-selected; and a last
+// decision.outcome to go, both by that same human and none of them a proposal.
+// The exact sizeRaise {node, bytes} (SZ §8.2 record shape) comes from the
+// selected dossier option, which must carry it (`track decision new` writes it
+// only there); without dossier options, both the decision root and the
+// selection event must carry it. Every copy present on the root, the selected
+// option and the selection event must be well formed and agree. Anything else —
+// including a commit-message substring, a missing or repeated selection, a
+// revised dossier, or a selected option without a raise — does not resolve.
 // The CLI runs in the BASE checkout (cwd = parent of the base .track), never the
 // PR tree, so a PR cannot authorize its own raise by appending to its .track.
 export function defaultRunCli(decisionId, baseDir) {
@@ -379,21 +382,26 @@ export function defaultRunCli(decisionId, baseDir) {
 
 const withVia = (r, via) => (r ? { ...r, via } : null);
 
+const isSizeRaise = (r) => r !== null && typeof r === "object" && !Array.isArray(r) &&
+  typeof r.node === "string" && r.node.length > 0 &&
+  Number.isInteger(r.bytes) && r.bytes > 0;
+
 function decideFromEvents(events, decisionId) {
-  let created = null, dossier = null, creatorBy = null;
-  let selected = null, selectedRaise = null, lastOutcome = null, selActorOk = false, outActorOk = false;
-  const isOwner = (e) => creatorBy !== null && e.by === creatorBy && e.prov?.proposed !== true;
+  let created = null, selected = null, lastOutcome = null, selActorOk = false, outActorOk = false;
+  const isOwner = (e) => created !== null && e.by === created.by && e.prov?.proposed !== true;
   for (const e of events) {
     if (!e || e.aggregate !== "decision" || e.aggregateId !== decisionId) continue;
-    if (e.type === "decision.created" && e.payload?.accountable === "owner" && e.payload?.sizeRaise) {
-      created = e.payload.sizeRaise;
-      dossier = e.payload?.dossier ?? null;
-      creatorBy = typeof e.by === "string" && e.by.startsWith("human:") ? e.by : null;
-      selected = null; selectedRaise = null; lastOutcome = null; selActorOk = false; outActorOk = false;
+    if (e.type === "decision.created") {
+      // A second creation never resets or replaces the first one.
+      if (created || e.payload?.accountable !== "owner" || e.prov?.proposed === true) return null;
+      if (typeof e.by !== "string" || !e.by.startsWith("human:")) return null;
+      created = e;
     }
-    if (e.type === "decision.option-selected" && typeof e.payload?.optionId === "string") {
-      selected = e.payload.optionId;
-      selectedRaise = e.payload?.sizeRaise ?? null;
+    // A revision replaces the options read below, so the original raise is stale.
+    if (e.type === "dossier.revised") return null;
+    if (e.type === "decision.option-selected") {
+      if (selected || typeof e.payload?.optionId !== "string") return null;
+      selected = e.payload;
       selActorOk = isOwner(e);
     }
     if (e.type === "decision.outcome") {
@@ -402,15 +410,20 @@ function decideFromEvents(events, decisionId) {
     }
   }
   if (!created || !selected || lastOutcome !== "go" || !selActorOk || !outActorOk) return null;
-  const same = (r) => r && r.node === created.node && r.bytes === created.bytes;
-  const opts = dossier?.options;
+  const root = created.payload.sizeRaise, opts = created.payload.dossier?.options;
+  // Every place that must carry the raise, then every other copy that is present.
+  const copies = [];
   if (Array.isArray(opts) && opts.length > 0) {
-    const opt = opts.find((o) => o?.id === selected);
-    if (!opt || !same(opt.sizeRaise ?? selectedRaise)) return null;
-  } else if (!same(selectedRaise)) {
-    return null;
+    if (new Set(opts.map((o) => o?.id)).size !== opts.length) return null; // ambiguous option ids
+    copies.push(opts.find((o) => o?.id === selected.optionId)?.sizeRaise);
+    if (root !== undefined) copies.push(root);
+    if (selected.sizeRaise !== undefined) copies.push(selected.sizeRaise);
+  } else {
+    copies.push(root, selected.sizeRaise);
   }
-  return { node: created.node, bytes: created.bytes };
+  const [raise] = copies;
+  if (!copies.every((r) => isSizeRaise(r) && r.node === raise.node && r.bytes === raise.bytes)) return null;
+  return { node: raise.node, bytes: raise.bytes };
 }
 
 export function resolveRaiseDecision(trackDir, decisionId, { runCli = defaultRunCli } = {}) {
@@ -474,10 +487,7 @@ export function impliedDerivedIds(budget, base) {
 // Anything else (null, a number, a boolean, a string, an array, a missing or
 // wrong-typed field) is a shape problem, reported by checkRaise as a clean
 // failure rather than a crash.
-const isRaiseRecord = (r) => r !== null && typeof r === "object" && !Array.isArray(r) &&
-  typeof r.decision === "string" && r.decision.length > 0 &&
-  typeof r.node === "string" && r.node.length > 0 &&
-  Number.isInteger(r.bytes) && r.bytes > 0;
+const isRaiseRecord = (r) => isSizeRaise(r) && typeof r.decision === "string" && r.decision.length > 0;
 
 // budget.raise is normalized ONCE, here, into the list every later function
 // consumes: a single record or an array of them, each entry either a validated
