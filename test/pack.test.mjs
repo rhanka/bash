@@ -10,6 +10,7 @@ import * as gates from "../tools/gates.mjs";
 import { runParity, summarize } from "../harness/parity/replay.mjs";
 
 const EXPECTED_DEFAULT = [
+  "CHANGELOG.md",
   "DIVERGENCES.md",
   "LICENSE",
   "README.md",
@@ -23,6 +24,8 @@ const EXPECTED_DEFAULT = [
   "dist/js/node/adapters.js",
   "dist/js/node/load.js",
   "dist/js/shared.js",
+  "docs/FEATURE_MATRIX.md",
+  "docs/host-programs.md",
   "package.json",
   "types/agent-browser.d.ts",
   "types/agent.d.ts",

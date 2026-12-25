@@ -3,7 +3,24 @@
   "version": "0.0.0",
   "private": true,
   "description": "Option D binding of @sentropic/bash: the same WASM-first bash sandbox over the pinned guarded jco glue.",
+  "keywords": [
+    "bash",
+    "shell",
+    "sandbox",
+    "wasm",
+    "webassembly",
+    "zero-dependency"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/rhanka/bash#readme",
+  "bugs": {
+    "url": "https://github.com/rhanka/bash/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rhanka/bash.git",
+    "directory": "packages/bash-jco"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.12"
@@ -36,6 +53,10 @@
     "LICENSE",
     "README.md"
   ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
+  },
   "dependencies": {},
   "devDependencies": {}
 }
