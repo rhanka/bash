@@ -8,7 +8,7 @@ use super::brace::{
 use super::syntax::{
     identifier, utf16_len, Ast, ParamOp, Span, WordId, WordPart,
 };
-use super::param::{push_escaped, Src};
+use super::param::{push_escaped, Src, GLOB_META};
 use super::{Diagnostic, Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
 use crate::mem::{KBytes, KVec};
@@ -1423,7 +1423,7 @@ impl Fiber {
                 }
                 if globbing {
                     let new = &buf[at..];
-                    if quoted { push_escaped(&mut pat, new, b"*?[]\\()|")? } else { pat.try_extend_from_slice(new)? }
+                    push_escaped(&mut pat, new, if quoted { GLOB_META } else { b"" })?;
                 }
                 if utf16_len(&buf) > max_str {
                     return Err(Fail::StringLength);

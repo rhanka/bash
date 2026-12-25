@@ -125,7 +125,15 @@ test("analysis reports rebuilt expression origins and raw expansion forms", asyn
   const bash = new Bash();
   assert.deepEqual((await analyze(bash, "(( $(pwd) + 1 ))")).sites, [site(5, 8, "pwd", [])]);
   assert.deepEqual((await analyze(bash, '[[ a =~ "$(cat)" ]]')).sites, [site(11, 14, "cat", [])]);
-  const opaque = await analyze(bash, "printf @($(pwd)|a)");
+  // A substitution inside an unquoted bracket or extglob runs, so its command is a site.
+  for (const [open, close] of [["@(", "|a)"], ["[", "]"]]) {
+    const at = 7 + open.length + 2;
+    assert.deepEqual(await analyze(bash, `printf ${open}$(pwd)${close}`), {
+      complete: true, reason: null, pilotSyntax: false,
+      sites: [site(0, 6, "printf", [null], true), site(at, at + 3, "pwd", [])],
+    });
+  }
+  const opaque = await analyze(bash, "printf @(<(pwd)|a)");
   assert.deepEqual(opaque, {
     complete: false, reason: "opaque", pilotSyntax: false,
     sites: [site(0, 6, "printf", [null], true), site(7, 18, null, [], true, true)],
