@@ -53,11 +53,27 @@ fn assoc_key_read_expands() {
 #[test]
 fn assoc_key_special_characters_are_literal() {
     for key in ["a b", "a]b", "a[0]", "$x`y\"z'", "\"q\"", "'q'", "@", "*", "it's", "$(echo no)", "a\\b", "\u{e9}\u{65e5}"] {
-        let script = std::format!("declare -A m; m[$k]=1; m[$k]+=2; echo \"${{m[$k]}}\" ${{#m[$k]}} ${{#m[@]}}; [[ -v m[$k] ]]; echo $?{LIST}; unset m[$k]; echo ${{#m[@]}}");
+        let script = std::format!("declare -A m; m[$k]=1; m[$k]+=2; echo \"${{m[$k]}}\" ${{#m[$k]}} ${{#m[@]}}; [[ -v m[$k] ]]; echo $?{LIST}; unset 'm[$k]'; echo ${{#m[@]}}");
         // `$'...'` carries every byte of the key into `k`.
         let quoted: std::string::String = key.bytes().map(|b| std::format!("\\x{b:02x}")).collect();
         let want = std::format!("12 2 1\n0\n<{key}>=12\n0\n");
         check_run(&std::format!("k=$'{quoted}'; {script}"), &[], 0, &want, "");
+    }
+}
+
+/// `unset` takes ordinary words: an unquoted `m[$k]` is split on the blanks of the key, so no
+/// element is removed. GNU bash 5.3.9 is silent there and returns 0; this engine rejects each field.
+#[test]
+fn assoc_key_unset_word_splitting() {
+    check(&[
+        ("k='a b'; m[$k]=1; m[z]=2; unset \"m[$k]\"; echo $? ${!m[@]}", "0 z\n"),
+        ("k='a b'; m[$k]=1; m[z]=2; unset 'm[$k]'; echo $? ${!m[@]}", "0 z\n"),
+        ("k='a]b'; m[$k]=1; m[z]=2; unset m[$k]; echo $? ${!m[@]}", "0 z\n"),
+    ]);
+    for (key, first, last) in [("a b", "m[a", "b]"), ("$(echo no)", "m[$(echo", "no)]")] {
+        let script = std::format!("declare -A m; k='{key}'; m[$k]=1; unset m[$k]; echo ${{#m[@]}} \"${{m[$k]}}\"");
+        let err = std::format!("bash: unset: `{first}': not a valid identifier\nbash: unset: `{last}': not a valid identifier\n");
+        check_run(&script, &[], 0, "1 1\n", &err);
     }
 }
 
