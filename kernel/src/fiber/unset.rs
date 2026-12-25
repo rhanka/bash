@@ -190,9 +190,9 @@ impl Fiber {
         }
         let indexed = match self.arrays.arrays.get(t) {
             Some(ShellArray::Assoc(_)) => {
-                let key = strip_key_quotes(sub);
+                let key = if self.has_key(t, sub) { bytes_in(sub, &self.live)? } else { self.text_key(sub)? };
                 if let Some(ShellArray::Assoc(v)) = self.arrays.arrays.get_mut(t) {
-                    if let Ok(p) = v.binary_search_by(|(k, _)| k.as_slice().cmp(key)) {
+                    if let Ok(p) = v.binary_search_by(|(k, _)| k.as_slice().cmp(&key)) {
                         drop(v.remove(p));
                     }
                 }

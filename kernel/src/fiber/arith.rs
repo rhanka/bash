@@ -2,9 +2,10 @@
 //! for `$((...))`, `$[...]`, `((...))`, `for ((;;))`, and array subscripts.
 //! Zero Rust recursion on expression depth or variable indirection.
 use super::array::{ShellArray, VarAttrs};
+use super::expand::strip_key_quotes;
 use super::param::PVal;
 use super::syntax::{
-    identifier, ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast,
+    find_matching_bracket, identifier, ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast,
     Span,
 };
 use super::{Fail, Fiber};
@@ -79,7 +80,7 @@ enum ArithTask {
         op: ArithAssignOp,
         var: Span,
         has_sub: bool,
-        string_key: Option<Span>,
+        key: Option<usize>,
         value: ArithId,
     },
     AssignApply {
@@ -87,14 +88,14 @@ enum ArithTask {
         op: ArithAssignOp,
         var: Span,
         has_sub: bool,
-        string_key: Option<Span>,
+        key: Option<usize>,
     },
     ArrayRead { ast: usize, array: Span },
-    IncDecSub { ast: usize, array: Span, inc: bool, prefix: bool },
+    IncDecSub { ast: usize, array: Span, key: Option<usize>, inc: bool, prefix: bool },
     /// Finishes `name++`/`--name` once the current value is on the value stack.
     IncDecVar { ast: usize, name: Span, inc: bool, prefix: bool },
     /// Finishes a compound assignment once the current value is on the value stack.
-    AssignFinish { ast: usize, op: ArithAssignOp, var: Span, string_key: Option<Span>, keyed: bool, rhs: f64, sub: f64 },
+    AssignFinish { ast: usize, op: ArithAssignOp, var: Span, key: Option<usize>, keyed: bool, rhs: f64, sub: f64 },
     PopIndir,
 }
 
@@ -153,9 +154,9 @@ impl Fiber {
         let val = if needs_text_pre_expand(raw_bytes) {
             let expanded = self.pre_expand_arith_text(raw_bytes)?;
             let (sub_ast, sub_id) = self.parse_arith_scratch(&expanded)?;
-            self.eval_arith_core(&sub_ast, sub_id, true)?
+            self.eval_arith_core(&sub_ast, sub_id, true, false)?
         } else {
-            self.eval_arith_core(ast, expr, true)?
+            self.eval_arith_core(ast, expr, true, false)?
         };
         let s = f64_to_js_text(val, &self.live)?;
         Ok(s.into_bytes())
@@ -164,14 +165,14 @@ impl Fiber {
     /// Evaluates the expanded text of a `TextWord` arithmetic expansion.
     pub(crate) fn eval_arith_text(&mut self, text: &[u8]) -> Result<KBytes, Fail> {
         let (sub_ast, sub_id) = self.parse_arith_scratch(text)?;
-        let val = self.eval_arith_core(&sub_ast, sub_id, true)?;
+        let val = self.eval_arith_core(&sub_ast, sub_id, true, true)?;
         Ok(f64_to_js_text(val, &self.live)?.into_bytes())
     }
 
     /// Evaluates the expanded text of a `(( ... ))` command.
     pub(crate) fn eval_arith_cmd_text(&mut self, text: &[u8]) -> Result<f64, Fail> {
         let (sub_ast, sub_id) = self.parse_arith_scratch(text)?;
-        self.eval_arith_core(&sub_ast, sub_id, false)
+        self.eval_arith_core(&sub_ast, sub_id, false, true)
     }
 
     /// Evaluates `(( ... ))` or `for ((;;))` expression (command context).
@@ -180,7 +181,7 @@ impl Fiber {
             let text = self.eval_scalar(ast, super::param::Src::Word(word), false, false)?;
             return self.eval_arith_cmd_text(&text);
         }
-        self.eval_arith_core(ast, expr, false)
+        self.eval_arith_core(ast, expr, false, false)
     }
 
     /// Parses and evaluates a raw arithmetic string (array subscripts, `declare -i`).
@@ -189,7 +190,7 @@ impl Fiber {
             return Ok(v);
         }
         let (sub_ast, sub_id) = self.parse_arith_scratch(src)?;
-        self.eval_arith_core(&sub_ast, sub_id, false)
+        self.eval_arith_core(&sub_ast, sub_id, false, false)
     }
 
     fn parse_arith_scratch(&mut self, src: &[u8]) -> Result<(Ast, ArithId), Fail> {
@@ -239,6 +240,12 @@ impl Fiber {
                     out.try_push(b)?;
                     out.try_push(raw[i + 1])?;
                     i += 2;
+                }
+                // The subscript of an associative array is its key: it is read later, as written.
+                b'[' if self.arrays.is_assoc(trailing_ident(&out)) => {
+                    let end = find_matching_bracket(raw, i).map_or(raw.len(), |e| e + 1);
+                    out.try_extend_from_slice(&raw[i..end])?;
+                    i = end;
                 }
                 b'"' => {
                     // Strip unescaped double-quote wrappers while keeping escaped inner chars.
@@ -534,14 +541,25 @@ impl Fiber {
         Ok(())
     }
 
+    /// The key of `array[raw]` when `array` is associative or the subscript is quoted. `spliced`
+    /// text already had its expansions replaced: what is left is the key.
+    fn arith_key(&mut self, ast: &Ast, array: Span, index: Option<ArithId>, raw: Option<Span>, spliced: bool) -> Result<Option<KBytes>, Fail> {
+        let Some(raw) = raw.filter(|_| index.is_none() || self.arrays.is_assoc(ast.bytes(array))) else { return Ok(None) };
+        let raw = ast.bytes(raw);
+        Ok(Some(if spliced { bytes_in(strip_key_quotes(raw), &self.live)? } else { self.text_key(raw)? }))
+    }
+
     fn eval_arith_core(
         &mut self,
         root_ast: &Ast,
         root_id: ArithId,
         is_expansion_ctx: bool,
+        spliced: bool,
     ) -> Result<f64, Fail> {
         let mut tasks: KVec<ArithTask> = KVec::new_in(&self.scratch);
         let mut vals: KVec<f64> = KVec::new_in(&self.scratch);
+        // Associative keys, named by tasks.
+        let mut keys: KVec<KBytes> = KVec::new_in(&self.scratch);
         let mut indirs: KVec<(KBytes, Ast)> = KVec::new_in(&self.scratch);
         tasks.try_push(ArithTask::Eval { ast: 0, id: root_id })?;
 
@@ -585,9 +603,9 @@ impl Fiber {
                             vals.try_push(try_parse_signed_literal(&raw_val).unwrap_or(0.0))?;
                         }
                         ArithExpr::ArrayElement { array, index, string_key } => {
-                            if let Some(sk) = string_key {
-                                let arr_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(array), &self.scratch)?;
-                                let key_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(sk), &self.scratch)?;
+                            let cur = ast_at(root_ast, &indirs, ai);
+                            if let Some(key_b) = self.arith_key(cur, array, index, string_key, spliced && ai == 0)? {
+                                let arr_b = bytes_in(cur.bytes(array), &self.scratch)?;
                                 let raw_val = self.read_array_elem_bytes(&arr_b, 0.0, Some(&key_b))?;
                                 vals.try_push(try_parse_signed_literal(&raw_val).unwrap_or(0.0))?;
                             } else if let Some(idx_id) = index {
@@ -618,9 +636,16 @@ impl Fiber {
                                             None => self.push_arith_indir(&mut tasks, &mut indirs, name_b, &raw_val)?,
                                         }
                                     }
-                                    ArithExpr::ArrayElement { array, index: Some(idx_id), string_key: None } => {
-                                        tasks.try_push(ArithTask::IncDecSub { ast: ai, array, inc, prefix })?;
-                                        tasks.try_push(ArithTask::Eval { ast: ai, id: idx_id })?;
+                                    ArithExpr::ArrayElement { array, index, string_key }
+                                        if index.is_some() || self.arrays.is_assoc(ast_at(root_ast, &indirs, ai).bytes(array)) =>
+                                    {
+                                        let key = self.arith_key(ast_at(root_ast, &indirs, ai), array, index, string_key, spliced && ai == 0)?;
+                                        let key = keep_key(&mut keys, key)?;
+                                        let index = index.filter(|_| key.is_none());
+                                        tasks.try_push(ArithTask::IncDecSub { ast: ai, array, key, inc, prefix })?;
+                                        if let Some(id) = index {
+                                            tasks.try_push(ArithTask::Eval { ast: ai, id })?;
+                                        }
                                     }
                                     _ => {
                                         return Err(arith_msg(self, b"attempted assignment to non-variable")?);
@@ -640,13 +665,15 @@ impl Fiber {
                             tasks.try_push(ArithTask::Eval { ast: ai, id: cond })?;
                         }
                         ArithExpr::Assign { op, var, subscript, string_key, value } => {
-                            if let Some(sub_id) = subscript {
+                            let key = self.arith_key(ast_at(root_ast, &indirs, ai), var, subscript, string_key, spliced && ai == 0)?;
+                            let key = keep_key(&mut keys, key)?;
+                            if let Some(sub_id) = subscript.filter(|_| key.is_none()) {
                                 tasks.try_push(ArithTask::AssignRhs {
                                     ast: ai,
                                     op,
                                     var,
                                     has_sub: true,
-                                    string_key,
+                                    key,
                                     value,
                                 })?;
                                 tasks.try_push(ArithTask::Eval { ast: ai, id: sub_id })?;
@@ -656,7 +683,7 @@ impl Fiber {
                                     op,
                                     var,
                                     has_sub: false,
-                                    string_key,
+                                    key,
                                 })?;
                                 tasks.try_push(ArithTask::Eval { ast: ai, id: value })?;
                             }
@@ -877,11 +904,12 @@ impl Fiber {
                     let branch = if c != 0.0 && !c.is_nan() { consequent } else { alternate };
                     tasks.try_push(ArithTask::Eval { ast: ai, id: branch })?;
                 }
-                ArithTask::AssignRhs { ast: ai, op, var, has_sub, string_key, value } => {
-                    tasks.try_push(ArithTask::AssignApply { ast: ai, op, var, has_sub, string_key })?;
+                ArithTask::AssignRhs { ast: ai, op, var, has_sub, key, value } => {
+                    tasks.try_push(ArithTask::AssignApply { ast: ai, op, var, has_sub, key })?;
                     tasks.try_push(ArithTask::Eval { ast: ai, id: value })?;
                 }
-                ArithTask::AssignApply { ast: ai, op, var, has_sub, string_key } => {
+                ArithTask::AssignApply { ast: ai, op, var, has_sub, key } => {
+                    let key_b = kept_key(&keys, key);
                     let rhs = vals.pop().unwrap_or(0.0);
                     let sub = if has_sub { vals.pop().unwrap_or(0.0) } else { 0.0 };
                     // V13 (Owner Q3): /= 0 and %= 0 raise "division by 0" without mutating target.
@@ -889,18 +917,14 @@ impl Fiber {
                         return Err(arith_msg(self, b"division by 0")?);
                     }
                     let var_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(var), &self.scratch)?;
-                    let key_b = match string_key {
-                        Some(sk) => Some(bytes_in(ast_at(root_ast, &indirs, ai).bytes(sk), &self.scratch)?),
-                        None => None,
-                    };
                     let keyed = has_sub || key_b.is_some();
                     if op != ArithAssignOp::Assign {
                         let cur_raw = if keyed {
-                            self.read_array_elem_bytes(&var_b, sub, key_b.as_deref())?
+                            self.read_array_elem_bytes(&var_b, sub, key_b)?
                         } else {
                             self.read_arith_var_bytes(&var_b, false)?
                         };
-                        tasks.try_push(ArithTask::AssignFinish { ast: ai, op, var, string_key, keyed, rhs, sub })?;
+                        tasks.try_push(ArithTask::AssignFinish { ast: ai, op, var, key, keyed, rhs, sub })?;
                         match try_parse_signed_literal(&cur_raw) {
                             Some(v) => vals.try_push(v)?,
                             None => self.push_arith_indir(&mut tasks, &mut indirs, var_b, &cur_raw)?,
@@ -909,19 +933,16 @@ impl Fiber {
                     }
                     let new_val = norm_zero(rhs);
                     if keyed {
-                        self.write_array_elem_num(&var_b, sub, key_b.as_deref(), new_val)?;
+                        self.write_array_elem_num(&var_b, sub, key_b, new_val)?;
                     } else {
                         self.write_arith_scalar(&var_b, new_val)?;
                     }
                     vals.try_push(new_val)?;
                 }
-                ArithTask::AssignFinish { ast: ai, op, var, string_key, keyed, rhs, sub } => {
+                ArithTask::AssignFinish { ast: ai, op, var, key, keyed, rhs, sub } => {
+                    let key_b = kept_key(&keys, key);
                     let cur = vals.pop().unwrap_or(0.0);
                     let var_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(var), &self.scratch)?;
-                    let key_b = match string_key {
-                        Some(sk) => Some(bytes_in(ast_at(root_ast, &indirs, ai).bytes(sk), &self.scratch)?),
-                        None => None,
-                    };
                     let new_val = {
                         match op {
                             ArithAssignOp::Add => norm_zero(cur + rhs),
@@ -938,7 +959,7 @@ impl Fiber {
                         }
                     };
                     if keyed {
-                        self.write_array_elem_num(&var_b, sub, key_b.as_deref(), new_val)?;
+                        self.write_array_elem_num(&var_b, sub, key_b, new_val)?;
                     } else {
                         self.write_arith_scalar(&var_b, new_val)?;
                     }
@@ -957,19 +978,36 @@ impl Fiber {
                     let raw_val = self.read_array_elem_bytes(&arr_b, sub, None)?;
                     vals.try_push(try_parse_signed_literal(&raw_val).unwrap_or(0.0))?;
                 }
-                ArithTask::IncDecSub { ast: ai, array, inc, prefix } => {
-                    let sub = vals.pop().unwrap_or(0.0);
+                ArithTask::IncDecSub { ast: ai, array, key, inc, prefix } => {
+                    let key = kept_key(&keys, key);
+                    let sub = if key.is_none() { vals.pop().unwrap_or(0.0) } else { 0.0 };
                     let arr_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(array), &self.scratch)?;
-                    let raw_val = self.read_array_elem_bytes(&arr_b, sub, None)?;
+                    let raw_val = self.read_array_elem_bytes(&arr_b, sub, key)?;
                     let cur = try_parse_signed_literal(&raw_val).unwrap_or(0.0);
                     let next = if inc { cur + 1.0 } else { cur - 1.0 };
-                    self.write_array_elem_num(&arr_b, sub, None, next)?;
+                    self.write_array_elem_num(&arr_b, sub, key, next)?;
                     vals.try_push(if prefix { next } else { cur })?;
                 }
             }
         }
         Ok(norm_zero(vals.pop().unwrap_or(0.0)))
     }
+}
+
+/// Moves `key` to `keys` and returns its place there.
+fn keep_key(keys: &mut KVec<KBytes>, key: Option<KBytes>) -> Result<Option<usize>, Fail> {
+    let Some(key) = key else { return Ok(None) };
+    keys.try_push(key)?;
+    Ok(Some(keys.len() - 1))
+}
+
+fn kept_key(keys: &KVec<KBytes>, key: Option<usize>) -> Option<&[u8]> {
+    keys.get(key?).map(|k| k.as_slice())
+}
+
+/// The identifier that ends `text` (empty: none).
+fn trailing_ident(text: &[u8]) -> &[u8] {
+    &text[text.iter().rposition(|&c| !ident_byte(c)).map_or(0, |p| p + 1)..]
 }
 
 fn ast_at<'a>(root: &'a Ast, indirs: &'a KVec<(KBytes, Ast)>, idx: usize) -> &'a Ast {

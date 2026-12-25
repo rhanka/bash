@@ -47,6 +47,13 @@ pub struct Pos {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WordId(pub u32);
+/// A `WordId` whose `Option` takes four bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyWord(core::num::NonZeroU32);
+impl KeyWord {
+    pub fn new(word: WordId) -> Option<Self> { word.0.checked_add(1).and_then(core::num::NonZeroU32::new).map(Self) }
+    pub fn get(self) -> WordId { WordId(self.0.get() - 1) }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StmtId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,6 +256,7 @@ pub struct CaseItem {
 pub struct Assign {
     pub name: Span,              // identifier bytes in `Ast::bytes`
     pub subscript: Option<Span>, // raw subscript expression bytes (`a[expr]=...`), `None` for scalar/whole-array
+    pub key: Option<KeyWord>,    // `subscript` as a word when it holds a quote or an expansion (associative key)
     pub value: Option<WordId>,   // scalar/element rhs (`None` when `array.is_some()`)
     pub array: Option<Span>,     // into `Ast::word_lists` for `name=(...)` / `name+=(...)`
     pub append: bool,            // `+=`
@@ -314,6 +322,7 @@ pub enum WordPart {
 #[derive(Clone, Copy, Debug)]
 pub struct ParamExpand {
     pub parameter: Span, // variable/special name or `arr[sub]` in `Ast::bytes`
+    pub key: Option<KeyWord>, // `sub` as a word when it holds a quote or an expansion (associative key)
     pub op: Option<ParamOp>,
 }
 
@@ -398,6 +407,8 @@ pub enum ArithExpr {
     TextWord { word: WordId, expr: ArithId },
     DynamicBase { base_expr: Span, value: Span },
     DynamicNumber { prefix: Span, suffix: Span },
+    /// `string_key` is the raw subscript: the key of an associative array; `index` is `None` for a
+    /// quoted subscript.
     ArrayElement { array: Span, index: Option<ArithId>, string_key: Option<Span> },
     NumberSubscript { number: Span, error_token: Span }, // deferred `1[2]` error
     DoubleSubscript { array: Span, index: ArithId },     // deferred `a[1][1]` error

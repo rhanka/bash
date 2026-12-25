@@ -1,0 +1,15 @@
+{
+  "id": "assoc-key/builtins",
+  "steps": [
+    {
+      "script": "declare -A m=([q]=1 [r]=2 [s]=3); k=q; unset \"m[$k]\"; echo ${#m[@]}; k=r; unset m[$k]; echo \"${!m[@]}\""
+    },
+    {
+      "script": "declare -A m=([q]=1 [r]=2); k=q; unset 'm[$k]'; echo \"${!m[@]}\""
+    },
+    {
+      "script": "declare -A m=([q]=1); k=q; [[ -v m[$k] ]]; echo $?; test -v m[$k]; echo $?; k=z; [[ -v m[$k] ]]; echo $?"
+    }
+  ],
+  "title": "keys expanded in unset and -v operands"
+}

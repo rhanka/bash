@@ -1,7 +1,7 @@
 //! Parameter expansion (L4-2): word parts and every `ParamOp` evaluate on an explicit task
 //! stack, so nested operand words (`${a:-${b:-$c}}`) never recurse on the Rust stack.
 use super::array::VarAttrs;
-use super::syntax::{identifier, utf16_len, ArithExpr, Ast, ParamOp, Span, WordId, WordPart};
+use super::syntax::{identifier, utf16_len, ArithExpr, Ast, KeyWord, ParamOp, Span, WordId, WordPart};
 use super::{Fail, Fiber};
 use crate::limits::I_STRING_LENGTH;
 use crate::mem::{KBytes, KVec};
@@ -43,6 +43,8 @@ enum Task {
     Op { op: ParamOp, name: KBytes, dq: bool, stage: u8, pat: Option<KBytes>, vector: bool },
     /// Evaluates the expanded text of a `TextWord` arithmetic expansion (its own level).
     Arith { dq: bool },
+    /// Starts parameter `idx` once its associative key is expanded (its own level).
+    Key { idx: u32, dq: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,6 +283,12 @@ impl Fiber {
                 Task::Op { op, name, dq, stage, pat, vector } => {
                     self.resume_op(ast, ev, op, name, dq, stage, pat, vector)?;
                 }
+                Task::Key { idx, dq } => {
+                    let key = ev.take_scalar(self);
+                    let (base, _) = split_sub(ast.bytes(ast.param_expands[idx as usize].parameter)).unwrap_or_default();
+                    let name = self.joined(&[base, b"['", &key, b"']"])?;
+                    self.start_named_param(ast, ev, idx, &name, dq)?;
+                }
                 Task::Arith { dq } => {
                     let text = ev.take_scalar(self);
                     let val = self.eval_arith_text(&text)?;
@@ -339,6 +347,16 @@ impl Fiber {
     fn start_param(&mut self, ast: &Ast, ev: &mut WordEval, idx: u32, dq: bool) -> Result<(), Fail> {
         let pe = ast.param_expands[idx as usize];
         let raw = ast.bytes(pe.parameter);
+        if let Some(word) = pe.key.map(KeyWord::get).filter(|_| split_sub(raw).is_some_and(|(base, _)| self.arrays.is_assoc(base))) {
+            ev.tasks.try_push(Task::Key { idx, dq })?;
+            return self.push_operand(ast, ev, word, false, false);
+        }
+        self.start_named_param(ast, ev, idx, raw, dq)
+    }
+
+    /// Starts parameter `idx`, named `raw`.
+    fn start_named_param(&mut self, ast: &Ast, ev: &mut WordEval, idx: u32, raw: &[u8], dq: bool) -> Result<(), Fail> {
+        let pe = ast.param_expands[idx as usize];
         let alone = ev.levels.is_empty() && ev.standalone == Some(idx);
         let (name, op) = match pe.op {
             Some(ParamOp::BadSubstitution { text }) => {

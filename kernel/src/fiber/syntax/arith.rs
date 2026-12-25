@@ -300,10 +300,12 @@ impl ParseCtx<'_, '_> {
                 ArithPhase::AfterSubscript1 => {
                     let idx = self.ret_arith();
                     self.leave_depth();
+                    let key_end = self.tmp_aux.pop().unwrap_or(0);
+                    let key = Span { start: self.tmp_aux.pop().unwrap_or(0), end: key_end };
                     let end = self.tmp_aux.pop().unwrap_or(0);
                     let start = self.tmp_aux.pop().unwrap_or(0);
                     let array = Span { start, end };
-                    let Some(id) = self.arith_finish_subscript(&mut f, err_pos, origin, array, Some(idx), None)? else {
+                    let Some(id) = self.arith_finish_subscript(&mut f, err_pos, origin, array, Some(idx), Some(key))? else {
                         return Ok(());
                     };
                     id
@@ -528,12 +530,13 @@ impl ParseCtx<'_, '_> {
             let string_key = if trimmed.is_empty() {
                 None
             } else {
-                Some(self.push_slice_bytes(f.src.sub(ts + 1, te - 1))?)
+                Some(self.push_slice_bytes(f.src.sub(ts, te))?)
             };
             self.arith_finish_subscript(f, err_pos, origin, array, None, string_key)
         } else {
             let (sub_ref, sub_origin) = (f.src.sub(ts, te), origin.sub(ts, te));
-            self.push_tmp_aux_slice(&[array.start, array.end])?;
+            let key = self.push_slice_bytes(sub_ref)?;
+            self.push_tmp_aux_slice(&[array.start, array.end, key.start, key.end])?;
             self.arith_push_sub_arith(*f, ArithPhase::AfterSubscript1, sub_ref, err_pos, sub_origin)?;
             Ok(None)
         }

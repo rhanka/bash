@@ -474,8 +474,7 @@ impl Report {
     fn arith_subscript(&mut self, index: Option<ArithId>, key: Option<Span>, source: Span) -> Result<(), Error> {
         if let Some(index) = index {
             self.push(Edge::Arith(index, source))?;
-        }
-        if let Some(key) = key {
+        } else if let Some(key) = key {
             self.raw_operand(key, source)?;
         }
         Ok(())

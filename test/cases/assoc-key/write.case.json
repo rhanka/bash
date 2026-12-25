@@ -1,0 +1,24 @@
+{
+  "id": "assoc-key/write",
+  "steps": [
+    {
+      "script": "declare -A m; for k in a b; do m[$k]=$k; done; echo ${#m[@]} ${m[a]} ${m[b]}"
+    },
+    {
+      "script": "declare -A m; k=q; m[\"$k\"]=1; m[$k]+=x; echo \"${m[q]}\""
+    },
+    {
+      "script": "declare -A m; k='a b'; m[$k]=1; m[\"c d\"]=2; echo \"${m[$k]}\" \"${m[a b]}\" \"${m[c d]}\" ${#m[@]}"
+    },
+    {
+      "script": "declare -A m; k=q; m[x$k-${k}y]=1; echo \"${!m[@]}\" \"${m[xq-qy]}\""
+    },
+    {
+      "script": "declare -A m; m[$(echo hi)]=1; echo \"${!m[@]}\" \"${m[$(echo hi)]}\""
+    },
+    {
+      "script": "declare -A m; k=q; m['$k']=1; echo \"${!m[@]}\""
+    }
+  ],
+  "title": "keys expanded in an element assignment"
+}

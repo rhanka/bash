@@ -14,6 +14,7 @@ mod tests;
 
 pub use ast::*;
 pub(super) use lexer::KW_TOKS;
+pub(super) use word::find_matching_bracket;
 
 pub(super) const TOKEN_CAP: usize = 100_000;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -29,6 +30,11 @@ pub(super) fn ident_start(b: u8) -> bool {
 
 pub(super) fn ident_byte(b: u8) -> bool {
     ident_start(b) || b.is_ascii_digit()
+}
+
+/// True when an associative subscript must be read as a word: it holds a quote or an expansion.
+pub(super) fn has_key_meta(sub: &[u8]) -> bool {
+    sub.iter().any(|c| b"$`'\"\\".contains(c))
 }
 
 pub(super) fn identifier(s: &[u8]) -> bool {

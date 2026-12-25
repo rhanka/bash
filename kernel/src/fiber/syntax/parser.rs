@@ -4,7 +4,7 @@
 use super::ast::{
     ArithExpr, ArithId, Assign, Ast, BraceItem, CaseItem, CaseTerm, CmdId, Command, CondExpr,
     CondId, IfClause, ListOp, ParamExpand, Pipeline, Pos, Redir, RedirOp, RedirTarget, SimpleCmd,
-    Span, Stmt, StmtId, WordId, WordPart,
+    Span, Stmt, StmtId, KeyWord, WordId, WordPart,
 };
 use super::cond::CondFrame;
 use super::lexer::{lex, make_parser_err, LexOutput, Token, TokenKind};
@@ -1349,6 +1349,7 @@ enum SimplePhase {
     AfterWord,
     AfterRedirWord,
     AfterAssignValue,
+    AfterAssignKey,
     AfterAssignArray,
 }
 
@@ -2609,8 +2610,21 @@ impl ParseCtx<'_, '_> {
             SimplePhase::AfterRedirWord => {
                 self.finish_redir_pending()?;
             }
-            SimplePhase::AfterAssignValue => {
-                let value = self.ret_word();
+            phase @ (SimplePhase::AfterAssignValue | SimplePhase::AfterAssignKey) => {
+                let mut value = self.ret_word();
+                let mut key = None;
+                if matches!(phase, SimplePhase::AfterAssignKey) {
+                    key = KeyWord::new(value);
+                    value = WordId(self.tmp_aux.pop().unwrap_or(0));
+                } else if let Some(&[start, end, _]) = self.tmp_aux.get(self.tmp_aux.len().saturating_sub(3)..) {
+                    let sub = Span { start, end };
+                    if start != NONE_U32 && self.needs_key_word(sub) {
+                        self.push_tmp_aux_slice(&[value.0])?;
+                        f.phase = SimplePhase::AfterAssignKey;
+                        self.push_frame(ParseFrame::SimpleCmd(f))?;
+                        return self.start_key_word(sub);
+                    }
+                }
                 let append = self.tmp_aux.pop().unwrap_or(0) != 0;
                 let sub_end = self.tmp_aux.pop().unwrap_or(0);
                 let sub_start = self.tmp_aux.pop().unwrap_or(NONE_U32);
@@ -2620,6 +2634,7 @@ impl ParseCtx<'_, '_> {
                     .try_push(Assign {
                         name: Span { start: name_start, end: name_end },
                         subscript: opt_span(Span { start: sub_start, end: sub_end }),
+                        key,
                         value: Some(value),
                         array: None,
                         append,
@@ -2635,6 +2650,7 @@ impl ParseCtx<'_, '_> {
                     .try_push(Assign {
                         name: Span { start: name_start, end: name_end },
                         subscript: None,
+                        key: None,
                         value: None,
                         array: Some(arr),
                         append,

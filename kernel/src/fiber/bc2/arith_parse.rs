@@ -26,7 +26,7 @@ const ASG_OPS: [ArithAssignOp; 11] = [
 enum Op {
     Unary(ArithUnaryOp), Bin(ArithBinOp, u8), Comma,
     Assign(ArithAssignOp, Span, Option<ArithId>, Option<Span>),
-    TernQ, TernC, Paren, Nested(u8), Sub(Span),
+    TernQ, TernC, Paren, Nested(u8), Sub(Span, usize),
 }
 
 fn tab_match(tab: &'static [u8], rest: &[u8]) -> Option<(usize, usize)> {
@@ -217,13 +217,13 @@ fn step_val<'a>(ast: &mut Ast, src: &[u8], rest: &'a [u8], at: &mut usize, depth
                         let mut k = ins + 2 + rel;
                         skip_ws(src, &mut k);
                         if src.get(k) == Some(&b']') {
-                            let ks = ast.push_bytes(src.get(ins + 1..ins + 1 + rel).unwrap_or(b""))?;
+                            let ks = ast.push_bytes(src.get(ins..ins + 2 + rel).unwrap_or(b""))?;
                             vals.try_push(ast.push_arith(ArithExpr::ArrayElement { array: name, index: None, string_key: Some(ks) })?)?;
                             *at = k + 1; return Ok(Ok(false));
                         }
                     }
                 }
-                check_depth(depth, budget)?; ops.try_push(Op::Sub(name))?; *at += 1; return Ok(Ok(true));
+                check_depth(depth, budget)?; ops.try_push(Op::Sub(name, ins))?; *at += 1; return Ok(Ok(true));
             }
             vals.try_push(ast.push_arith(ArithExpr::Var { name, has_dollar: false })?)?;
         }
@@ -284,10 +284,11 @@ pub(super) fn parse_into(ast: &mut Ast, src: &[u8], budget: &Budget, work: &mut 
             Some(b']') => {
                 reduce_expr(ast, &mut ops, &mut vals, false)?;
                 match ops.pop() {
-                    Some(Op::Sub(array)) => {
+                    Some(Op::Sub(array, ins)) => {
                         depth = depth.saturating_sub(1);
                         let index = vals.pop();
-                        vals.try_push(ast.push_arith(ArithExpr::ArrayElement { array, index, string_key: None })?)?; at += 1;
+                        let string_key = Some(ast.push_bytes(src.get(ins..at).unwrap_or(b"").trim_ascii())?);
+                        vals.try_push(ast.push_arith(ArithExpr::ArrayElement { array, index, string_key })?)?; at += 1;
                     }
                     Some(Op::Nested(b']')) => {
                         depth = depth.saturating_sub(1);

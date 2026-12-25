@@ -1,0 +1,24 @@
+{
+  "id": "assoc-key/read",
+  "steps": [
+    {
+      "script": "declare -A m; m[q]=5; k=q; echo ${m[$k]} \"${m[\"$k\"]}\" ${m[${k}]}"
+    },
+    {
+      "script": "declare -A m; k=q; echo \"${m[$k]:-def}\" ${#m[@]}"
+    },
+    {
+      "script": "declare -A m=([a]=1); k=a; echo ${m[$k]+yes} ${m[z$k]+no}; [[ -n ${m[$k]} ]] && echo ok; case ${m[$k]} in 1) echo one;; esac"
+    },
+    {
+      "script": "declare -A m; m[k]=1; echo \"${m[$(echo k)]}$(echo z)${m[k]}\"; x=${m[$(echo k)]}; echo $x; for i in ${m[$(echo k)]}; do echo $i; done"
+    },
+    {
+      "script": "declare -A m n; n[a]=b; m[${n[a]}]=1; echo \"${!m[@]}\" \"${m[${n[a]}]}\""
+    },
+    {
+      "script": "declare -A m=([q]=5); k=q; r='m[$k]'; echo \"${!r}\"; r=\"m[$k]\"; echo \"${!r}\""
+    }
+  ],
+  "title": "keys expanded in a parameter expansion"
+}
