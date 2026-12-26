@@ -23,8 +23,8 @@ earlier changes, see the git history.
 ### Fixed
 
 - Variables and command substitutions inside unquoted brackets and extglobs are expanded: `echo [$A]`,
-  `[[ x == @($A) ]]` (D1, #425).
-- Associative array keys are expanded: `m[$k]=v`, `${m[$k]}`, `((m[$k]++))` (D2, #426).
+  `[[ x == @($A) ]]` (DEF-D1, #425).
+- Associative array keys are expanded: `m[$k]=v`, `${m[$k]}`, `((m[$k]++))` (DEF-D2, #426).
 
 ### Internal
 

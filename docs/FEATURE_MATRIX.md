@@ -62,8 +62,8 @@ been taken again since #425 and #426, so their current values are `unknown`.
 
 | Id | Fixed by | Defect |
 |---|---|---|
-| D1 | #425 | Expansions inside an unquoted `[...]` or extglob stayed literal: with `A=9`, `echo [$A]` printed `[$A]` |
-| D2 | #426 | Associative array keys were not expanded: `m[$k]=v` stored the key `$k` |
+| DEF-D1 | #425 | Expansions inside an unquoted `[...]` or extglob stayed literal: with `A=9`, `echo [$A]` printed `[$A]` |
+| DEF-D2 | #426 | Associative array keys were not expanded: `m[$k]=v` stored the key `$k` |
 
 ## Known gaps
 
@@ -71,9 +71,9 @@ been taken again since #425 and #426, so their current values are `unknown`.
 
 | Id | Command | Behaviour here | `just-bash` 3.6.0 |
 |---|---|---|---|
-| D3 | `yq` | `env.NAME` and `$ENV.NAME` give `null` for an exported variable; `now` gives `0` | The value; the current time |
-| D4 | `jq` | `null \| ldexp(error("zz"))` fails with exit 5 | `null` |
-| D5 | `printf` | `printf 'x%a\|y\n' 1` prints only the error | Prints `x\|y`, then the error |
+| DEF-D3 | `yq` | `env.NAME` and `$ENV.NAME` give `null` for an exported variable; `now` gives `0` | The value; the current time |
+| DEF-D4 | `jq` | `null \| ldexp(error("zz"))` fails with exit 5 | `null` |
+| DEF-D5 | `printf` | `printf 'x%a\|y\n' 1` prints only the error | Prints `x\|y`, then the error |
 
 ### Associative array follow-ups from #426
 

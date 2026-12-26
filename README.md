@@ -208,13 +208,13 @@ Parity with `just-bash` 3.6.0, measured on `502f06f989` (after #406):
 | Script steps, exact match | 9,204 of 9,679 (95.09%) |
 | Distinct scripts, exact match | 8,237 of 8,700 (94.68%) |
 
-Two defects found by that measurement, D1 (#425) and D2 (#426), were fixed afterwards. The exact-match rates have
+Two defects found by that measurement, DEF-D1 (#425) and DEF-D2 (#426), were fixed afterwards. The exact-match rates have
 not been measured again since.
 
 Known gaps:
 
 - `html-to-markdown`, `sqlite3` and `xan` are absent. `python3` and `js-exec` do not run either.
-- Three minor defects are open: `yq` `env`/`now` (D3), `jq` `ldexp` (D4) and `printf %a` (D5).
+- Three minor defects are open: `yq` `env`/`now` (DEF-D3), `jq` `ldexp` (DEF-D4) and `printf %a` (DEF-D5).
 - Splitting the browser bundle into smaller downloads is deferred.
 - Some performance targets are not met yet, although every measured workload is faster than `just-bash`.
 
