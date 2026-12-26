@@ -34,7 +34,7 @@ Prepare reversible npm pre-release metadata, root `README.md`, `CHANGELOG.md`, a
   - `BR429-EX1` declared below in `## Feedback Loop`.
 
 ## Feedback Loop
-- **`BR429-EX1` (scope exception for `package.json` and `packages/bash-jco/package.json`)**:
+- **BR429-EX1** (scope exception for `package.json` and `packages/bash-jco/package.json`):
   - **Reason:** Add reversible npm pre-release metadata (`publishConfig: { access: "public", tag: "next" }`, `repository`, `homepage`, `bugs`, `keywords`) and embed the three README-linked documents (`CHANGELOG.md`, `docs/FEATURE_MATRIX.md`, `docs/host-programs.md`) in the root tarball `"files"` list. Both manifests keep `"private": true` and `"version": "0.0.0"`, so npm still refuses to publish them.
   - **Impact:** Metadata and root tarball file list only; zero runtime, dependency, or WASM change. End-to-end verified by CI run `51847338003` (`test/pack.test.mjs`: `ok 682` for `@sentropic/bash` and `ok 688` for `@sentropic/bash-jco`).
   - **Rollback:** Revert commits `85b631c9fe` and the follow-up docs commit on `docs/npm-release-prep`.
