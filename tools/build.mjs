@@ -274,7 +274,7 @@ async function stageJcoPackage(bundlePackage) {
   }
   mkdirSync(join(pkg, "wit"), { recursive: true });
   copyFileSync(join(repoRoot, "wit", "sentropic-bash.wit"), join(pkg, "wit", "sentropic-bash.wit"));
-  for (const f of ["LICENSE", "DIVERGENCES.md"]) {
+  for (const f of ["LICENSE", "NOTICE", "DIVERGENCES.md"]) {
     copyFileSync(join(repoRoot, f), join(pkg, f));
   }
   // The adapter path as written in host/core/instance.js, independent of --out.

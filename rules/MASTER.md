@@ -7,13 +7,13 @@ tags: [master]
 
 # MASTER RULES — @sentropic/bash
 
-`@sentropic/bash` is an MIT-licensed, WASM-first bash sandbox. It is a clean-room reimplementation that
+`@sentropic/bash` is an Apache-2.0-licensed, WASM-first bash sandbox. It is a clean-room reimplementation that
 reaches functional parity with `vercel-labs/just-bash`, and it is optimized for performance (startup and
 per-builtin cost) and for security. Companion packages are allowed (`@sentropic/ls`, `@sentropic/grep`,
 `@sentropic/make`, ...). Repo-specific policy lives in `harness.profile.json`.
 
 ## License and clean-room (MANDATORY)
-- Everything here is MIT (`LICENSE`). Inbound license equals outbound license.
+- Everything here is Apache-2.0 (`LICENSE`). Inbound license equals outbound license.
 - Clean-room reimplementation. Reference repos (just-bash, MoonBash, ...) may be analysed in full for
   behaviour, architecture and test intent.
 - No source code is copied from a reference repo. Reference test suites are not vendored unless their

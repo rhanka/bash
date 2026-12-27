@@ -228,4 +228,4 @@ Known gaps:
 
 ## License
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE) — see [NOTICE](NOTICE) for copyright and third-party notices.

@@ -1,0 +1,7 @@
+@sentropic/bash-companion
+Copyright 2026 Fabien Antoine
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The package declares zero third-party runtime dependencies and has zero
+node:* imports in src/.
