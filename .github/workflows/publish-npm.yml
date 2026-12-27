@@ -1,0 +1,104 @@
+name: publish-npm
+
+# Builds, verifies, packs and (optionally) publishes @sentropic/bash via npm
+# OIDC trusted publishing (no long-lived NPM_TOKEN). Default workflow_dispatch
+# builds and uploads the verified tarball artifact without publishing.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: npm dist-tag for @sentropic/bash
+        type: choice
+        options: [next, latest]
+        default: next
+      publish:
+        description: Publish the verified tarball via OIDC trusted publisher
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  publish-bash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tools/package-lock.json
+      - uses: ./.github/actions/rust
+      - uses: ./.github/actions/tools
+      - name: Build release artifacts
+        run: nice -n 19 node tools/build.mjs
+      - name: Verify package tests
+        run: node --test test/pack.test.mjs
+      - name: Pack @sentropic/bash and verify tarball hygiene
+        id: pack
+        shell: bash
+        run: |
+          mkdir -p tmp/release-pack tmp/release-smoke
+          TARBALL="$(npm pack --pack-destination tmp/release-pack | tail -n 1)"
+          TGZ="tmp/release-pack/$TARBALL"
+          test -s "$TGZ"
+          sha256sum "$TGZ" > tmp/release-pack/sha256.txt
+          tar -tzf "$TGZ" | sort > tmp/release-pack/files.txt
+          grep -qx 'package/LICENSE' tmp/release-pack/files.txt
+          if grep -Eq '(^|/)(test|tests|\.git|\.github|\.track|\.h2a|tmp)/|\.env|id_rsa|/home/|/Users/' tmp/release-pack/files.txt; then
+            echo "Unexpected path in tarball:" >&2
+            grep -E '(^|/)(test|tests|\.git|\.github|\.track|\.h2a|tmp)/|\.env|id_rsa|/home/|/Users/' tmp/release-pack/files.txt >&2
+            exit 1
+          fi
+          cat tmp/release-pack/sha256.txt
+          cat tmp/release-pack/files.txt
+          echo "tarball=$TGZ" >> "$GITHUB_OUTPUT"
+      - name: Smoke-test offline install and execution in an empty directory
+        shell: bash
+        env:
+          TGZ: ${{ github.workspace }}/${{ steps.pack.outputs.tarball }}
+        run: |
+          cd tmp/release-smoke
+          printf '{"name":"smoke","version":"0.0.0","private":true,"type":"module"}\n' > package.json
+          npm install --offline --ignore-scripts --no-audit --no-fund "$TGZ"
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { Bash } from "@sentropic/bash";
+            const bash = new Bash({ files: { "/a.txt": "pear\napple\n" } });
+            const r = await bash.exec("sort /a.txt");
+            assert.equal(r.exitCode, 0);
+            assert.equal(r.stdout, "apple\npear\n");
+          '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sentropic-bash-npm-tarball
+          path: |
+            tmp/release-pack/*.tgz
+            tmp/release-pack/sha256.txt
+            tmp/release-pack/files.txt
+          retention-days: 14
+      - name: Publish @sentropic/bash via npm OIDC trusted publishing
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish == true
+        shell: bash
+        env:
+          TGZ: ${{ steps.pack.outputs.tarball }}
+          DIST_TAG: ${{ inputs.tag || 'next' }}
+        run: |
+          npm install -g npm@11.21.1
+          npm --version
+          npm publish "$TGZ" --provenance --access public --tag "$DIST_TAG"

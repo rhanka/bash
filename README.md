@@ -7,8 +7,11 @@ It is a clean-room reimplementation that aims at functional parity with
 [`just-bash` 3.6.0](https://github.com/vercel-labs/just-bash). Intended differences are listed in
 [DIVERGENCES.md](DIVERGENCES.md).
 
-> **Status: pre-release.** No version is published on npm yet, and the API and the WIT contract
-> (`0.1.0-draft`) can still change. See [Status and known gaps](#status-and-known-gaps).
+> **Status: pre-release (`0.1.0` prepared under `next`).** You get 82 Unix-like commands running in an isolated
+> WebAssembly sandbox with zero runtime dependencies; `html-to-markdown`, `sqlite3`, `xan`, `python3` and `js-exec`
+> are absent, `curl` is off unless opted in, `yq` `env`/`$ENV` returns `null` (DEF-D3), browser splitting is deferred,
+> and six speed targets plus `M5` remain open (every measured workload is faster than `just-bash` 3.6.0). The API and
+> the WIT contract (`0.1.0-draft`) can still change. See [Status and known gaps](#status-and-known-gaps).
 
 ## Requirements
 
@@ -29,7 +32,7 @@ npm pack
 Then install the tarball in your project. It has no dependencies and no install script, so this works offline:
 
 ```sh
-npm install --offline /path/to/sentropic-bash-0.0.0.tgz
+npm install --offline /path/to/sentropic-bash-0.1.0.tgz
 ```
 
 ## Quick start
@@ -194,7 +197,8 @@ await durable.compact();
 | `@sentropic/bash` | ~1.05 MB | Default binding. No WebAssembly component |
 | `@sentropic/bash-jco` | ~2.06 MB | Same kernel through a `jco` binding, plus the component `dist/kernel.component.wasm` |
 
-Sizes were measured on `502f06f989`. Both packages are private and unpublished.
+Sizes were measured on `502f06f989`. `@sentropic/bash` is prepared at `0.1.0` (`publishConfig.access: "public"`,
+`publishConfig.tag: "next"`, not yet published). `@sentropic/bash-jco` remains `private` at `0.0.0`.
 
 ## Status and known gaps
 
@@ -208,13 +212,14 @@ Parity with `just-bash` 3.6.0, measured on `502f06f989` (after #406):
 | Script steps, exact match | 9,204 of 9,679 (95.09%) |
 | Distinct scripts, exact match | 8,237 of 8,700 (94.68%) |
 
-Two defects found by that measurement, DEF-D1 (#425) and DEF-D2 (#426), were fixed afterwards. The exact-match rates have
-not been measured again since.
+On `9c9d701101` (after #430, #432 and #433), CI ran 2,683 parity tests: 2,421 passed, 0 failed, 262 excluded. Defects
+DEF-D1 (#425), DEF-D2 (#426), DEF-D4 (#432) and DEF-D5 (#433) were fixed after the `502f06f989` replay. The exact-match
+rates have not been measured again since.
 
 Known gaps:
 
 - `html-to-markdown`, `sqlite3` and `xan` are absent. `python3` and `js-exec` do not run either.
-- Three minor defects are open: `yq` `env`/`now` (DEF-D3), `jq` `ldexp` (DEF-D4) and `printf %a` (DEF-D5).
+- One minor defect is open: `yq` `env`/`$ENV` returns `null` (DEF-D3; `yq now` returning `0` matches `V129`).
 - Splitting the browser bundle into smaller downloads is deferred.
 - Some performance targets are not met yet, although every measured workload is faster than `just-bash`.
 
