@@ -678,7 +678,11 @@ pub(crate) fn resume_printf(
             }
 
             let spec = fmt.get(j).copied().unwrap_or_default();
-            i = j + 1;
+            i = if j < fmt.len() {
+                j + next_utf8_recovery(&fmt[j..]).1
+            } else {
+                fmt.len()
+            };
 
             let arg = arg(arg_pos);
             arg_pos += 1;

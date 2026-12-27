@@ -268,6 +268,10 @@ mod tests {
             (b"x%z|y\\n", &[b"1"], b"x|y\n", unexpected),
             (b"x%10", &[b"1", b"2"], b"xx", unexpected),
             (b"x%a|%d|y", &[b"1", b"bad"], b"x|0|y", "printf: bad: invalid number\n"),
+            (b"x%d|%a|y", &[b"bad", b"1"], b"x0||y", unexpected),
+            (b"x%d|%d|y", &[b"one", b"two"], b"x0|0|y", "printf: two: invalid number\n"),
+            (b"x%\xc3\xa9|y\\n", &[b"1"], b"x|y\n", unexpected),
+            (b"x%\xe2\x82\xac|y\\n", &[b"1"], b"x|y\n", unexpected),
         ];
         for &(fmt, args, bytes, stderr) in cases {
             let out = format_printf(fmt, args, &opts(4096), &b, &mut noop).unwrap();
