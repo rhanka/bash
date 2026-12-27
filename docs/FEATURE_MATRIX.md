@@ -2,7 +2,7 @@
 
 What `@sentropic/bash` implements, compared with `just-bash` 3.6.0, the reference.
 
-- **State described:** `main` at `47cc40d256` (2026-12-24). Pre-release: nothing is published on npm.
+- **State described:** `main` at `9c9d701101` (2026-12-27). Pre-release `0.1.0` prepared for `@sentropic/bash` (`next` dist-tag); nothing is published on npm yet.
 - **Command source:** the `CommandSpec` records in `kernel/src/cmd/`, which the build turns into the registry.
 - **Intended differences** are in [DIVERGENCES.md](../DIVERGENCES.md). This page lists coverage and open gaps.
 - **MoonBash column:** `not covered` yet.
@@ -55,8 +55,8 @@ Measured on `502f06f989`, after #406 and before #425 and #426:
 The suite had 0 failures; the other 266 tests are recorded exclusions. All mismatches in the other three rows were
 classified as recorded differences or test-harness limits.
 
-On `47cc40d256`, CI ran 2,683 parity tests: 2,417 passed, 0 failed, 266 excluded. The other three measures have not
-been taken again since #425 and #426, so their current values are `unknown`.
+On `9c9d701101` (after #430, #432, and #433), CI ran 2,683 parity tests: 2,421 passed, 0 failed, 262 excluded. The
+other three measures have not been taken again since #425 and #426, so their current values are `unknown`.
 
 ## Defects fixed since that measurement
 
@@ -64,6 +64,8 @@ been taken again since #425 and #426, so their current values are `unknown`.
 |---|---|---|
 | DEF-D1 | #425 | Expansions inside an unquoted `[...]` or extglob stayed literal: with `A=9`, `echo [$A]` printed `[$A]` |
 | DEF-D2 | #426 | Associative array keys were not expanded: `m[$k]=v` stored the key `$k` |
+| DEF-D4 | #432 | `null \| ldexp(error("zz"))` failed with exit 5 instead of returning `null` (also fixes `1\|ldexp(empty)\|isnan` -> `true`) |
+| DEF-D5 | #433 | `printf 'x%a\|y\n' 1` cleared stdout instead of printing `x\|y` with the error (and advances full UTF-8 scalars) |
 
 ## Known gaps
 
@@ -71,9 +73,7 @@ been taken again since #425 and #426, so their current values are `unknown`.
 
 | Id | Command | Behaviour here | `just-bash` 3.6.0 |
 |---|---|---|---|
-| DEF-D3 | `yq` | `env.NAME` and `$ENV.NAME` give `null` for an exported variable; `now` gives `0` | The value; the current time |
-| DEF-D4 | `jq` | `null \| ldexp(error("zz"))` fails with exit 5 | `null` |
-| DEF-D5 | `printf` | `printf 'x%a\|y\n' 1` prints only the error | Prints `x\|y`, then the error |
+| DEF-D3 | `yq` | `env.NAME` and `$ENV.NAME` give `null` for an exported variable; `now` gives `0` (matches `V129`) | The value; the current time |
 
 ### Associative array follow-ups from #426
 
@@ -94,7 +94,7 @@ so a small growth in kernel memory use will fail it.
 
 | Item | State |
 |---|---|
-| npm | Not published. Both packages are `private` at `0.0.0` |
+| npm | `@sentropic/bash` prepared at `0.1.0` (`publishConfig.access: "public"`, `publishConfig.tag: "next"`, not yet published). `@sentropic/bash-jco` remains `private` at `0.0.0` |
 | WIT contract | `0.1.0-draft`, not frozen |
 | Performance targets | 7 open breaches (below) |
 | Browser bundle split | Deferred: the browser loads the whole kernel |
