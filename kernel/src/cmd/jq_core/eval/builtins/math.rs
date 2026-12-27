@@ -153,6 +153,7 @@ impl Eval {
     fn ldexp_op(&mut self, args: Args, prog: &Program, values: &Values, meter: &mut Meter)
         -> Result<(), QueryFail> {
         if self.current.phase == 0 {
+            if !matches!(self.current.input, Value::Num(_)) { return self.emit(Value::Null); }
             let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
             return self.spawn(node, self.current.input);
         }
