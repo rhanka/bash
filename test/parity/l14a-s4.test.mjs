@@ -20,7 +20,6 @@ const EXCLUSIONS = {
   cases: {
     "l14a-s4/19-field-element-limit": "S-L14a-2: field expansion/split enforces maxArrayElements at 3",
     "l14a-s4/32a-input-limit": "S-L14a-1: maxInputBytes preserves prior stdout, skips END, halts shell",
-    "l14a-s4/32b-output-limit": "S-L14a-1: maxOutputSize drops stdout, skips END, halts shell",
     "l14a-s4/41a-record-limit": "S-L14a-1: maxAwkIterations preserves prior stdout, skips END, halts shell",
     "l14a-s4/51a-ofmt-width-limit": "S-L14a-1: maxStringLength OFMT width preserves prior stdout, skips END, halts shell",
     "l14a-s4/73b-long-regex": "S-L14a-3: regex-program compile cap at 1000 instructions",
