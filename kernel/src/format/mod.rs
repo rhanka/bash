@@ -249,12 +249,30 @@ mod tests {
         assert!(bad_pct.had_error);
         assert_eq!(bad_pct.stderr.as_str(), "printf: [sprintf] unexpected placeholder\n");
 
-        let bad_q = format_printf(b"%.2q", &[b"hi"], &opts(4096), &b, &mut noop).unwrap();
-        assert!(bad_q.had_error);
+        let quote = format_printf(b"%.2q|%8.1q|z\\n", &[b"hi", b"a b"], &opts(4096), &b, &mut noop).unwrap();
+        assert_eq!((quote.bytes.as_slice(), quote.stderr.as_str(), quote.had_error), (b"hi|a\\ b|z\n".as_slice(), "", false));
 
         let range = format_printf(b"%.101f", &[b"1.0"], &opts(4096), &b, &mut noop).unwrap();
         assert!(range.had_error);
         assert_eq!(range.stderr.as_str(), "printf: toFixed() digits argument must be between 0 and 100\n");
+    }
+
+    #[test]
+    fn printf_bad_placeholder_preserves_output_and_consumes_argument() {
+        let b = budget();
+        let mut noop = |_: u64| Ok(());
+        let unexpected = "printf: [sprintf] unexpected placeholder\n";
+        let cases: &[(&[u8], &[&[u8]], &[u8], &str)] = &[
+            (b"a%s|%a|%s|z\\n", &[b"one", b"1", b"two"], b"aone||two|z\n", unexpected),
+            (b"x%a|y\\n", &[b"1", b"2"], b"x|y\nx|y\n", unexpected),
+            (b"x%z|y\\n", &[b"1"], b"x|y\n", unexpected),
+            (b"x%10", &[b"1", b"2"], b"xx", unexpected),
+            (b"x%a|%d|y", &[b"1", b"bad"], b"x|0|y", "printf: bad: invalid number\n"),
+        ];
+        for &(fmt, args, bytes, stderr) in cases {
+            let out = format_printf(fmt, args, &opts(4096), &b, &mut noop).unwrap();
+            assert_eq!((out.bytes.as_slice(), out.stderr.as_str(), out.had_error), (bytes, stderr, true), "{fmt:?}");
+        }
     }
 
     #[test]
@@ -451,7 +469,8 @@ mod tests {
     fn printf_trailing_percent_and_plain_literal() {
         let b = budget();
         let mut noop = |_: u64| Ok(());
-        assert_eq!(format_printf(b"%", &[], &opts(4096), &b, &mut noop).unwrap().bytes.as_slice(), b"%");
+        let out = format_printf(b"x%", &[], &opts(4096), &b, &mut noop).unwrap();
+        assert_eq!((out.bytes.as_slice(), out.stderr.as_str(), out.had_error), (b"x%".as_slice(), "", false));
         assert_eq!(format_printf(b"hello", &[b"1", b"2"], &opts(4096), &b, &mut noop).unwrap().bytes.as_slice(), b"hello");
     }
 

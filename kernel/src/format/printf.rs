@@ -677,29 +677,8 @@ pub(crate) fn resume_printf(
                 continue;
             }
 
-            if j >= fmt.len() {
-                had_error = true;
-                stderr.clear();
-                stderr.try_push_str("printf: [sprintf] unexpected placeholder\n")?;
-                out.clear();
-                break 'format;
-            }
-
-            let spec = fmt[j];
+            let spec = fmt.get(j).copied().unwrap_or_default();
             i = j + 1;
-
-            if !matches!(
-                spec,
-                b'd' | b'i' | b'u' | b'o' | b'x' | b'X' | b'f' | b'F' | b'e' | b'E' | b'g'
-                    | b'G' | b'c' | b's' | b'q' | b'b'
-            ) || (spec == b'q' && precision.is_some())
-            {
-                had_error = true;
-                stderr.clear();
-                stderr.try_push_str("printf: [sprintf] unexpected placeholder\n")?;
-                out.clear();
-                break 'format;
-            }
 
             let arg = arg(arg_pos);
             arg_pos += 1;
@@ -709,7 +688,8 @@ pub(crate) fn resume_printf(
 
             if parsed.is_some_and(|number| number.invalid) {
                 had_error = true;
-                let min_size = stderr.len().saturating_add(arg.len()).saturating_add("printf: : invalid number\n".len());
+                stderr.clear();
+                let min_size = arg.len().saturating_add("printf: : invalid number\n".len());
                 if min_size > opts.max_output_bytes {
                     return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
                 }
@@ -885,12 +865,17 @@ pub(crate) fn resume_printf(
                     });
                 }
                 b'q' => {
+                    let width = if precision.is_some() { 0 } else { width };
                     escape = Some((ArgumentEscape::Quote(QuoteState::new(b)), width, flag_minus));
                 }
                 b'b' => {
                     escape = Some((ArgumentEscape::Backslash(BEscapeState::new(b)), width, flag_minus));
                 }
-                _ => {}
+                _ => {
+                    had_error = true;
+                    stderr.clear();
+                    stderr.try_push_str("printf: [sprintf] unexpected placeholder\n")?;
+                }
             }
         }
 
