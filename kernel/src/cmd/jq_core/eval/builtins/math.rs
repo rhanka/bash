@@ -84,7 +84,7 @@ fn significand_val(x: f64) -> f64 {
 }
 
 impl Eval {
-    /// Extra math builtins (slice 7): unary input-only functions never evaluate their arguments.
+    /// Extra math builtins (slice 7) and `ldexp`. Unary input-only functions never evaluate their arguments.
     #[inline(never)]
     pub(super) fn dispatch_mathx(&mut self, b: Builtin, args: Args, prog: &Program,
         values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
@@ -94,7 +94,7 @@ impl Eval {
             // The oracle `abs`/`fabs` return any string unchanged and `null` for other non-numbers.
             Abs | Fabs => self.emit(match input { Value::Num(n) => Value::Num(n.abs()), Value::Text(_) => input, _ => Value::Null }),
             Atan2 => return self.atan2_op(args, prog),
-            Hypot | Copysign | Fmax | Fmin | Fdim | Remainder | Drem | Scalbln =>
+            Hypot | Copysign | Fmax | Fmin | Fdim | Remainder | Drem | Ldexp | Scalbln =>
                 return self.bin_op(b, args, prog, values, meter),
             Fma => return self.fma_op(args, prog, values, meter),
             Modf => {
@@ -125,7 +125,6 @@ impl Eval {
             }
             Significand => self.emit(match input { Value::Num(n) => Value::Num(significand_val(n)), _ => Value::Null }),
             Pow => self.pow_op(args, prog),
-            Ldexp => self.ldexp_op(args, prog, values, meter),
             _ => Ok(()),
         }
     }
@@ -144,24 +143,6 @@ impl Eval {
         }
         let out = match (self.get(0, 0), self.last(0)) {
             (Some(Value::Num(x)), Some(Value::Num(y))) => Value::Num(pow_f64(x, y)),
-            _ => Value::Null,
-        };
-        self.emit(out)
-    }
-
-    #[inline(never)]
-    fn ldexp_op(&mut self, args: Args, prog: &Program, values: &Values, meter: &mut Meter)
-        -> Result<(), QueryFail> {
-        if self.current.phase == 0 {
-            let Some(node) = arg_at(prog, args, 0) else { return self.emit(Value::Null) };
-            return self.spawn(node, self.current.input);
-        }
-        let out = match (self.current.input, self.last(0)) {
-            // Matches just-bash 3.6.0: m * Math.pow(2, e) overflows/underflows 2^e before multiplying m.
-            (Value::Num(m), Some(arg)) => {
-                let e = self.to_num(values, arg, meter)?;
-                Value::Num(m * ldexp_f64(1.0, e))
-            }
             _ => Value::Null,
         };
         self.emit(out)
@@ -210,7 +191,8 @@ impl Eval {
             Fmin => fmin_f64(x, y),
             Fdim => fdim_f64(x, y),
             Remainder | Drem => remainder_f64(x, y),
-            Scalbln => x * ldexp_f64(1.0, y),
+            // Matches just-bash 3.6.0: m * Math.pow(2, e) overflows/underflows 2^e before multiplying m.
+            Ldexp | Scalbln => x * ldexp_f64(1.0, y),
             _ => x,
         };
         self.emit(Value::Num(out))
