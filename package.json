@@ -3,7 +3,23 @@
   "version": "0.0.0",
   "private": true,
   "description": "A zero-dependency, WASM-first, security- and performance-focused bash sandbox (clean-room reimplementation with functional parity to vercel-labs/just-bash).",
+  "keywords": [
+    "bash",
+    "shell",
+    "sandbox",
+    "wasm",
+    "webassembly",
+    "zero-dependency"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/rhanka/bash#readme",
+  "bugs": {
+    "url": "https://github.com/rhanka/bash/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rhanka/bash.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.12"
@@ -40,8 +56,15 @@
     "dist/js/kernel/kernel.core.wasm",
     "types/",
     "wit/",
-    "DIVERGENCES.md"
+    "DIVERGENCES.md",
+    "CHANGELOG.md",
+    "docs/FEATURE_MATRIX.md",
+    "docs/host-programs.md"
   ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
+  },
   "dependencies": {},
   "devDependencies": {}
 }
