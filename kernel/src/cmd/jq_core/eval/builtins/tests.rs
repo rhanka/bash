@@ -99,7 +99,7 @@ fn fuel_invariance_and_limits() -> T {
         (b"[(1|ldexp(1023)),(1|ldexp(1024)|isinfinite),(1|ldexp(-1074)),(1|ldexp(-1075)),(1|ldexp(1.9)),(1|ldexp(-1.9))]", b"null", b"[8.98846567431158e+307,true,5e-324,0,3.7321319661472296,0.2679433656340733]\n"),
         (b"[(0.5|ldexp(0.5;2)),(pow(2,3;2,3)),(pow(nan;0)),(pow(1;infinite)|isnan),(infinite|frexp|map(isinfinite)),(nan|frexp|map(isnan))]", b"null", b"[0.7071067811865476,4,1,true,[true,true],[true,true]]\n"),
         (b"[null,\"x\",[],{},true]|map(ldexp(error(\"zz\")))", b"null", b"[null,null,null,null,null]\n"),
-        (b"[(1|ldexp(2)),(1|ldexp),(try (1|ldexp(error(\"zz\"))) catch .)]", b"null", b"[4,null,\"zz\"]\n"),
+        (b"[(1|ldexp(2)),(1|ldexp),(try (1|ldexp(error(\"zz\"))) catch .),(1|ldexp(empty)|isnan)]", b"null", b"[4,null,\"zz\",true]\n"),
         (b"[now,(0|todate),(\"1970-01-01T00:00:00Z\"|fromdate),(1700000000|gmtime),([2023,10,14,22,13,20]|mktime)]", b"null", b"[0,\"1970-01-01T00:00:00Z\",0,[2023,10,14,22,13,20,2,317],1700000000]\n"),
         (b"[(1700000000|strftime(\"%Y-%m-%d %H:%M:%S %A %B %Z %%\")),(\"2023-11-14T22:13:20Z\"|strptime(\"%Y-%m-%dT%H:%M:%SZ\"))]", b"null", b"[\"2023-11-14 22:13:20 Tuesday November UTC %\",[2023,10,14,22,13,20,2,317]]\n"),
         (b"[[{\"a\":[1,{}]}|tostream],({\"a\":[1,{}]}|fromstream(tostream)),[1|truncate_stream([[0],1],[[0,1],2],[[0,1]])]]", b"null", b"[[[[\"a\",0],1],[[\"a\",1],{}],[[]]],{\"a\":[1,{}]},[[[1],2],[[1]]]]\n"),

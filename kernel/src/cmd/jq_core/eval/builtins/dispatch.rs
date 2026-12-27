@@ -82,11 +82,11 @@ impl Eval {
             Recurse => self.recurse_op(args, prog, values, meter)?,
             Paths | LeafPaths => self.paths_op(b, args, prog, values, meter)?,
             Floor | Sqrt | Pow | Log | Infinite | Nan | IsInfinite | IsNan
-            | IsNormal | Frexp | Ldexp | Significand => self.dispatch_pr4(b, args, prog, values, meter)?,
+            | IsNormal | Frexp | Significand => self.dispatch_pr4(b, args, prog, values, meter)?,
             Abs | Ceil | Round | Nearbyint | Trunc | Fabs | Modf | Exp | Exp2 | Log2 | Log10
             | Logb | Expm1 | Log1p | Cbrt | Asin | Acos | Atan | Atan2 | Sin | Cos | Tan
             | Sinh | Cosh | Tanh | Hypot | Copysign | Fmax | Fmin | Fdim | Remainder | Drem
-            | Scalbln | Fma => self.dispatch_mathx(b, args, prog, values, meter)?,
+            | Ldexp | Scalbln | Fma => self.dispatch_mathx(b, args, prog, values, meter)?,
             Now | ToDate | FromDate | GmTime | MkTime | StrfTime | StrpTime
             | ToStream | FromStream | TruncateStream | Builtins | Debug
             | InputLineNumber => self.dispatch_pr5(b, args, prog, values, meter)?,
