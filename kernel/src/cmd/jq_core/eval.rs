@@ -775,13 +775,7 @@ impl Eval {
             b"delpaths" => return self.delete_paths(first, values, meter),
             b"getpath" => return self.get_path(first, values, meter),
             b"empty" => self.phase(DONE),
-            b"env" => {
-                let id = match self.env {
-                    Some(id) => id,
-                    None => { let id = values.try_object()?; self.env = Some(id); id }
-                };
-                self.emit(Value::Object(id))?;
-            }
+            b"env" => return self.reserved_object(false, values, meter),
             b"select" | b"error" if self.current.phase == 0 && first.is_some() => {
                 if let Some(node) = first { self.spawn(node, input)? }
             }
@@ -1824,8 +1818,7 @@ impl Eval {
     }
 
     #[inline(never)]
-    fn reserved_object(&mut self, name: TextId, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
-        let args = values.text(name) == b"$ARGS";
+    fn reserved_object(&mut self, args: bool, values: &mut Values, meter: &mut Meter) -> Result<(), QueryFail> {
         let slot = if args { &mut self.args } else { &mut self.env };
         let id = match *slot {
             Some(id) => id,
@@ -1887,15 +1880,17 @@ impl Eval {
             meter.iteration()?;
             meter.charge(1)?;
             match node {
-                Node::Variable(name) if matches!(values.text(name), b"$ARGS" | b"$ENV") => self.reserved_object(name, values, meter)?,
-                Node::Variable(name) => {
-                    let at = self.locals.len().checked_sub(self.current.i.saturating_add(1));
-                    match at.and_then(|i| self.locals.as_slice().get(i)).copied() {
-                        Some((key, value)) if key == name => self.emit(value)?,
-                        Some(_) => self.current.i = self.current.i.saturating_add(1),
-                        None => self.emit(Value::Null)?,
+                Node::Variable(name) => match values.text(name) {
+                    reserved @ (b"$ARGS" | b"$ENV") => self.reserved_object(reserved == b"$ARGS", values, meter)?,
+                    _ => {
+                        let at = self.locals.len().checked_sub(self.current.i.saturating_add(1));
+                        match at.and_then(|i| self.locals.as_slice().get(i)).copied() {
+                            Some((key, value)) if key == name => self.emit(value)?,
+                            Some(_) => self.current.i = self.current.i.saturating_add(1),
+                            None => self.emit(Value::Null)?,
+                        }
                     }
-                }
+                },
                 Node::Pattern { object, first } => self.pattern(object, first, prog, values, meter)?,
                 Node::Choice { left, right } => match phase {
                     0 => {

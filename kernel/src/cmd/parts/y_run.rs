@@ -1,9 +1,10 @@
 //! L15b-1 S5. The caller decodes the document (including any slurp array)
 //! and stages each returned root with its chosen writer before requesting more.
 use super::y_format::Doc;
+use crate::cmd::cmd_jq::{EnvStep, Environment};
 use crate::cmd::jq_core::query::{Parser, Program};
 use crate::cmd::jq_core::{Caps, Eval, Meter, Next, QueryFail, Value};
-use crate::cmd::support;
+use crate::cmd::{support, CmdCtx};
 use crate::fiber::{Fail, BYTE_CHUNK};
 use crate::mem::{KBytes, KVec};
 
@@ -40,6 +41,7 @@ impl<'a> Filter<'a> {
 pub(crate) struct Run {
     program: Program,
     eval: Eval,
+    environment: Option<Environment>,
     results: Option<KVec<Value>>,
     cursor: usize,
     limit: u64,
@@ -51,8 +53,19 @@ impl Run {
     pub(crate) fn new(program: Program, root: Value, doc: &Doc<'_>, caps: Caps) -> Self {
         let mut eval = Eval::new(doc.values.budget());
         eval.begin(program.root, root);
-        Self { program, eval, results: None, cursor: 0, limit: caps.elements, total: 0,
+        Self { program, eval, environment: Some(Environment::new(false)), results: None, cursor: 0, limit: caps.elements, total: 0,
             status: i32::from(doc.options.flags.exit_status) }
+    }
+
+    pub(crate) fn prepare(&mut self, doc: &mut Doc<'_>, ctx: &mut CmdCtx<'_>) -> Result<bool, QueryFail> {
+        if let Some(environment) = &mut self.environment {
+            match environment.step(ctx, Some(&self.program), &mut self.eval, doc.values, doc.meter)? {
+                EnvStep::More => return Ok(false),
+                EnvStep::Clock => return Err(Fail::Input.into()),
+                EnvStep::Ready => self.environment = None,
+            }
+        }
+        Ok(true)
     }
 
     /// Reuse the compiled filter and invocation-wide exit status for the next

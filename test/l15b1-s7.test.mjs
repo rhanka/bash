@@ -96,6 +96,19 @@ describe("yq command limits", () => {
     assert.match(fail.stderr, /after JSON at position 2 \(line 2 column 1\)/);
   });
 
+  test("yq resolves env and $ENV from the sandbox shell", async () => {
+    const { sh } = shell();
+    const setup = "export D3_VALUE=42; D3_LOCAL=local; ";
+    for (const [args, filter, stdin, expected] of [
+      ["-n", "[env.D3_VALUE, env.D3_MISSING, env.D3_LOCAL]", "", '["42",null,"local"]\n'],
+      ["-n", "def from_env: $ENV.D3_VALUE; from_env", "", '"42"\n'],
+      ["-s", ".[] | [., $ENV.D3_VALUE]", "---\n1\n---\n2\n", '[1,"42"]\n[2,"42"]\n'],
+    ]) {
+      const r = await sh.exec(setup + `yq ${args} -o json -c '${filter}'`, { stdin });
+      assert.deepEqual([r.exitCode, r.stdout], [0, expected], r.stderr);
+    }
+  });
+
   test("slurped JSON and filter parsing propagate typed limits before editing", async () => {
     for (const [limit, cap, script] of [
       ["maxQueryElements", 1, "yq -i -s . f.json"],

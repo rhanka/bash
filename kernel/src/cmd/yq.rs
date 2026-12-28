@@ -79,8 +79,9 @@ fn json_out(writer: &mut JsonWriter, root: Value, doc: &mut Doc<'_>, out: &mut K
 }
 
 #[inline(never)]
-fn evaluate(run: &mut Run, doc: &mut Doc<'_>, ctx: &CmdCtx<'_>,
+fn evaluate(run: &mut Run, doc: &mut Doc<'_>, ctx: &mut CmdCtx<'_>,
     _out: &mut KChunks) -> Result<Option<Phase>, QueryFail> {
+    if !run.prepare(doc, ctx)? { return Ok(Some(Phase::Evaluate)); }
     Ok(Some(match run.poll(doc, || ctx.should_yield())? {
         None => return Ok(None),
         Some(Next::End) => Phase::Publish,
