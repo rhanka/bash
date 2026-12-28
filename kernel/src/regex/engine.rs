@@ -562,7 +562,12 @@ impl<'a> ExecCtx<'a> {
             Some(k) => ReplaceMode::Nth(k),
         };
         match self.replace_with(replacement, style, mode, policy, u64::MAX, false) {
-            Ok(out) => Ok(out),
+            Ok(Some(out)) => Ok((out, true)),
+            Ok(None) => {
+                let mut out = KVec::new_in(self.b);
+                out.try_extend_from_slice(self.haystack).map_err(MatchError::Mem)?;
+                Ok((out, false))
+            }
             // The bound is `u64::MAX` here: the only failure left is a memory one.
             Err(ReplaceFail::Match(err)) => Err(err),
             Err(ReplaceFail::TooLarge) => Err(MatchError::Mem(MemError::Ceiling)),
@@ -577,19 +582,39 @@ impl<'a> ExecCtx<'a> {
         mode: ReplaceMode,
         policy: EmptyAdvance,
         max: u64,
-    ) -> Result<(KVec<u8>, bool), ReplaceFail> {
+    ) -> Result<Option<KVec<u8>>, ReplaceFail> {
         self.replace_with(replacement, ReplaceStyle::Sed, mode, policy, max, true)
     }
 
+    #[inline(never)]
+    fn is_sed_literal(&self, lit: &[u8], replacement: &[u8]) -> bool {
+        let Some((Inst::Match, chars)) = self.insts.split_last() else { return false };
+        // Exact prefilters can be prefixes. Require the entire program to consume these
+        // ASCII bytes, which are single scalars even in a haystack containing invalid UTF-8.
+        self.groups == 0 && !lit.is_empty() && chars.len() == lit.len()
+            && chars.iter().zip(lit).all(|(inst, &byte)| {
+                byte.is_ascii() && matches!(inst, Inst::Char { ch, icase: false } if *ch == u32::from(byte))
+            })
+            && !replacement.iter().any(|&byte| matches!(byte, b'\\' | b'&'))
+    }
+
+    #[inline(never)]
     fn replace_with(
         &mut self,
         replacement: &[u8],
-        style: ReplaceStyle,
+        mut style: ReplaceStyle,
         mode: ReplaceMode,
         policy: EmptyAdvance,
         max: u64,
         sed_zero: bool,
-    ) -> Result<(KVec<u8>, bool), ReplaceFail> {
+    ) -> Result<Option<KVec<u8>>, ReplaceFail> {
+        if mode == ReplaceMode::Nth(0) {
+            return if self.haystack.len() as u64 > max { Err(ReplaceFail::TooLarge) } else { Ok(None) };
+        }
+        let mut prefix = match self.prefilter {
+            Prefilter::Exact(lit) if sed_zero && !self.has_backrefs => Some(lit),
+            _ => None,
+        };
         let need_caps = !matches!(style, ReplaceStyle::Literal);
         let mut out = KVec::new_in(self.b);
         let mut copy_from = 0usize;
@@ -598,14 +623,29 @@ impl<'a> ExecCtx<'a> {
         let mut changed = false;
         let mut last_nonempty = false;
 
-        if mode == ReplaceMode::Nth(0) {
-            push_span(&mut out, self.haystack, max)?;
-            return Ok((out, false));
-        }
-
         while pos <= self.haystack.len() {
-            let m = self.match_full_at(pos, need_caps)?;
-            let Some(m) = m else { break };
+            let m = if let Some(lit) = prefix {
+                self.charge(1)?;
+                let Some(start) = find_bytes(self.haystack, pos, lit) else { break };
+                if style == ReplaceStyle::Literal || self.is_sed_literal(lit, replacement) {
+                    style = ReplaceStyle::Literal;
+                    // Keep the search charge and account for consuming long literals.
+                    self.charge((lit.len() as u64) / 32)?;
+                    MatchSlots {
+                        raw_start: start,
+                        reported_start: start,
+                        end: start.wrapping_add(lit.len()),
+                        slots: KVec::new_in(self.b),
+                    }
+                } else {
+                    prefix = None;
+                    let Some(m) = self.match_candidate(start, need_caps)? else { break };
+                    m
+                }
+            } else {
+                let Some(m) = self.match_full_at(pos, need_caps)? else { break };
+                m
+            };
 
             if last_nonempty && m.raw_start == pos && m.end == pos {
                 match policy {
@@ -654,8 +694,11 @@ impl<'a> ExecCtx<'a> {
                 pos = m.end + step;
             }
         }
+        if !changed {
+            return if self.haystack.len() as u64 > max { Err(ReplaceFail::TooLarge) } else { Ok(None) };
+        }
         push_span(&mut out, self.haystack.get(copy_from.min(self.haystack.len())..).unwrap_or(b""), max)?;
-        Ok((out, changed))
+        Ok(Some(out))
     }
 
     fn match_full_at(&mut self, at: usize, need_caps: bool) -> Result<Option<MatchSlots>, MatchError> {
@@ -679,10 +722,14 @@ impl<'a> ExecCtx<'a> {
             }
             Prefilter::None => at,
         };
-        if let Some(false) = self.dfa_is_match(search_start)? {
+        self.match_candidate(search_start, need_caps)
+    }
+
+    fn match_candidate(&mut self, start: usize, need_caps: bool) -> Result<Option<MatchSlots>, MatchError> {
+        if let Some(false) = self.dfa_is_match(start)? {
             return Ok(None);
         }
-        self.pikevm_search(search_start, need_caps)
+        self.pikevm_search(start, need_caps)
     }
 
     fn expand_replacement(

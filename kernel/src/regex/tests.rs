@@ -796,6 +796,39 @@ fn replace_no_match_returns_unchanged() {
 }
 
 #[test]
+fn bounded_sed_replacement() {
+    use ReplaceMode::{All, First, From, Nth};
+    type Case = (&'static [u8], &'static [u8], &'static [u8], ReplaceMode, u64,
+        Result<Option<&'static [u8]>, ReplaceFail>);
+    let cases: &[Case] = &[
+        (b"ERROR", b"ERROR ERROR", b"WARN", All, 9, Ok(Some(b"WARN WARN"))),
+        (b"ERROR", b"INFO", b"WARN", All, 4, Ok(None)),
+        (b"ERROR", b"ERROR ERROR", b"WARN", Nth(0), 11, Ok(None)),
+        (b"ERROR", b"ERROR", b"WARN", Nth(2), 5, Ok(None)),
+        (b"ERROR", b"ERROR ERROR", b"WARN", Nth(2), 10, Ok(Some(b"ERROR WARN"))),
+        (b"ERROR", b"ERROR ERROR", b"WARN", First, 10, Ok(Some(b"WARN ERROR"))),
+        (b"ERROR", b"ERROR ERROR ERROR", b"WARN", From(2), 15, Ok(Some(b"ERROR WARN WARN"))),
+        (b"ERROR.*", b"ERROR tail", b"WARN", All, 4, Ok(Some(b"WARN"))),
+        (b"^ERROR", b"xERROR", b"WARN", All, 6, Ok(None)),
+        (b"ERROR$", b"ERRORx", b"WARN", All, 6, Ok(None)),
+        (br"\bERROR\b", b"xERROR", b"WARN", All, 6, Ok(None)),
+        (b"ERROR|WARN", b"WARN ERROR", b"INFO", All, 9, Ok(Some(b"INFO INFO"))),
+        (b"ERR(O)R", b"ERROR", br"&/\0/\1/\\/\&", All, 17, Ok(Some(br"ERROR/ERROR/O/\/&"))),
+        (b"ERROR", b"ERROR", br"&/\0/\1/\\/\&", All, 16, Ok(Some(br"ERROR/ERROR//\/&"))),
+        (b"ERROR", b"xERROR", b"LONGER", All, 6, Err(ReplaceFail::TooLarge)),
+        (b"ERROR", b"INFO", b"WARN", All, 3, Err(ReplaceFail::TooLarge)),
+        (b"ERROR$", b"ERRORx", b"WARN", All, 5, Err(ReplaceFail::TooLarge)),
+    ];
+    let b = test_budget();
+    for (pat, input, rep, mode, max, expected) in cases {
+        let mut r = compile_ere(pat, RegexFlags::default(), &b);
+        let out = r.replace_sed(input, rep, *mode, EmptyAdvance::PosixSed, *max, &b, &mut no_limit);
+        assert_eq!(out.as_ref().map(|bytes| bytes.as_ref().map(KVec::as_slice)),
+            expected.as_ref().copied(), "{pat:?} {input:?} {rep:?} {mode:?} {max}");
+    }
+}
+
+#[test]
 fn bre_sed_escapes_tab_newline_cr_and_alt() {
     let b = test_budget();
     let mut r = compile_bre(br"a\tb\|c\rd", BreDialect::Sed, RegexFlags::default(), &b);
