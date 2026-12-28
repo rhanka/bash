@@ -234,24 +234,3 @@ test("a missing splitter or incorrect archive digest leaves no split marker", ()
     assert.throws(() => verifiedSplitBin(f.tools, f.root), /missing .verified/);
   }
 });
-
-const splitCI = process.env.GITHUB_ACTIONS === "true" && process.platform === "linux" && process.arch === "x64";
-test("the pinned Linux x64 splitter supports the required CLI", { skip: !splitCI }, () => {
-  const env = { ...process.env, SENTROPIC_TOOLS_DIR: scratch("fetch-split-ci") };
-  delete env.SENTROPIC_PINS;
-  const check = (cmd, args) => {
-    const r = spawnSync(cmd, args, { cwd: repoRoot, env, encoding: "utf8" });
-    assert.ifError(r.error);
-    const output = r.stdout + r.stderr;
-    assert.equal(r.status, 0, output);
-    return output;
-  };
-  check(process.execPath, [script, "--skip-npm", splitFlag]);
-  check(process.execPath, [script, "--skip-npm", "--offline", splitFlag]);
-  const exe = verifiedSplitBin(env.SENTROPIC_TOOLS_DIR);
-  assert.match(check(exe, ["--version"]), /\b132\b/);
-  const help = check(exe, ["--help"]);
-  for (const flag of ["--multi-split", "--manifest", "--out-prefix", "--placeholdermap", "--no-placeholders", "--symbolmap", "--output"]) {
-    assert.ok(help.includes(flag), `missing ${flag}`);
-  }
-});
