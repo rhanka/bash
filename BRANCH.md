@@ -1,50 +1,17 @@
-# Build: Verify the pinned wasm-split on demand
+# Branch `build/lazy-tools-1-b0-c0`
 
-## Objective
-On `build/verify-wasm-split` from `origin/main` at `06ca847161`, provide an independently verified Binaryen 132 splitter for offline use. Preserve the default optimizer installation and build output.
+Bundles three independently reviewed (`APPROVE` by `gemini-4-neon-high`) pure-tooling `0/0/0` shipped-delta lots from `PLAN-BROWSER-LAZY-OPT.md` into a single CI pass (per `swarm` Option A, 2026-12-28T15:28:36Z):
 
-## Scope / Guardrails
-- Apache-2.0. Use Node built-ins and the existing tar extraction path. No new dependencies.
-- Make-only integration workflow in worktree `tmp/lazy-lot1-split-pin`. Use the Lot 1 light checks locally.
-- Commits via `make commit` with attribution checks. No commits or pushes during this handoff.
-- Zero Python. All new text in English. Tools changes require CODEOWNERS review.
+- **Lot 1** (`build/verify-wasm-split`, `a026e50bb2`): opt-in `--with-wasm-split` verification for the pinned Binaryen 132 archive.
+- **Lot B0** (`chore/size-inventory`, `a63c10c7cc`): deterministic pure-Node help & coverage inventory freezer.
+- **Lot C0** (`build/strip-panic-relocs-features`, `e921a6b8eb`): feature-aware `return_call`/`return_call_indirect` and extended-const hardening for `tools/strip-panic-relocs.mjs`.
 
-## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`
-  - `tools/lib.mjs`
-  - `tools/fetch-tools.mjs`
-  - `test/fetch-tools.test.mjs`
-- **Forbidden Paths (must not change in this branch)**:
-  - Every other tracked path, including budgets, workflows, package manifests and shipped files.
-  - `tools/pins.json`
-  - `Makefile`
-  - `package.json`
-  - `.github/workflows/**`
-  - `.githooks/**`
-  - `LICENSE`
-  - `kernel/**`
-  - `bench/**`
-  - `.track/**`
-  - `docker-compose*.yml`
-  - `Dockerfile*`
-  - `harness.profile.json`
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - None.
-- **Exception process**:
-  - No exceptions authorized. Stop for scope review and record any proposed BRxx-EXn with reason, impact and rollback in the feedback loop.
+**Base** `origin/main` at `06ca847161e45ebf5ab2ea3da38be34458fd15a8`
 
-## Feedback Loop
-- No exceptions requested. Report any failed verification, missing member or CLI flag, cache or base preflight regression, unexpected change or distribution hash delta. Keep the current build on failure.
+## Scope boundaries
 
-## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree, base and four permitted paths.
-- [x] **Lot 1 — Verify the splitter on demand**
-  - [x] Derive the sibling pin and validate the executable before use.
-  - [x] Add opt-in fetching, local archive tests and a Linux x64 GitHub Actions smoke test.
-  - [x] Run syntax checks and the local fetcher suite.
-- [ ] **Final validation**
-  - [ ] Run branch, lint, test and attribution gates at integration.
-  - [ ] Require standard check and bench jobs, offline base preflight and real archive smoke. Compare distribution hashes on the same runner with unchanged caps.
-  - [ ] Use this document as the PR body. Obtain CODEOWNERS review and owner sign-off before removing this file in the final pre-merge commit.
+- **Allowed Paths** — `BRANCH.md`, `tools/lib.mjs`, `tools/fetch-tools.mjs`, `test/fetch-tools.test.mjs`, `tools/size-trials/inventory.mjs`, `test/size-inventory.test.mjs`, `tools/strip-panic-relocs.mjs`, and `test/strip-panic-relocs.test.mjs`.
+- **Forbidden Paths** — `.track/**`, `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`, `tools/pins.json`, `tools/build.mjs`, `tools/components.json`, `tools/size-gate.mjs`, `size-budget.json`, `kernel/**`, `host/**`, `bench/**`, `tmp/refs/**`, `tmp/bench-engines/**`, `node_modules/**`, and all other paths outside the allowlist.
+- **Conditional Paths** — none.
+
+All three lots have zero overlap in source/test files and zero shipped-artifact delta (`0/0/0`).
