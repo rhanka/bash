@@ -1,44 +1,16 @@
-# Build: Compute conservative command closures
+# Branch `build/lazy-closures`
 
-- **Branch** `build/lazy-closures`
-- **Base** Lot 3a at `aef9b757c8`
-- **License** Apache-2.0
+Bundles **Lot 3a** (`aef9b757c8`) and **Lot 3b** (`756dddd997`) from `PLAN-BROWSER-LAZY-OPT.md` into a single `0/0/0` shipped-delta PR (both independently reviewed `APPROVE` by `muse-wonder-full-1.0` `max`, zero overlap with `tools/build.mjs`, `kernel/**`, `host/**`, or npm package):
 
-## Objective
+- **Lot 3a**: exact byte-for-byte non-debug section equality & deterministic function map recovery (`tools/wasm-sections.mjs`, `tools/lazy/names.mjs`, `tools/lazy/stage.mjs`, `test/lazy/names.test.mjs`).
+- **Lot 3b**: pure-JS Wasm instruction decoder, conservative SCC/hoisting closure engine, `groups.json` (`m-jq`/`m-yq`), and deterministic `groups.txt` formatter (`tools/lazy/decode.mjs`, `tools/lazy/graph.mjs`, `tools/lazy/groups.mjs`, `tools/lazy/groups.json`, `test/lazy/graph.test.mjs`).
 
-Compute conservative command closures from optimized Wasm, starting with the jq and yq pilot families. Report eager placement and rejected dependencies, with a shipped-artifact delta of `0/0/0`.
+**Base** `origin/main` at `1b883d18127abc9cb04694cc9cd0d4c28dd6941d`
 
-## Scope / Guardrails
+## Scope boundaries
 
-- Worktree `tmp/lazy-lot3b-graph`.
-- Keep closure analysis in standalone Node build tooling and use synthetic in-memory Wasm for local verification.
-- Keep the report under the worktree's ignored `tmp/` directory.
-- Local implementation and verification only. Use English for code and documentation.
+- **Allowed Paths** — `BRANCH.md`, `tools/wasm-sections.mjs`, `tools/lazy/names.mjs`, `tools/lazy/stage.mjs`, `tools/lazy/decode.mjs`, `tools/lazy/graph.mjs`, `tools/lazy/groups.mjs`, `tools/lazy/groups.json`, `test/lazy/names.test.mjs`, and `test/lazy/graph.test.mjs`.
+- **Forbidden Paths** — `.track/**`, `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`, `tools/build.mjs`, `tools/pins.json`, `tools/components.json`, `tools/size-gate.mjs`, `size-budget.json`, `kernel/**`, `host/**`, `bench/**`, `tmp/refs/**`, `tmp/bench-engines/**`, `node_modules/**`, and all other paths outside the allowlist.
+- **Conditional Paths** — none.
 
-## Branch Scope Boundaries (MANDATORY)
-
-- **Allowed Paths**
-  - `BRANCH.md`
-  - `tools/lazy/decode.mjs`
-  - `tools/lazy/graph.mjs`
-  - `tools/lazy/groups.mjs`
-  - `tools/lazy/groups.json`
-  - `test/lazy/graph.test.mjs`
-- **Forbidden Paths**
-  - `kernel/**`, `host/**`, `.github/workflows/**`, `tools/build.mjs`, `tools/wasm-sections.mjs`, `tools/lazy/names.mjs`, `tools/lazy/stage.mjs`, `tools/pins.json`, `tools/components.json`, `tools/size-gate.mjs`, `size-budget.json`, `package.json`, `.track/**`, `Makefile`, `LICENSE`, `.githooks/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`
-  - All other tracked paths outside the allowlist.
-- **Conditional Paths**
-  - None.
-- **Exception process**
-  - Record an approved `BRxx-EXn` scope exception in the feedback loop with its reason, impact and rollback strategy before touching any path outside the allowlist.
-
-## Feedback Loop
-
-No scope exceptions.
-
-## Plan / Todo (lot-based)
-
-- [x] Confirm the Lot 3a base and path boundaries.
-- [x] Decode Wasm instructions and initialization references with bounded reads.
-- [x] Validate pilot rules and compute eager placement, witnesses and body-byte diffs.
-- [x] Verify closure rules and group formatting with synthetic Wasm fixtures.
+Zero shipped-artifact delta (`0/0/0`).
