@@ -1,14 +1,20 @@
 #!/usr/bin/env node
 // Acquires and verifies the pinned build tools. Never executes anything from an archive and never
-// updates pins.json. Usage: node tools/fetch-tools.mjs [--offline] [--skip-npm] [--skip-binaryen]
+// updates pins.json. Usage: node tools/fetch-tools.mjs [--offline] [--skip-npm] [--skip-binaryen | --with-wasm-split]
+// --with-wasm-split also verifies the splitter in its own directory using the Binaryen archive.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { repoRoot, readJson, sha256, sha256File, toolsDir, toolDir, toolProblem, tryRun, lockResolution, lockProblem, markerText, nonRegularEntries, pinsProblem, extractProblem } from "./lib.mjs";
+import { repoRoot, readJson, sha256, sha256File, toolsDir, toolDir, toolProblem, tryRun, lockResolution, lockProblem, markerText, nonRegularEntries, pinsProblem, extractProblem, splitPin } from "./lib.mjs";
 
 const args = process.argv.slice(2);
 const offline = args.includes("--offline");
 const skipNpm = args.includes("--skip-npm");
+const withSplit = args.includes("--with-wasm-split");
+if (withSplit && args.includes("--skip-binaryen")) {
+  console.log("conflicting Binaryen flags");
+  process.exit(1);
+}
 // `--skip-binaryen` drops the optimizer from the required set: a build with `--no-wasm-opt` never runs
 // it, so preflight must not demand it.
 const wanted = (pin) => pin.name !== "binaryen" || !args.includes("--skip-binaryen");
@@ -125,7 +131,16 @@ function fetchNpm() {
   console.log("tool npm-tools verified");
 }
 
-const pins = readJson(pinsFile).tools;
+let pins = readJson(pinsFile).tools;
+if (withSplit) {
+  try {
+    const split = splitPin(pins ?? []);
+    pins = [...pins, split];
+  } catch (e) {
+    console.log(e.message);
+    process.exit(1);
+  }
+}
 if (!testPins) {
   const bad = pinsProblem(pins);
   if (bad) {

@@ -1,13 +1,50 @@
-# Branch `perf/m4-sed-grep-combined`
+# Build: Verify the pinned wasm-split on demand
 
-Combine the reviewed `M4_sed` (`#437`, `020a8cfe7b`, `0.071×`, `+308 B gz-9`) and `M4_grep` (`#438`, `3b972449be`, `0.071×`, `+275 B gz-9`) fast paths on a single CI pass, applying owner-approved Track decision `01MAYEJ3YQHSH6TNK0C1VX4472` (`sizeRaise: { node: "core", bytes: 583 }`, 2026-12-28T13:43:10Z, verbatim "Oui, les trois (Recommandé)", no npm publish).
+## Objective
+On `build/verify-wasm-split` from `origin/main` at `06ca847161`, provide an independently verified Binaryen 132 splitter for offline use. Preserve the default optimizer installation and build output.
 
-**Base** `origin/main` at `cbdd5300eb3d2cc719fa7ac71ccdf63a7fa35730` (to be updated with `#439` before push)
+## Scope / Guardrails
+- Apache-2.0. Use Node built-ins and the existing tar extraction path. No new dependencies.
+- Make-only integration workflow in worktree `tmp/lazy-lot1-split-pin`. Use the Lot 1 light checks locally.
+- Commits via `make commit` with attribution checks. No commits or pushes during this handoff.
+- Zero Python. All new text in English. Tools changes require CODEOWNERS review.
 
-## Scope boundaries
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `tools/lib.mjs`
+  - `tools/fetch-tools.mjs`
+  - `test/fetch-tools.test.mjs`
+- **Forbidden Paths (must not change in this branch)**:
+  - Every other tracked path, including budgets, workflows, package manifests and shipped files.
+  - `tools/pins.json`
+  - `Makefile`
+  - `package.json`
+  - `.github/workflows/**`
+  - `.githooks/**`
+  - `LICENSE`
+  - `kernel/**`
+  - `bench/**`
+  - `.track/**`
+  - `docker-compose*.yml`
+  - `Dockerfile*`
+  - `harness.profile.json`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - None.
+- **Exception process**:
+  - No exceptions authorized. Stop for scope review and record any proposed BRxx-EXn with reason, impact and rollback in the feedback loop.
 
-- **Allowed Paths** — `BRANCH.md`, `kernel/src/regex/engine.rs`, `kernel/src/regex/mod.rs`, `kernel/src/regex/tests.rs`, `kernel/src/cmd/sed_core/exec.rs`, `kernel/src/cmd/grep.rs`, and `size-budget.json`.
-- **Forbidden Paths** — `.track/**`, `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`, `tmp/refs/**`, `tmp/bench-engines/**`, `node_modules/**`, and all other paths outside the allowlist.
-- **Conditional Paths** — none.
+## Feedback Loop
+- No exceptions requested. Report any failed verification, missing member or CLI flag, cache or base preflight regression, unexpected change or distribution hash delta. Keep the current build on failure.
 
-Run source checks locally. GitHub CI owns the full build, test, size, and benchmark gates.
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm worktree, base and four permitted paths.
+- [x] **Lot 1 — Verify the splitter on demand**
+  - [x] Derive the sibling pin and validate the executable before use.
+  - [x] Add opt-in fetching, local archive tests and a Linux x64 GitHub Actions smoke test.
+  - [x] Run syntax checks and the local fetcher suite.
+- [ ] **Final validation**
+  - [ ] Run branch, lint, test and attribution gates at integration.
+  - [ ] Require standard check and bench jobs, offline base preflight and real archive smoke. Compare distribution hashes on the same runner with unchanged caps.
+  - [ ] Use this document as the PR body. Obtain CODEOWNERS review and owner sign-off before removing this file in the final pre-merge commit.
