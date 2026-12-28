@@ -9,7 +9,7 @@ It is a clean-room reimplementation that aims at functional parity with
 
 > **Status: pre-release (`0.1.0` prepared under `next`).** You get 82 Unix-like commands running in an isolated
 > WebAssembly sandbox with zero runtime dependencies; `html-to-markdown`, `sqlite3`, `xan`, `python3` and `js-exec`
-> are absent, `curl` is off unless opted in, `yq` `env`/`$ENV` returns `null` (DEF-D3), browser splitting is deferred,
+> are absent, `curl` is off unless opted in, browser splitting is deferred,
 > and six speed targets plus `M5` remain open (every measured workload is faster than `just-bash` 3.6.0). The API and
 > the WIT contract (`0.1.0-draft`) can still change. See [Status and known gaps](#status-and-known-gaps).
 
@@ -219,7 +219,7 @@ rates have not been measured again since.
 Known gaps:
 
 - `html-to-markdown`, `sqlite3` and `xan` are absent. `python3` and `js-exec` do not run either.
-- One minor defect is open: `yq` `env`/`$ENV` returns `null` (DEF-D3; `yq now` returning `0` matches `V129`).
+- `yq now` returns `0`, matching the sandbox clock divergence in `V129`.
 - Splitting the browser bundle into smaller downloads is deferred.
 - Some performance targets are not met yet, although every measured workload is faster than `just-bash`.
 

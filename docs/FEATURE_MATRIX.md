@@ -64,16 +64,11 @@ other three measures have not been taken again since #425 and #426, so their cur
 |---|---|---|
 | DEF-D1 | #425 | Expansions inside an unquoted `[...]` or extglob stayed literal: with `A=9`, `echo [$A]` printed `[$A]` |
 | DEF-D2 | #426 | Associative array keys were not expanded: `m[$k]=v` stored the key `$k` |
+| DEF-D3 | `fix/d3-yq-env` | `yq` resolves exported shell variables in `env.NAME` and `$ENV.NAME`. The `now` result of `0` matches `V129`. |
 | DEF-D4 | #432 | `null \| ldexp(error("zz"))` failed with exit 5 instead of returning `null` (also fixes `1\|ldexp(empty)\|isnan` -> `true`) |
 | DEF-D5 | #433 | `printf 'x%a\|y\n' 1` cleared stdout instead of printing `x\|y` with the error (and advances full UTF-8 scalars) |
 
 ## Known gaps
-
-### Minor defects
-
-| Id | Command | Behaviour here | `just-bash` 3.6.0 |
-|---|---|---|---|
-| DEF-D3 | `yq` | `env.NAME` and `$ENV.NAME` give `null` for an exported variable; `now` gives `0` (matches `V129`) | The value; the current time |
 
 ### Associative array follow-ups from #426
 
