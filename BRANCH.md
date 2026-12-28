@@ -1,15 +1,32 @@
-# Branch `ci/pin-node-22.22.1`
+# Feature — Verify and share asset compilation
 
-Pin GitHub Actions `setup-node` to `node-version: 22.22.1` (matching the local reference runtime / `zlib 1.3.1` / `Brotli 1.2.0`) so `test/size-inventory.test.mjs` enforces exact `gzip` and `br` byte pins in CI as well as locally (per `swarm` request, 2026-12-28T16:40:26Z).
+## Objective
+Lot 5a on `feat/lazy-assets-verify` starts from `origin/main` at `06ca847161`.
+Verify decoded WebAssembly assets and share compiled modules within one trusted manifest.
 
-**Base** `origin/main` at `9c68190cfa2e19e30a2fab2cda4d224218cb309d`
+## Scope / Guardrails
+- Worktree `tmp/lazy-lot5a-assets`. Apache-2.0. English source and documentation.
+- Use native Node checks for this lot. No dependencies, builds, commits or pushes.
 
-## Scope boundaries
-
-- **Allowed Paths** — `BRANCH.md`, `.github/actions/wasm-build/action.yml`, and `.github/workflows/publish-npm.yml`.
-- **Forbidden Paths** — `.track/**`, `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`, `kernel/**`, `host/**`, `tools/**`, `test/**`, `size-budget.json`, and all other paths outside the allowlist.
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**
+  - `BRANCH.md`
+  - `host/lazy/assets.js`
+  - `host/lazy/verify.js`
+  - `test/lazy/assets.test.mjs`
+- **Forbidden Paths (must not change in this branch)**
+  - `host/core/**`, `host/browser.js`, `kernel/**`, `tools/**`
+  - `package.json`, `size-budget.json`, `.track/**`, `Makefile`, `LICENSE`
+  - `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`
+  - Every tracked path outside the allowlist.
 - **Conditional Paths** — none.
+- **Exception process** — record a BRxx-EXn with reason, impact and rollback in the feedback loop before requesting any scope change.
 
-## Exceptions
+## Feedback Loop
+No exceptions requested.
 
-- **BR443-EX1** — `.github/workflows/publish-npm.yml`: pin `node-version: 22.22.1` (from `22`) so release builds and CI share the exact same Node / zlib / Brotli versions. Rollback: revert `22.22.1` to `22`.
+## Plan / Todo (lot-based)
+- [x] Confirm branch, base and scope.
+- [x] Lot 5a — bound and verify bytes, check module interfaces and share preparation.
+- [x] Exercise the resolver with in-memory modules and local streams.
+- [ ] Full integration and CI remain outside this lot.
