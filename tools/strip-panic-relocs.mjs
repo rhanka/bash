@@ -70,13 +70,18 @@ class Reader {
   u8() { if (this.p >= this.e) fail("read past the end of a section"); return this.b[this.p++]; }
   uleb() {
     let r = 0;
-    for (let k = 0; k < 5; k++) { const x = this.u8(); r += (x & 0x7f) * 2 ** (7 * k); if (x < 0x80) return r; }
-    return fail("overlong integer");
+    for (let k = 0; ; k++) {
+      const x = this.u8();
+      if (k === 4 && x > 0x0f) fail("invalid u32 immediate");
+      r += (x & 0x7f) * 2 ** (7 * k);
+      if (x < 0x80) return r;
+    }
   }
   sleb(max = 5) {
     let r = 0n;
     for (let k = 0; k < max; k++) {
       const x = this.u8();
+      if (k === 4 && max === 5 && x > 7 && x < 0x78) fail("invalid i32 immediate");
       r |= BigInt(x & 0x7f) << BigInt(7 * k);
       if (x < 0x80) return Number(BigInt.asIntN(7 * (k + 1), r));
     }
@@ -89,7 +94,10 @@ class Reader {
 
 const uleb = (n) => { const o = []; do { const x = n % 128; n = Math.floor(n / 128); o.push(n ? x | 0x80 : x); } while (n); return Buffer.from(o); };
 
-/** Decodes one body into { op, at, imm, end, v } records; any opcode outside the declared features throws. */
+const direct = (op) => op === 0x10 || op === 0x12;
+const indirect = (op) => op === 0x11 || op === 0x13;
+
+/** Indirect calls retain both immediate positions for relocation checks. */
 function decode(b, start, end) {
   const r = new Reader(b, start, end);
   for (let n = r.uleb(); n > 0; n--) { r.uleb(); r.u8(); }
@@ -97,10 +105,10 @@ function decode(b, start, end) {
   while (r.p < end) {
     const at = r.p, op = r.u8();
     let imm = r.p, v = 0;
-    if (op === 0x02 || op === 0x03 || op === 0x04) r.sleb();
-    else if (op === 0x0c || op === 0x0d || op === 0x10 || (op >= 0x20 && op <= 0x26) || op === 0xd2) v = r.uleb();
+    if (op === 0x02 || op === 0x03 || op === 0x04) v = r.sleb();
+    else if (op === 0x0c || op === 0x0d || direct(op) || (op >= 0x20 && op <= 0x26) || op === 0xd2) v = r.uleb();
     else if (op === 0x0e) { v = []; for (let n = r.uleb(); n >= 0; n--) v.push(r.uleb()); }
-    else if (op === 0x11) { r.uleb(); r.uleb(); }
+    else if (indirect(op)) v = { type: r.uleb(), tableAt: r.p, table: r.uleb() };
     else if (op === 0x1c) for (let n = r.uleb(); n > 0; n--) r.u8();
     else if (op >= 0x28 && op <= 0x3e) { if (r.uleb() > 4) fail("unsupported memory argument"); imm = r.p; v = r.uleb(); }
     else if (op === 0x3f || op === 0x40 || op === 0xd0) r.u8();
@@ -125,7 +133,8 @@ function decode(b, start, end) {
 function diverges(code) {
   let depth = 0;
   for (const { op, v } of code) {
-    if (op === 0x0f) return false;
+    // Either tail call can return to our caller, even with unreachable after it.
+    if (op === 0x0f || op === 0x12 || op === 0x13) return false;
     if (op === 0x02 || op === 0x03 || op === 0x04) depth++;
     else if (op === 0x0b) depth--;
     else if ((op === 0x0c || op === 0x0d) && v >= depth) return false;
@@ -134,18 +143,34 @@ function diverges(code) {
   return depth === -1 && code.at(-2)?.op === 0x00;
 }
 
-function constExpr(r) {
+function constExpr(r, roots) {
   const op = r.u8();
-  let v = null;
-  if (op === 0x41) v = r.sleb() >>> 0;
-  else if (op === 0x42) r.sleb(10);
+  if (op === 0x41) {
+    // Evaluate wasm32 addresses without wrapping, including intermediate results.
+    const stack = [r.sleb() >>> 0];
+    for (;;) {
+      const next = r.u8();
+      if (next === 0x0b) {
+        if (stack.length !== 1) fail("malformed constant expression");
+        return stack[0];
+      }
+      if (next === 0x41) { stack.push(r.sleb() >>> 0); continue; }
+      if (next < 0x6a || next > 0x6c) fail("unsupported constant expression");
+      if (stack.length < 2) fail("malformed constant expression");
+      const b = stack.pop(), a = stack.pop();
+      const value = next === 0x6a ? a + b : next === 0x6b ? a - b : a * b;
+      if (value < 0 || value > 0xffffffff) fail("constant expression address overflow");
+      stack.push(value);
+    }
+  }
+  if (op === 0x42) r.sleb(10);
   else if (op === 0x43) r.skip(4);
   else if (op === 0x44) r.skip(8);
-  else if (op === 0x23 || op === 0xd2) r.uleb();
+  else if (op === 0xd2) roots.add(r.uleb());
   else if (op === 0xd0) r.u8();
   else fail("unsupported constant expression");
   if (r.u8() !== 0x0b) fail("unsupported constant expression");
-  return v;
+  return null;
 }
 
 function parse(buf) {
@@ -174,23 +199,25 @@ function parse(buf) {
       m.typeOf.push(r.uleb()); m.imports++;
     });
     else if (id === 3) each(() => m.typeOf.push(r.uleb()));
-    else if (id === 6) each((i) => { r.u8(); if (r.u8() !== 0) m.mutable.push(i); m.globals.push(constExpr(r)); });
+    else if (id === 6) each((i) => { r.u8(); if (r.u8() !== 0) m.mutable.push(i); m.globals.push(constExpr(r, m.roots)); });
     else if (id === 7) each(() => { r.str(); const kind = r.u8(), i = r.uleb(); if (kind === 0) m.roots.add(i); });
     else if (id === 8) { m.roots.add(r.uleb()); r.done("start section"); }
     else if (id === 9) each(() => {
       const flags = r.uleb();
       if (flags !== 0 && flags !== 2) fail("unsupported element segment");
       if (flags === 2) r.uleb();
-      constExpr(r);
+      if (constExpr(r, m.roots) === null) fail("element segment without a constant address");
       if (flags === 2 && r.u8() !== 0) fail("unsupported element segment");
       for (let n = r.uleb(); n > 0; n--) m.roots.add(r.uleb());
     });
     else if (id === 10) each(() => { const from = r.p, n = r.uleb(), at = r.p; r.skip(n); m.bodies.push({ from, at, end: r.p }); });
     else if (id === 11) each(() => {
       if (r.uleb() !== 0) fail("unsupported data segment");
-      const va = constExpr(r);
+      const va = constExpr(r, m.roots);
       if (va === null) fail("data segment without a constant address");
-      const n = r.uleb(), at = r.p; r.skip(n); m.data.push({ va, at, size: n });
+      const n = r.uleb(), at = r.p;
+      if (va + n > 2 ** 32) fail("data segment address overflow");
+      r.skip(n); m.data.push({ va, at, size: n });
     });
     else if (id !== 4 && id !== 5 && id !== 12) fail("unsupported section " + id);
   }
@@ -259,7 +286,7 @@ function parseRelocs(m, symbols, name, id) {
     const address = isAddress(type), addend = address ? r.sleb() : 0;
     if (at <= last) fail(name + " is not sorted");
     last = at;
-    if (type === 6) continue;
+    if (type === 6) { out.push({ type, at, index }); continue; }
     const sym = symbols[index];
     if (!ALLOWED[name][type].includes(sym?.kind)) fail(name + " relocation type " + type + " refers to symbol kind " + sym?.kind);
     if (address) {
@@ -318,7 +345,7 @@ function deadOperands(code, params, unread) {
     if (op === 0x21 && i > 0) sets.set(v, [...(sets.get(v) ?? []), i]);
   });
   code.forEach(({ op, v }, i) => {
-    if (op !== 0x10) return;
+    if (!direct(op)) return;
     const args = unread(v);
     for (let n = args.length - 1, j = i - 1; n >= 0 && j >= 0; n--) j = args[n] ? kill(j) : tree(j) - 1;
   });
@@ -330,7 +357,7 @@ function deadUses(m, code, stubs) {
   const arity = (i) => m.params[m.typeOf[i]], none = [];
   const facts = new Map([...stubs.keys()].map((i) => [i, Array(arity(i)).fill(true)]));
   const callers = new Map();
-  code.forEach((ins, k) => { for (const { op, v } of ins) if (op === 0x10) callers.set(v, (callers.get(v) ?? new Set()).add(k)); });
+  code.forEach((ins, k) => { for (const { op, v } of ins) if (direct(op)) callers.set(v, (callers.get(v) ?? new Set()).add(k)); });
   const out = [], queue = new Set(code.keys());
   for (const k of queue) {
     queue.delete(k);
@@ -354,6 +381,8 @@ export function analyze(buf, { extraRoots = [] } = {}) {
 
   // Rule 1.
   const code = m.bodies.map((f) => decode(buf, f.at, f.end));
+  // Validate signatures, control stacks and indices even in unreachable bodies.
+  if (!WebAssembly.validate(buf)) fail("invalid core module or index out of range");
   const stubs = new Map();
   for (const [index, all] of names) {
     if (index < m.imports || !all.every((n) => HELPER_RE.test(n))) continue;
@@ -376,19 +405,34 @@ export function analyze(buf, { extraRoots = [] } = {}) {
     }
     for (const { op, imm, v } of ins) {
       const rel = sites.get(imm);
-      if (op === 0x10 || op === 0xd2) f.calls.push(v);
+      if (direct(op) || op === 0xd2) f.calls.push(v);
+      if (direct(op) && rel?.type !== 0) {
+        // lld emits bare calls in synthesized functions such as __wasm_call_ctors.
+        // Keep this exception limited to ordinary calls, still following the linked index.
+        if (rel || op !== 0x10 || !names.get(k + m.imports)?.[0]?.startsWith("__wasm_")) fail("call without a relocation");
+      }
+      // Every element is already a root. Neither indirect immediate names a function.
+      if (indirect(op)) {
+        const table = sites.get(v.tableAt);
+        if (rel && rel.type !== 6) fail("wrong relocation on indirect call type");
+        if (rel && rel.index !== v.type) fail("reloc.CODE is stale: wrong type index");
+        if (table && (table.type !== 20 || table.sym.index !== v.table)) fail("wrong indirect call table index relocation");
+        sites.delete(v.tableAt);
+      } else if (rel?.type === 6 && (op < 2 || op > 4 || v !== rel.index)) {
+        fail("reloc.CODE is stale: wrong block type index");
+      }
+      if (rel?.type === 20 && ((op !== 0x25 && op !== 0x26) || rel.sym.index !== v)) fail("wrong table index relocation");
+      if (rel?.type === 0 && !direct(op) && op !== 0xd2) fail("misplaced function index relocation");
+      if ((rel?.type === 1 || rel?.type === 12) && op !== 0x41) fail("misplaced table slot relocation");
+      if (rel?.type === 7 && op !== 0x23 && op !== 0x24) fail("misplaced global index relocation");
       if (op === 0x41 || (op >= 0x28 && op <= 0x3e)) {
         if (rel && isAddress(rel.type)) (dead.has(imm) ? f.dead : f.live).push(rel.sym);
         else if (!rel && v >= lo && v < hi) f.bare.push(v);
       } else if (rel && isAddress(rel.type)) fail("address relocation on opcode 0x" + op.toString(16));
       if (rel?.type === 7 && rel.sym.kind === 1) f.live.push(rel.sym);
-      // lld synthesizes the __wasm_* functions (__wasm_call_ctors) and emits no relocation for their calls. The
-      // callee above comes from the linked immediate, so it stays reachable; only this staleness check is skipped.
-      if (op === 0x10 && rel?.type !== 0 && names.get(k + m.imports)?.[0]?.startsWith("__wasm_") !== true) fail("call without a relocation");
       sites.delete(imm);
     }
-    // What is left must be an index relocation in the middle of an instruction (call_indirect).
-    for (const rel of sites.values()) if (isAddress(rel.type)) fail("address relocation is not on an immediate");
+    if (sites.size) fail("reloc.CODE relocation is not on an immediate");
     funcs.set(k + m.imports, f);
   });
   if (next !== codeRelocs.length) fail("reloc.CODE points outside the code");
@@ -481,18 +525,18 @@ export function stubHelpers({ module: m, stubs }) {
 /** Addresses inside the ranges (sorted) that an i32 constant, a memory offset, a global or a data word still holds. */
 export function survivingAddresses(buf, ranges) {
   const m = parse(buf), hits = new Set();
-  if (!ranges.length) return [];
-  const min = ranges[0][0], max = ranges.at(-1)[1];
+  const min = ranges[0]?.[0], max = ranges.at(-1)?.[1];
   const check = (v) => { if (v !== null && v >= min && v < max && ranges.some(([a, b]) => v >= a && v < b)) hits.add(v); };
   m.globals.forEach(check);
   // Every byte offset of the memory image: a pointer can be unaligned, and Binaryen trims the zero bytes at the
   // edges of a segment, so its first or last bytes can be missing from the segment.
-  if (m.data.length) {
+  if (ranges.length && m.data.length) {
     const from = m.data[0].va - 3, image = Buffer.alloc(m.data.at(-1).va + m.data.at(-1).size + 3 - from);
     for (const s of m.data) buf.copy(image, s.va - from, s.at, s.at + s.size);
     for (let i = 0; i + 4 <= image.length; i++) check(image.readUInt32LE(i));
   }
   for (const f of m.bodies) for (const { op, v } of decode(buf, f.at, f.end)) if (op === 0x41 || (op >= 0x28 && op <= 0x3e)) check(v);
+  if (!WebAssembly.validate(buf)) fail("invalid core module or index out of range");
   return [...hits].sort((a, b) => a - b);
 }
 
