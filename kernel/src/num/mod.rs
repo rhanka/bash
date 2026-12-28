@@ -173,6 +173,11 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), FloatFmtError> {
         val
     };
 
+    // Safe integers have the same shortest representation as their decimal digits.
+    if abs <= MAX_SAFE_INT_F64 && abs == (abs as u64) as f64 {
+        return Ok(push_u64_radix(abs as u64, 10, false, out)?);
+    }
+
     // Exact stack-BigUint Dragon4 (Burger-Dybvig) shortest round-trip with ECMA-262 even-tie breaking.
     let bits = abs.to_bits();
     let exp_bits = ((bits >> 52) & 0x7ff) as i32;

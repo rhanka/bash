@@ -11,7 +11,7 @@ use super::syntax::{
 use super::{Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
 use crate::mem::{KBytes, KVec};
-use crate::num::{f64_to_js_text, f64_trunc, parse_arith_literal};
+use crate::num::{f64_to_js_text, f64_trunc, parse_arith_literal, MAX_SAFE_INT_F64};
 use crate::util::{bytes_in, fmt_in};
 use core::fmt::Write;
 
@@ -549,6 +549,106 @@ impl Fiber {
         Ok(Some(if spliced { bytes_in(strip_key_quotes(raw), &self.live)? } else { self.text_key(raw)? }))
     }
 
+    #[inline(never)]
+    fn eval_bin_op(&self, op: ArithBinOp, l: f64, r: f64) -> Result<f64, Fail> {
+        Ok(match op {
+            ArithBinOp::Add => norm_zero(l + r),
+            ArithBinOp::Sub => norm_zero(l - r),
+            ArithBinOp::Mul => norm_zero(l * r),
+            ArithBinOp::Div => {
+                if r == 0.0 {
+                    return Err(arith_msg(self, b"division by 0")?);
+                }
+                norm_zero(f64_trunc(l / r))
+            }
+            ArithBinOp::Mod => {
+                if r == 0.0 {
+                    return Err(arith_msg(self, b"division by 0")?);
+                }
+                norm_zero(l % r)
+            }
+            ArithBinOp::Pow => {
+                if r < 0.0 {
+                    return Err(arith_msg(self, b"exponent less than 0")?);
+                }
+                f64_pow_js(l, r)
+            }
+            ArithBinOp::Shl => {
+                let shift = (to_i32_js(r) as u32) & 0x1f;
+                to_i32_js(l).wrapping_shl(shift) as f64
+            }
+            ArithBinOp::Shr => {
+                let shift = (to_i32_js(r) as u32) & 0x1f;
+                (to_i32_js(l) >> shift) as f64
+            }
+            ArithBinOp::BitAnd => (to_i32_js(l) & to_i32_js(r)) as f64,
+            ArithBinOp::BitOr => (to_i32_js(l) | to_i32_js(r)) as f64,
+            ArithBinOp::BitXor => (to_i32_js(l) ^ to_i32_js(r)) as f64,
+            ArithBinOp::Lt => if l < r { 1.0 } else { 0.0 },
+            ArithBinOp::Le => if l <= r { 1.0 } else { 0.0 },
+            ArithBinOp::Gt => if l > r { 1.0 } else { 0.0 },
+            ArithBinOp::Ge => if l >= r { 1.0 } else { 0.0 },
+            ArithBinOp::Eq => if l == r { 1.0 } else { 0.0 },
+            ArithBinOp::Ne => if l != r { 1.0 } else { 0.0 },
+            ArithBinOp::LogAnd | ArithBinOp::LogOr => {
+                if r != 0.0 && !r.is_nan() { 1.0 } else { 0.0 }
+            }
+            ArithBinOp::Comma => r,
+        })
+    }
+
+    #[inline(never)]
+    fn try_eval_simple_arith(&self, ast: &Ast, id: ArithId) -> Option<f64> {
+        let (name, binary) = match *ast.arith_nodes.get(id.0 as usize)? {
+            ArithExpr::Number(n) => {
+                self.charge_work(1).ok()?;
+                return Some(n as f64);
+            }
+            ArithExpr::Var { name, has_dollar: false } => (name, None),
+            ArithExpr::Binary {
+                op: op @ (ArithBinOp::Add | ArithBinOp::Sub | ArithBinOp::Mul),
+                left,
+                right,
+            } => {
+                let ArithExpr::Var { name, has_dollar: false } = *ast.arith_nodes.get(left.0 as usize)? else {
+                    return None;
+                };
+                let ArithExpr::Number(n) = *ast.arith_nodes.get(right.0 as usize)? else {
+                    return None;
+                };
+                (name, Some((op, n)))
+            }
+            _ => return None,
+        };
+        let name = ast.bytes(name);
+        // Punctuation and positional parameters have their own AST node.
+        if matches!(name, b"BASHPID" | b"RANDOM" | b"SECONDS")
+            || self.arrays.has_attr(name, VarAttrs::NAMEREF | VarAttrs::INERT_NAMEREF)
+            || self.arrays.arrays.get(name).is_some()
+        {
+            return None;
+        }
+        let raw = &self.env.get(name)?.value;
+        // Bound speculative parsing to the length of a signed safe decimal integer.
+        if raw.is_empty() || raw.len() > 17 {
+            return None;
+        }
+        let lhs = try_parse_signed_literal(raw)?;
+        if lhs.abs() >= MAX_SAFE_INT_F64 {
+            return None;
+        }
+        let (value, work) = match binary {
+            Some((op, rhs)) => (self.eval_bin_op(op, lhs, rhs as f64).ok()?, 5),
+            None => (lhs, 1),
+        };
+        if value.abs() > MAX_SAFE_INT_F64 {
+            return None;
+        }
+        // Binary evaluation pops five tasks. On exhaustion the stack charges them one at a time.
+        self.charge_work(work).ok()?;
+        Some(value)
+    }
+
     fn eval_arith_core(
         &mut self,
         root_ast: &Ast,
@@ -556,6 +656,9 @@ impl Fiber {
         is_expansion_ctx: bool,
         spliced: bool,
     ) -> Result<f64, Fail> {
+        if let Some(value) = self.try_eval_simple_arith(root_ast, root_id) {
+            return Ok(value);
+        }
         let mut tasks: KVec<ArithTask> = KVec::new_in(&self.scratch);
         let mut vals: KVec<f64> = KVec::new_in(&self.scratch);
         // Associative keys, named by tasks.
@@ -853,51 +956,7 @@ impl Fiber {
                 ArithTask::BinaryApply { op } => {
                     let r = vals.pop().unwrap_or(0.0);
                     let l = vals.pop().unwrap_or(0.0);
-                    let res = match op {
-                        ArithBinOp::Add => norm_zero(l + r),
-                        ArithBinOp::Sub => norm_zero(l - r),
-                        ArithBinOp::Mul => norm_zero(l * r),
-                        ArithBinOp::Div => {
-                            if r == 0.0 {
-                                return Err(arith_msg(self, b"division by 0")?);
-                            }
-                            norm_zero(f64_trunc(l / r))
-                        }
-                        ArithBinOp::Mod => {
-                            if r == 0.0 {
-                                return Err(arith_msg(self, b"division by 0")?);
-                            }
-                            norm_zero(l % r)
-                        }
-                        ArithBinOp::Pow => {
-                            if r < 0.0 {
-                                return Err(arith_msg(self, b"exponent less than 0")?);
-                            }
-                            f64_pow_js(l, r)
-                        }
-                        ArithBinOp::Shl => {
-                            let shift = (to_i32_js(r) as u32) & 0x1f;
-                            to_i32_js(l).wrapping_shl(shift) as f64
-                        }
-                        ArithBinOp::Shr => {
-                            let shift = (to_i32_js(r) as u32) & 0x1f;
-                            (to_i32_js(l) >> shift) as f64
-                        }
-                        ArithBinOp::BitAnd => (to_i32_js(l) & to_i32_js(r)) as f64,
-                        ArithBinOp::BitOr => (to_i32_js(l) | to_i32_js(r)) as f64,
-                        ArithBinOp::BitXor => (to_i32_js(l) ^ to_i32_js(r)) as f64,
-                        ArithBinOp::Lt => if l < r { 1.0 } else { 0.0 },
-                        ArithBinOp::Le => if l <= r { 1.0 } else { 0.0 },
-                        ArithBinOp::Gt => if l > r { 1.0 } else { 0.0 },
-                        ArithBinOp::Ge => if l >= r { 1.0 } else { 0.0 },
-                        ArithBinOp::Eq => if l == r { 1.0 } else { 0.0 },
-                        ArithBinOp::Ne => if l != r { 1.0 } else { 0.0 },
-                        ArithBinOp::LogAnd | ArithBinOp::LogOr => {
-                            if r != 0.0 && !r.is_nan() { 1.0 } else { 0.0 }
-                        }
-                        ArithBinOp::Comma => r,
-                    };
-                    vals.try_push(res)?;
+                    vals.try_push(self.eval_bin_op(op, l, r)?)?;
                 }
                 ArithTask::Ternary { ast: ai, consequent, alternate } => {
                     let c = vals.pop().unwrap_or(0.0);

@@ -1,32 +1,21 @@
-# Feature — Verify and share asset compilation
+# Branch `perf/m3bw-arith-fast-path`
 
-## Objective
-Lot 5a on `feat/lazy-assets-verify` starts from `origin/main` at `06ca847161`.
-Verify decoded WebAssembly assets and share compiled modules within one trusted manifest.
+Reduce arithmetic evaluation and formatting cost in the `M3bW` while-loop benchmark, applying owner-approved Track decision `01MAYW2KRP1FJWJK25QKEQFQ93` (`sizeRaise: { node: "core", bytes: 600 }`, exact measured growth with zero extra margin, 2026-12-28 12:28 EST, verbatim "Oui, fusionner (Recommandé)", no npm publish).
 
-## Scope / Guardrails
-- Worktree `tmp/lazy-lot5a-assets`. Apache-2.0. English source and documentation.
-- Use native Node checks for this lot. No dependencies, builds, commits or pushes.
+**Base** `origin/main` at `0654f68ba1677a2cf05a70a54fafbc99f2e38f5f` (with `track/raise-442` to be merged first)
 
-## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**
+## Scope boundaries
+
+- **Allowed Paths**
   - `BRANCH.md`
-  - `host/lazy/assets.js`
-  - `host/lazy/verify.js`
-  - `test/lazy/assets.test.mjs`
-- **Forbidden Paths (must not change in this branch)**
-  - `host/core/**`, `host/browser.js`, `kernel/**`, `tools/**`
-  - `package.json`, `size-budget.json`, `.track/**`, `Makefile`, `LICENSE`
-  - `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`
-  - Every tracked path outside the allowlist.
-- **Conditional Paths** — none.
-- **Exception process** — record a BRxx-EXn with reason, impact and rollback in the feedback loop before requesting any scope change.
-
-## Feedback Loop
-No exceptions requested.
-
-## Plan / Todo (lot-based)
-- [x] Confirm branch, base and scope.
-- [x] Lot 5a — bound and verify bytes, check module interfaces and share preparation.
-- [x] Exercise the resolver with in-memory modules and local streams.
-- [ ] Full integration and CI remain outside this lot.
+  - `kernel/src/fiber/arith.rs`
+  - `kernel/src/fiber/pattern.rs`
+  - `kernel/src/num/mod.rs`
+  - `size-budget.json`
+  - `tmp/REPORT-perf-m3bw-arith.md`
+- **Forbidden Paths**
+  - `.track/**`, `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`
+  - `kernel/src/regex/**`, `kernel/src/cmd/sed_core/**`, and `kernel/src/cmd/grep.rs`
+  - All other paths outside the allowlist
+- **Conditional Paths**
+  - None

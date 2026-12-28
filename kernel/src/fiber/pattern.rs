@@ -82,6 +82,11 @@ impl Fiber {
         extglob: bool,
     ) -> Result<bool, Fail> {
         self.charge_work(1 + (pat.len() / BYTE_CHUNK) as u64)?;
+        if !self.shopt.nocasematch && pat.len() < 63 && pat.iter().all(u8::is_ascii_alphanumeric) {
+            // One NFA instruction per byte plus Match stays below the 64-step work chunk.
+            self.charge_work(1)?;
+            return Ok(subject == pat);
+        }
         let norm = normalize_glob_bang(pat, &self.scratch)?;
         let eff = norm.as_deref().unwrap_or(pat);
         let depth = self.shell.lim.vals[I_CALL_DEPTH].min(u32::MAX as u64) as u32;
