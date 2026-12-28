@@ -1,31 +1,31 @@
-# Build: Recover the exact optimized map
+# Build: Compute conservative command closures
 
-- **Branch** `build/lazy-names-map`
-- **Base** `origin/main` at `1b883d1812`
+- **Branch** `build/lazy-closures`
+- **Base** Lot 3a at `aef9b757c8`
 - **License** Apache-2.0
 
 ## Objective
 
-Recover the final function identities from a named attribution twin after proving byte equality for every non-debug section. Produce short labels for the staged splitter input and keep the shipped artifact delta at `0/0/0`.
+Compute conservative command closures from optimized Wasm, starting with the jq and yq pilot families. Report eager placement and rejected dependencies, with a shipped-artifact delta of `0/0/0`.
 
 ## Scope / Guardrails
 
-- Worktree `tmp/lazy-lot3a-names`.
-- Keep the default build, `K1`, G1–G8, ABI and jco staging unchanged.
-- Use Node built-ins and in-memory Wasm fixtures. Keep candidate output and the local report under the worktree's ignored `tmp/`.
+- Worktree `tmp/lazy-lot3b-graph`.
+- Keep closure analysis in standalone Node build tooling and use synthetic in-memory Wasm for local verification.
+- Keep the report under the worktree's ignored `tmp/` directory.
 - Local implementation and verification only. Use English for code and documentation.
 
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths**
   - `BRANCH.md`
-  - `tools/build.mjs`
-  - `tools/wasm-sections.mjs`
-  - `tools/lazy/stage.mjs`
-  - `tools/lazy/names.mjs`
-  - `test/lazy/names.test.mjs`
+  - `tools/lazy/decode.mjs`
+  - `tools/lazy/graph.mjs`
+  - `tools/lazy/groups.mjs`
+  - `tools/lazy/groups.json`
+  - `test/lazy/graph.test.mjs`
 - **Forbidden Paths**
-  - `kernel/**`, `host/**`, `.github/workflows/**`, `tools/pins.json`, `tools/components.json`, `tools/size-gate.mjs`, `size-budget.json`, `package.json`, `.track/**`, `Makefile`, `LICENSE`, `.githooks/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`
+  - `kernel/**`, `host/**`, `.github/workflows/**`, `tools/build.mjs`, `tools/wasm-sections.mjs`, `tools/lazy/names.mjs`, `tools/lazy/stage.mjs`, `tools/pins.json`, `tools/components.json`, `tools/size-gate.mjs`, `size-budget.json`, `package.json`, `.track/**`, `Makefile`, `LICENSE`, `.githooks/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`
   - All other tracked paths outside the allowlist.
 - **Conditional Paths**
   - None.
@@ -38,7 +38,7 @@ No scope exceptions.
 
 ## Plan / Todo (lot-based)
 
-- [x] Confirm Lot 3a base and path boundaries.
-- [x] Recover final function names and short labels after exact section comparison.
-- [x] Isolate staging and manifest writes under the worktree's `tmp/`.
-- [x] Verify syntax, synthetic Wasm fixtures, whitespace and worktree status.
+- [x] Confirm the Lot 3a base and path boundaries.
+- [x] Decode Wasm instructions and initialization references with bounded reads.
+- [x] Validate pilot rules and compute eager placement, witnesses and body-byte diffs.
+- [x] Verify closure rules and group formatting with synthetic Wasm fixtures.
