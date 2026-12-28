@@ -402,7 +402,7 @@ impl CompiledRegex {
     }
 
     /// Bounded `sed` replacement (`BR13-EX1`): `mode` chooses the matches, `max_len` bounds the
-    /// logical result, and `\0` expands to the whole match. `replace_all` keeps its own contract.
+    /// logical result, and `\0` expands to the whole match. Returns `None` if no substitution applies.
     pub fn replace_sed(
         &mut self,
         haystack: &[u8],
@@ -412,7 +412,7 @@ impl CompiledRegex {
         max_len: u64,
         b: &Budget,
         work: &mut dyn FnMut(u64) -> Result<(), ()>,
-    ) -> Result<(KVec<u8>, bool), ReplaceFail> {
+    ) -> Result<Option<KVec<u8>>, ReplaceFail> {
         self.exec_ctx(haystack, b, work)
             .replace_sed(replacement, mode, policy, max_len)
     }

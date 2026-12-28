@@ -920,10 +920,11 @@ fn substitute(
         &mut charge,
     );
     match replaced {
-        Ok((bytes, changed)) => {
+        Ok(Some(bytes)) => {
             m.pattern = bytes;
-            Ok(changed)
+            Ok(true)
         }
+        Ok(None) => Ok(false),
         Err(ReplaceFail::TooLarge) => Err(too_long(ctx, "string length")),
         Err(ReplaceFail::Match(MatchError::Mem(e))) => Err(Fail::Mem(e)),
         Err(ReplaceFail::Match(_)) => Err(Fail::Work),
