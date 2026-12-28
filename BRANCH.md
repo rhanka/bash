@@ -1,13 +1,32 @@
-# Branch `perf/m4-sed-grep-combined`
+# Feature — Verify and share asset compilation
 
-Combine the reviewed `M4_sed` (`#437`, `020a8cfe7b`, `0.071×`, `+308 B gz-9`) and `M4_grep` (`#438`, `3b972449be`, `0.071×`, `+275 B gz-9`) fast paths on a single CI pass, applying owner-approved Track decision `01MAYEJ3YQHSH6TNK0C1VX4472` (`sizeRaise: { node: "core", bytes: 583 }`, 2026-12-28T13:43:10Z, verbatim "Oui, les trois (Recommandé)", no npm publish).
+## Objective
+Lot 5a on `feat/lazy-assets-verify` starts from `origin/main` at `06ca847161`.
+Verify decoded WebAssembly assets and share compiled modules within one trusted manifest.
 
-**Base** `origin/main` at `cbdd5300eb3d2cc719fa7ac71ccdf63a7fa35730` (to be updated with `#439` before push)
+## Scope / Guardrails
+- Worktree `tmp/lazy-lot5a-assets`. Apache-2.0. English source and documentation.
+- Use native Node checks for this lot. No dependencies, builds, commits or pushes.
 
-## Scope boundaries
-
-- **Allowed Paths** — `BRANCH.md`, `kernel/src/regex/engine.rs`, `kernel/src/regex/mod.rs`, `kernel/src/regex/tests.rs`, `kernel/src/cmd/sed_core/exec.rs`, `kernel/src/cmd/grep.rs`, and `size-budget.json`.
-- **Forbidden Paths** — `.track/**`, `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`, `tmp/refs/**`, `tmp/bench-engines/**`, `node_modules/**`, and all other paths outside the allowlist.
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**
+  - `BRANCH.md`
+  - `host/lazy/assets.js`
+  - `host/lazy/verify.js`
+  - `test/lazy/assets.test.mjs`
+- **Forbidden Paths (must not change in this branch)**
+  - `host/core/**`, `host/browser.js`, `kernel/**`, `tools/**`
+  - `package.json`, `size-budget.json`, `.track/**`, `Makefile`, `LICENSE`
+  - `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`
+  - Every tracked path outside the allowlist.
 - **Conditional Paths** — none.
+- **Exception process** — record a BRxx-EXn with reason, impact and rollback in the feedback loop before requesting any scope change.
 
-Run source checks locally. GitHub CI owns the full build, test, size, and benchmark gates.
+## Feedback Loop
+No exceptions requested.
+
+## Plan / Todo (lot-based)
+- [x] Confirm branch, base and scope.
+- [x] Lot 5a — bound and verify bytes, check module interfaces and share preparation.
+- [x] Exercise the resolver with in-memory modules and local streams.
+- [ ] Full integration and CI remain outside this lot.
