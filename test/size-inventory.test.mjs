@@ -6,7 +6,7 @@ import { decodeHelp, inventory } from '../tools/size-trials/inventory.mjs';
 const { rows, counts, entries, extras, page, registry } = inventory();
 const bytes = text => Buffer.byteLength(text);
 
-test('independent source streams at 06ca847161 (zlib 1.3.1, Brotli 1.2.0)', () => {
+test('independent source streams at 06ca847161 with exact compressed sizes on reference versions', () => {
   // Number of items, UTF-8 bytes, gzip-9, Brotli-11, SHA-256 of uncompressed bytes.
   const expected = {
     help: [60, 41141, 12775, 10945, 'ea37e34c4e39d33bec3d523840842314f33017d9df7edf0d8fa5b3007ab48dce'],
@@ -21,7 +21,17 @@ test('independent source streams at 06ca847161 (zlib 1.3.1, Brotli 1.2.0)', () =
     builtins: [59, 292, 205, 173, 'bd3a53bdd44f7f49c420c556db87fcb074ffaf6e96ddb666a2f48b2091789574'],
   };
   for (const [key, [count, raw, gzip, br, sha256]] of Object.entries(expected)) {
-    assert.deepEqual(rows[key], { count, raw, gzip, br, sha256 }, key);
+    const { gzip: actualGzip, br: actualBr, ...source } = rows[key];
+    assert.deepEqual(source, { count, raw, sha256 }, key);
+    for (const [codec, size] of Object.entries({ gzip: actualGzip, br: actualBr })) {
+      assert.ok(Number.isSafeInteger(size) && size > 0 && size < raw, `${key}.${codec} size ${size}`);
+    }
+    if (process.versions.node === '22.22.1' && process.versions.zlib === '1.3.1') {
+      assert.equal(actualGzip, gzip, `${key}.gzip`);
+    }
+    if (process.versions.brotli === '1.2.0') {
+      assert.equal(actualBr, br, `${key}.br`);
+    }
   }
   assert.deepEqual(counts, {
     commands: 83, base: 181, flags: 307, builtinOffset: 12,
