@@ -32,6 +32,97 @@ class Reader {
   }
 }
 
+const CORE_HEADER = Buffer.from("0061736d01000000", "hex");
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// Keep the size report's reader unchanged. Attribution needs bounded reads and
+// exact bytes, including the original section size encodings.
+class StrictReader extends Reader {
+  uleb() {
+    const start = this.p;
+    let value = 0;
+    for (let shift = 0; shift < 28; shift += 7) {
+      const byte = this.u8();
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+    }
+    const last = this.u8();
+    if (last > 0x0f) throw new Error(`invalid wasm u32 at offset ${start}`);
+    return value + last * 2 ** 28;
+  }
+
+  chunk(size) {
+    const start = this.p;
+    if (size > this.e - start) throw new Error(`wasm field overruns end at offset ${start}`);
+    this.p += size;
+    return new StrictReader(this.b, start, this.p);
+  }
+
+  str() {
+    const { p, e } = this.chunk(this.uleb());
+    try {
+      return UTF8.decode(this.b.subarray(p, e));
+    } catch (error) {
+      throw new Error(`invalid UTF-8 in wasm string at offset ${p}`, { cause: error });
+    }
+  }
+}
+
+/** Reads core section framing and custom names. Returned byte ranges refer to the input. */
+export function readCoreSections(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new TypeError("wasm input must be a Uint8Array");
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const header = buf.subarray(0, 8);
+  if (!header.equals(CORE_HEADER)) throw new Error("expected a version 1 wasm core header at offset 0");
+  const reader = new StrictReader(buf, 8);
+  const sections = [];
+  while (!reader.eof()) {
+    const offset = reader.p;
+    const id = reader.u8();
+    try {
+      const body = reader.chunk(reader.uleb());
+      const customName = id === 0 ? body.str() : undefined;
+      sections.push({ id, offset, customName, payloadOffset: body.p, end: body.e,
+        bytes: buf.subarray(offset, body.e) });
+    } catch (error) {
+      throw new Error(`section ID ${id} at offset ${offset}: ${error.message}`, { cause: error });
+    }
+  }
+  return { header, sections };
+}
+
+/** Reads the function names in the twin's single name section and subsection 1. */
+export function readFunctionNames(bytes, sections) {
+  const names = sections.filter(({ customName }) => customName === "name");
+  if (names.length !== 1) throw new Error("expected exactly one name custom section in the twin");
+  const { payloadOffset, end } = names[0];
+  const reader = new StrictReader(bytes, payloadOffset, end);
+  const entries = new Map();
+  let found = false;
+  while (!reader.eof()) {
+    const id = reader.u8();
+    const body = reader.chunk(reader.uleb());
+    if (id !== 1) continue;
+    if (found) throw new Error("duplicate function name subsection 1");
+    found = true;
+    const count = body.uleb();
+    for (let i = 0; i < count; i++) {
+      const index = body.uleb();
+      if (entries.has(index)) throw new Error(`duplicate function name index ${index}`);
+      entries.set(index, body.str());
+    }
+    if (!body.eof()) throw new Error(`trailing bytes in function name subsection at offset ${body.p}`);
+  }
+  if (!found) throw new Error("missing function name subsection 1");
+  return entries;
+}
+
+/** Reads the function vector length after the core has been validated. */
+export function definedFunctionCount(bytes, sections) {
+  const section = sections.find(({ id }) => id === 3);
+  return section ? new StrictReader(bytes, section.payloadOffset, section.end).uleb() : 0;
+}
+
 // Legacy `_ZN...E` demangle: length-prefixed segments, trailing hash dropped.
 function demangleLegacy(s) {
   let t = s.startsWith("__ZN") ? s.slice(1) : s;

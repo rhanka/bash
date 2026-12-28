@@ -1,0 +1,28 @@
+{
+  "eagerPrefixes": [
+    "sentropic_bash_kernel::inflate::",
+    "<sentropic_bash_kernel::inflate::"
+  ],
+  "groups": [
+    {
+      "name": "m-jq",
+      "commands": ["jq"],
+      "symbolPrefixes": [
+        "sentropic_bash_kernel::cmd::cmd_jq::",
+        "<sentropic_bash_kernel::cmd::cmd_jq::"
+      ],
+      "dependsOn": []
+    },
+    {
+      "name": "m-yq",
+      "commands": ["yq"],
+      "symbolPrefixes": [
+        "sentropic_bash_kernel::cmd::cmd_yq::",
+        "<sentropic_bash_kernel::cmd::cmd_yq::",
+        "sentropic_bash_kernel::cmd::parts::y_",
+        "<sentropic_bash_kernel::cmd::parts::y_"
+      ],
+      "dependsOn": ["m-jq"]
+    }
+  ]
+}
