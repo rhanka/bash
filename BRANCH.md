@@ -1,13 +1,34 @@
-# Branch `perf/m4-sed-grep-combined`
+# Chore: Freeze help and coverage inventories
 
-Combine the reviewed `M4_sed` (`#437`, `020a8cfe7b`, `0.071×`, `+308 B gz-9`) and `M4_grep` (`#438`, `3b972449be`, `0.071×`, `+275 B gz-9`) fast paths on a single CI pass, applying owner-approved Track decision `01MAYEJ3YQHSH6TNK0C1VX4472` (`sizeRaise: { node: "core", bytes: 583 }`, 2026-12-28T13:43:10Z, verbatim "Oui, les trois (Recommandé)", no npm publish).
+## Objective
+Lot B0 on `chore/size-inventory` freezes source byte counts and coverage ID order at
+`origin/main` (`06ca847161`). These independent compression measurements do not
+predict marginal Wasm savings.
 
-**Base** `origin/main` at `cbdd5300eb3d2cc719fa7ac71ccdf63a7fa35730` (to be updated with `#439` before push)
+## Scope / Guardrails
+- Apache-2.0. English text and Node built-ins only.
+- Worktree `tmp/lazy-lot-b0-inventory`. Source checks only. No builds, commits or pushes.
 
-## Scope boundaries
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `tools/size-trials/inventory.mjs`
+  - `test/size-inventory.test.mjs`
+- **Forbidden Paths (must not change in this branch)**:
+  - `kernel/**`, `host/**`, `tools/build.mjs`, `tools/size-gate.mjs`, `size-budget.json`
+  - `package.json`, `.track/**`, `Makefile`, `LICENSE`, `.githooks/**`, `.github/workflows/**`
+  - `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`
+  - Every other tracked path outside the allowlist.
+- **Conditional Paths**: None.
+- **Exception process**: Record a `BRxx-EXn` reason, impact and rollback in Feedback Loop
+  and obtain owner approval before expanding scope.
 
-- **Allowed Paths** — `BRANCH.md`, `kernel/src/regex/engine.rs`, `kernel/src/regex/mod.rs`, `kernel/src/regex/tests.rs`, `kernel/src/cmd/sed_core/exec.rs`, `kernel/src/cmd/grep.rs`, and `size-budget.json`.
-- **Forbidden Paths** — `.track/**`, `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`, `tmp/refs/**`, `tmp/bench-engines/**`, `node_modules/**`, and all other paths outside the allowlist.
-- **Conditional Paths** — none.
+## Feedback Loop
+No exceptions.
 
-Run source checks locally. GitHub CI owns the full build, test, size, and benchmark gates.
+## Plan / Todo (lot-based)
+- [x] Confirm base, worktree and scope.
+- [x] B0 — Decode help, pages, command specifications and coverage names in memory.
+- [x] Freeze byte counts, digests, ID order and rejection of unsupported expressions.
+- [x] Validate both modules with `node --check`, run `node --test test/size-inventory.test.mjs`
+  and inspect `git diff --check` and `git status --short`.
