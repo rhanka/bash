@@ -1,0 +1,41 @@
+name: Lazy pilot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pilot-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SENTROPIC_TOOLS_DIR: ${{ github.workspace }}/tmp/lazy-tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.22.1
+          package-manager-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools
+        with:
+          path: tmp/lazy-tools
+          key: lazy-pilot-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/pins.json', 'tools/lib.mjs', 'tools/fetch-tools.mjs') }}
+      - name: Acquire the pinned tools and splitter on a cache miss
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: node tools/fetch-tools.mjs --skip-npm --with-wasm-split
+      - name: Verify the pinned tools and splitter offline
+        run: node tools/fetch-tools.mjs --skip-npm --with-wasm-split --offline
+      - name: Smoke-test the verified splitter
+        run: node tools/lazy/smoke.mjs
+      - name: Check the pilot staging and release invariants
+        run: node tools/lazy/ci.mjs --mode=pilot-smoke
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.tools.outputs.cache-hit != 'true'
+        with:
+          path: tmp/lazy-tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
