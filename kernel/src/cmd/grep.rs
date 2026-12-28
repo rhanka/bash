@@ -457,6 +457,21 @@ fn find_bytes(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
     None
 }
 
+#[inline(never)]
+fn count_exact_lines(ctx: &mut CmdCtx<'_>, mut rem: &[u8], lit: &[u8], limit: u64) -> Result<(usize, u64, u64), Fail> {
+    let (len, mut lines, mut matches) = (rem.len(), 0, 0);
+    while lines < limit {
+        let Some(end) = rem.iter().take(LONG_LINE + 1).position(|&c| c == b'\n') else { break };
+        if lines > 0 && ctx.should_yield() { break; }
+        // The bc2 slice budget observes the global work counter between lines.
+        ctx.charge_work(1)?;
+        matches += u64::from(rem.get(..end).is_some_and(|line| find_bytes(line, 0, lit).is_some()));
+        lines += 1;
+        rem = rem.get(end + 1..).unwrap_or(b"");
+    }
+    Ok((len - rem.len(), lines, matches))
+}
+
 fn contains_icase(haystack: &[u8], needle: &[u8]) -> bool {
     let Some(&first) = needle.first() else { return true };
     if needle.is_ascii() {
@@ -549,18 +564,14 @@ struct InputScan {
 }
 
 impl InputScan {
-    fn materialize_line(&mut self, borrowed: Option<(usize, usize, usize)>) -> MemResult<()> {
-        if let Some((ci, s, e)) = borrowed {
-            if let Some(sl) = self.data.chunks().nth(ci).and_then(|c| c.get(s..e)) {
-                self.line_buf.try_extend_from_slice(sl)?;
-            }
-        }
+    fn materialize_line(line_buf: &mut KBytes, borrowed: Option<&[u8]>) -> MemResult<()> {
+        if let Some(line) = borrowed { line_buf.try_extend_from_slice(line)?; }
         Ok(())
     }
 
-    fn bump_work(&mut self, ctx: &CmdCtx<'_>, delta: u64, cap: u64) -> Result<(), Fail> {
-        self.match_work = self.match_work.saturating_add(delta);
-        if self.match_work > cap {
+    fn bump_work(work: &mut u64, ctx: &CmdCtx<'_>, delta: u64, cap: u64) -> Result<(), Fail> {
+        *work = work.saturating_add(delta);
+        if *work > cap {
             return Err(support::limit(ctx, "search", "matching work", cap, false, "maxLoopIterations"));
         }
         Ok(())
@@ -1343,7 +1354,7 @@ impl GrepFrame {
                     if end >= chunk.len() { *chunk_idx += 1; *offset = 0; } else { *offset = end; }
                     return Ok(None);
                 }
-                scan.bump_work(ctx, scan.data.len().div_ceil(1024), work_cap)?;
+                InputScan::bump_work(&mut scan.match_work, ctx, scan.data.len().div_ceil(1024), work_cap)?;
                 scan.stage = ScanStage::Lines;
                 return Ok(None);
             }
@@ -1384,9 +1395,29 @@ impl GrepFrame {
         while let Some(chunk) = scan.data.chunks().nth(scan.chunk_idx) {
             if scan.chunk_off >= chunk.len() { scan.chunk_idx += 1; scan.chunk_off = 0; continue; }
             let rem = chunk.get(scan.chunk_off..).unwrap_or(b"");
+            if let Some(lit) = self.matcher.exact_ascii.as_deref().filter(|lit| {
+                !scan.reading_line && scan.line_buf.is_empty() && !scan.stop_after_ctx
+                    && !self.opts.only_matching && !self.opts.invert_match && !self.opts.ctx_active()
+                    && self.opts.max_count.is_none() && matches!(self.opts.output, OutputMode::Count)
+                    && self.matcher.regexes.len() == 1 && !lit.is_empty() && !lit.contains(&b'\n')
+            }) {
+                // The normal path handles the first line beyond the matching-work cap.
+                let limit = work_cap.saturating_sub(scan.match_work);
+                let (bytes, lines, matches) = count_exact_lines(ctx, rem, lit, limit)?;
+                if lines > 0 {
+                    InputScan::bump_work(&mut scan.match_work, ctx, lines, work_cap)?;
+                    scan.chunk_off += bytes;
+                    scan.data_pos += bytes;
+                    scan.line_num += lines;
+                    scan.selected_count += matches;
+                    scan.match_count += matches;
+                    self.any_selected |= matches != 0;
+                    return Ok(None);
+                }
+            }
             if let Some(rel) = rem.iter().position(|&c| c == b'\n') {
                 if !scan.reading_line && scan.line_buf.is_empty() {
-                    borrowed = Some((scan.chunk_idx, scan.chunk_off, scan.chunk_off + rel));
+                    borrowed = rem.get(..rel);
                 } else if let Some(p) = rem.get(..rel) { scan.line_buf.try_extend_from_slice(p)?; }
                 scan.chunk_off += rel + 1;
                 scan.data_pos += rel + 1;
@@ -1411,10 +1442,10 @@ impl GrepFrame {
 
         scan.line_num += 1;
         ctx.charge_work(1)?;
-        scan.bump_work(ctx, 1, work_cap)?;
+        InputScan::bump_work(&mut scan.match_work, ctx, 1, work_cap)?;
 
         if scan.stop_after_ctx {
-            scan.materialize_line(borrowed)?;
+            InputScan::materialize_line(&mut scan.line_buf, borrowed)?;
             self.on_line_unselected(ctx, scan, line_num, max_arr)?;
             if scan.after_left == 0 {
                 self.finish_input(ctx, &scan.name, scan.selected_count, scan.match_count, scan.idx)?;
@@ -1423,9 +1454,9 @@ impl GrepFrame {
         }
 
         let only_mode = self.opts.only_matching && !self.opts.invert_match && matches!(self.opts.output, OutputMode::Lines | OutputMode::Count);
-        let line_len = borrowed.map_or(scan.line_buf.len(), |(_, s, e)| e.saturating_sub(s));
+        let line_len = borrowed.map_or(scan.line_buf.len(), <[u8]>::len);
         if only_mode || (line_len > LONG_LINE && !self.matcher.regexes.is_empty()) {
-            scan.materialize_line(borrowed)?;
+            InputScan::materialize_line(&mut scan.line_buf, borrowed)?;
             if only_mode {
                 return self.step_only_matching(ctx, scan, OnlyMatchState { pos: 0, matched_any: false, ctx_flushed: false, line_num }, max_arr, work_cap, b);
             }
@@ -1439,20 +1470,18 @@ impl GrepFrame {
         }
 
         let matched = if self.matcher.regexes.is_empty() { false } else {
-            let line = borrowed.map_or(scan.line_buf.as_slice(), |(ci, s, e)| {
-                scan.data.chunks().nth(ci).and_then(|c| c.get(s..e)).unwrap_or(b"")
-            });
+            let line = borrowed.unwrap_or(scan.line_buf.as_slice());
             let mut charge = |u| ctx.fiber.charge_work(u).map_err(|_| ());
             self.matcher.is_match_short(line, b, &mut charge).map_err(map_match_err)?
         };
         if matched ^ self.opts.invert_match {
             if matches!(self.opts.output, OutputMode::Lines) && !self.opts.only_matching {
-                scan.materialize_line(borrowed)?;
+                InputScan::materialize_line(&mut scan.line_buf, borrowed)?;
             }
             return self.on_line_matched(ctx, scan, line_num, matched, max_arr, b);
         }
         if self.opts.ctx_active() && (scan.after_left > 0 || self.opts.ctx_before.pos() > 0) {
-            if scan.after_left > 0 { scan.materialize_line(borrowed)?; }
+            if scan.after_left > 0 { InputScan::materialize_line(&mut scan.line_buf, borrowed)?; }
             self.on_line_unselected(ctx, scan, line_num, max_arr)?;
         }
         Ok(None)
@@ -1564,7 +1593,7 @@ impl GrepFrame {
             };
             let Some(span) = span else { break };
             om.matched_any = true;
-            scan.bump_work(ctx, 1, work_cap)?;
+            InputScan::bump_work(&mut scan.match_work, ctx, 1, work_cap)?;
             if span.end > span.start {
                 match self.opts.output {
                     OutputMode::Count => scan.match_count += 1,
@@ -1857,9 +1886,12 @@ mod tests {
         }
         assert!(big.len() > 65_536);
         let sh = make_shell(&[(b"/w/a", &big), (b"/w/b", b"needle\nother\n")], &[], None);
-        let (r1, o1, e1, _) = run(&sh, "grep -n needle a b", b"", 1_000_000);
-        let (r2, o2, e2, yields) = run(&sh, "grep -n needle a b", b"", 1);
-        assert!(yields > 10 && (r1.exit, o1, e1) == (r2.exit, o2, e2));
+        for (cmd, count) in [("grep -n needle a b", None), ("grep -c needle a b", Some(b"a:18\nb:1\n".as_slice()))] {
+            let (r1, o1, e1, _) = run(&sh, cmd, b"", 1_000_000);
+            let (r2, o2, e2, yields) = run(&sh, cmd, b"", 1);
+            assert!(yields > 10 && count.is_none_or(|expected| o1 == expected)
+                && (r1.exit, o1, e1) == (r2.exit, o2, e2));
+        }
 
         let sh_h = make_shell(&[], &[], Some(b"/m"));
         let mut f = Fiber::spawn(sh_h, None, &Opts { script: b"grep -n -f /m/p /m/a /m/b", ..Opts::default() }).unwrap();
@@ -1896,8 +1928,10 @@ mod tests {
         let (r, _, e, _) = run(&sh_r, "grep -o '[ab]' big.txt", b"", 100_000);
         assert_eq!((r.exit, r.limit_name.as_deref(), e.as_slice()), (126, Some("maxArrayElements"), b"bash: search: result limit exceeded (80)\n".as_slice()));
         let sh_w = make_shell(&[(b"/w/big.txt", &small_big)], &[("maxLoopIterations", 2), ("maxArrayElements", 1000)], None);
-        let (r, _, e, _) = run(&sh_w, "grep ab big.txt", b"", 100_000);
-        assert_eq!((r.exit, r.limit_name.as_deref(), e.as_slice()), (126, Some("maxLoopIterations"), b"bash: search: matching work limit exceeded (20)\n".as_slice()));
+        for cmd in ["grep ab big.txt", "grep -c ab big.txt"] {
+            let (r, _, e, _) = run(&sh_w, cmd, b"", 100_000);
+            assert_eq!((r.exit, r.limit_name.as_deref(), e.as_slice()), (126, Some("maxLoopIterations"), b"bash: search: matching work limit exceeded (20)\n".as_slice()));
+        }
     }
 
     #[test]
@@ -1938,6 +1972,8 @@ mod tests {
             ("grep -A 1 -m 2 -n foo adj.txt", b"", 0, "1:1 foo\n2-2 x\n--\n4:4 foo\n5-5 foo\n", ""),
             ("grep -B 1 -A 1 -o -n foo adj.txt", b"", 0, "1:foo\n2-2 x\n3-3 x\n4:foo\n5:foo\n6-6 x\n", ""),
             ("grep -c -A 1 foo c.txt", b"", 0, "3\n", ""),
+            ("grep -c q nt.txt", b"", 0, "1\n", ""),
+            ("grep -c foo nt.txt", b"", 0, "1\n", ""),
             ("grep -l -A 1 foo c.txt e.txt", b"", 0, "c.txt\ne.txt\n", ""),
             ("grep -L -A 1 zzz c.txt", b"", 1, "c.txt\n", ""),
             ("grep -q -A 1 foo c.txt", b"", 0, "", ""),
@@ -1967,6 +2003,7 @@ mod tests {
         data.extend_from_slice(&long);
         data.push(b'\n');
         let sh2 = make_shell(&[(b"/w/long.txt", &data)], &[], None);
+        check_cases(&sh2, &[("grep -c x long.txt", b"", 0, "2\n", "")])?;
         let (r1, o1, e1, _) = run(&sh2, "grep -C 1 hit long.txt", b"", 100_000);
         let (r2, o2, e2, yields) = run(&sh2, "grep -C 1 hit long.txt", b"", 1);
         if yields < 2 || (r1.exit, &o1, &e1) != (r2.exit, &o2, &e2) || o1 != data {

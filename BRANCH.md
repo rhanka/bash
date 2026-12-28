@@ -1,11 +1,18 @@
-# Branch `fix/d3-yq-env`
+# Branch `perf/m4-grep-count-fast-path`
 
-Fix DEF-D3 by sharing jq's environment loading with yq.
+Speed up `M4_grep` by counting exact-literal matches across complete short lines in a single input chunk.
 
-**Base** `origin/main` at `f91d7b71dec94d290cefaaf9ca10d97463c1a01f`
+**Base** `cbdd5300eb3d2cc719fa7ac71ccdf63a7fa35730`
 
 ## Scope boundaries
 
-- **Allowed Paths:** `BRANCH.md`, `README.md`, `docs/FEATURE_MATRIX.md`, `kernel/src/cmd/jq.rs`, `kernel/src/cmd/jq_core/cli.rs`, `kernel/src/cmd/jq_core/eval.rs`, `kernel/src/cmd/parts/y_run.rs`, `kernel/src/cmd/yq.rs`, `test/l15b1-s7.test.mjs`, and `tmp/REPORT-fix-d3.md`.
-- **Forbidden Paths:** `.track/**`, `Makefile`, `package.json`, `LICENSE`, `.githooks/**`, `.github/workflows/**`, `docker-compose*.yml`, `Dockerfile*`, `harness.profile.json`, `size-budget.json`, and all other paths outside the allowlist.
-- **Conditional Paths:** none.
+- **Allowed Paths**
+  - `BRANCH.md`
+  - `kernel/src/cmd/grep.rs`
+  - `tmp/REPORT-perf-m4-grep.md`
+- **Forbidden Paths**
+  - `.track/**`, `kernel/src/regex/**`, `kernel/src/cmd/sed_core/**`
+  - `tmp/refs/**`, `tmp/bench-engines/**`, `node_modules/**`
+  - All other paths outside the allowlist
+- **Conditional Paths**
+  - None
