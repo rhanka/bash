@@ -177,38 +177,36 @@ fn next_class_at(haystack: &[u8], pos: usize) -> u8 {
 }
 
 /// Appends `bytes` unless the logical result would exceed `max` (`BR13-EX1`).
-fn push_span(out: &mut KVec<u8>, bytes: &[u8], max: u64) -> Result<(), ReplaceFail> {
-    if (out.len() as u64).saturating_add(bytes.len() as u64) > max {
+fn push_span(out: &mut KVec<u8>, bytes: &[u8], max: usize) -> Result<(), ReplaceFail> {
+    // Each byte buffer is at most isize::MAX long, so the sum fits in usize.
+    if out.len() + bytes.len() > max {
         return Err(ReplaceFail::TooLarge);
     }
     out.try_extend_from_slice(bytes)?;
     Ok(())
 }
 
-/// Appends one byte under the same bound.
-fn push_byte(out: &mut KVec<u8>, byte: u8, max: u64) -> Result<(), ReplaceFail> {
-    if (out.len() as u64).saturating_add(1) > max {
-        return Err(ReplaceFail::TooLarge);
+fn should_replace(mode: ReplaceMode, match_num: usize) -> bool {
+    match mode {
+        ReplaceMode::All => true,
+        ReplaceMode::First => match_num == 1,
+        ReplaceMode::Nth(k) => match_num == k,
+        ReplaceMode::From(k) => match_num >= k,
     }
-    out.try_push(byte)?;
-    Ok(())
 }
 
 fn find_bytes(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(start);
-    }
-    if start + needle.len() > haystack.len() {
-        return None;
-    }
-    let first = needle[0];
-    let last = haystack.len() - needle.len();
-    let mut i = start;
-    while i <= last {
-        if haystack[i] == first && &haystack[i..i + needle.len()] == needle {
-            return Some(i);
+    let Some((&first, suffix)) = needle.split_first() else { return Some(start) };
+    let candidate_count = haystack.len().checked_sub(needle.len())?.checked_sub(start)? + 1;
+    let mut offset = start;
+    let mut tail = haystack.get(start..)?;
+    for _ in 0..candidate_count {
+        let (&byte, rest) = tail.split_first()?;
+        if byte == first && rest.starts_with(suffix) {
+            return Some(offset);
         }
-        i += 1;
+        offset += 1;
+        tail = rest;
     }
     None
 }
@@ -414,14 +412,8 @@ impl<'a> ExecCtx<'a> {
         if self.has_backrefs {
             return Ok(self.backref_search(0)?.is_some());
         }
-        // Prefilter quick rejection.
-        match self.prefilter {
-            Prefilter::Exact(lit) | Prefilter::Substring(lit) => {
-                if find_bytes(self.haystack, 0, lit).is_none() {
-                    return Ok(false);
-                }
-            }
-            Prefilter::None => {}
+        if self.prefilter_at(0).is_none() {
+            return Ok(false);
         }
         // Try lazy DFA for ASCII haystacks.
         if let Some(res) = self.dfa_is_match(0)? {
@@ -443,34 +435,7 @@ impl<'a> ExecCtx<'a> {
     }
 
     pub(crate) fn find_at(&mut self, at: usize) -> Result<Option<Span>, MatchError> {
-        self.charge(1)?;
-        if at > self.haystack.len() {
-            return Ok(None);
-        }
-        if self.has_backrefs {
-            return Ok(self.backref_search(at)?.map(|m| Span {
-                start: m.reported_start,
-                end: m.end,
-            }));
-        }
-        let search_start = match self.prefilter {
-            Prefilter::Exact(lit) => match find_bytes(self.haystack, at, lit) {
-                Some(pos) => pos,
-                None => return Ok(None),
-            },
-            Prefilter::Substring(lit) => {
-                if find_bytes(self.haystack, at, lit).is_none() {
-                    return Ok(None);
-                }
-                at
-            }
-            Prefilter::None => at,
-        };
-        // Fast reject via lazy DFA when haystack tail is ASCII.
-        if let Some(false) = self.dfa_is_match(search_start)? {
-            return Ok(None);
-        }
-        Ok(self.pikevm_search(search_start, false)?.map(|m| Span {
+        Ok(self.match_full_at(at, false)?.map(|m| Span {
             start: m.reported_start,
             end: m.end,
         }))
@@ -491,17 +456,7 @@ impl<'a> ExecCtx<'a> {
             end: m.end,
         }))?;
         for g in 1..count {
-            let s = m.slots.as_slice().get(g * 2).copied().flatten();
-            let e = m.slots.as_slice().get(g * 2 + 1).copied().flatten();
-            out.try_push(match (s, e) {
-                (Some(a), Some(b_end)) if a <= b_end && b_end <= self.haystack.len() => {
-                    Some(Span {
-                        start: a,
-                        end: b_end,
-                    })
-                }
-                _ => None,
-            })?;
+            out.try_push(self.group_span(&m, g))?;
         }
         Ok(Some(out))
     }
@@ -510,42 +465,11 @@ impl<'a> ExecCtx<'a> {
         let mut out = KVec::new_in(self.b);
         let mut pos = 0usize;
         let mut last_nonempty = false;
-        while pos <= self.haystack.len() {
-            let m = self.match_full_at(pos, false)?;
-            let Some(m) = m else { break };
-
-            if last_nonempty && m.raw_start == pos && m.end == pos {
-                match policy {
-                    EmptyAdvance::PosixSed => {
-                        if pos >= self.haystack.len() {
-                            break;
-                        }
-                        let (_, step) = decode_scalar(self.haystack, pos);
-                        pos += step;
-                        last_nonempty = false;
-                        continue;
-                    }
-                    EmptyAdvance::ShellExpansion if pos == self.haystack.len() => break,
-                    _ => {}
-                }
-            }
-
+        while let Some(m) = self.next_match(&mut pos, &mut last_nonempty, policy, false)? {
             out.try_push(Span {
                 start: m.reported_start,
                 end: m.end,
             })?;
-
-            if m.end > m.raw_start {
-                last_nonempty = true;
-                pos = m.end;
-            } else {
-                last_nonempty = false;
-                if m.end >= self.haystack.len() {
-                    break;
-                }
-                let (_, step) = decode_scalar(self.haystack, m.end);
-                pos = m.end + step;
-            }
         }
         Ok(out)
     }
@@ -561,20 +485,18 @@ impl<'a> ExecCtx<'a> {
             None => ReplaceMode::All,
             Some(k) => ReplaceMode::Nth(k),
         };
-        match self.replace_with(replacement, style, mode, policy, u64::MAX, false) {
-            Ok(Some(out)) => Ok((out, true)),
-            Ok(None) => {
-                let mut out = KVec::new_in(self.b);
-                out.try_extend_from_slice(self.haystack).map_err(MatchError::Mem)?;
-                Ok((out, false))
-            }
-            // The bound is `u64::MAX` here: the only failure left is a memory one.
-            Err(ReplaceFail::Match(err)) => Err(err),
-            Err(ReplaceFail::TooLarge) => Err(MatchError::Mem(MemError::Ceiling)),
-        }
+        let mut out = KVec::new_in(self.b);
+        let copy_from = match self.replace_with(&mut out, replacement, style, mode, policy, usize::MAX, false) {
+            Ok(pos) => pos,
+            Err(ReplaceFail::Match(err)) => return Err(err),
+            Err(ReplaceFail::TooLarge) => return Err(MatchError::Mem(MemError::Ceiling)),
+        };
+        let tail = self.haystack.get(copy_from.unwrap_or(0)..).unwrap_or(b"");
+        out.try_extend_from_slice(tail).map_err(MatchError::Mem)?;
+        Ok((out, copy_from.is_some()))
     }
 
-    /// The bounded `sed` form (`BR13-EX1`): same loop, with `max` on the logical result and `\0`
+    /// The bounded `sed` form (`BR13-EX1`), with `max` on the logical result and `\0`
     /// expanding to the whole match instead of a literal `0`.
     pub(crate) fn replace_sed(
         &mut self,
@@ -583,122 +505,135 @@ impl<'a> ExecCtx<'a> {
         policy: EmptyAdvance,
         max: u64,
     ) -> Result<Option<KVec<u8>>, ReplaceFail> {
-        self.replace_with(replacement, ReplaceStyle::Sed, mode, policy, max, true)
-    }
-
-    #[inline(never)]
-    fn is_sed_literal(&self, lit: &[u8], replacement: &[u8]) -> bool {
-        let Some((Inst::Match, chars)) = self.insts.split_last() else { return false };
-        // Exact prefilters can be prefixes. Require the entire program to consume these
-        // ASCII bytes, which are single scalars even in a haystack containing invalid UTF-8.
-        self.groups == 0 && !lit.is_empty() && chars.len() == lit.len()
-            && chars.iter().zip(lit).all(|(inst, &byte)| {
-                byte.is_ascii() && matches!(inst, Inst::Char { ch, icase: false } if *ch == u32::from(byte))
-            })
-            && !replacement.iter().any(|&byte| matches!(byte, b'\\' | b'&'))
-    }
-
-    #[inline(never)]
-    fn replace_with(
-        &mut self,
-        replacement: &[u8],
-        mut style: ReplaceStyle,
-        mode: ReplaceMode,
-        policy: EmptyAdvance,
-        max: u64,
-        sed_zero: bool,
-    ) -> Result<Option<KVec<u8>>, ReplaceFail> {
-        if mode == ReplaceMode::Nth(0) {
-            return if self.haystack.len() as u64 > max { Err(ReplaceFail::TooLarge) } else { Ok(None) };
-        }
-        let mut prefix = match self.prefilter {
-            Prefilter::Exact(lit) if sed_zero && !self.has_backrefs => Some(lit),
-            _ => None,
-        };
-        let need_caps = !matches!(style, ReplaceStyle::Literal);
+        let max = usize::try_from(max).unwrap_or(usize::MAX);
         let mut out = KVec::new_in(self.b);
-        let mut copy_from = 0usize;
-        let mut pos = 0usize;
-        let mut match_num = 0usize;
-        let mut changed = false;
-        let mut last_nonempty = false;
-
-        while pos <= self.haystack.len() {
-            let m = if let Some(lit) = prefix {
-                self.charge(1)?;
-                let Some(start) = find_bytes(self.haystack, pos, lit) else { break };
-                if style == ReplaceStyle::Literal || self.is_sed_literal(lit, replacement) {
-                    style = ReplaceStyle::Literal;
-                    // Keep the search charge and account for consuming long literals.
-                    self.charge((lit.len() as u64) / 32)?;
-                    MatchSlots {
-                        raw_start: start,
-                        reported_start: start,
-                        end: start.wrapping_add(lit.len()),
-                        slots: KVec::new_in(self.b),
-                    }
-                } else {
-                    prefix = None;
-                    let Some(m) = self.match_candidate(start, need_caps)? else { break };
-                    m
-                }
-            } else {
-                let Some(m) = self.match_full_at(pos, need_caps)? else { break };
-                m
-            };
-
-            if last_nonempty && m.raw_start == pos && m.end == pos {
-                match policy {
-                    EmptyAdvance::PosixSed => {
-                        if pos >= self.haystack.len() {
-                            break;
-                        }
-                        let (_, step) = decode_scalar(self.haystack, pos);
-                        pos += step;
-                        last_nonempty = false;
-                        continue;
-                    }
-                    EmptyAdvance::ShellExpansion if pos == self.haystack.len() => break,
-                    _ => {}
-                }
+        let copy_from = match self.prefilter {
+            Prefilter::Exact(lit)
+                if mode != ReplaceMode::Nth(0)
+                    && self.is_sed_literal(lit)
+                    && !replacement.iter().any(|&byte| matches!(byte, b'\\' | b'&')) =>
+            {
+                self.replace_sed_literal(&mut out, lit, replacement, mode, max)?
             }
+            _ => self.replace_with(&mut out, replacement, ReplaceStyle::Sed, mode, policy, max, true)?,
+        };
+        if let Some(pos) = copy_from {
+            push_span(&mut out, self.haystack.get(pos..).unwrap_or(b""), max)?;
+            Ok(Some(out))
+        } else if self.haystack.len() > max {
+            Err(ReplaceFail::TooLarge)
+        } else {
+            Ok(None)
+        }
+    }
 
+    fn is_sed_literal(&self, lit: &[u8]) -> bool {
+        let [chars @ .., Inst::Match] = self.insts else { return false };
+        if self.groups != 0 || self.has_backrefs || lit.is_empty() || chars.len() != lit.len() {
+            return false;
+        }
+        // The exact prefilter can be a prefix. Require one ASCII byte per instruction.
+        for (i, &byte) in lit.iter().enumerate() {
+            if !byte.is_ascii()
+                || !matches!(chars.get(i), Some(Inst::Char { ch, icase: false }) if *ch == u32::from(byte))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn replace_sed_literal(
+        &mut self,
+        out: &mut KVec<u8>,
+        lit: &[u8],
+        replacement: &[u8],
+        mode: ReplaceMode,
+        max: usize,
+    ) -> Result<Option<usize>, ReplaceFail> {
+        let mut pos = 0;
+        let mut copy_from = 0;
+        let mut match_num = 0;
+        loop {
+            self.charge(1)?;
+            let Some(start) = find_bytes(self.haystack, pos, lit) else { break };
+            // Account for consuming long literals in addition to the search charge.
+            self.charge((lit.len() as u64) / 32)?;
+            pos = start + lit.len();
             match_num += 1;
-            let do_replace = match mode {
-                ReplaceMode::All => true,
-                ReplaceMode::First => match_num == 1,
-                ReplaceMode::Nth(k) => match_num == k,
-                ReplaceMode::From(k) => match_num >= k,
-            };
-
-            if do_replace {
-                let head = copy_from.min(m.reported_start);
-                push_span(&mut out, self.haystack.get(head..m.reported_start).unwrap_or(b""), max)?;
-                self.expand_replacement(&mut out, replacement, style, &m, max, sed_zero)?;
-                copy_from = m.end;
-                changed = true;
+            if should_replace(mode, match_num) {
+                push_span(out, self.haystack.get(copy_from..start).unwrap_or(b""), max)?;
+                push_span(out, replacement, max)?;
+                copy_from = pos;
                 if matches!(mode, ReplaceMode::Nth(_)) {
                     break;
                 }
             }
+        }
+        // A nonempty literal always ends after byte zero.
+        Ok((copy_from != 0).then_some(copy_from))
+    }
 
-            if m.end > m.raw_start {
-                last_nonempty = true;
-                pos = m.end;
-            } else {
-                last_nonempty = false;
-                if m.end >= self.haystack.len() {
+    fn replace_with(
+        &mut self,
+        out: &mut KVec<u8>,
+        replacement: &[u8],
+        style: ReplaceStyle,
+        mode: ReplaceMode,
+        policy: EmptyAdvance,
+        max: usize,
+        sed_zero: bool,
+    ) -> Result<Option<usize>, ReplaceFail> {
+        if mode == ReplaceMode::Nth(0) {
+            return Ok(None);
+        }
+        let need_caps = !matches!(style, ReplaceStyle::Literal);
+        let mut copy_from = None;
+        let mut pos = 0usize;
+        let mut match_num = 0usize;
+        let mut last_nonempty = false;
+
+        while let Some(m) = self.next_match(&mut pos, &mut last_nonempty, policy, need_caps)? {
+            match_num += 1;
+            if should_replace(mode, match_num) {
+                let head = copy_from.unwrap_or(0).min(m.reported_start);
+                push_span(out, self.haystack.get(head..m.reported_start).unwrap_or(b""), max)?;
+                self.expand_replacement(out, replacement, style, &m, max, sed_zero)?;
+                copy_from = Some(m.end);
+                if matches!(mode, ReplaceMode::Nth(_)) {
                     break;
                 }
-                let (_, step) = decode_scalar(self.haystack, m.end);
-                pos = m.end + step;
             }
         }
-        if !changed {
-            return if self.haystack.len() as u64 > max { Err(ReplaceFail::TooLarge) } else { Ok(None) };
+        Ok(copy_from)
+    }
+
+    fn next_match(
+        &mut self,
+        pos: &mut usize,
+        last_nonempty: &mut bool,
+        policy: EmptyAdvance,
+        need_caps: bool,
+    ) -> Result<Option<MatchSlots>, MatchError> {
+        while *pos <= self.haystack.len() {
+            let Some(m) = self.match_full_at(*pos, need_caps)? else { break };
+            let empty = m.end == m.raw_start;
+            let skip = *last_nonempty && empty && m.end == *pos
+                && (policy == EmptyAdvance::PosixSed
+                    || (policy == EmptyAdvance::ShellExpansion && *pos == self.haystack.len()));
+            *last_nonempty = !empty;
+            *pos = if !empty {
+                m.end
+            } else if m.end < self.haystack.len() {
+                m.end + decode_scalar(self.haystack, m.end).1
+            } else {
+                self.haystack.len() + 1
+            };
+            if !skip {
+                return Ok(Some(m));
+            }
         }
-        push_span(&mut out, self.haystack.get(copy_from.min(self.haystack.len())..).unwrap_or(b""), max)?;
-        Ok(Some(out))
+        Ok(None)
     }
 
     fn match_full_at(&mut self, at: usize, need_caps: bool) -> Result<Option<MatchSlots>, MatchError> {
@@ -709,130 +644,100 @@ impl<'a> ExecCtx<'a> {
         if self.has_backrefs {
             return self.backref_search(at);
         }
-        let search_start = match self.prefilter {
-            Prefilter::Exact(lit) => match find_bytes(self.haystack, at, lit) {
-                Some(p) => p,
-                None => return Ok(None),
-            },
-            Prefilter::Substring(lit) => {
-                if find_bytes(self.haystack, at, lit).is_none() {
-                    return Ok(None);
-                }
-                at
-            }
-            Prefilter::None => at,
-        };
-        self.match_candidate(search_start, need_caps)
-    }
-
-    fn match_candidate(&mut self, start: usize, need_caps: bool) -> Result<Option<MatchSlots>, MatchError> {
-        if let Some(false) = self.dfa_is_match(start)? {
+        let Some(search_start) = self.prefilter_at(at) else { return Ok(None) };
+        if let Some(false) = self.dfa_is_match(search_start)? {
             return Ok(None);
         }
-        self.pikevm_search(start, need_caps)
+        self.pikevm_search(search_start, need_caps)
+    }
+
+    fn prefilter_at(&self, at: usize) -> Option<usize> {
+        match self.prefilter {
+            Prefilter::Exact(lit) => find_bytes(self.haystack, at, lit),
+            Prefilter::Substring(lit) => find_bytes(self.haystack, at, lit).map(|_| at),
+            Prefilter::None => Some(at),
+        }
     }
 
     fn expand_replacement(
         &self,
         out: &mut KVec<u8>,
-        replacement: &[u8],
+        mut replacement: &[u8],
         style: ReplaceStyle,
         m: &MatchSlots,
-        max: u64,
+        max: usize,
         sed_zero: bool,
     ) -> Result<(), ReplaceFail> {
-        let whole = self.haystack.get(m.reported_start..m.end).unwrap_or(b"");
-        match style {
-            ReplaceStyle::Literal => push_span(out, replacement, max),
-            ReplaceStyle::Sed => {
-                let mut i = 0;
-                while i < replacement.len() {
-                    let Some(&c) = replacement.get(i) else { break };
-                    if c == b'&' {
-                        push_span(out, whole, max)?;
-                        i += 1;
-                    } else if c == b'\\' && i + 1 < replacement.len() {
-                        let Some(&nc) = replacement.get(i + 1) else { break };
-                        i += 2;
-                        match nc {
-                            b'n' => push_byte(out, b'\n', max)?,
-                            b't' => push_byte(out, b'\t', max)?,
-                            b'r' => push_byte(out, b'\r', max)?,
-                            b'\\' => push_byte(out, b'\\', max)?,
-                            b'&' => push_byte(out, b'&', max)?,
-                            b'1'..=b'9' => {
-                                let g = (nc - b'0') as usize;
-                                self.push_group_slice(out, m, g, max)?;
-                            }
-                            // `sed` (BR13-EX1): `\0` is the whole match; elsewhere the letter stays.
-                            b'0' if sed_zero => push_span(out, whole, max)?,
-                            other => push_byte(out, other, max)?,
-                        }
-                    } else {
-                        push_byte(out, c, max)?;
-                        i += 1;
-                    }
-                }
-                Ok(())
-            }
-            ReplaceStyle::Dollar => {
-                let mut i = 0;
-                while i < replacement.len() {
-                    let Some(&c) = replacement.get(i) else { break };
-                    if c == b'$' && i + 1 < replacement.len() {
-                        let Some(&nc) = replacement.get(i + 1) else { break };
-                        match nc {
-                            b'$' => {
-                                push_byte(out, b'$', max)?;
-                                i += 2;
-                            }
-                            b'&' => {
-                                push_span(out, whole, max)?;
-                                i += 2;
-                            }
-                            b'1'..=b'9' => {
-                                let g = (nc - b'0') as usize;
-                                self.push_group_slice(out, m, g, max)?;
-                                i += 2;
-                            }
-                            b'{' => {
-                                if let Some(rel_end) = replacement.get(i + 2..).and_then(|r| r.iter().position(|&x| x == b'}')) {
-                                    let name = replacement.get(i + 2..i + 2 + rel_end).unwrap_or(b"");
-                                    if let Some((_, idx)) = self.names.iter().find(|(n, _)| n.as_slice() == name) {
-                                        self.push_group_slice(out, m, *idx as usize, max)?;
-                                    }
-                                    i += 2 + rel_end + 1;
-                                } else {
-                                    push_byte(out, b'$', max)?;
-                                    i += 1;
-                                }
-                            }
-                            _ => {
-                                push_byte(out, b'$', max)?;
-                                i += 1;
-                            }
-                        }
-                    } else {
-                        push_byte(out, c, max)?;
-                        i += 1;
-                    }
-                }
-                Ok(())
-            }
+        if style == ReplaceStyle::Literal {
+            return push_span(out, replacement, max);
         }
-    }
-
-    fn push_group_slice(&self, out: &mut KVec<u8>, m: &MatchSlots, g: usize, max: u64) -> Result<(), ReplaceFail> {
-        let s = m.slots.as_slice().get(g * 2).copied().flatten();
-        let e = m.slots.as_slice().get(g * 2 + 1).copied().flatten();
-        if let (Some(a), Some(b_end)) = (s, e) {
-            if a <= b_end {
-                if let Some(slice) = self.haystack.get(a..b_end) {
-                    push_span(out, slice, max)?;
+        let sed = style == ReplaceStyle::Sed;
+        let escape = if sed { b'\\' } else { b'$' };
+        let whole = self.haystack.get(m.reported_start..m.end).unwrap_or(b"");
+        while let Some((&first, tail)) = replacement.split_first() {
+            replacement = tail;
+            let mut byte = first;
+            let mut span = core::slice::from_ref(&byte);
+            if sed && first == b'&' {
+                span = whole;
+            } else if first == escape {
+                if let Some((&next, rest)) = tail.split_first() {
+                    match next {
+                        b'1'..=b'9' => {
+                            span = self.group_slice(m, (next - b'0') as usize);
+                            replacement = rest;
+                        }
+                        b'0' if sed && sed_zero => {
+                            span = whole;
+                            replacement = rest;
+                        }
+                        b'&' if !sed => {
+                            span = whole;
+                            replacement = rest;
+                        }
+                        b'$' if !sed => replacement = rest,
+                        b'{' if !sed => {
+                            if let Some(end) = rest.iter().position(|&x| x == b'}') {
+                                let (name, close) = rest.split_at(end);
+                                span = match self.names.iter().find(|(n, _)| n.as_slice() == name) {
+                                    Some((_, idx)) => self.group_slice(m, *idx as usize),
+                                    None => b"",
+                                };
+                                replacement = close.get(1..).unwrap_or(b"");
+                            }
+                        }
+                        _ if sed => {
+                            byte = match next {
+                                b'n' => b'\n',
+                                b't' => b'\t',
+                                b'r' => b'\r',
+                                other => other,
+                            };
+                            span = core::slice::from_ref(&byte);
+                            replacement = rest;
+                        }
+                        _ => {}
+                    }
                 }
             }
+            push_span(out, span, max)?;
         }
         Ok(())
+    }
+
+    fn group_slice(&self, m: &MatchSlots, g: usize) -> &[u8] {
+        self.group_span(m, g)
+            .and_then(|span| self.haystack.get(span.start..span.end))
+            .unwrap_or(b"")
+    }
+
+    fn group_span(&self, m: &MatchSlots, g: usize) -> Option<Span> {
+        let [Some(start), Some(end)] = *m.slots.as_slice().get(g * 2..)?.first_chunk()? else { return None };
+        if start <= end && end <= self.haystack.len() {
+            Some(Span { start, end })
+        } else {
+            None
+        }
     }
 
     // -----------------------------------------------------------------------
