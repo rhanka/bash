@@ -20,6 +20,9 @@ at `0.0.0`).
 
 ### Changed
 
+- Switched `@sentropic/bash`, `@sentropic/bash-jco`, `@sentropic/bash-companion`, and the Rust crates
+  (`kernel/Cargo.toml` and `probe/Cargo.toml`) from MIT to Apache-2.0 and added `NOTICE` files before
+  the first npm publication.
 - `@sentropic/bash` is set to version `0.1.0` with `"private"` removed (`publishConfig.access: "public"`,
   `publishConfig.tag: "next"`).
 - `@sentropic/bash` no longer ships the WebAssembly component, which cuts about 1 MB from the packed size.

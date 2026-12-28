@@ -13,6 +13,7 @@ const EXPECTED_DEFAULT = [
   "CHANGELOG.md",
   "DIVERGENCES.md",
   "LICENSE",
+  "NOTICE",
   "README.md",
   "dist/js/agent-browser.js",
   "dist/js/agent.js",
@@ -38,6 +39,7 @@ const EXPECTED_DEFAULT = [
 const EXPECTED_JCO = [
   "DIVERGENCES.md",
   "LICENSE",
+  "NOTICE",
   "README.md",
   "dist/js/browser.js",
   "dist/js/core/ext.js",

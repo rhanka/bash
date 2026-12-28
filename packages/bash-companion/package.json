@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "Optional zero-dependency companion commands for @sentropic/bash (non-core extensions outside strict just-bash parity).",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "engines": {
     "node": ">=22.12"
@@ -30,6 +30,7 @@
     "src/",
     "types/",
     "LICENSE",
+    "NOTICE",
     "README.md"
   ],
   "dependencies": {},
