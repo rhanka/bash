@@ -37,6 +37,27 @@ export function toolBin(name, tdir = toolsDir(), root = repoRoot) {
   return join(toolDir(pin, tdir), pin.bin);
 }
 
+export function splitPin(list = pins()) {
+  const matches = Array.isArray(list) ? list.filter((p) => p?.name === "binaryen") : [];
+  const [pin] = matches;
+  if (
+    matches.length !== 1 || list.some((p) => p?.name === "binaryen-split") ||
+    pin.version !== "132" || pin.bin !== "bin/wasm-opt" ||
+    !Array.isArray(pin.extract) || pin.extract.length !== 1 ||
+    pin.extract[0] !== "binaryen-version_132/bin/wasm-opt"
+  ) {
+    throw new Error("unexpected Binaryen split pin");
+  }
+  return { ...pin, name: "binaryen-split", bin: "bin/wasm-split", extract: ["binaryen-version_132/bin/wasm-split"] };
+}
+
+export function verifiedSplitBin(tdir = toolsDir(), root = repoRoot) {
+  const p = splitPin(pins(root));
+  const problem = pinsProblem([p]) || toolProblem(p, tdir);
+  if (problem) throw new Error(problem);
+  return join(toolDir(p, tdir), p.bin);
+}
+
 /** The .verified marker: the archive hash, then the hash of the extracted executable. */
 export function markerText(pin, binHash) {
   return `${pin.sha256}\nbin ${binHash}\n`;
