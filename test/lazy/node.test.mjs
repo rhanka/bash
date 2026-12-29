@@ -168,8 +168,12 @@ test("store hooks share compiled modules and install independent side instances"
   const loader = createNodeSplitLoader(options);
   const baseHooks = { inspect: () => {} };
   const firstHooks = loader.createHooks(baseHooks);
-  const secondHooks = loader.createHooks(baseHooks);
+  const secondHooks = loader.createHooks({ ...baseHooks, installer: () => assert.fail("Unexpected installer override") });
   assert.equal(firstHooks.inspect, baseHooks.inspect);
+  assert.equal(firstHooks.installer, createModuleInstaller);
+  assert.equal(secondHooks.installer, createModuleInstaller);
+  assert.equal(firstHooks.splitLoader.manifest, installerManifest);
+  assert.equal(firstHooks.splitLoader.resolver, loader.resolver);
   assert.notEqual(firstHooks.splitLoader, secondHooks.splitLoader);
   assert.equal(firstHooks.splitLoader.resolver, secondHooks.splitLoader.resolver);
 
@@ -180,9 +184,12 @@ test("store hooks share compiled modules and install independent side instances"
       check() {},
       onPoison() {},
       call: (fn) => fn(),
-      util: { guest: (fn) => fn(core, undefined, (bits) => published.push(bits)) },
+      util: {
+        guest: (fn) => fn(core),
+        modulesInstalled: (bits) => published.push(bits),
+      },
     };
-    return { installer: createModuleInstaller({ ...hooks.splitLoader, inst }), published };
+    return { installer: hooks.installer({ ...hooks.splitLoader, inst }), published };
   }
   const first = store(firstHooks);
   const second = store(secondHooks);

@@ -1,3 +1,5 @@
+import { createModuleInstaller } from "../core/install.js";
+
 function getBuiltin(name) {
   const proc = globalThis.process;
   if (typeof proc?.getBuiltinModule !== "function") {
@@ -123,7 +125,7 @@ export function createNodeSplitLoader({ baseUrl, manifest, installerManifest, re
       return Promise.resolve();
     },
     createHooks(baseHooks) {
-      return { ...baseHooks, splitLoader: { manifest: installerManifest, resolver } };
+      return { ...baseHooks, installer: createModuleInstaller, splitLoader: { manifest: installerManifest, resolver } };
     },
     isSplitReady: () => modules.size === entries.size,
     resolver,
