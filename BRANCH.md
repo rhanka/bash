@@ -1,49 +1,45 @@
-# Release: Prepare `@sentropic/bash@0.1.0-rc.0` pre-release under `next`
+# Build: Harden size trial arm identity for Lots A0 and C1
 
 ## Objective
 
-Prepare `@sentropic/bash@0.1.0-rc.0` (`publishConfig.tag: "next"`, `access: "public"`, Apache-2.0) per explicit owner order (`2026-12-28 20:45/20:49 EST`, relayed by `sentropic` and verified by `swarm`). No npm publish is executed by this PR.
+Resolve the Muse R1 Medium M1 findings by enforcing each arm’s effective panic strategy and emitted WebAssembly features. Add the corresponding regressions and cover the A0 symlink guard and C1 locale and opcode audit behavior.
 
 ## Scope / Guardrails
 
-- Branch `chore/release-0.1.0-rc.0` in `tmp/release-rc0`, based on `bb9cd902ca`.
-- Zero shipped JS/Wasm/Rust bytes changed; zero runtime dependencies added.
-- Zero Python, zero AI attribution trailers; all text in English.
+- Branch `build/harden-a0-c1-m1` in `tmp/lazy-a0-c1-harden`, based on `99eddc11d6`.
+- JavaScript and `node:test` only. Run one suite at a time with `--test-concurrency=2` after checking the 8,000 MB RAM threshold.
+- No Cargo, rustc, rustup, wasm-opt, wasm-tools, browser, network, Python, or new runtime dependencies.
+- No commits, pushes, or attribution trailers.
 
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths (implementation scope)**
   - `BRANCH.md`
-  - `README.md`
-  - `CHANGELOG.md`
-  - `package.json` (exception `BR451-EX1`)
-  - `.github/workflows/publish-npm.yml` (exception `BR451-EX2`)
+  - `tools/size-trials/std.mjs`
+  - `test/std-trial.test.mjs`
+  - `tools/size-trials/features.mjs`
+  - `test/lazy/features.test.mjs`
+- **Local report**
+  - `tmp/REPORT-harden-a0-c1.md`
 - **Forbidden Paths (must not change in this branch)**
-  - `Makefile`
-  - `.githooks/**`
-  - `LICENSE`
-  - `kernel/**`
-  - `host/**`
-  - `tools/**`
-- **Conditional Paths (allowed only with explicit exception)**
-  - `package.json`
-  - `.github/workflows/publish-npm.yml`
+  - All other paths, including `tools/lazy/ci.mjs`, `tools/build.mjs`, and `tools/components.json`
+  - `dist/**`, `.github/workflows/**`, `package.json`, `Makefile`, `.githooks/**`, and `LICENSE`
+- **Conditional Paths**
+  - None.
 - **Exception process**
-  - Record an approved exception ID `BRxx-EXn`, reason, impact and rollback in the Feedback Loop before editing a protected path.
+  - Record any explicitly approved exception as `BRxx-EXn` in the Feedback Loop with its rationale, impact, and rollback.
 
 ## Feedback Loop
 
-- **BR451-EX1** (`package.json`): Owner ordered pre-release publication of `@sentropic/bash` under `next` on `2026-12-28 20:49 EST` (verbatim: `"Faire publier putain"`, relayed by `sentropic` and verified by `swarm` at `2026-12-29T02:09:02Z`). Only changes `version` from `0.1.0` to `0.1.0-rc.0` (`publishConfig.tag` remains `"next"`, `access` remains `"public"`, `dependencies` remains `{}`). Rollback: revert the version line to `0.1.0`.
-- **BR451-EX2** (`.github/workflows/publish-npm.yml`): Same owner pre-release preparation order. Adds `grep -qx 'package/NOTICE' tmp/release-pack/files.txt` alongside the existing `package/LICENSE` check so tarball hygiene verifies Apache-2.0 `NOTICE` presence; `workflow_dispatch` default remains `publish: false`. Rollback: revert the single added grep line.
+- The task requires no scope exceptions.
 
 ## Plan / Todo (lot-based)
 
-- [x] **Lot 0 — Baseline & exceptions**
-  - [x] Confirm worktree `tmp/release-rc0` based on `bb9cd902ca`.
-  - [x] Declare `BR451-EX1` and `BR451-EX2` in `BRANCH.md` (no changes to `tools/ci-scope.mjs`).
-- [x] **Lot 1 — Release metadata & README warning**
-  - [x] Bump `package.json` to `0.1.0-rc.0` (`next`), update `README.md` with explicit pre-release and unfinished-security-tests warning, update `CHANGELOG.md`, add `package/NOTICE` check to `publish-npm.yml`.
-  - [x] Cross-family review: `muse-wonder-full-1.0` `max` `APPROVE`.
-- [ ] **Lot 2 — Final validation**
-  - [ ] CI green on PR `#451`.
-  - [ ] Merge PR `#451` and dispatch `publish-npm.yml` (`publish=false`, `tag=next`).
+- [x] **Lot 0 — Baseline and constraints**
+  - [x] Confirm the worktree, branch, base, and path scope.
+- [x] **Lot A0 — Panic strategy**
+  - [x] Check the effective strategy per invocation and add regressions for arm mismatches and a real symlink escape.
+- [x] **Lot C1 — Opcode evidence**
+  - [x] Check for both required and unexpected opcodes and add contamination, environment, and SIMD regressions.
+- [ ] **Final validation**
+  - [ ] Run the four syntax checks, two sequential Node suites, and Git checks. Record the results in the local report.
