@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readJson, repoRoot, sha256File } from "../lib.mjs";
@@ -43,7 +44,14 @@ switch (args.length === 1 ? args[0] : undefined) {
   case "--mode=pilot-smoke":
     pilotSmoke();
     break;
+  case "--mode=split-fixture": {
+    const result = spawnSync(process.execPath, ["--test", "test/lazy/split.test.mjs", "test/lazy/audit.test.mjs"],
+      { cwd: repoRoot, stdio: "inherit" });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+    break;
+  }
   default:
-    console.error("Usage: node tools/lazy/ci.mjs --mode=pilot-smoke");
+    console.error("Usage: node tools/lazy/ci.mjs --mode=pilot-smoke|--mode=split-fixture");
     process.exitCode = 1;
 }
