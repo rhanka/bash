@@ -7,6 +7,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripComments } from "./gates.mjs";
+import { renderSplitBrowserEntry } from "./lazy/entries.mjs";
 import { repoRoot, toolsDir } from "./lib.mjs";
 
 // Splits ESM source into code and non-code segments so renames never touch strings, comments,
@@ -681,7 +682,7 @@ function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewr
         used.add(local);
       }
     }
-    if (/\bimport\.meta\b/.test(stripStrings(body))) {
+    if (/\bimport\s*\.\s*meta\b/.test(stripStrings(body))) {
       throw new Error(rec.file + ": import.meta cannot be bundled");
     }
     for (const name of declaredExports(rec)) {
@@ -713,8 +714,11 @@ function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mappi
   const rec = modules.get(entryFile);
   const needed = new Map(); // public name -> local name in the entry
   const lines = [];
+  const reexports = [];
+  let firstReexport;
   for (const line of joinStatements(rec.src)) {
-    const m = line.match(IMPORT);
+    const reexport = line.match(REEXPORT);
+    const m = reexport ?? line.match(IMPORT);
     if (!m) {
       lines.push(line);
       continue;
@@ -746,7 +750,7 @@ function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mappi
       continue;
     }
     const rewritten = [];
-    const list = clause.match(/^\{([^}]*)\}$/)[1];
+    const list = reexport ? clause : clause.match(/^\{([^}]*)\}$/)[1];
     for (const part of list.split(",")) {
       const item = part.trim();
       if (!item) continue;
@@ -756,7 +760,16 @@ function rewriteEntry(entryFile, outEntry, sharedFile, modules, sharedIds, mappi
       needed.set(imported, ref(target, imported));
       rewritten.push(sharedName(target, imported) + " as " + local);
     }
+    if (reexport) {
+      firstReexport ??= lines.length;
+      reexports.push(...rewritten);
+      continue;
+    }
     lines.push("import { " + rewritten.join(", ") + " } from " + specOut + ";");
+  }
+  if (firstReexport !== undefined) {
+    const spec = JSON.stringify(relativeTo(sharedFile, outEntry));
+    lines.splice(firstReexport, 0, "export { " + reexports.join(", ") + " } from " + spec + ";");
   }
   let code = lines.join("\n");
   // The namespace re-export becomes a plain re-export of the shared names.
@@ -772,6 +785,16 @@ function relativeTo(target, from) {
   let rel = relative(dirname(from), target);
   if (!rel.startsWith(".")) rel = "./" + rel;
   return rel.split("\\").join("/");
+}
+
+function splitBrowserLoaderPath(outBrowser) {
+  return join(dirname(outBrowser), "browser-split-loader.js");
+}
+
+/** The optional entry stays outside the shared graph and keeps its URL literals verbatim. */
+export function bundledSplitBrowserEntry(outEntry, outBrowser, manifest) {
+  const outLoader = splitBrowserLoaderPath(outBrowser);
+  return renderSplitBrowserEntry(manifest, relativeTo(outBrowser, outEntry), relativeTo(outLoader, outEntry));
 }
 
 function shortName(index) {
@@ -922,12 +945,15 @@ export async function bundlePackage({
   indexEntry, browserEntry, loadEntry,
   outShared, outIndex, outBrowser, outLoad,
   alias = {}, externals = new Map(), urls = {}, extraEntries = [],
-  deferNodeAdapters = false,
+  deferNodeAdapters = false, splitBrowser,
 }) {
+  const splitEntryCode = splitBrowser && bundledSplitBrowserEntry(splitBrowser.outEntry, outBrowser, splitBrowser.manifest);
   const modules = loadGraph(browserEntry, { alias, externals: new Set(externals.keys()), root });
   loadGraph(indexEntry, { alias, externals: new Set(externals.keys()), root, modules });
   loadGraph(loadEntry, { alias, externals: new Set(externals.keys()), root, modules });
   for (const [entry] of extraEntries) loadGraph(entry, { alias, externals: new Set(externals.keys()), root, modules });
+  const splitFlag = modules.get(join(root, "host/core/split-support.js"));
+  if (splitFlag && !splitBrowser) splitFlag.src = "export const SPLIT_LOADER = false;";
   const browserClosure = new Set(topoOrder(modules, browserEntry));
   const indexClosure = new Set(topoOrder(modules, indexEntry));
   const sharedIds = new Set([...browserClosure].filter((id) =>
@@ -995,6 +1021,12 @@ export async function bundlePackage({
   // Extra-entry chunks export only the names their entries import.
   const publicEntries = new Set([indexEntry, browserEntry, loadEntry]);
   const chunkExports = new Map();
+  const splitLoader = splitBrowser && join(hostDir, "browser-split.js");
+  if (splitLoader) {
+    chunkExports.set(splitLoader, new Set(["createSplitBrowserFacade"]));
+    lazySeen.add(splitLoader);
+    lazyQueue.push(splitLoader);
+  }
   for (const [entry] of extraEntries) {
     for (const imp of modules.get(entry).imports) {
       const target = imp.target;
@@ -1024,7 +1056,9 @@ export async function bundlePackage({
         throw new Error("lazy chunk reaches host/node/: " + relative(root, x));
       }
     }
-    const chunkOut = join(jsDir, relative(hostDir, chunkRoot));
+    const chunkOut = chunkRoot === splitLoader
+      ? splitBrowserLoaderPath(outBrowser)
+      : join(jsDir, relative(hostDir, chunkRoot));
     lazyChunkSet.add(chunkRoot);
     lazyChunks.push({ chunkRoot, chunkOut, chunkOrder });
     for (const memberId of chunkOrder) {
@@ -1166,6 +1200,18 @@ export async function bundlePackage({
     const { out: chunkCode } = flattenClosure(chunkOrder, chunkOut, exportSpecs);
     flatOuts.push([chunkOut, chunkCode]);
   }
+  if (splitBrowser) {
+    const existing = [outShared, outIndex, outBrowser, outLoad, ...extraEntries.map(([, out]) => out),
+      ...flatOuts.map(([out]) => out)].map((out) => resolve(out));
+    if (existing.includes(resolve(splitBrowser.outEntry))) {
+      throw new Error("Split browser entry output collides with a bundle output");
+    }
+    const loaderOut = resolve(splitBrowserLoaderPath(outBrowser));
+    // The loader's own output is already in flatOuts. A second match is a collision.
+    if (existing.filter((out) => out === loaderOut).length > 1) {
+      throw new Error("Split browser loader output collides with a bundle output");
+    }
+  }
   const exported = "export { " + [...needed].map(([name, ref]) =>
     ref + " as " + aliases.get(name)).join(", ") + " };";
   const sharedCode = header.join("\n") + (header.length ? "\n" : "") +
@@ -1188,6 +1234,10 @@ export async function bundlePackage({
       relPathsByOut.get(out) ?? [],
     );
     writeFileSync(out, poolStrings(minified));
+  }
+  if (splitBrowser) {
+    mkdirSync(dirname(splitBrowser.outEntry), { recursive: true });
+    writeFileSync(splitBrowser.outEntry, splitEntryCode);
   }
   return { shared: outShared, modules: ordered.length + nodePrivate.length + lazyChunks.length + extraEntries.length };
 }

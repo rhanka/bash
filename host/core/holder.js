@@ -1,10 +1,11 @@
 // The holder of one kernel instance. A deferred holder (owner decision) starts empty, like the browser
 // one; operations issued before the instance exists are staged in order (EVOL D15).
 import { Instance } from "./instance.js";
+import { SPLIT_LOADER } from "./split-support.js";
 
 export class Holder {
   /**
-   * @param {{ syncModule(): WebAssembly.Module | null, asyncModule(): Promise<WebAssembly.Module> }} loader
+   * @param {{ syncModule(): WebAssembly.Module | null, asyncModule(): Promise<WebAssembly.Module>, createHooks?(hooks: object | undefined): object }} loader
    * @param {object | undefined} hooks internal options
    * @param {number} ceiling memory ceiling in bytes
    * @param {{ expectRestore?: boolean, deferred?: boolean }} [options] `expectRestore`: the first attach
@@ -46,7 +47,8 @@ export class Holder {
     const queue = this.queue;
     this.queue = [];
     try {
-      inst = new Instance(mod, this.hooks);
+      const hooks = SPLIT_LOADER ? this.loader.createHooks?.(this.hooks) ?? this.hooks : this.hooks;
+      inst = new Instance(mod, hooks);
       if (!restoreFirst) {
         inst.call(() => inst.engine.configure(BigInt(this.ceiling)));
       }

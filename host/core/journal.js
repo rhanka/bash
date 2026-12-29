@@ -139,7 +139,8 @@ function replay(st, tree) {
   for (const val of dirs) run(st, "utimes", val);
 }
 
-/** A fresh store with the module, hooks and ceiling of `st`, not yet bound to it. */
+/** A fresh store with the loader, base hooks and ceiling of `st`. Holder.attach creates a new
+ * installer with an empty ready mask. The loader may reuse verified compiled modules. */
 async function fresh(st) {
   const holder = new Holder(st.holder.loader, st.holder.hooks, st.holder.ceiling);
   await holder.ensure();

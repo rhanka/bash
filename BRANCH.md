@@ -1,36 +1,49 @@
-# Feature | Browser Lazy Opt Lot 4b
+# Feature | Browser Lazy Opt Lot 6a
 
-Transfer the module request mask and epoch through the private split-loader core exports. Preserve the public WIT, generated bindings, and default loader ABI.
+Stage a candidate browser split entry with literal asset URLs and wire verified split precompilation into browser stores.
 
 ## Scope and guardrails
 
-- Branch `feat/lazy-private-carrier`, based on `feat/lazy-park-launch` at `aecabf8c35`, in `tmp/lazy-lot4b-carrier`.
-- Assign module bits from `tools/lazy/groups.json`. Install readiness per Wasm instance and lift module waits in the synchronous host binding.
-- Use Node built-ins and run the protocol suite only when `free -m` reports more than 8000 MB available. Zero local Rust or Wasm builds, Python, and runtime dependencies. Work stays local to this worktree.
+- Branch `feat/lazy-browser-assets`, based on `feat/lazy-install-race` at `4c42a89dee`, in `tmp/lazy-lot6a-browser`.
+- Stage browser asset maps from audited metadata. The optional bundle entry preserves the literal URLs and the shared chunk rejects `import.meta`.
+- Support primary-only lazy precompilation, full precompilation and synchronous readiness. Each fresh store owns its installer, including after journal recovery.
+- Keep the default browser entry on `kernel.core.wasm` until Lot 0 promotion. Use browser-safe host code and zero new runtime dependencies.
+- Work stays local to this worktree. Release JS measurements run under `tmp/` without Cargo. No commits or pushes.
 
-## Allowed paths
+## Allowed Paths
 
 - `BRANCH.md`
-- `kernel/src/glue/mod.rs`
-- `kernel/src/glue/adapt.rs`
-- `kernel/src/glue/modules.rs`
-- `kernel/build.rs`
-- `tools/abi-check.mjs`
-- `host/core/abi/binding.js`
-- `host/core/abi/split-binding.js`
+- `host/browser.js`
+- `host/browser-split.js`
+- `host/core/agent-api.js`
+- `host/core/clock.js`
+- `host/core/driver.js`
+- `host/core/ext.js`
+- `host/core/facade.js`
+- `host/core/holder.js`
+- `host/core/install.js`
+- `host/core/instance.js`
+- `host/core/journal.js`
+- `host/core/race.js`
+- `host/core/serve-custom.js`
+- `host/core/split-support.js`
+- `tools/bundle.mjs`
 - `tools/lazy/stage.mjs`
-- `test/lazy/protocol.test.mjs`
-- `tmp/REPORT-lazy-lot4b.md` (ignored local report)
-- `tmp/REPORT-fix-lot4b-zero-eager.md` (ignored local report)
+- `tools/lazy/entries.mjs`
+- `test/lazy/precompile.test.mjs`
+- `test/lazy/entries.test.mjs`
+- `test/lazy/install.test.mjs`
+- `tmp/REPORT-lazy-lot6a.md` (ignored local report)
+- `tmp/REPORT-fix-lot6a-zero-eager.md` (ignored local report)
 
-## Forbidden paths
+## Forbidden Paths
 
-Every other path, including `wit/`, `kernel/src/bindings/`, `kernel/src/fiber.rs`, `host/core/driver.js`, `size-budget.json`, `package.json`, and `.github/workflows/`.
+Every other path, including `kernel/`, `wit/`, `package.json`, `size-budget.json`, `.github/workflows/`, `host/node/` and `test/entries.test.mjs`.
 
-## Conditional paths
+## Conditional Paths
 
 None.
 
-## CI gate
+## Verification
 
-Verify default ABI conformance and default registry output against `53127f4688`. Run split-loader kernel tests and a `wasm32-wasip2` split-loader check, retain the incompatible-feature check, and validate the split loader core's three private exports with `tools/abi-check.mjs`.
+Run the focused Node split-loader and bundler suites when `free -m` reports more than 8000 MB available. Check `host/browser*.js` and `host/core/` for Node built-in imports. Compare default release JS sizes with `origin/main` using the existing size budgets.

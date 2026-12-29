@@ -1,6 +1,7 @@
 // One kernel instance: the instantiated component, its trap state and the hooks used by tests.
 import { instantiate as productionInstantiate } from "../../dist/js/kernel/kernel.js";
 import { KernelPoisonedError } from "./errors.js";
+import { SPLIT_LOADER } from "./split-support.js";
 
 /**
  * The internal options (not part of the public declarations). Tests use them to load the `kernel-test`
@@ -32,12 +33,32 @@ export class Instance {
     this.hooks = hooks;
     this.poisoned = false;
     this.waiters = new Set();
-    const { engine, _util } = instantiate(coreModules(mainModule, impl?.shims), {}, undefined, {
+    const split = SPLIT_LOADER ? hooks?.splitLoader : undefined;
+    const moduleBits = SPLIT_LOADER ? hooks?.moduleBits ?? split?.manifest?.allBits : undefined;
+    if (SPLIT_LOADER && split && moduleBits !== split.manifest?.allBits) throw new TypeError("Mismatched module bitmask");
+    const options = {
       onTrap: () => this.poison(),
       inspect: hooks?.inspect,
-    });
+    };
+    if (SPLIT_LOADER && moduleBits !== undefined) options.moduleBits = moduleBits;
+    const { engine, _util } = instantiate(coreModules(mainModule, impl?.shims), {}, undefined, options);
     this.engine = engine;
     this.util = _util;
+    if (SPLIT_LOADER) {
+      this.installer = null;
+      const createInstaller = hooks?.installer;
+      if (createInstaller || split) {
+        try {
+          // The split loader supplies the factory so eager instances never import it.
+          if (typeof createInstaller !== "function") throw new TypeError("Split loader requires an installer factory");
+          this.installer = createInstaller({ ...split, inst: this });
+          this.check();
+        } catch (error) {
+          this.poison();
+          throw error;
+        }
+      }
+    }
     hooks?.onEngine?.(this.engine);
   }
 
@@ -58,6 +79,7 @@ export class Instance {
   poison() {
     if (this.poisoned) return;
     this.poisoned = true;
+    if (SPLIT_LOADER) this.installer = null;
     try {
       this.util?.stop();
     } catch {
