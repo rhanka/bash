@@ -83,6 +83,16 @@ test("plans reject unsafe outDirs, unknown arms and floating toolchains", () => 
   assert.equal(buildArmSpec("none", { outDir, toolchain: "nightly-2026-06-01" }).outDir, outDir);
 });
 
+test("build plans pin locale and timezone for both kernels", () => {
+  for (const arm of ARMS) {
+    const plan = buildArmSpec(arm, { env: { LC_ALL: "fr_CA", TZ: "America/Toronto" } });
+    for (const name of ["kernel", "kernel-test"]) {
+      assert.equal(plan.components[name].env.LC_ALL, "C");
+      assert.equal(plan.components[name].env.TZ, "UTC");
+    }
+  }
+});
+
 test("plans reject a symlink at tmp, in an arm path or in a component target", t => {
   const original = fs.lstatSync;
   const symlink = { isDirectory: () => false, isSymbolicLink: () => true };
@@ -167,6 +177,13 @@ test("opcode audit refuses malformed sections, invalid instructions and invalid 
   assert.throws(() => auditOpcodes(moduleOf(types, funcs, code([0x12, 128, 128, 128, 128, 16]))), /invalid Wasm/);
 });
 
+test("opcode audit refuses a valid SIMD instruction outside the supported features", () => {
+  const v128Const = [0xfd, 0x0c, ...Buffer.alloc(16)];
+  const wasm = moduleOf(types, funcs, code([...v128Const, 0x1a])); // Drop the vector.
+  assert.equal(WebAssembly.validate(wasm), true);
+  assert.throws(() => auditOpcodes(wasm), /unsupported Wasm opcode 0xfd/);
+});
+
 test("measureArtifact uses raw bytes, SHA-256, gzip-9 and Brotli-11", () => {
   const bytes = Buffer.from("not the full buffer: feature fixture").subarray(21);
   assert.deepEqual(measureArtifact(bytes), {
@@ -193,6 +210,46 @@ function loneCandidate() {
   results["extended-const"].gzip = results.both.gzip = results.none.gzip;
   return results;
 }
+
+test("evaluation disqualifies single-feature arms with opcodes from the other feature", () => {
+  for (const [arm, feature, contaminate] of [
+    ["tail-call", "extended-const", opcodes => { opcodes.extendedConst.global = 5; }],
+    ["extended-const", "tail-call", opcodes => { opcodes.returnCall = 7; }],
+  ]) {
+    const results = resultsFixture();
+    for (const other of ARMS.slice(1)) {
+      if (other !== arm) results[other].gzip = results.none.gzip;
+    }
+    contaminate(results[arm].opcodes);
+    const trial = evaluateFeatureTrial(results);
+    assert.equal(trial.winner, "stop");
+    assert.equal(trial.audit[arm].status, "disqualified");
+    assert.deepEqual(trial.audit[arm].reasons, [`${arm}: unexpected ${feature} opcodes`]);
+  }
+});
+
+test("evaluation stops when the baseline contains tail-call or extended-const opcodes", () => {
+  for (const [feature, contaminate] of [
+    ["tail-call", opcodes => { opcodes.returnCall = 9; }],
+    ["extended-const", opcodes => { opcodes.extendedConst.global = 3; }],
+  ]) {
+    const results = resultsFixture();
+    contaminate(results.none.opcodes);
+    const trial = evaluateFeatureTrial(results);
+    assert.equal(trial.winner, "stop");
+    assert.equal(trial.audit.none.status, "disqualified");
+    assert.ok(trial.reasons.includes(`none: unexpected ${feature} opcodes`));
+  }
+});
+
+test("evaluation also checks opcode evidence on baseline repeats", () => {
+  const results = resultsFixture();
+  for (const arm of ARMS) results[arm].repeat = structuredClone(results[arm]);
+  results.none.repeat.opcodes.returnCallIndirect = 1;
+  const trial = evaluateFeatureTrial(results);
+  assert.equal(trial.winner, "stop");
+  assert.ok(trial.reasons.includes("none repeat: unexpected tail-call opcodes"));
+});
 
 for (const [label, modify, reason] of [
   ["gzip saving below 3000 B", r => { r.gzip = 7001; }, "gzip-9 saving 2999 B is below 3000 B"],

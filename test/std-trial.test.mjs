@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
@@ -10,6 +10,7 @@ import { ABORT_PASSES } from "../tools/strip-panic-relocs.mjs";
 import {
   ARMS, analyzeCompileLog, buildArmSpec, evaluateTrial, measureArtifact, postLinkCore, runStdTrial,
 } from "../tools/size-trials/std.mjs";
+import { scratch } from "./helpers.mjs";
 
 const inherited = {
   LC_ALL: "fr_CA", TZ: "America/Toronto", CARGO_TARGET_DIR: "dist",
@@ -70,6 +71,15 @@ test("rejects unsafe directories, invalid roots, unknown arms and floating toolc
   assert.equal(spec.args[0], "+nightly-2026-12-28");
 });
 
+test("rejects a target directory that escapes through a real symlink", t => {
+  const dir = scratch("std-trial-symlink");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, "repo");
+  mkdirSync(join(root, "tmp"), { recursive: true });
+  symlinkSync(dir, join(root, "tmp", "escape"), "dir");
+  assert.throws(() => buildArmSpec("plain", { root, outDir: "tmp/escape/target" }), /invalid outDir component/);
+});
+
 const rustc = (crate, flags) => `     Running \`CARGO_CRATE_NAME=${crate} "/pinned/bin/rustc" --crate-name ${crate} ${flags}\``;
 const plainLog = rustc("sentropic_bash_kernel", "-C panic=abort -C opt-level=z");
 const rebuildLog = [
@@ -94,11 +104,39 @@ test("rejects duplicate panic strategies whether conflicting or identical", () =
   }
 });
 
+test("abort requires immediate-abort on each rustc invocation", () => {
+  for (const flags of ["", "-Cpanic=abort", "-C panic=unwind", "--codegen=panic=unknown"]) {
+    const report = analyzeCompileLog(`${abortLog}\n${rustc("kernel", flags)}`, "abort");
+    assert.equal(report.ok, false, flags);
+    assert.match(report.reasons[0], /kernel: expected panic=immediate-abort/);
+  }
+});
+
+test("checks the last panic strategy even when duplicate strategies are rejected", () => {
+  const flags = "-Cpanic=immediate-abort -Cpanic=abort";
+  const report = analyzeCompileLog(`${abortLog}\n${rustc("kernel", flags)}`, "abort");
+  assert.match(report.reasons[0], /duplicate panic strategy in kernel/);
+  assert.match(report.reasons[1], /kernel: expected panic=immediate-abort, found panic=abort/);
+});
+
+test("plain and rebuild reject immediate-abort, including mixed rebuild logs", () => {
+  const mixedLog = rebuildLog.replace("--codegen=panic=abort", "--codegen=panic=immediate-abort");
+  for (const [arm, log, crate] of [
+    ["plain", plainLog.replace("panic=abort", "panic=immediate-abort"), "sentropic_bash_kernel"],
+    ["rebuild", abortLog, "alloc"],
+    ["rebuild", mixedLog, "alloc"],
+  ]) {
+    const report = analyzeCompileLog(log, arm);
+    assert.equal(report.ok, false, arm);
+    assert.ok(report.reasons.includes(`${crate}: unexpected panic=immediate-abort for ${arm}`));
+  }
+});
+
 test("rejects missing rustc commands or missing, overridden and non-z std builds", () => {
   assert.deepEqual(analyzeCompileLog("Fresh core\nFresh alloc", "rebuild").reasons, [
     "no verbose rustc invocations", "core was not compiled with opt-level=z", "alloc was not compiled with opt-level=z",
   ]);
-  assert.deepEqual(analyzeCompileLog(rustc("alloc", "-Copt-level=z"), "abort").reasons, [
+  assert.deepEqual(analyzeCompileLog(rustc("alloc", "-Copt-level=z -Cpanic=immediate-abort"), "abort").reasons, [
     "core was not compiled with opt-level=z",
   ]);
   assert.deepEqual(analyzeCompileLog(`${rebuildLog}\n${rustc("alloc", "-C opt-level=z -Copt-level=3")}`, "rebuild").reasons, [

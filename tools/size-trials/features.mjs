@@ -279,14 +279,18 @@ function evidenceIssues(label, result) {
 }
 
 function opcodeIssues(label, arm, opcodes) {
-  if (arm === "none") return [];
   const tail = [opcodes?.returnCall, opcodes?.returnCallIndirect];
   const extended = ["global", "data", "elem"].map(section => opcodes?.extendedConst?.[section]);
   const reasons = [];
   for (const [feature, counts] of [["tail-call", tail], ["extended-const", extended]]) {
-    if (!TARGET_FEATURES[arm].includes(feature)) continue;
-    if (!counts.every(byteCount)) reasons.push(`${label}: missing or invalid ${feature} opcode counts`);
-    else if (!counts.some(count => count > 0)) reasons.push(`${label}: no emitted ${feature} opcodes`);
+    if (!counts.every(byteCount)) {
+      reasons.push(`${label}: missing or invalid ${feature} opcode counts`);
+      continue;
+    }
+    const emitted = counts.some(count => count > 0);
+    const required = TARGET_FEATURES[arm].includes(feature);
+    if (required && !emitted) reasons.push(`${label}: no emitted ${feature} opcodes`);
+    if (!required && emitted) reasons.push(`${label}: unexpected ${feature} opcodes`);
   }
   return reasons;
 }
@@ -348,7 +352,9 @@ export function evaluateFeatureTrial(results, {
   }
   const baseline = results?.none;
   const baselineIssues = checkIssues("none", baseline, requireChecks);
+  if (baseline) baselineIssues.push(...opcodeIssues("none", "none", baseline.opcodes));
   if (repeat) baselineIssues.push(...checkIssues("none repeat", baseline?.repeat, requireChecks));
+  if (baseline?.repeat) baselineIssues.push(...opcodeIssues("none repeat", "none", baseline.repeat.opcodes));
   audit.none.reasons.push(...baselineIssues);
   trialIssues.push(...baselineIssues);
 

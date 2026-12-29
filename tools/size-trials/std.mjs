@@ -98,6 +98,12 @@ export function analyzeCompileLog(log, arm) {
     }
     const panic = codegen.filter(option => option.startsWith("panic="));
     if (panic.length > 1) reasons.push(`duplicate panic strategy in ${name}: ${panic.join(", ")}`);
+    const effectivePanic = panic.at(-1);
+    if (arm === "abort" && effectivePanic !== "panic=immediate-abort") {
+      reasons.push(`${name}: expected panic=immediate-abort, found ${effectivePanic ?? "no panic strategy"}`);
+    } else if (arm !== "abort" && effectivePanic === "panic=immediate-abort") {
+      reasons.push(`${name}: unexpected panic=immediate-abort for ${arm}`);
+    }
     if (Object.hasOwn(std, name)) {
       std[name].push(codegen.filter(option => option.startsWith("opt-level=")).at(-1));
     }
@@ -241,11 +247,15 @@ export async function runStdTrial({ exec, postLink, repeat = false, outDir, ...o
 }
 
 async function fixture() {
-  const log = ["core", "alloc"].map(name => `Running \`rustc --crate-name ${name} -C opt-level=z\``).join("\n");
   const result = await runStdTrial({
     env: {},
     repeat: true,
-    exec: () => ({ status: 0, stderr: log }),
+    exec(_command, _args, { arm }) {
+      const panic = arm === "abort" ? "immediate-abort" : "abort";
+      const stderr = ["core", "alloc"].map(name =>
+        `Running \`rustc --crate-name ${name} -C opt-level=z -C panic=${panic}\``).join("\n");
+      return { status: 0, stderr };
+    },
     postLink: () => ({ bytes: Buffer.from("std trial fixture"), relocationProof: { status: "ok" } }),
   });
   assert.deepEqual(result.reasons, [
