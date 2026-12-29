@@ -1,43 +1,34 @@
-# Feature: Park resolved launches before fd setup
+# Feature | Browser Lazy Opt Lot 4b
 
-## Objective
+Transfer the module request mask and epoch through the private split-loader core exports. Preserve the public WIT, generated bindings, and default loader ABI.
 
-Implement Browser Lazy Opt Lot 4a. The AST VM parks resolved jq and yq launches before command I/O until their readiness bits are installed.
+## Scope and guardrails
 
-## Scope / Guardrails
+- Branch `feat/lazy-private-carrier`, based on `feat/lazy-park-launch` at `aecabf8c35`, in `tmp/lazy-lot4b-carrier`.
+- Assign module bits from `tools/lazy/groups.json`. Install readiness per Wasm instance and lift module waits in the synchronous host binding.
+- Use Node built-ins and run the protocol suite only when `free -m` reports more than 8000 MB available. Zero local Rust or Wasm builds, Python, and runtime dependencies. Work stays local to this worktree.
 
-- Branch `feat/lazy-park-launch`, based on `53127f4688`, in worktree `tmp/lazy-lot4a-park`.
-- Keep `split-loader` opt-in. Use the fixed jq and yq pilot masks. Leave the private JS carrier to Lot 4b.
-- Local validation is static only because the checkout volume is below the 50 GB free-space floor. GitHub CI owns the default and split-loader Rust build and test gates.
-- Zero Python and runtime dependencies. All new text is in English. No commits or pushes for this implementation.
+## Allowed paths
 
-## Branch Scope Boundaries (MANDATORY)
+- `BRANCH.md`
+- `kernel/src/glue/mod.rs`
+- `kernel/src/glue/adapt.rs`
+- `kernel/src/glue/modules.rs`
+- `kernel/build.rs`
+- `tools/abi-check.mjs`
+- `host/core/abi/binding.js`
+- `tools/lazy/stage.mjs`
+- `test/lazy/protocol.test.mjs`
+- `tmp/REPORT-lazy-lot4b.md` (ignored local report)
 
-- **Allowed Paths (implementation scope)**
-  - `BRANCH.md`
-  - `kernel/Cargo.toml`
-  - `kernel/build.rs`
-  - `kernel/src/fiber.rs`
-  - `kernel/src/fiber/vm.rs`
-  - `kernel/src/fiber/fd_sched.rs`
-  - `kernel/src/fiber/dispatch_tests.rs`
-  - `kernel/src/fiber/nested_tests.rs`
-  - `kernel/src/glue/adapt.rs`
-- **Allowed local report**
-  - `tmp/REPORT-lazy-lot4a.md`
-- **Forbidden Paths**
-  - All other paths, including public WIT, generated bindings, host JS, and CI workflows.
-- **Conditional Paths**
-  - None.
+## Forbidden paths
 
-## Feedback Loop
+Every other path, including `wit/`, `kernel/src/bindings/`, `kernel/src/fiber.rs`, `host/core/driver.js`, `size-budget.json`, `package.json`, and `.github/workflows/`.
 
-- The experimental `bc2` interpreter owns a separate host protocol outside Lot 4a. The build script rejects combining it with `split-loader`.
+## Conditional paths
 
-## Plan / Todo (lot-based)
+None.
 
-- [x] Confirm branch, base, allowed paths, and resource limits.
-- [x] Add readiness masks and park resolved launches before command I/O.
-- [x] Validate module replies, resume through the VM, and trap at the public adapter.
-- [x] Add feature-gated dispatch and nested tests and complete the static review.
-- [ ] Verify default and split-loader builds and tests in GitHub CI.
+## CI gate
+
+Verify default ABI conformance and default registry output against `53127f4688`. Run split-loader kernel tests and a `wasm32-wasip2` split-loader check, retain the incompatible-feature check, and validate the split loader core's three private exports with `tools/abi-check.mjs`.

@@ -731,7 +731,7 @@ fn req_out(r: &HostReq) -> Result<T::HostReq, MemError> {
         HostReq::TraceClock => T::HostReq::TraceClock,
         HostReq::Entropy(n) => T::HostReq::Entropy(*n),
         #[cfg(feature = "split-loader")]
-        // Lot 4b replaces this arm with the private mask/epoch carrier.
+        // Only step_out may lower a module wait, through the private carrier.
         HostReq::Module(_) => core::arch::wasm32::unreachable(),
     })
 }
@@ -743,6 +743,11 @@ fn step_out(f: &mut Fiber, s: Step) -> T::Step {
         }
         Step::Done(r) => result_out(&r, 0, 0).map(T::Step::Done),
         Step::OutOfFuel => return T::Step::OutOfFuel,
+        #[cfg(feature = "split-loader")]
+        Step::Host { epoch, req: HostReq::Module(mask) } => {
+            super::modules::publish(mask, epoch);
+            return T::Step::OutOfFuel;
+        }
         Step::Host { epoch, req } => req_out(&req).map(|req| {
             if matches!(&req, T::HostReq::FsBatch(batch) if batch.ops.iter().any(|op| matches!(op, T::FsOp::ReadDir(_)))) {
                 FS_WORK_REMAINING.store(f.work_remaining(), Relaxed);
@@ -913,6 +918,8 @@ impl E::GuestFiber for FiberRes {
 
     fn run(&self, fuel: u64) -> T::Step {
         let mut f = self.0.borrow_mut();
+        #[cfg(feature = "split-loader")]
+        f.mark_modules_installed(super::modules::ready_mask());
         let step = f.run(fuel);
         step_out(&mut f, step)
     }
@@ -920,6 +927,8 @@ impl E::GuestFiber for FiberRes {
     fn resume(&self, epoch: u64, outcome: T::HostOutcome) -> Result<T::Step, T::KernelError> {
         let mut f = self.0.borrow_mut();
         let work = HOST_WORK_SPENT.swap(0, Relaxed);
+        #[cfg(feature = "split-loader")]
+        f.mark_modules_installed(super::modules::ready_mask());
         let step = resume_in(&mut f, epoch, &outcome, work).map_err(call_err)?;
         Ok(step_out(&mut f, step))
     }
@@ -1067,6 +1076,8 @@ fn oneshot(req: T::OneshotReq) -> Result<T::OneshotResult, T::KernelError> {
     }
     let sh = rc(create_shell(vfs.clone(), &req.config)?)?;
     let mut f = spawn_fiber(sh, None, &req.opts)?;
+    #[cfg(feature = "split-loader")]
+    f.mark_modules_installed(super::modules::ready_mask());
     for (i, c) in req.stdin.chunks(1 << 20).enumerate() {
         let _ = i;
         f.write_stdin(c, false).map_err(call_err)?;
@@ -1083,6 +1094,8 @@ fn oneshot(req: T::OneshotReq) -> Result<T::OneshotResult, T::KernelError> {
                     break f.cancel(fiber::CancelReason::Limit);
                 }
             }
+            #[cfg(feature = "split-loader")]
+            Step::Host { req: HostReq::Module(_), .. } => core::arch::wasm32::unreachable(),
             Step::Host { .. } => return Err(kerr(T::KernelErrorCode::BadState, "the script needs a host call")),
         }
     };
