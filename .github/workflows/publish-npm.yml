@@ -60,6 +60,7 @@ jobs:
           sha256sum "$TGZ" > tmp/release-pack/sha256.txt
           tar -tzf "$TGZ" | sort > tmp/release-pack/files.txt
           grep -qx 'package/LICENSE' tmp/release-pack/files.txt
+          grep -qx 'package/NOTICE' tmp/release-pack/files.txt
           if grep -Eq '(^|/)(test|tests|\.git|\.github|\.track|\.h2a|tmp)/|\.env|id_rsa|/home/|/Users/' tmp/release-pack/files.txt; then
             echo "Unexpected path in tarball:" >&2
             grep -E '(^|/)(test|tests|\.git|\.github|\.track|\.h2a|tmp)/|\.env|id_rsa|/home/|/Users/' tmp/release-pack/files.txt >&2
