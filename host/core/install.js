@@ -166,7 +166,7 @@ export function createModuleInstaller({ inst, manifest, resolver, onSyncLink }) 
     const missing = resolveMissing(mask);
     if (!missing.length) return OK;
     try {
-      inst.call(() => inst.util.guest((core, _calls, publish) => {
+      const newBits = inst.call(() => inst.util.guest((core) => {
         let newBits = 0;
         for (const id of missing) {
           const group = ordered.get(id);
@@ -180,9 +180,11 @@ export function createModuleInstaller({ inst, manifest, resolver, onSyncLink }) 
           inst.check();
           newBits |= group.bit;
         }
-        publish(newBits >>> 0);
-        readyMask = (readyMask | newBits) >>> 0;
+        return newBits >>> 0;
       }));
+      // Publication takes its own guest guard after the entire closure is linked.
+      inst.call(() => inst.util.modulesInstalled(newBits));
+      readyMask = (readyMask | newBits) >>> 0;
     } catch {
       poison();
     }
