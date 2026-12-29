@@ -1,35 +1,30 @@
-# Build: Run the full bc2 library suite in the opt-in probe
+# Fix BC2 coverage slice yield
 
 ## Objective
 
-Run the full bc2 library test suite with a 12-minute timeout. Require a successful suite summary and passing results for both alias coverage regression tests.
+Resolve Track bug `01MB0J1Y8PVWEVY63F7QKTS95E`. Yield the current BC2 slice when coverage reaches 4,096 hits and let the next ready poll continue with retained hits.
 
 ## Scope and guardrails
 
-- Branch `build/bc2-probe-full-suite`, based on `origin/main` at `963ba66628`, in worktree `tmp/fix-bc2-probe-full`.
-- Use static checks and mocked Cargo locally. Zero Python and zero runtime dependencies. All new text is in English.
-- Leave changes unstaged for cross-family review.
+- Branch `fix/bc2-coverage-yield` in `tmp/fix-bc2-cov-yield`, based on `origin/main` at `963ba66628`.
+- Scope is the BC2 coverage yield and bounded polling in the alias coverage regression tests.
+- Expected shipped size delta is `0/0/0` bytes (total gzip, total Brotli, cold gzip). The production changes require `bc2`, which is off in the default build.
+- The work stays in this worktree. Validation here uses source inspection and Node built-ins. All new text is in English and there are zero new runtime dependencies.
 
-## Branch Scope Boundaries (MANDATORY)
+## Branch scope boundaries
 
-- **Allowed Paths (implementation scope)**
+- **Allowed Paths**
   - `BRANCH.md`
-- **Allowed local report**
-  - `tmp/REPORT-bc2-probe-full.md`
+  - `kernel/src/fiber.rs`
+  - `kernel/src/fiber/bc2.rs`
+  - `kernel/src/fiber/alias_tests.rs`
+  - `tmp/REPORT-fix-bc2-cov-yield.md` (ignored local report)
 - **Forbidden Paths**
-  - All other paths, including the forbidden defaults in `harness.profile.json`, except the conditional path below.
+  - All other paths, including `wit/`, `kernel/src/glue/`, `host/`, `tools/`, `package.json`, `size-budget.json`, and `.github/workflows/`.
 - **Conditional Paths**
-  - `.github/workflows/lazy.yml` under `BR460-EX1`.
+  - None.
 
-## Feedback Loop
+## CI gates
 
-- **BR460-EX1** permits widening the opt-in probe so it checks the full bc2 library suite and verifies both alias coverage regressions ran and passed. The change is limited to `workflow_dispatch`-only CI tooling and ships `0/0/0` bytes (total gzip, total Brotli, cold gzip). Roll back by restoring `.github/workflows/lazy.yml` from `963ba66628`.
-
-## Plan / Todo (lot-based)
-
-- [x] **Lot 0 — Baseline and scope**
-  - [x] Confirm the branch and base and declare `BR460-EX1`.
-- [x] **Lot 1 — Full bc2 probe**
-  - [x] Widen the Cargo invocation, apply the timeout, and assert the suite summary and both regression results.
-- [x] **Lot 2 — Local verification**
-  - [x] Extract and syntax-check the script, verify the mocked outcomes, and record the diff checks in the ignored report.
+- Run `bc2-probe` on this branch for `coverage_fatal_unwind_matches_drained_schedules`. Run `coverage_drains_during_alias_execution_match_undrained` with `bc2` as well, since the probe selects only the fatal test.
+- Run the default `check`, `bench`, and `size-gate`. Use the default CI builds to verify the shipped artifacts and measure size.
