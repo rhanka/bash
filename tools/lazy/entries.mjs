@@ -17,9 +17,11 @@ export function renderSplitBrowserAssets(manifest) {
   return `{\n${properties.join("\n")}\n}`;
 }
 
-function entrySource(manifest, browserImport) {
-  if (!/^\.{1,2}\/[\w./-]+\.js$/.test(browserImport)) throw new TypeError("Invalid browser entry specifier");
-  return `import { createSplitBrowserFacade } from ${JSON.stringify(browserImport)};
+function entrySource(manifest, browserImport, splitImport) {
+  for (const specifier of [browserImport, splitImport]) {
+    if (!/^\.{1,2}\/[\w./-]+\.js$/.test(specifier)) throw new TypeError("Invalid browser entry specifier");
+  }
+  return `import { createSplitBrowserFacade } from ${JSON.stringify(splitImport)};
 export * from ${JSON.stringify(browserImport)};
 
 const assets = ${renderSplitBrowserAssets(manifest)};
@@ -28,17 +30,17 @@ export const { Bash, InMemoryFs, MountableFs } = createSplitBrowserFacade(manife
 `;
 }
 
-export function validateLiteralBrowserAssets(code, manifest, browserImport = "./browser.js") {
+export function validateLiteralBrowserAssets(code, manifest, browserImport = "./browser.js", splitImport = "./browser-split-loader.js") {
   if (typeof code !== "string" || /data:/i.test(code)) throw new Error("Invalid split browser asset source");
   // The generated format is canonical. Validate the whole source so a literal in a comment or
   // string cannot stand in for an asset, and extra URL expressions cannot pass the gate.
-  if (code !== renderSplitBrowserAssets(manifest) && code !== entrySource(manifest, browserImport)) {
+  if (code !== renderSplitBrowserAssets(manifest) && code !== entrySource(manifest, browserImport, splitImport)) {
     throw new Error("Split browser entry must preserve the complete literal asset map");
   }
 }
 
-export function renderSplitBrowserEntry(manifest, browserImport = "./browser.js") {
-  const code = entrySource(manifest, browserImport);
-  validateLiteralBrowserAssets(code, manifest, browserImport);
+export function renderSplitBrowserEntry(manifest, browserImport = "./browser.js", splitImport = "./browser-split-loader.js") {
+  const code = entrySource(manifest, browserImport, splitImport);
+  validateLiteralBrowserAssets(code, manifest, browserImport, splitImport);
   return code;
 }

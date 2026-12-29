@@ -49,6 +49,7 @@ test("shared bundles reject import.meta while the dedicated split browser entry 
   const legacy = join(assetsDir, "..", "browser.js");
   const candidate = bundledSplitBrowserEntry(browserEntry, legacy, manifest);
   assert.equal(candidate, renderSplitBrowserEntry(manifest));
+  assert.match(candidate, /import \{ createSplitBrowserFacade \} from "\.\/browser-split-loader\.js"/);
   validateLiteralBrowserAssets(candidate, manifest);
   assert.throws(() => splitEntryPaths("../outside"), /under the worktree/);
 

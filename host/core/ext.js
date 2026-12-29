@@ -1,6 +1,7 @@
 // Lazy extension and host-filesystem serving (custom commands, sleep, host fs-batch).
 import { FS_METHODS } from "./membrane.js";
-import { raceExec, serveExtension, serveCustom } from "./serve-custom.js";
+import { raceExec } from "./race.js";
+import { serveExtension, serveCustom } from "./serve-custom.js";
 import { serveFsBatch } from "./fs-batch.js";
 import { compact, journal } from "./journal.js";
 import { memfs, router, serveLazyFile } from "./vfs-ext.js";

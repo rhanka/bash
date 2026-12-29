@@ -1,5 +1,6 @@
 import { KernelPoisonedError } from "./errors.js";
-import { now, raceExec } from "./race.js";
+import { now } from "./clock.js";
+import { raceExec } from "./race.js";
 
 const ASSET_TIMEOUT_MS = 5_000;
 const OK = Object.freeze({ ok: true });
@@ -212,7 +213,7 @@ export function createModuleInstaller({ inst, manifest, resolver, onSyncLink }) 
         const module = compiled(await resolver.prepare(ordered.get(id).assetId, { signal: controller.signal }));
         if (!controller.signal.aborted) modules.set(id, module);
       })));
-      const result = await raceExec(pending, { inst, signal, deadline: waitDeadline });
+      const result = await raceExec({ inst, signal, deadline: waitDeadline }, pending);
       if (result.kind === "poison") throw new KernelPoisonedError();
       const interrupted = cancellation(signal, deadline);
       if (interrupted) return interrupted;
