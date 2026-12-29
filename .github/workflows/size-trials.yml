@@ -36,7 +36,7 @@ jobs:
             echo "::error::Missing rust-src library Cargo.lock for Rust 1.96.0 under $SYSROOT. A0 requires a locked dependency cache for offline measurement."
             exit 1
           fi
-          cargo +1.96.0 fetch --manifest-path "$SYSROOT/lib/rustlib/src/rust/library/Cargo.toml" --locked --target wasm32-wasip2
+          RUSTC_BOOTSTRAP=1 cargo +1.96.0 fetch --manifest-path "$SYSROOT/lib/rustlib/src/rust/library/Cargo.toml" --locked --target wasm32-wasip2
       - name: Measure A0
         run: node tools/size-trials/ci-run.mjs --trial=a0 --out=tmp/size-trials-out/a0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

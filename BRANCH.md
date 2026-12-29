@@ -1,47 +1,24 @@
-# Build: Measure A0 and C1 size trials in CI
+# Fix: Set `RUSTC_BOOTSTRAP=1` on A0 `rust-src` locked fetch
 
 ## Objective
 
-Collect real Rust 1.96.0 build logs and post-link size evidence for Lots A0 and C1 through a manually dispatched GitHub Actions workflow.
-
-## Scope / Guardrails
-
-- Branch `build/size-trials-ci` in `tmp/size-trials-ci`, based on `81c839bc58`.
-- Use JavaScript ES modules, GitHub Actions YAML, and `node:test`. Run one local suite at a time with `--test-concurrency=2` when available RAM exceeds 8,000 MB.
-- No local Cargo, rustc, rustup, wasm-opt, wasm-tools, browser, or network execution. Zero Python and runtime dependencies. All new text is in English.
-- No commits, pushes, or AI attribution trailers.
+Fix the first live `size-trials.yml` (`trial=a0`, run `52447549764`) failure: Rust 1.96.0's `lib/rustlib/src/rust/library/Cargo.toml` uses `profile-rustflags`, so `cargo +1.96.0 fetch --manifest-path ... --locked --target wasm32-wasip2` requires `RUSTC_BOOTSTRAP=1`.
 
 ## Branch Scope Boundaries (MANDATORY)
 
-- **Allowed Paths (implementation scope)**
+- **Allowed Paths**
   - `BRANCH.md`
-  - `.github/workflows/size-trials.yml`
-  - `tools/size-trials/ci-run.mjs`
+  - `.github/workflows/size-trials.yml` (exception `BR454-EX1`)
   - `test/size-trials-ci.test.mjs`
-- **Local report**
-  - `tmp/REPORT-size-trials-ci-r2.md`
-- **Forbidden Paths (must not change in this branch)**
-  - All other paths, including existing workflows, `dist/**`, `package.json`, `Makefile`, `.githooks/**`, and `LICENSE`.
-- **Conditional Paths**
-  - `.github/workflows/size-trials.yml` requires the exception below.
-- **Exception process**
-  - Record the exception ID, reason, impact, and rollback under Feedback Loop.
+- **Forbidden Paths**
+  - Everything else (`tools/**`, `kernel/**`, `host/**`, `package.json`, `LICENSE`, `dist/`).
 
 ## Feedback Loop
 
-- **BR453-EX1** permits adding `.github/workflows/size-trials.yml` to collect trial evidence on GitHub-hosted runners. The workflow runs on manual dispatch with read-only repository permissions and uploads trial artifacts with a 14-day retention period. Roll back by removing the workflow file.
+- **BR454-EX1** (`.github/workflows/size-trials.yml`): First live `trial=a0` run `52447549764` confirmed `$SYSROOT/lib/rustlib/src/rust/library/Cargo.lock` exists on Rust 1.96.0, and failed in 0.9 s only because `profile-rustflags` requires `RUSTC_BOOTSTRAP=1` on the `cargo fetch` step. Adds `RUSTC_BOOTSTRAP=1` scoped exclusively to that single `cargo fetch` command (`--locked --target wasm32-wasip2` preserved; measurement arms remain strictly `--locked --offline`). Rollback: revert the single-line prefix.
 
-## CI measurement
+## Plan / Todo
 
-- A0 installs `rust-src` for Rust `1.96.0` and locates it with `rustc +1.96.0 --print sysroot`. The preparation step requires the sysroot library's `Cargo.lock` and primes Cargo's registry cache from the corresponding `Cargo.toml` with `cargo +1.96.0 fetch --locked --target wasm32-wasip2`. Every A0 and C1 build uses `--locked --offline`.
-- A0 records the raw size evaluation and reports `stop` pending runtime trap, poison, stack, and limit regression evidence. Measurement failures fail the step after it writes the reports and job summary.
-- C1 checks Node WebAssembly feature support before measurement and has a 45-minute job timeout. Both trials upload JSON, Markdown, and verbose Cargo logs. Scratch work lives directly under `tmp/` and each Cargo target is removed after its build and post-link attempt.
-
-## Plan / Todo (lot-based)
-
-- [x] **Lot 0 — Baseline and constraints**
-  - Confirm the worktree, branch, and base. Declare the workflow scope exception.
-- [x] **Lot 1 — CI measurement**
-  - Add the manual workflow, trial driver, and stubbed regression tests.
-- [x] **Final validation**
-  - Run syntax checks, the focused Node suite, the branch scope check, and Git checks. Record results in the local report.
+- [x] Add `RUSTC_BOOTSTRAP=1` prefix to `cargo +1.96.0 fetch` in `.github/workflows/size-trials.yml`.
+- [x] Update assertion in `test/size-trials-ci.test.mjs`.
+- [ ] Cross-family review, CI green, merge, and re-dispatch `trial=a0`.
