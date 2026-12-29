@@ -1,24 +1,35 @@
-# Fix: Set `RUSTC_BOOTSTRAP=1` on A0 `rust-src` locked fetch
+# Fix: Reconcile A0 compile-log analysis with Cargo -vv
 
 ## Objective
 
-Fix the first live `size-trials.yml` (`trial=a0`, run `52447549764`) failure: Rust 1.96.0's `lib/rustlib/src/rust/library/Cargo.toml` uses `profile-rustflags`, so `cargo +1.96.0 fetch --manifest-path ... --locked --target wasm32-wasip2` requires `RUSTC_BOOTSTRAP=1`.
+Validate target panic and size optimization flags against the Rust 1.96.0 Cargo logs from GitHub Actions run 52454017236.
+
+## Scope / Guardrails
+
+- Branch `build/reconcile-a0-vv`, based on `f337d0dc5c`, in worktree `tmp/fix-a0-m2`.
+- Use JavaScript and Node's built-in test runner. Treat the archived logs as read-only.
+- Run a single suite with `--test-concurrency=2` when `free -m` reports more than 8000 MB available.
 
 ## Branch Scope Boundaries (MANDATORY)
 
-- **Allowed Paths**
+- **Allowed Paths (implementation scope)**
   - `BRANCH.md`
-  - `.github/workflows/size-trials.yml` (exception `BR454-EX1`)
-  - `test/size-trials-ci.test.mjs`
+  - `tools/size-trials/std.mjs`
+  - `test/std-trial.test.mjs`
+- **Allowed local report**
+  - `tmp/REPORT-fix-a0-m2.md`
 - **Forbidden Paths**
-  - Everything else (`tools/**`, `kernel/**`, `host/**`, `package.json`, `LICENSE`, `dist/`).
+  - All other paths.
+- **Conditional Paths**
+  - None.
 
 ## Feedback Loop
 
-- **BR454-EX1** (`.github/workflows/size-trials.yml`): First live `trial=a0` run `52447549764` confirmed `$SYSROOT/lib/rustlib/src/rust/library/Cargo.lock` exists on Rust 1.96.0, and failed in 0.9 s only because `profile-rustflags` requires `RUSTC_BOOTSTRAP=1` on the `cargo fetch` step. Adds `RUSTC_BOOTSTRAP=1` scoped exclusively to that single `cargo fetch` command (`--locked --target wasm32-wasip2` preserved; measurement arms remain strictly `--locked --offline`). Rollback: revert the single-line prefix.
+- The archived logs show the release profile panic flag preceding the target RUSTFLAGS override on the abort arm.
 
 ## Plan / Todo
 
-- [x] Add `RUSTC_BOOTSTRAP=1` prefix to `cargo +1.96.0 fetch` in `.github/workflows/size-trials.yml`.
-- [x] Update assertion in `test/size-trials-ci.test.mjs`.
-- [ ] Cross-family review, CI green, merge, and re-dispatch `trial=a0`.
+- [x] Confirm the branch, base, and archived log patterns.
+- [x] Filter for target Rust compiler invocations and validate the ordered abort override.
+- [x] Cover host invocations and accepted and rejected panic sequences with synthetic logs.
+- [x] Complete Node and Git checks and record the archived log results in the local report.

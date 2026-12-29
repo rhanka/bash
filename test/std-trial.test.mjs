@@ -80,7 +80,11 @@ test("rejects a target directory that escapes through a real symlink", t => {
   assert.throws(() => buildArmSpec("plain", { root, outDir: "tmp/escape/target" }), /invalid outDir component/);
 });
 
-const rustc = (crate, flags) => `     Running \`CARGO_CRATE_NAME=${crate} "/pinned/bin/rustc" --crate-name ${crate} ${flags}\``;
+const rustc = (crate, flags) =>
+  `     Running \`CARGO_CRATE_NAME=${crate} "/pinned/bin/rustc" --crate-name ${crate} --target wasm32-wasip2 ${flags}\``;
+const hostBuildScript = "     Running `CARGO_CRATE_NAME=build_script_build " +
+  "/pinned/bin/rustc --crate-name build_script_build --edition=2021 kernel/build.rs " +
+  "--crate-type bin --emit=dep-info,link -C embed-bitcode=no -C debug-assertions=off`";
 const plainLog = rustc("sentropic_bash_kernel", "-C panic=abort -C opt-level=z");
 const rebuildLog = [
   rustc("core", '-C "opt-level=z" -Cpanic=abort'),
@@ -96,11 +100,29 @@ test("checks per-invocation panic strategies and matches both std crates at size
   assert.equal(analyzeCompileLog(`${diagnostic}\n${abortLog}`, "abort").ok, true);
 });
 
-test("rejects duplicate panic strategies whether conflicting or identical", () => {
-  for (const flags of ["-C panic=unwind -Cpanic=immediate-abort", "-C panic=abort --codegen=panic=abort"]) {
-    const report = analyzeCompileLog(`${rebuildLog}\n${rustc("kernel", flags)}`, "rebuild");
-    assert.equal(report.ok, false);
-    assert.match(report.reasons[0], /duplicate panic strategy in kernel/);
+test("ignores host build scripts alongside target builds and requires a target invocation", () => {
+  assert.deepEqual(analyzeCompileLog(`${hostBuildScript}\n${abortLog}`, "abort"), { ok: true, reasons: [] });
+  assert.deepEqual(analyzeCompileLog(hostBuildScript, "plain"), {
+    ok: false, reasons: ["no verbose rustc invocations"],
+  });
+});
+
+test("abort accepts Cargo's release profile panic flag followed by the RUSTFLAGS override", () => {
+  const log = rebuildLog.split("\n").map(line => line.replace(/`$/, " -Cpanic=immediate-abort`")).join("\n");
+  assert.deepEqual(analyzeCompileLog(log, "abort"), { ok: true, reasons: [] });
+});
+
+test("plain and rebuild reject duplicate panic strategies whether conflicting or identical", () => {
+  for (const [arm, log] of [["plain", plainLog], ["rebuild", rebuildLog]]) {
+    for (const flags of [
+      "-C panic=abort -Cpanic=immediate-abort",
+      "-C panic=unwind -Cpanic=immediate-abort",
+      "-C panic=abort --codegen=panic=abort",
+    ]) {
+      const report = analyzeCompileLog(`${log}\n${rustc("kernel", flags)}`, arm);
+      assert.equal(report.ok, false);
+      assert.match(report.reasons[0], /duplicate panic strategy in kernel/);
+    }
   }
 });
 
@@ -112,11 +134,24 @@ test("abort requires immediate-abort on each rustc invocation", () => {
   }
 });
 
-test("checks the last panic strategy even when duplicate strategies are rejected", () => {
+test("abort rejects a reversed override and reports the effective panic strategy", () => {
   const flags = "-Cpanic=immediate-abort -Cpanic=abort";
   const report = analyzeCompileLog(`${abortLog}\n${rustc("kernel", flags)}`, "abort");
+  assert.equal(report.ok, false);
   assert.match(report.reasons[0], /duplicate panic strategy in kernel/);
   assert.match(report.reasons[1], /kernel: expected panic=immediate-abort, found panic=abort/);
+});
+
+test("abort rejects overrides from unwind, repeated abort flags and three panic flags", () => {
+  for (const flags of [
+    "-Cpanic=unwind -Cpanic=immediate-abort",
+    "-Cpanic=abort -Cpanic=abort",
+    "-Cpanic=abort -Cpanic=abort -Cpanic=immediate-abort",
+  ]) {
+    const report = analyzeCompileLog(`${abortLog}\n${rustc("kernel", flags)}`, "abort");
+    assert.equal(report.ok, false, flags);
+    assert.match(report.reasons[0], /duplicate panic strategy in kernel/);
+  }
 });
 
 test("plain and rebuild reject immediate-abort, including mixed rebuild logs", () => {
