@@ -7,6 +7,7 @@ import { serveFetch } from "./serve-fetch.js";
 import { fsState } from "./fs.js";
 import { resolvePath } from "./paths.js";
 import { stringLimit } from "./limits.js";
+import { now } from "./race.js";
 // `ext.js` (`serve-custom`, `fs-batch`, `membrane`) stays off the cold path:
 // extension scopes, custom commands, and the L7b host-call batcher load only
 // when actually used (never for `new Bash()` plus the first `echo` with no
@@ -25,7 +26,7 @@ const FATAL_STDERR = "bash: internal error: sandbox instance failed\n";
 /** Internal filesystem limit reported by mounted filesystems and the batch bridge. */
 export class FsLimit extends RangeError {}
 
-export const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+export { now };
 
 /** Driver-private tag for a mount entry backed by a kernel `InMemoryFs` volume (L7c D27). */
 const KERNEL_VOLUME = Symbol("kernel-volume");
@@ -83,7 +84,8 @@ export async function runAsync(gen) {
   while (!r.done) {
     const y = r.value;
     try {
-      const v = y.promise ? await y.promise : await new Promise((res) => setTimeout(res, 0));
+      const { promise } = y;
+      const v = promise ? await promise : await new Promise((res) => setTimeout(res, 0));
       r = gen.next(v);
     } catch (e) {
       r = gen.throw(e);
@@ -96,6 +98,17 @@ export async function runAsync(gen) {
 export function runSync(gen) {
   let r = gen.next();
   while (!r.done) {
+    if (r.value.sync) {
+      let value;
+      try {
+        value = r.value.sync();
+      } catch (error) {
+        r = gen.throw(error);
+        continue;
+      }
+      r = gen.next(value);
+      continue;
+    }
     if (r.value.promise) {
       gen.return(undefined);
       throw new AsyncCapabilityError();
@@ -226,6 +239,27 @@ export function* execLoop(B, script, o) {
         lastYield = now();
         reason = cancelReason(x);
         if (reason) return finish(x, cancel(x, reason));
+      }
+      if (step.tag === "load-module") {
+        x.fsReadSnapshot = undefined;
+        const installer = inst.installer;
+        if (!installer) {
+          inst.poison();
+          throw new KernelPoisonedError();
+        }
+        const { epoch, mask } = step.val;
+        const wait = { signal: x.signal, deadline: x.deadline };
+        // runSync uses the compiled-module path without starting asynchronous preparation.
+        const installed = yield {
+          get promise() { return installer.ensure(mask, wait); },
+          sync: () => installer.ensureSync(mask, wait),
+        };
+        inst.check();
+        reason = !installed.ok && installed.kind !== "unavailable" ? installed.kind : cancelReason(x);
+        if (reason) return finish(x, cancel(x, reason));
+        const outcome = installed.ok ? { tag: "completed" } : { tag: "failed", val: new Uint8Array(0) };
+        step = inst.call(() => x.fiber.resume(epoch, outcome, 0n));
+        continue;
       }
       if (step.tag === "out-of-fuel") {
         step = inst.call(() => x.fiber.run(FUEL));

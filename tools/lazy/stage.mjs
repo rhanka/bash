@@ -28,6 +28,26 @@ export function groupMasksOf(config) {
   return { allBits: allBits >>> 0, groupMasks, commandMasks };
 }
 
+/** Convert split-audited groups and their resolver asset IDs into host installer metadata. */
+export function installerManifestOf(config, audit, assetIds) {
+  const { groups } = validateGroups(config);
+  const { allBits, groupMasks } = groupMasksOf(config);
+  const audited = new Map(audit.map((entry) => [entry.name, entry]));
+  return {
+    allBits,
+    groups: groups.map(({ name: id, dependsOn }) => {
+      const asset = audited.get(id);
+      const assetId = assetIds.get(id);
+      const table = asset?.imports.find((entry) => entry.kind === "table")?.name;
+      if (!table || !Number.isSafeInteger(assetId) || assetId < 0) {
+        throw new TypeError("Missing audited group or asset ID");
+      }
+      return { id, assetId, dependsOn, mask: groupMasks.get(id), imports: asset.imports,
+        slots: asset.patchRanges.map(({ start, count }) => ({ table, start, count })) };
+    }),
+  };
+}
+
 /** Resolve a staging directory inside the worktree's ignored tmp tree. */
 export function resolveStageDir(directory = "tmp/lazy/pkg") {
   if (typeof directory !== "string" || directory.length === 0) throw new TypeError("staging directory must be a path");

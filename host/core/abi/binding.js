@@ -31,6 +31,7 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
   let stopped = false;
   let ceiling;
   let core;
+  let restoreExport;
   let takeModuleMask;
   let takeModuleEpoch;
   let installModules;
@@ -39,6 +40,9 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     if (stopped) return;
     stopped = true;
     core = undefined;
+    codec = null;
+    restoreExport = undefined;
+    takeModuleMask = takeModuleEpoch = installModules = undefined;
     for (const entry of table.values()) registry.unregister(entry);
     table.clear();
     for (const { reps } of resources.values()) reps.clear();
@@ -272,7 +276,7 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     }
     [takeModuleMask, takeModuleEpoch, installModules] = carriers;
   }
-  const restoreExport = typeof core["__restore_default"] === "function" ? core["__restore_default"] : null;
+  restoreExport = typeof core["__restore_default"] === "function" ? core["__restore_default"] : null;
 
   function restoreDefault() {
     return runGuest(() => {
@@ -289,8 +293,24 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     });
   }
 
-  /** Private guarded entry for the agent entry's command-site analysis (owner decision 04/12). */
-  const guest = (run) => runGuest(() => run(core, calls));
+  function publishModules(mask) {
+    installModules(checkedModuleMask(mask) | 0);
+  }
+
+  /** Private guarded entry for command-site analysis and split-module linking. */
+  const guest = (run) => runGuest(() => {
+    if (!installModules) return run(core, calls);
+    // The installer must publish inside this guard. Calling the public utility here would re-enter it.
+    let active = true;
+    try {
+      return run(core, calls, (mask) => {
+        if (!active || stopped) throw new KernelPoisonedError();
+        publishModules(mask);
+      });
+    } finally {
+      active = false;
+    }
+  });
 
   // Passive observation for the offline snapshot capture tool (and ABI fixtures). Production
   // passes no `inspect`, so this changes nothing observable there.
@@ -318,7 +338,7 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
       ...(restoreExport ? { restoreDefault } : null),
       ...(installModules ? {
         modulesInstalled(mask) {
-          runGuest(() => installModules(checkedModuleMask(mask) | 0));
+          runGuest(() => publishModules(mask));
         },
       } : null),
       guest,

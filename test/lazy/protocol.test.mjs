@@ -146,6 +146,16 @@ const fuel = { tag: "out-of-fuel" };
 const requested = (mask, epoch) => ({ tag: "load-module", val: { mask, epoch } });
 const completed = { tag: "completed" };
 
+test("module-install resume outcomes match the host outcome layout", () => {
+  const codec = new Codec({ core: {} });
+  const outcome = layout("host-outcome");
+  const stage = (value) => codec.stage(outcome, value, resume.name + ".outcome");
+
+  assert.deepEqual(stage(completed), [5]);
+  assert.deepEqual(stage({ tag: "failed", val: new Uint8Array(0) }), [9, new Uint8Array(0)]);
+  assert.throws(() => stage({ tag: "completed", val: [] }), { name: "TypeError", message: /no val/ });
+});
+
 function fixture(options = {}) {
   const { omitted = [], moduleBits, overrides, onPost } = { moduleBits: 3, ...options };
   const memory = new WebAssembly.Memory({ initial: 1 });

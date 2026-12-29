@@ -4,10 +4,11 @@
 // specifier G2-clean; `execSync` with custom commands already rejects with
 // `AsyncCapabilityError`, so the yielded import preserves the sync contract.
 import { concat, decodeKernelText, latin1FromBytes, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { CHUNK, cancelReason, hostPathHints, now, nullObject } from "./driver.js";
+import { CHUNK, cancelReason, hostPathHints, nullObject } from "./driver.js";
 import { checkCommand } from "./facade.js";
 import { KernelPoisonedError } from "./errors.js";
 import { stringLimit } from "./limits.js";
+import { raceExec as raceWait } from "./race.js";
 import { FS_METHODS, Scope, settleWithin } from "./membrane.js";
 
 function anySignal(a, b) {
@@ -50,43 +51,8 @@ function sanitizeMessage(text) {
   return String(text).replace(hostPath, "<path>");
 }
 
-// Setup and extensions share the absolute clock. Observe late rejections after detaching the wait.
-export function raceExec(x, promise) {
-  return new Promise((resolve) => {
-    let control = x;
-    let timer;
-    let offPoison;
-    const finish = (result) => {
-      if (!control) return;
-      control.signal?.removeEventListener("abort", abort);
-      control = null;
-      clearTimeout(timer);
-      offPoison?.();
-      offPoison = undefined;
-      resolve(result);
-    };
-    const abort = () => finish({ kind: "abort" });
-    const poison = () => finish({ kind: "poison" });
-    const interrupted = () => {
-      const reason = cancelReason(control);
-      if (reason) return { kind: reason === "aborted" ? "abort" : "deadline" };
-      if (control.inst?.poisoned) return { kind: "poison" };
-    };
-    const schedule = () => {
-      const result = interrupted();
-      if (result) return finish(result);
-      const delay = Math.ceil(control.deadline - now());
-      timer = setTimeout(schedule, Math.min(2 ** 31 - 1, Math.max(1, delay)));
-    };
-    const deliver = (result) => { if (control) finish(interrupted() ?? result); };
-    promise.then((value) => deliver({ kind: "ok", value }), (error) => deliver({ kind: "err", error }));
-    const already = interrupted();
-    if (already) return finish(already);
-    control.signal?.addEventListener("abort", abort, { once: true });
-    offPoison = control.inst?.onPoison(poison);
-    schedule();
-  });
-}
+// The extension entry also exposes this argument order to facade setup.
+export const raceExec = (control, promise) => raceWait(promise, control);
 
 function pushText(x, epoch, channel, text) {
   if (text) pushBytes(x, epoch, channel, utf8(text));
