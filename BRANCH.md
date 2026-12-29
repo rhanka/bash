@@ -1,38 +1,49 @@
-# Build: Compare four target-feature arms
+# Release: Prepare `@sentropic/bash@0.1.0-rc.0` pre-release under `next`
 
 ## Objective
 
-Implement Lot C1 of the browser lazy optimization plan. Compare the release baseline, tail calls, extended constants and both Wasm features using the pinned toolchain and a paired size, correctness, performance and compatibility gate.
+Prepare `@sentropic/bash@0.1.0-rc.0` (`publishConfig.tag: "next"`, `access: "public"`, Apache-2.0) per explicit owner order (`2026-12-28 20:45/20:49 EST`, relayed by `sentropic` and verified by `swarm`). No npm publish is executed by this PR.
 
 ## Scope / Guardrails
 
-- Branch `build/size-trial-features` in `tmp/lazy-a0-std`, stacked on `c4a59d50c7`.
-- Use ES modules and Node built-ins. Local verification uses Node syntax checks, offline `node:test` fixtures and Git diff and status checks.
-- CI owns real toolchain builds, validation, browser checks, stack stress and paired benchmarks.
-- English source and documentation. Zero Python, runtime dependencies, attribution trailers, commits or pushes in this worktree.
+- Branch `chore/release-0.1.0-rc.0` in `tmp/release-rc0`, based on `bb9cd902ca`.
+- Zero shipped JS/Wasm/Rust bytes changed; zero runtime dependencies added.
+- Zero Python, zero AI attribution trailers; all text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths (implementation scope)**
   - `BRANCH.md`
-  - `tools/size-trials/features.mjs`
-  - `tools/lazy/ci.mjs`
-  - `test/lazy/features.test.mjs`
-  - `tmp/REPORT-lazy-c1.md` (ignored local verification report)
+  - `README.md`
+  - `CHANGELOG.md`
+  - `package.json` (exception `BR451-EX1`)
+  - `.github/workflows/publish-npm.yml` (exception `BR451-EX2`)
 - **Forbidden Paths (must not change in this branch)**
-  - Every path outside the allowlist, including `dist/`, `tools/components.json`, `tools/build.mjs`, `tools/strip-panic-relocs.mjs`, `tools/size-trials/std.mjs`, `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**` and `LICENSE`.
-  - `~/.codex`, `/tmp`, `tmp/refs/`, `tmp/bench-engines/` and `node_modules/`.
+  - `Makefile`
+  - `.githooks/**`
+  - `LICENSE`
+  - `kernel/**`
+  - `host/**`
+  - `tools/**`
 - **Conditional Paths (allowed only with explicit exception)**
-  - None.
+  - `package.json`
+  - `.github/workflows/publish-npm.yml`
 - **Exception process**
   - Record an approved exception ID `BRxx-EXn`, reason, impact and rollback in the Feedback Loop before editing a protected path.
 
 ## Feedback Loop
 
-- No scope exceptions.
+- **BR451-EX1** (`package.json`): Owner ordered pre-release publication of `@sentropic/bash` under `next` on `2026-12-28 20:49 EST` (verbatim: `"Faire publier putain"`, relayed by `sentropic` and verified by `swarm` at `2026-12-29T02:09:02Z`). Only changes `version` from `0.1.0` to `0.1.0-rc.0` (`publishConfig.tag` remains `"next"`, `access` remains `"public"`, `dependencies` remains `{}`). Rollback: revert the version line to `0.1.0`.
+- **BR451-EX2** (`.github/workflows/publish-npm.yml`): Same owner pre-release preparation order. Adds `grep -qx 'package/NOTICE' tmp/release-pack/files.txt` alongside the existing `package/LICENSE` check so tarball hygiene verifies Apache-2.0 `NOTICE` presence; `workflow_dispatch` default remains `publish: false`. Rollback: revert the single added grep line.
 
 ## Plan / Todo (lot-based)
 
-- **Baseline and constraints.** Confirm the stack base, allowed paths and release flags.
-- **Lot C1.** Plan isolated kernel and kernel-test builds, probe engine support, audit emitted opcodes and select the smallest qualifying feature subset.
-- **Final validation.** Run the Node syntax checks and offline feature fixture mode, verify diff and scope, and record results for conductor review.
+- [x] **Lot 0 — Baseline & exceptions**
+  - [x] Confirm worktree `tmp/release-rc0` based on `bb9cd902ca`.
+  - [x] Declare `BR451-EX1` and `BR451-EX2` in `BRANCH.md` (no changes to `tools/ci-scope.mjs`).
+- [x] **Lot 1 — Release metadata & README warning**
+  - [x] Bump `package.json` to `0.1.0-rc.0` (`next`), update `README.md` with explicit pre-release and unfinished-security-tests warning, update `CHANGELOG.md`, add `package/NOTICE` check to `publish-npm.yml`.
+  - [x] Cross-family review: `muse-wonder-full-1.0` `max` `APPROVE`.
+- [ ] **Lot 2 — Final validation**
+  - [ ] CI green on PR `#451`.
+  - [ ] Merge PR `#451` and dispatch `publish-npm.yml` (`publish=false`, `tag=next`).
