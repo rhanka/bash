@@ -7,6 +7,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripComments } from "./gates.mjs";
+import { renderSplitBrowserEntry } from "./lazy/entries.mjs";
 import { repoRoot, toolsDir } from "./lib.mjs";
 
 // Splits ESM source into code and non-code segments so renames never touch strings, comments,
@@ -681,7 +682,7 @@ function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewr
         used.add(local);
       }
     }
-    if (/\bimport\.meta\b/.test(stripStrings(body))) {
+    if (/\bimport\s*\.\s*meta\b/.test(stripStrings(body))) {
       throw new Error(rec.file + ": import.meta cannot be bundled");
     }
     for (const name of declaredExports(rec)) {
@@ -772,6 +773,11 @@ function relativeTo(target, from) {
   let rel = relative(dirname(from), target);
   if (!rel.startsWith(".")) rel = "./" + rel;
   return rel.split("\\").join("/");
+}
+
+/** The optional entry stays outside the shared graph and keeps its URL literals verbatim. */
+export function bundledSplitBrowserEntry(outEntry, outBrowser, manifest) {
+  return renderSplitBrowserEntry(manifest, relativeTo(outBrowser, outEntry));
 }
 
 function shortName(index) {
@@ -922,8 +928,9 @@ export async function bundlePackage({
   indexEntry, browserEntry, loadEntry,
   outShared, outIndex, outBrowser, outLoad,
   alias = {}, externals = new Map(), urls = {}, extraEntries = [],
-  deferNodeAdapters = false,
+  deferNodeAdapters = false, splitBrowser,
 }) {
+  const splitEntryCode = splitBrowser && bundledSplitBrowserEntry(splitBrowser.outEntry, outBrowser, splitBrowser.manifest);
   const modules = loadGraph(browserEntry, { alias, externals: new Set(externals.keys()), root });
   loadGraph(indexEntry, { alias, externals: new Set(externals.keys()), root, modules });
   loadGraph(loadEntry, { alias, externals: new Set(externals.keys()), root, modules });
@@ -1166,6 +1173,10 @@ export async function bundlePackage({
     const { out: chunkCode } = flattenClosure(chunkOrder, chunkOut, exportSpecs);
     flatOuts.push([chunkOut, chunkCode]);
   }
+  if (splitBrowser && [outShared, outIndex, outBrowser, outLoad, ...extraEntries.map(([, out]) => out),
+    ...flatOuts.map(([out]) => out)].some((out) => resolve(out) === resolve(splitBrowser.outEntry))) {
+    throw new Error("Split browser entry output collides with a bundle output");
+  }
   const exported = "export { " + [...needed].map(([name, ref]) =>
     ref + " as " + aliases.get(name)).join(", ") + " };";
   const sharedCode = header.join("\n") + (header.length ? "\n" : "") +
@@ -1188,6 +1199,10 @@ export async function bundlePackage({
       relPathsByOut.get(out) ?? [],
     );
     writeFileSync(out, poolStrings(minified));
+  }
+  if (splitBrowser) {
+    mkdirSync(dirname(splitBrowser.outEntry), { recursive: true });
+    writeFileSync(splitBrowser.outEntry, splitEntryCode);
   }
   return { shared: outShared, modules: ordered.length + nodePrivate.length + lazyChunks.length + extraEntries.length };
 }

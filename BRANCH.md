@@ -1,43 +1,37 @@
-# Feature | Browser Lazy Opt Lot 5b
+# Feature | Browser Lazy Opt Lot 6a
 
-Install verified secondary modules on the fiber's existing Wasm store and handle the private module wait in the host driver. Share the execution wait helper with custom-command serving.
+Stage a candidate browser split entry with literal asset URLs and wire verified split precompilation into browser stores.
 
 ## Scope and guardrails
 
-- Branch `feat/lazy-install-race`, based on `feat/lazy-private-carrier` at `51c55d812d`, in `tmp/lazy-lot5b-install`.
-- Prepare the missing dependency closure before guest entry. Validate imports and dispatch slots, poison on any link-phase failure, and publish readiness after the whole closure links.
-- Keep the public ABI and ordinary non-split execution compatible. Use browser-clean host code and zero new runtime dependencies.
-- Work stays local to this worktree. No commits, pushes, or local builds.
+- Branch `feat/lazy-browser-assets`, based on `feat/lazy-install-race` at `4c42a89dee`, in `tmp/lazy-lot6a-browser`.
+- Stage browser asset maps from audited metadata. The optional bundle entry preserves the literal URLs and the shared chunk rejects `import.meta`.
+- Support primary-only lazy precompilation, full precompilation and synchronous readiness. Each fresh store owns its installer, including after journal recovery.
+- Keep the default browser entry on `kernel.core.wasm` until Lot 0 promotion. Use browser-safe host code and zero new runtime dependencies.
+- Work stays local to this worktree. No commits, pushes or build commands.
 
-## Allowed paths
+## Allowed Paths
 
 - `BRANCH.md`
-- `host/core/race.js`
-- `host/core/install.js`
-- `host/core/driver.js`
-- `host/core/instance.js`
-- `host/core/serve-custom.js`
-- `host/core/abi/binding.js`
+- `host/browser.js`
+- `host/core/facade.js`
+- `host/core/holder.js`
+- `host/core/journal.js`
+- `tools/bundle.mjs`
 - `tools/lazy/stage.mjs`
-- `test/lazy/install.test.mjs`
-- `test/lazy/driver.test.mjs`
-- `test/lazy/protocol.test.mjs`
-- `tmp/REPORT-lazy-lot5b.md` (ignored local report)
+- `tools/lazy/entries.mjs`
+- `test/lazy/precompile.test.mjs`
+- `test/lazy/entries.test.mjs`
+- `tmp/REPORT-lazy-lot6a.md` (ignored local report)
 
-## Forbidden paths
+## Forbidden Paths
 
-Every other path, including `kernel/`, `wit/`, `tools/build.mjs`, `tools/bundle.mjs`, `package.json`, `size-budget.json`, `.github/workflows/`, and `host/browser.js`.
+Every other path, including `kernel/`, `wit/`, `package.json`, `size-budget.json`, `.github/workflows/`, `host/node/` and `test/entries.test.mjs`.
 
-## Conditional paths
+## Conditional Paths
 
 None.
 
-## Installer trust model
-
-JavaScript `WebAssembly.Module` reflection cannot inspect start sections, module-defined memories or tables, or active data segments. Safety relies on `tools/lazy/audit.mjs` checking these binary sections at build time and `verifyAsset` verifying the SHA-256 pins in trusted metadata. A synchronous provider must supply precompiled modules with the same integrity guarantees.
-
-During mutation, the installer enforces the primary-only import allowlist and zero exports. It checks that reserved dispatch slots are empty before instantiation and contain functions afterward, with the table size and other slots preserved. Manifest `assetId` values are unique non-negative safe integers, matching staging and asset verification.
-
 ## Verification
 
-Run `node --test --test-concurrency=2 test/lazy/install.test.mjs test/lazy/driver.test.mjs test/lazy/protocol.test.mjs` only when `free -m` reports more than 8000 MB available. Check that `host/core/` has zero `node:` imports.
+Run `node --test --test-concurrency=2 test/lazy/precompile.test.mjs test/lazy/entries.test.mjs` only when `free -m` reports more than 8000 MB available. Check `host/browser.js` and `host/core/` for Node built-in imports.

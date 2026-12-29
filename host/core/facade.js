@@ -623,6 +623,9 @@ export function createFacade(loader, { browser = false } = {}, network) {
 
     execSync(commandLine, options) {
       const B = STATE.get(this);
+      if (loader.isSplitReady?.() === false) {
+        throw new AsyncCapabilityError("execSync needs all split modules: call `await Bash.precompile()` first");
+      }
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
       const inst = B.holder.attachNow();
       inst?.check();

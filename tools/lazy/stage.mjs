@@ -48,6 +48,22 @@ export function installerManifestOf(config, audit, assetIds) {
   };
 }
 
+/** Build the candidate entry's trusted asset metadata from the audited split output. */
+export function splitBrowserManifestOf(config, audit, { buildId, abiRevision }) {
+  const { groups } = validateGroups(config);
+  const dependencies = new Map([["primary", []], ...groups.map(({ name, dependsOn }) => [name, dependsOn])]);
+  const assetIds = new Map(audit.map(({ name }, index) => [name, index]));
+  if (audit.length !== dependencies.size || assetIds.size !== dependencies.size ||
+      [...dependencies.keys()].some((name) => !assetIds.has(name))) {
+    throw new TypeError("Expected audited primary and one asset per group");
+  }
+  const assets = Object.fromEntries(audit.map(({ name, byteLength, sha256, imports, exports }) => [name, {
+    id: assetIds.get(name), byteLength, sha256, imports, exports, buildId, abiRevision,
+    dependencies: dependencies.get(name).map((key) => assetIds.get(key)),
+  }]));
+  return { assets, installer: installerManifestOf(config, audit, assetIds) };
+}
+
 /** Resolve a staging directory inside the worktree's ignored tmp tree. */
 export function resolveStageDir(directory = "tmp/lazy/pkg") {
   if (typeof directory !== "string" || directory.length === 0) throw new TypeError("staging directory must be a path");
@@ -66,6 +82,12 @@ export function resolveStageDir(directory = "tmp/lazy/pkg") {
     if (!entry.isDirectory()) throw new Error(`invalid staging directory component: ${current}`);
   }
   return target;
+}
+
+/** The candidate browser entry and the asset directory addressed by its relative literals. */
+export function splitEntryPaths(directory) {
+  const stage = resolveStageDir(directory);
+  return { browserEntry: join(stage, "browser-split.js"), assetsDir: join(stage, "split") };
 }
 
 /** Atomically write a JSON manifest as a single file in the staging directory. */
