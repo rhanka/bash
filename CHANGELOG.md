@@ -8,6 +8,28 @@ earlier changes, see the git history.
 
 ## [Unreleased]
 
+## [0.1.0-rc.0] - 2026-12-28
+
+First pre-release candidate for `@sentropic/bash` under the `next` dist-tag (`@sentropic/bash-jco` remains `private`
+at `0.0.0`). Security tests are not completed yet.
+
+### Added
+
+- Browser lazy-loading pilot tooling and verification harnesses (`tools/lazy/`, `tools/size-trials/`,
+  `host/lazy/{assets,verify}.js`; zero shipped byte change on default entrypoints) (#441, #444, #446, #447, #448, #449).
+
+### Changed
+
+- `@sentropic/bash` version set to `0.1.0-rc.0` (`publishConfig.access: "public"`, `publishConfig.tag: "next"`).
+- `README.md` explicitly warns that this is a pre-release and that security tests are not completed yet.
+- `publish-npm.yml` verifies `package/NOTICE` alongside `package/LICENSE` and pins `node-version: 22.22.1` (#443).
+
+### Fixed
+
+- `yq` shares `jq` environment loading for `env` and `$ENV` (DEF-D3, #436).
+- `M4_sed` and `M4_grep` fast paths: `M4_sed` ~3× faster (`0.074×` `just-bash`), `M4_grep` ~2.5× faster (`0.078×`) (#440).
+- `M3bW` arithmetic fast path: ~2.1× faster (`0.159×` `just-bash`), closing the last ratio-cap breach (#442).
+
 ## [0.1.0] - 2026-12-27
 
 First pre-release preparation for `@sentropic/bash` under the `next` dist-tag (`@sentropic/bash-jco` remains `private`
