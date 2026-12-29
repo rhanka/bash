@@ -16,6 +16,7 @@ Validate target panic and size optimization flags against the Rust 1.96.0 Cargo 
   - `BRANCH.md`
   - `tools/size-trials/std.mjs`
   - `test/std-trial.test.mjs`
+  - `test/size-trials-ci.test.mjs`
 - **Allowed local report**
   - `tmp/REPORT-fix-a0-m2.md`
 - **Forbidden Paths**
