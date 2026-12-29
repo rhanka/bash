@@ -2,12 +2,13 @@
 // The loop is a generator so that the asynchronous form (`exec`) and the synchronous form (`execSync`)
 // share one body: the generator yields a promise to await, or a tick to give the event loop a turn.
 import { concat, decodeKernelText, decodeUtf8, latin1FromBytes, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
+import { now as clockNow } from "./clock.js";
 import { AsyncCapabilityError, KernelPoisonedError } from "./errors.js";
 import { serveFetch } from "./serve-fetch.js";
 import { fsState } from "./fs.js";
 import { resolvePath } from "./paths.js";
 import { stringLimit } from "./limits.js";
-import { now } from "./race.js";
+import { SPLIT_LOADER } from "./split-support.js";
 // `ext.js` (`serve-custom`, `fs-batch`, `membrane`) stays off the cold path:
 // extension scopes, custom commands, and the L7b host-call batcher load only
 // when actually used (never for `new Bash()` plus the first `echo` with no
@@ -26,7 +27,7 @@ const FATAL_STDERR = "bash: internal error: sandbox instance failed\n";
 /** Internal filesystem limit reported by mounted filesystems and the batch bridge. */
 export class FsLimit extends RangeError {}
 
-export { now };
+export const now = clockNow;
 
 /** Driver-private tag for a mount entry backed by a kernel `InMemoryFs` volume (L7c D27). */
 const KERNEL_VOLUME = Symbol("kernel-volume");
@@ -82,11 +83,9 @@ export function cancelledResult(B, reason, { env: overlay, meter }) {
 export async function runAsync(gen) {
   let r = gen.next();
   while (!r.done) {
-    const y = r.value;
     try {
-      const { promise } = y;
-      const v = promise ? await promise : await new Promise((res) => setTimeout(res, 0));
-      r = gen.next(v);
+      const { promise } = r.value;
+      r = gen.next(await (promise || new Promise((res) => setTimeout(res, 0))));
     } catch (e) {
       r = gen.throw(e);
     }
@@ -98,7 +97,7 @@ export async function runAsync(gen) {
 export function runSync(gen) {
   let r = gen.next();
   while (!r.done) {
-    if (r.value.sync) {
+    if (SPLIT_LOADER && r.value.sync) {
       let value;
       try {
         value = r.value.sync();
@@ -166,7 +165,7 @@ export function* execLoop(B, script, o) {
     signal: o.signal,
     meter: o.meter,
     authorizedReads,
-    deadline: o.deadline ?? now() + L.maxExecutionTimeMs,
+    deadline: o.deadline ?? clockNow() + L.maxExecutionTimeMs,
   };
   const engine = inst.engine;
   try {
@@ -227,20 +226,20 @@ export function* execLoop(B, script, o) {
       pos = end;
     } while (pos < stdin.length);
 
-    let lastYield = now();
+    let lastYield = clockNow();
     let step = inst.call(() => x.fiber.run(FUEL));
     for (;;) {
       if (step.tag === "done") return finish(x, step.val);
       drain(x);
       let reason = cancelReason(x);
       if (reason) return finish(x, cancel(x, reason));
-      if (now() - lastYield >= YIELD_MS) {
+      if (clockNow() - lastYield >= YIELD_MS) {
         yield { tick: true };
-        lastYield = now();
+        lastYield = clockNow();
         reason = cancelReason(x);
         if (reason) return finish(x, cancel(x, reason));
       }
-      if (step.tag === "load-module") {
+      if (SPLIT_LOADER && step.tag === "load-module") {
         x.fsReadSnapshot = undefined;
         const installer = inst.installer;
         if (!installer) {
@@ -290,7 +289,7 @@ export function* execLoop(B, script, o) {
 
 export function cancelReason(x) {
   if (x.signal?.aborted) return "aborted";
-  if (x.deadline !== undefined && now() >= x.deadline) return "deadline";
+  if (x.deadline !== undefined && clockNow() >= x.deadline) return "deadline";
 }
 
 function cancel(x, reason) {
@@ -454,7 +453,7 @@ function* serve(x, pc) {
   const req = pc.req;
   if (req.tag !== "fs-batch" && req.tag !== "trace-clock") x.fsReadSnapshot = undefined;
   if (req.tag === "trace-clock") {
-    const ns = B.hooks?.traceClockNs ? BigInt(B.hooks.traceClockNs()) : BigInt(Math.round(now() * 1e6));
+    const ns = B.hooks?.traceClockNs ? BigInt(B.hooks.traceClockNs()) : BigInt(Math.round(clockNow() * 1e6));
     return { outcome: { tag: "clock", val: { wallMs: 0n, monotonicNs: ns } } };
   }
   B.hooks?.onHostCall?.(req);

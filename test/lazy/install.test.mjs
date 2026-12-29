@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { linkEngine } from "../../host/core/abi/split-binding.js";
 import { KernelPoisonedError } from "../../host/core/errors.js";
 import { createModuleInstaller } from "../../host/core/install.js";
-import { now, raceExec } from "../../host/core/race.js";
+import { now } from "../../host/core/clock.js";
+import { raceExec } from "../../host/core/race.js";
 import { createAssetResolver } from "../../host/lazy/assets.js";
 import { installerManifestOf } from "../../tools/lazy/stage.mjs";
 
@@ -90,13 +91,13 @@ test("race priority is poison, then abort, then deadline, then delivery", async 
   const inst = owner();
   const abort = new AbortController();
   const promise = Promise.resolve(42);
-  assert.deepEqual(await raceExec(promise, { inst }), { kind: "ok", value: 42 });
-  assert.deepEqual(await raceExec(promise, { inst, deadline: now() - 1 }), { kind: "deadline" });
+  assert.deepEqual(await raceExec({ inst }, promise), { kind: "ok", value: 42 });
+  assert.deepEqual(await raceExec({ inst, deadline: now() - 1 }, promise), { kind: "deadline" });
   abort.abort();
   const options = { inst, signal: abort.signal, deadline: now() - 1 };
-  assert.deepEqual(await raceExec(promise, options), { kind: "abort" });
+  assert.deepEqual(await raceExec(options, promise), { kind: "abort" });
   inst.poison();
-  assert.deepEqual(await raceExec(promise, options), { kind: "poison" });
+  assert.deepEqual(await raceExec(options, promise), { kind: "poison" });
 });
 
 test("race detaches listeners and timers and observes a rejection after cancellation", async (t) => {
@@ -107,8 +108,10 @@ test("race detaches listeners and timers and observes a rejection after cancella
   const set = t.mock.method(globalThis, "setTimeout");
   const clear = t.mock.method(globalThis, "clearTimeout");
   const { promise, reject } = Promise.withResolvers();
-  const result = raceExec(promise, { inst, signal: abort.signal, timeoutMs: 5000 });
+  const result = raceExec({ inst, signal: abort.signal, deadline: now() + 5000 }, promise);
   assert.equal(inst.waiters.size, 1);
+  abort.signal.dispatchEvent(new Event("abort"));
+  await Promise.resolve();
   abort.abort();
   inst.poison();
   assert.deepEqual(await result, { kind: "poison" });
@@ -117,7 +120,7 @@ test("race detaches listeners and timers and observes a rejection after cancella
   assert.equal(inst.waiters.size, 0);
   reject(new Error("late"));
   await new Promise((resolve) => setImmediate(resolve));
-  await raceExec(Promise.resolve(), { inst: owner(), timeoutMs: 5000 });
+  await raceExec({ inst: owner(), deadline: now() + 5000 }, Promise.resolve());
   assert.equal(clear.mock.calls[1].arguments[0], set.mock.calls[1].result);
 });
 
