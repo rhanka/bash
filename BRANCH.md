@@ -1,43 +1,25 @@
-# Feature: Park resolved launches before fd setup
+# Fix BC2 alias coverage dispatch targeting
 
 ## Objective
 
-Implement Browser Lazy Opt Lot 4a. The AST VM parks resolved jq and yq launches before command I/O until their readiness bits are installed.
+Resolve Track bug `01MB0ZDHKES3W0EBBZYMZ46RCX`. Record the coverage reorder endpoint when the alias's target command dispatches, including when the target expands into another alias.
 
-## Scope / Guardrails
+## Scope and guardrails
 
-- Branch `feat/lazy-park-launch`, based on `53127f4688`, in worktree `tmp/lazy-lot4a-park`.
-- Keep `split-loader` opt-in. Use the fixed jq and yq pilot masks. Leave the private JS carrier to Lot 4b.
-- Local validation is static only because the checkout volume is below the 50 GB free-space floor. GitHub CI owns the default and split-loader Rust build and test gates.
-- Zero Python and runtime dependencies. All new text is in English. No commits or pushes for this implementation.
+- Branch `fix/bc2-alias-dispatch-target-key` in `tmp/fix-bc2-alias-target`, based on `fix/bc2-coverage-yield` at `092a164386`.
+- The shipped build has BC2 disabled. Expected shipped size delta is `0/0/0` bytes (total gzip, total Brotli, cold gzip).
+- Local verification is static. Zero local Cargo or Wasm builds, zero Python, and zero new runtime dependencies.
+- Leave changes uncommitted in the worktree for cross-family review.
 
-## Branch Scope Boundaries (MANDATORY)
+## Branch scope boundaries
 
-- **Allowed Paths (implementation scope)**
+- **Allowed Paths**
   - `BRANCH.md`
-  - `kernel/Cargo.toml`
-  - `kernel/build.rs`
-  - `kernel/src/fiber.rs`
-  - `kernel/src/fiber/vm.rs`
-  - `kernel/src/fiber/fd_sched.rs`
-  - `kernel/src/fiber/dispatch_tests.rs`
-  - `kernel/src/fiber/nested_tests.rs`
-  - `kernel/src/glue/adapt.rs`
-- **Allowed local report**
-  - `tmp/REPORT-lazy-lot4a.md`
-- **Forbidden Paths**
-  - All other paths, including public WIT, generated bindings, host JS, and CI workflows.
+  - `kernel/src/fiber/bc2/alias_err.rs`
+  - `tmp/REPORT-fix-bc2-alias-target.md` (ignored local report)
 - **Conditional Paths**
-  - None.
-
-## Feedback Loop
-
-- The experimental `bc2` interpreter owns a separate host protocol outside Lot 4a. The build script rejects combining it with `split-loader`.
-
-## Plan / Todo (lot-based)
-
-- [x] Confirm branch, base, allowed paths, and resource limits.
-- [x] Add readiness masks and park resolved launches before command I/O.
-- [x] Validate module replies, resume through the VM, and trap at the public adapter.
-- [x] Add feature-gated dispatch and nested tests and complete the static review.
-- [ ] Verify default and split-loader builds and tests in GitHub CI.
+  - `kernel/src/fiber/bc2/alias.rs` for the shared target key and parent chain matching.
+  - `kernel/src/fiber/bc2/dispatch.rs` to pass the dispatch key.
+  - `kernel/src/fiber/bc2/alias_tests.rs` or `kernel/src/fiber/bc2/tests.rs` for a targeted regression test.
+- **Forbidden Paths**
+  - All other paths, including workflow files and default-build source.

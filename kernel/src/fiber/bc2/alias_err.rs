@@ -1,7 +1,8 @@
 //! Alias compile-error containment, frame restore/unwind and coverage dispatch mark (SZ-BC2 S7b).
 use super::*;
+use super::alias::ALIAS_TAIL_KEY;
 use super::alias_unit::{AliasFrame, KeptUnit};
-use super::code::Emitter;
+use super::code::{Emitter, JUMP, MARK, M_CHECK, M_C_POP, M_PIPE_END, M_PIPE_ONE, M_SAFE, M_STAGE_END, M_STMT, NOT};
 use super::compile::{End, Front};
 impl Fiber {
     /// Checks if an active alias chunk hit a syntax/lexer error during `prepare_chunk`.
@@ -109,21 +110,59 @@ impl Fiber {
         core::mem::take(&mut top.skip_sc)
     }
 
+    /// Identifies the invocation immediately before the alias unit's epilogue.
+    pub(super) fn bc_alias_dispatch_key(&self, next: u32) -> Option<u32> {
+        let bc = &self.vm.bc;
+        if !self.shell.coverage || !bc.run.calls.is_empty() || bc.run.parent.is_some() { return None; }
+        let top = bc.aliases.last()?;
+        if !top.target_last || (top.single && top.disp_done) { return None; }
+        let chunk = bc.chunk.as_deref()?;
+        let end = chunk.at(next).ok()?;
+        let mut tail = match (end.op, end.a) {
+            (MARK, M_PIPE_ONE) => chunk.at(end.next).ok()?,
+            (MARK, M_STAGE_END) => {
+                // `finish_stage` jumps over the stage-entry code. Only the
+                // last stage's jump lands directly on the pipeline end.
+                let skip = chunk.at(end.next).ok()?;
+                if skip.op != JUMP || skip.a <= skip.next { return None; }
+                let end = chunk.at(skip.a).ok()?;
+                if (end.op, end.a) != (MARK, M_PIPE_END) { return None; }
+                chunk.at(end.next).ok()?
+            }
+            _ => return None,
+        };
+        if tail.op == NOT {
+            // `end_pipe` jumps over condition entry to the condition exit mark.
+            let skip = chunk.at(tail.next).ok()?;
+            if skip.op != JUMP || skip.a <= skip.next { return None; }
+            let pop = chunk.at(skip.a).ok()?;
+            if (pop.op, pop.a) != (MARK, M_C_POP) { return None; }
+            tail = chunk.at(pop.next).ok()?;
+        }
+        if tail.op == JUMP {
+            // The last command of an AND/OR list skips the short-circuit mark.
+            let safe = chunk.at(tail.next).ok()?;
+            if (safe.op, safe.a, safe.next) != (MARK, M_SAFE, tail.a) { return None; }
+            tail = chunk.at(tail.a).ok()?;
+        }
+        if (tail.op, tail.a) != (MARK, M_CHECK) { return None; }
+        let stmt = chunk.at(tail.next).ok()?;
+        if (stmt.op, stmt.a) != (MARK, M_STMT) { return None; }
+        let ret = chunk.at(stmt.next).ok()?;
+        ((ret.op, ret.a) == (RETURN, EXIT)).then_some(ALIAS_TAIL_KEY)
+    }
+
     /// Records the coverage dispatch endpoint for pending alias reorder records.
-    pub(super) fn bc_alias_mark_dispatch(&mut self) {
-        if !self.shell.coverage { return; }
-        if !self.vm.bc.run.calls.is_empty() || self.vm.bc.run.parent.is_some() { return; }
-        let Some(top) = self.vm.bc.aliases.last_mut() else { return; };
-        if !top.single && !top.target_last { return; }
-        if top.single && top.disp_done { return; }
-        top.disp_done = true;
+    pub(super) fn bc_alias_mark_dispatch(&mut self, key: Option<u32>) {
+        let (Some(key), Some(top)) = (key, self.vm.bc.aliases.last_mut()) else { return; };
         let prog = top.cov_prog;
         let at = self.coverage.len();
         let stack = self.vm.alias_cov_stack.as_mut_slice();
         let mut idx = stack.len();
         while idx > 0 {
             idx -= 1;
-            if stack[idx].prog == prog && (stack[idx].dispatch_at == 0 || !top.single) {
+            if stack[idx].prog == prog && stack[idx].target_key == key && stack[idx].dispatch_at == 0 {
+                top.disp_done = true;
                 stack[idx].dispatch_at = at;
                 while idx > 0 {
                     idx -= 1;
