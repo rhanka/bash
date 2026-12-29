@@ -1,0 +1,88 @@
+name: Size trials
+
+on:
+  workflow_dispatch:
+    inputs:
+      trial:
+        description: Size trial to run
+        type: choice
+        options: [all, a0, c1]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  trial-a0:
+    if: inputs.trial == 'all' || inputs.trial == 'a0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.22.1
+          package-manager-cache: false
+      - uses: ./.github/actions/rust
+      - uses: ./.github/actions/tools
+      - name: Prepare locked Rust source dependencies
+        shell: bash
+        run: |
+          rustup component add rust-src --toolchain 1.96.0
+          SYSROOT="$(rustc +1.96.0 --print sysroot)"
+          if [[ ! -f "$SYSROOT/lib/rustlib/src/rust/library/Cargo.lock" ]]; then
+            echo "::error::Missing rust-src library Cargo.lock for Rust 1.96.0 under $SYSROOT. A0 requires a locked dependency cache for offline measurement."
+            exit 1
+          fi
+          cargo +1.96.0 fetch --manifest-path "$SYSROOT/lib/rustlib/src/rust/library/Cargo.toml" --locked --target wasm32-wasip2
+      - name: Measure A0
+        run: node tools/size-trials/ci-run.mjs --trial=a0 --out=tmp/size-trials-out/a0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: size-trial-a0
+          path: |
+            tmp/size-trials-out/a0/*.json
+            tmp/size-trials-out/a0/*.md
+            tmp/size-trials-out/a0/*.log
+          retention-days: 14
+
+  trial-c1:
+    if: inputs.trial == 'all' || inputs.trial == 'c1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.22.1
+          package-manager-cache: false
+      - uses: ./.github/actions/rust
+      - uses: ./.github/actions/tools
+      - name: Check Node WebAssembly feature support
+        shell: bash
+        run: |
+          node tools/size-trials/features.mjs --probe | node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const probe = JSON.parse(readFileSync(0, "utf8"));
+            assert.equal(probe.invalid, false, "invalid");
+            for (const feature of ["tail-call", "extended-const", "both"]) {
+              assert.equal(probe[feature], true, feature);
+            }
+          '
+      - name: Measure C1
+        run: node tools/size-trials/ci-run.mjs --trial=c1 --out=tmp/size-trials-out/c1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: size-trial-c1
+          path: |
+            tmp/size-trials-out/c1/*.json
+            tmp/size-trials-out/c1/*.md
+            tmp/size-trials-out/c1/*.log
+          retention-days: 14
