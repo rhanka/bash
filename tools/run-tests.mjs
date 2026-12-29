@@ -37,8 +37,8 @@ export function runTests(root = repoRoot, suite, shard) {
     return 1;
   }
   // After the build checks, the two shards and parity share four CPUs.
-  // Use one worker per suite in CI and Node's default locally.
-  const args = suite ? ["--test-concurrency=1"] : [];
+  // Use one worker per suite in CI and cap local runs at two workers (RAM safety rule).
+  const args = suite ? ["--test-concurrency=1"] : ["--test-concurrency=2"];
   console.log("run-tests:", suite ?? "all", shard ?? "", files.length, "files", ...args);
   return spawnSync("node", ["--test", ...args, ...files], { cwd: root, stdio: "inherit" }).status ?? 1;
 }
