@@ -352,7 +352,7 @@ test("workflow runs only on manual dispatch and uses the pinned read-only jobs",
   assert.ok(a0Prep.includes('SYSROOT="$(rustc +1.96.0 --print sysroot)"'));
   assert.ok(a0Prep.includes('! -f "$SYSROOT/lib/rustlib/src/rust/library/Cargo.lock"'));
   assert.match(a0Prep, /::error::Missing rust-src library Cargo\.lock[^\n]*\n\s+exit 1/);
-  assert.ok(a0Prep.includes('cargo +1.96.0 fetch --manifest-path "$SYSROOT/lib/rustlib/src/rust/library/Cargo.toml" --locked --target wasm32-wasip2'));
+  assert.ok(a0Prep.includes('RUSTC_BOOTSTRAP=1 cargo +1.96.0 fetch --manifest-path "$SYSROOT/lib/rustlib/src/rust/library/Cargo.toml" --locked --target wasm32-wasip2'));
   assert.match(jobs[1], /node tools\/size-trials\/features\.mjs --probe \| node/);
   assert.ok(jobs[1].indexOf("features.mjs --probe") < jobs[1].indexOf("- name: Measure C1"));
   assert.match(jobs[1], /assert\.equal\(probe\.invalid, false,/);
