@@ -20,7 +20,8 @@ export function assertNotBareSplitPrimary(module) {
 
 async function compileFrom(source) {
   if (source instanceof WebAssembly.Module) return source;
-  if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return WebAssembly.compile(source);
+  if (source instanceof ArrayBuffer) return WebAssembly.compile(source);
+  if (ArrayBuffer.isView(source)) return WebAssembly.compile(new Uint8Array(source.buffer, source.byteOffset, source.byteLength));
   const r = await (source === undefined ? fetch(DEFAULT_URL) : source instanceof URL || typeof source === "string" ? fetch(source) : source);
   const mime = r.headers?.get("Content-Type");
   if (mime === "application/wasm" && typeof WebAssembly.compileStreaming === "function") return WebAssembly.compileStreaming(r);
