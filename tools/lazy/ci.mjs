@@ -58,7 +58,14 @@ switch (args.length === 1 ? args[0] : undefined) {
     process.exitCode = result.status ?? 1;
     break;
   }
+  case "--mode=features-fixture": {
+    const result = spawnSync(process.execPath, ["--test", "test/lazy/features.test.mjs"],
+      { cwd: repoRoot, stdio: "inherit" });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+    break;
+  }
   default:
-    console.error("Usage: node tools/lazy/ci.mjs --mode=pilot-smoke|--mode=split-fixture|--mode=std-fixture");
+    console.error("Usage: node tools/lazy/ci.mjs --mode=pilot-smoke|--mode=split-fixture|--mode=std-fixture|--mode=features-fixture");
     process.exitCode = 1;
 }
