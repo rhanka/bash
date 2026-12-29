@@ -175,12 +175,21 @@ function bulkInstruction(reader, module, offset) {
     case 10: memoryIndex(reader, module); memoryIndex(reader, module); break;
     case 11: memoryIndex(reader, module); break;
     case 12:
+      module.tableWrites = true;
       reader.index(module.elements.length, "element segment");
       reader.index(module.tables.length, "table");
       break;
     case 13: reader.index(module.elements.length, "element segment"); break;
-    case 14: reader.index(module.tables.length, "table"); reader.index(module.tables.length, "table"); break;
-    case 15: case 16: case 17: reader.index(module.tables.length, "table"); break;
+    case 14:
+      module.tableWrites = true;
+      reader.index(module.tables.length, "table");
+      reader.index(module.tables.length, "table");
+      break;
+    case 15: case 17:
+      module.tableWrites = true;
+      reader.index(module.tables.length, "table");
+      break;
+    case 16: reader.index(module.tables.length, "table"); break;
     default: reader.fail(`unsupported opcode 0xfc:${subopcode}`, offset);
   }
 }
@@ -257,7 +266,11 @@ function codeBody(reader, module, func) {
         if (!module.globals[index].mutable) reader.fail("global.set requires mutable global", offset);
         break;
       }
-      case 0x25: case 0x26: reader.index(module.tables.length, "table"); break;
+      case 0x26:
+        module.tableWrites = true;
+        reader.index(module.tables.length, "table");
+        break;
+      case 0x25: reader.index(module.tables.length, "table"); break;
       case 0x3f: case 0x40: memoryIndex(reader, module); break;
       case 0x41: case 0x42: case 0x43: case 0x44: numericConstant(reader, opcode); break;
       case 0xd0: heapType(reader); break;

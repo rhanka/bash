@@ -15,7 +15,7 @@ function assetOf(path, file) {
     throw new TypeError("Expected an absolute HTTP asset path");
   }
   const { body, contentType = "application/wasm", cacheControl = "no-store", fault = null,
-    stallMs = 30_000, holdHeaders = false, holdBody = false } = file;
+    contentEncoding, stallMs = 30_000, holdHeaders = false, holdBody = false } = file;
   if (!(body instanceof Uint8Array) || !FAULTS.has(fault) ||
       !Number.isInteger(stallMs) || stallMs < 0 || stallMs > 2_147_483_647 ||
       typeof holdHeaders !== "boolean" || typeof holdBody !== "boolean" ||
@@ -24,6 +24,9 @@ function assetOf(path, file) {
   }
   validateHeaderValue("Content-Type", contentType);
   validateHeaderValue("Cache-Control", cacheControl);
+  if (contentEncoding !== undefined && !["gzip", "br"].includes(contentEncoding)) {
+    throw new TypeError("Invalid asset encoding");
+  }
   if (body.length === 0 && (fault === "truncated" || fault === "corrupt")) {
     throw new TypeError(`Fault requires a nonempty asset for ${path}`);
   }
@@ -31,7 +34,7 @@ function assetOf(path, file) {
   const bodyBarrier = new AbortController();
   if (!holdHeaders) headers.abort();
   if (!holdBody) bodyBarrier.abort();
-  return { body: Buffer.from(body), contentType, cacheControl, fault, stallMs, headers, bodyBarrier };
+  return { body: Buffer.from(body), contentType, cacheControl, contentEncoding, fault, stallMs, headers, bodyBarrier };
 }
 
 async function awaitRelease(barrier, signal) {
@@ -114,6 +117,7 @@ export async function createPilotServer({ files, profile = "none", port = 0 }) {
         "Cache-Control": status === 200 ? asset.cacheControl : "no-store",
         "Content-Length": contentLength,
         Vary: "Accept-Encoding",
+        ...(status === 200 && asset.contentEncoding ? { "Content-Encoding": asset.contentEncoding } : {}),
       });
       response.flushHeaders();
       entry.status = status;

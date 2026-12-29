@@ -1,11 +1,11 @@
-const BUDGETS = {
+export const BUDGETS = {
   installedRepeat: { jq: 3, yq: 3 },
   compiledFreshStore: { jq: 5, yq: 5 },
   warmHttpNewRealm: { jq: 20, yq: 25 },
   cold4g: { jq: 250, yq: 330 },
 };
-const RUN_COUNT = 3;
-const SAMPLE_COUNT = 30;
+export const RUN_COUNT = 3;
+export const SAMPLE_COUNT = 30;
 
 /** Seed selects the first arm. Alternate it on every subsequent pair. */
 export function pairOrder(count, seed) {
@@ -101,6 +101,7 @@ function checkValue(sizes, label, failures) {
 export function evaluatePilotGate(evidence) {
   const failures = [];
   const summary = { runs: [] };
+  if (evidence?.error) failures.push(`Pilot collection failed: ${evidence.error}`);
   for (const key of ["browserVersion", "buildSha"]) {
     const value = evidence?.[key];
     if (typeof value !== "string" || !value.trim()) failures.push(`Missing ${key}`);
@@ -117,6 +118,7 @@ export function evaluatePilotGate(evidence) {
     for (const [index, run] of runs.entries()) {
       const label = `Run ${index + 1}`;
       const failureCount = failures.length;
+      if (run?.error) failures.push(`${label} collection failed: ${run.error}`);
       for (const key of ["skippedWorkers", "timeouts", "nonzeroSubprocesses"]) {
         if (run?.[key] !== 0) failures.push(`${label} requires zero ${key}`);
       }
@@ -132,7 +134,9 @@ export function evaluatePilotGate(evidence) {
         }
       }
       const value = checkValue(run?.sizes, label, failures);
-      summary.runs.push({ pass: failures.length === failureCount, cohorts, value });
+      const sizes = Object.fromEntries(Object.keys(value).map((encoding) =>
+        [encoding, { control: run.sizes.control[encoding], pilot: run.sizes.pilot[encoding] }]));
+      summary.runs.push({ pass: failures.length === failureCount, cohorts, value, sizes });
     }
   }
   return { pass: failures.length === 0, failures, summary };

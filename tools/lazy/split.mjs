@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { components, pins, toolBin, toolDir, toolProblem, toolsDir, verifiedSplitBin } from "../lib.mjs";
+import { readCoreSections } from "../wasm-sections.mjs";
 import { auditSplit } from "./audit.mjs";
 import { formatGroups } from "./graph.mjs";
 import { resolveStageDir } from "./stage.mjs";
@@ -66,7 +67,7 @@ function readMap(file) {
 
 /** Run the verified splitter on the named control in a new child of the pilot stage. */
 export function splitModules({ namedWasm, groups, allowedImports, stageDirectory, toolDirectory = toolsDir(),
-  requireWasmTools = false, runner = spawnSync }) {
+  requireWasmTools = false, descriptiveExports = false, runner = spawnSync }) {
   const manifest = formatGroups(groups);
   if (!(namedWasm instanceof Uint8Array)) throw new TypeError("expected named Wasm bytes");
   const families = manifest.trimEnd().split("\n\n").map((section) => section.split("\n", 1)[0]);
@@ -87,6 +88,7 @@ export function splitModules({ namedWasm, groups, allowedImports, stageDirectory
     writeFileSync(groupFile, manifest, { flag: "wx" });
     runChecked(runner, executable, [
       input, "--multi-split", "--manifest", groupFile, "--out-prefix", stage + sep, "--output", primaryFile,
+      ...(descriptiveExports ? ["-g", "--export-prefix", "lazy_"] : []),
       "--no-placeholders", "--placeholdermap", "--symbolmap", ...flags,
     ], stage, "wasm-split");
     resolveStageDir(stage);
@@ -96,9 +98,17 @@ export function splitModules({ namedWasm, groups, allowedImports, stageDirectory
       if (!expected.delete(filename)) throw new Error(`unexpected splitter output: ${filename}`);
     }
     if (expected.size) throw new Error(`skipped splitter outputs: ${[...expected].join(", ")}`);
-    const modules = moduleFiles.map((file) => ({
-      bytes: readOutput(file), symbols: readMap(`${file}.symbols`),
-    }));
+    const modules = moduleFiles.map((file) => {
+      let bytes = readOutput(file);
+      if (descriptiveExports) {
+        // v132 uses -g to select descriptive interface names. Do not ship debug names.
+        const { header, sections } = readCoreSections(bytes);
+        bytes = Buffer.concat([header, ...sections.filter(({ customName }) => customName !== "name")
+          .map(({ bytes: section }) => section)]);
+        writeFileSync(file, bytes);
+      }
+      return { bytes, symbols: readMap(`${file}.symbols`) };
+    });
     if (validator) {
       for (const file of moduleFiles) {
         runChecked(runner, validator, ["validate", "--features", features, file], stage, `wasm-tools validate ${file}`);

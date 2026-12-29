@@ -6,8 +6,12 @@ on:
       job:
         description: Lazy workflow job to run
         type: choice
-        options: [pilot-smoke, split-loader, all, bc2-probe]
+        options: [pilot-smoke, split-loader, all, bc2-probe, pilot-browser]
         default: pilot-smoke
+      seed:
+        description: Initial pair-order seed for pilot-browser
+        type: string
+        default: '0'
 
 permissions:
   contents: read
@@ -46,6 +50,87 @@ jobs:
         with:
           path: tmp/lazy-tools
           key: ${{ steps.tools.outputs.cache-primary-key }}
+
+  pilot-browser:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'pilot-browser'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SENTROPIC_TOOLS_DIR: ${{ github.workspace }}/tmp/lazy-tools
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/tmp/lazy-pilot-deps/browsers
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      PILOT_BASE_SHA: 9bf26a8baea2dd386bcaedfe96a05fe7c062679b
+      PILOT_SEED: ${{ inputs.seed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Initialize the evidence artifact and CI scratch paths
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p tmp/lazy-pilot-ci/scratch tmp/lazy-pilot-deps
+          printf '{"engine":"chromium","buildSha":"%s","instrumentationAbsent":false,"defaultReleaseUnchanged":false,"runs":[]}\n' "$GITHUB_SHA" > tmp/lazy-pilot-ci/evidence.json
+          echo "TMPDIR=$GITHUB_WORKSPACE/tmp/lazy-pilot-ci/scratch" >> "$GITHUB_ENV"
+          echo "npm_config_cache=$GITHUB_WORKSPACE/tmp/lazy-pilot-deps/npm-cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.22.1
+          package-manager-cache: false
+      - name: Lint pilot sources and check branch scope
+        env:
+          BASE_SHA: ${{ env.PILOT_BASE_SHA }}
+        run: |
+          for file in tools/lazy/*.mjs tools/lazy/vite/*.js; do node --check "$file"; done
+          node tools/ci-scope.mjs
+      - name: Run browser-free pilot units
+        run: node tools/lazy/ci.mjs --mode=pilot-browser-unit
+      - uses: ./.github/actions/rust
+      - name: Fetch locked Cargo dependencies
+        run: cargo fetch --locked
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: browser-tools
+        with:
+          path: tmp/lazy-tools
+          key: lazy-pilot-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/pins.json', 'tools/lib.mjs', 'tools/fetch-tools.mjs') }}
+      - name: Acquire the pinned tools and splitter on a cache miss
+        if: steps.browser-tools.outputs.cache-hit != 'true'
+        run: node tools/fetch-tools.mjs --skip-npm --with-wasm-split
+      - name: Verify the splitter offline and install pinned build tools
+        run: |
+          node tools/fetch-tools.mjs --skip-npm --with-wasm-split --offline
+          node tools/fetch-tools.mjs --with-wasm-split
+          node tools/lazy/smoke.mjs
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.browser-tools.outputs.cache-hit != 'true'
+        with:
+          path: tmp/lazy-tools
+          key: ${{ steps.browser-tools.outputs.cache-primary-key }}
+      - name: Install pinned Vite and Playwright Chromium in scratch
+        working-directory: tmp/lazy-pilot-deps
+        run: |
+          npm --prefix "$PWD" install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund vite@6.4.1 playwright@1.58.2
+          node node_modules/playwright/cli.js install --only-shell chromium
+      - name: Stage the fixed base and dispatch revision
+        shell: bash
+        run: |
+          git merge-base --is-ancestor "$PILOT_BASE_SHA" HEAD
+          mkdir -p tmp/lazy-pilot-ci/base tmp/lazy-pilot-ci/current
+          git archive "$PILOT_BASE_SHA" | tar -x -C tmp/lazy-pilot-ci/base
+          git archive HEAD | tar -x -C tmp/lazy-pilot-ci/current
+      - name: Build the two packages and measure paired Chromium samples
+        run: node tools/lazy/pilot-ci.mjs
+      - name: Print timing and size summaries and enforce the gate
+        if: always()
+        run: node tools/lazy/pilot.mjs --profile jq-yq --gate --evidence tmp/lazy-pilot-ci/evidence.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: jq-yq-browser-evidence
+          path: tmp/lazy-pilot-ci/evidence.json
+          if-no-files-found: error
 
   split-loader-check:
     if: inputs.job == 'split-loader' || inputs.job == 'all'

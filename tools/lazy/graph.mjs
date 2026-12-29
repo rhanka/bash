@@ -14,10 +14,12 @@ function dependencyMasks(config) {
   return masks;
 }
 
-function buildEdges(module) {
+function buildEdges(module, guardedSlots) {
   const edges = module.functions.map(() => []);
   const compatible = new Map();
+  const tableTargets = guardedSlots && new Set(module.elements.flatMap(({ refs }) => refs.map(({ target }) => target)));
   for (const [index, func] of module.functions.entries()) {
+    if (tableTargets && (!tableTargets.has(index) || guardedSlots.has(index))) continue;
     const { signature } = module.types[func.typeIndex];
     if (!compatible.has(signature)) compatible.set(signature, []);
     compatible.get(signature).push({ target: index });
@@ -43,7 +45,7 @@ function buildEdges(module) {
   return { edges, dispatch };
 }
 
-function rootsOf(module, dispatch, edges) {
+function rootsOf(module, dispatch, edges, guardedSlots) {
   const roots = new Map();
   const add = (index, kind, details) => {
     if (!roots.has(index)) roots.set(index, { kind, ...details });
@@ -54,7 +56,9 @@ function rootsOf(module, dispatch, edges) {
   if (module.start !== undefined) add(module.start, "start");
   for (let index = 0; index < module.functionImports; index++) add(index, "import");
   for (const { refs } of module.elements) {
-    for (const ref of refs) add(ref.target, "element", { offset: ref.offset });
+    for (const ref of refs) {
+      if (!guardedSlots?.has(ref.target)) add(ref.target, "element", { offset: ref.offset });
+    }
   }
   for (const table of module.tables) {
     for (const ref of table.refs ?? []) add(ref.target, "table initializer", { offset: ref.offset });
@@ -144,13 +148,14 @@ function guardedEntries(config, verified, module, explicit) {
   return byFamily;
 }
 
-function trace(edges, entries) {
+function trace(edges, entries, stopAt) {
   const parent = new Int32Array(edges.length).fill(-2);
   const offsets = [];
   const queue = [...entries];
   for (const index of queue) parent[index] = -1;
   for (let next = 0; next < queue.length; next++) {
     const index = queue[next];
+    if (stopAt?.has(index)) continue;
     for (const { target, offset } of edges[index]) {
       if (parent[target] !== -2) continue;
       parent[target] = index;
@@ -184,12 +189,29 @@ function witness(source, edge, traces, family, eagerTrace, labels) {
  * The analysis retains every observed incoming edge to that entry, including
  * exports, table membership and calls through primary code.
  */
-export function computeClosures(bytes, { config = loadGroups(), names = {}, verifiedLaunches = [] } = {}) {
+export function computeClosures(bytes, { config = loadGroups(), names = {}, verifiedLaunches = [],
+  guardedRegistry = false } = {}) {
   config = validateGroups(config);
   const module = decodeWasm(bytes);
-  const { edges, dispatch } = buildEdges(module);
+  // The split-loader kernel guards dispatch to the attested registry entries and
+  // the frame methods they create. Keep direct calls, ref.func, exports and start
+  // as independent eager witnesses.
+  let guardedSlots;
+  if (guardedRegistry) {
+    if (module.tables.length !== 1 || module.tables[0].imported || module.tables[0].refs?.length ||
+        module.tableWrites || module.exports.some(({ kind }) => kind === 1)) {
+      throw new Error("Guarded registry requires one private, statically initialized table");
+    }
+    const active = new Set(module.elements.filter(({ tableIndex }) => tableIndex === 0)
+      .flatMap(({ refs }) => refs.map(({ target }) => target)));
+    guardedSlots = new Set(verifiedLaunches.map(({ index }) => index));
+    if ([...guardedSlots].some((index) => !active.has(index))) {
+      throw new Error("Attested registry entry is absent from the static table");
+    }
+  }
+  const { edges, dispatch } = buildEdges(module, guardedSlots);
   const masks = dependencyMasks(config);
-  const roots = rootsOf(module, dispatch, edges);
+  const roots = rootsOf(module, dispatch, edges, guardedSlots);
   const labels = module.functions.map(({ imported }, index) =>
     imported ? `import[${index}]` : `f${index - module.functionImports}`);
   const explicit = module.functions.map(({ imported }, index) => {
@@ -204,7 +226,7 @@ export function computeClosures(bytes, { config = loadGroups(), names = {}, veri
   const firstFamily = [];
   const shared = new Set();
   for (const [family, seeds] of entries) {
-    const route = trace(edges, seeds);
+    const route = trace(edges, seeds, guardedSlots && roots);
     traces.set(family, route);
     for (const index of route.reached) {
       if (firstFamily[index] !== undefined) shared.add(index);
