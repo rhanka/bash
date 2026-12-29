@@ -1,37 +1,30 @@
-# Build: Tighten split-loader CI checks
+# Fix BC2 coverage slice yield
 
 ## Objective
 
-Verify the kernel's split-loader and bc2 incompatibility before the bc2 host checks. Compile the bc2 library and tests, then run the bc2 module tests.
+Resolve Track bug `01MB0J1Y8PVWEVY63F7QKTS95E`. Yield the current BC2 slice when coverage reaches 4,096 hits and let the next ready poll continue with retained hits.
 
-## Scope / Guardrails
+## Scope and guardrails
 
-- Branch `build/lazy-split-loader-ci-fix`, based on `origin/main` at `2cd2a81696`, in worktree `tmp/fix-lazy-yml-bc2`.
-- Use static validation and mocked Cargo locally. Run Cargo and Wasm builds only in CI.
-- Zero Python, zero runtime dependencies, and all new text in English.
+- Branch `fix/bc2-coverage-yield` in `tmp/fix-bc2-cov-yield`, based on `origin/main` at `963ba66628`.
+- Scope is the BC2 coverage yield and bounded polling in the alias coverage regression tests.
+- Expected shipped size delta is `0/0/0` bytes (total gzip, total Brotli, cold gzip). The production changes require `bc2`, which is off in the default build.
+- The work stays in this worktree. Validation here uses source inspection and Node built-ins. All new text is in English and there are zero new runtime dependencies.
 
-## Branch Scope Boundaries (MANDATORY)
+## Branch scope boundaries
 
-- **Allowed Paths (implementation scope)**
+- **Allowed Paths**
   - `BRANCH.md`
-- **Allowed local report**
-  - `tmp/REPORT-fix-lazy-yml-bc2.md`
+  - `kernel/src/fiber.rs`
+  - `kernel/src/fiber/bc2.rs`
+  - `kernel/src/fiber/alias_tests.rs`
+  - `tmp/REPORT-fix-bc2-cov-yield.md` (ignored local report)
 - **Forbidden Paths**
-  - All other paths, including the forbidden defaults in `harness.profile.json`, except the conditional path under its declared exception.
+  - All other paths, including `wit/`, `kernel/src/glue/`, `host/`, `tools/`, `package.json`, `size-budget.json`, and `.github/workflows/`.
 - **Conditional Paths**
-  - `.github/workflows/lazy.yml` under `BR458-EX1`.
+  - None.
 
-## Feedback Loop
+## CI gates
 
-- **BR458-EX1** permits changes to `.github/workflows/lazy.yml` to avoid the pre-existing bc2 `alias_tests` hang in run `52474319949` and tighten the build-script guard check per Vibe review finding #2. Impact is `0/0/0` shipped bytes (total gzip, total Brotli, cold gzip) and is limited to `workflow_dispatch` CI tooling. Roll back by restoring `.github/workflows/lazy.yml` from `2cd2a81696`.
-  The swarm requested the opt-in `bc2-probe` dispatch choice to check whether `coverage_fatal_unwind_matches_drained_schedules` finishes within 18 minutes on `main` and on Lot 4a. The probe ships `0/0/0` bytes.
-
-## Plan / Todo (lot-based)
-
-- [x] **Lot 0 — Baseline and constraints**
-  - [x] Confirm the worktree and base and declare the workflow scope exception.
-- [x] **Lot 1 — Split-loader workflow**
-  - [x] Run and tighten the rejection check before the bc2 host checks.
-  - [x] Compile the bc2 library and tests, then run the bc2 module tests in CI.
-- [x] **Lot 2 — Local validation**
-  - [x] Parse the YAML, syntax-check and mock the rejection step, and record the diff and status checks in the ignored report.
+- Run `bc2-probe` on this branch for `coverage_fatal_unwind_matches_drained_schedules`. Run `coverage_drains_during_alias_execution_match_undrained` with `bc2` as well, since the probe selects only the fatal test.
+- Run the default `check`, `bench`, and `size-gate`. Use the default CI builds to verify the shipped artifacts and measure size.
