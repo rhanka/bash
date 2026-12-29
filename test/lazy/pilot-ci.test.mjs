@@ -115,6 +115,22 @@ test("only allows a host function re-export for the secondary that calls it", ()
   ]);
 });
 
+test("allows only Binaryen's bounded shared-state export names", () => {
+  const module = {
+    exports: [{ name: "first", kind: 0, index: 0 }, { name: "last", kind: 0, index: 0 }],
+    functionImports: 0,
+    functions: [{ edges: [] }],
+    memories: [{}],
+    tables: [{}],
+    globals: [{}],
+  };
+  const policy = splitImportPolicy(module, [{ name: "m-jq", labels: ["f0"] }]);
+  assert.deepEqual(new Set(policy["m-jq"].map(({ kind, name }) => `${kind}:${name}`)), new Set(
+    ["memory", "table", "global"].flatMap((kind) =>
+      ["", "_2", "_3", "_4", "_5"].map((suffix) => `${kind}:lazy_${kind}${suffix}`)),
+  ));
+});
+
 test("preserves the existing name section across panic stubbing and strips it from the release", () => {
   const section = functionNamesSection([[1, "original"], [2, "other"]]);
   const raw = pilotCore(linkingSection([functionSymbol(1, panic), functionSymbol(2, "other")]), section);

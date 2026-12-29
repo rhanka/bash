@@ -345,17 +345,19 @@ export function assertMatchingKernelImports(control, feature) {
 
 export function splitImportPolicy(module, groups) {
   // v132 with descriptive exports uses the original function label and the
-  // generic names memory/table/global for shared state. Globals can collide
-  // with earlier exports and receive an export-count suffix.
+  // generic names memory/table/global for shared state. Shared-state names can
+  // collide with earlier exports and receive an export-count suffix.
   const kinds = ["function", "table", "memory", "global"];
   const existing = module.exports.map(({ name, kind, index }) => ({ name, kind: kinds[kind], index }));
   assert.ok(existing.every(({ name }) => !name.startsWith("lazy_")), "Unexpected splitter export prefix collision");
   const sharedState = existing.filter(({ kind }) => kind !== "function");
-  for (const kind of ["memory", "table", "global"]) sharedState.push({ kind, name: `lazy_${kind}` });
   const maxExports = module.exports.length + module.functions.length + module.globals.length +
     module.tables.length + module.memories.length;
-  for (let index = module.exports.length; index < maxExports; index++) {
-    sharedState.push({ kind: "global", name: `lazy_global_${index}` });
+  for (const kind of ["memory", "table", "global"]) {
+    sharedState.push({ kind, name: `lazy_${kind}` });
+    for (let index = module.exports.length; index < maxExports; index++) {
+      sharedState.push({ kind, name: `lazy_${kind}_${index}` });
+    }
   }
   const movable = new Set(groups.flatMap(({ labels }) => labels));
   // recoverNames labels only definitions. Binaryen v132 names the unnamed
