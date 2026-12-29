@@ -1,6 +1,6 @@
 //! Native unit tests for L9a-2 S1 (§3.1, §3.2): same-fiber nested argv entry, return and unwind.
-//! The requester is the test-only `__nested`/`__nestede` command, so nothing here ships and the
-//! module needs `--features test-commands`.
+//! Some cases use the test-only `__nested`/`__nestede` requester. The module-loader cases use
+//! the registered `env` command to dispatch without `test-commands`.
 use super::super::*;
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, HostKind, HostStat, Ok_, Op, Vfs};
 use crate::shell::{Config, Shell, G_HOST_FS, G_REAL_SLEEP};
@@ -104,6 +104,7 @@ impl<'a> BatchList<'a, BatchResult<'a>> for HostList {
 
 /// 01: the argv crosses as literal words, and explicit-path diagnostics keep the typed word.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_argv_words_stay_literal() {
     let (sh, _) = shell(&[], &[], 0);
     let r = run(
@@ -118,6 +119,7 @@ fn nested_argv_words_stay_literal() {
 
 /// 02: the child owns its variables, cwd and exit, and the next call still resolves normally.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_scope_isolates_state_and_exit() {
     let (sh, _) = shell(&[(b"/rel", b"root\n"), (b"/usr/bin/rel", b"bin\n")], &[], 0);
     let r = run(
@@ -139,6 +141,7 @@ fn nested_scope_isolates_state_and_exit() {
 
 /// 03: pipelines, redirections and the stdin lease move with the parked wrapper, once.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_shares_streams_and_filesystem() {
     let (sh, vfs) = shell(&[(b"/f", b"x\ny\nz\n")], &[], 0);
     let r = run(
@@ -155,6 +158,7 @@ fn nested_shares_streams_and_filesystem() {
 /// 04: a host read started from inside the child scope answers the same single pending slot, and
 /// fuel 1 changes nothing about the result.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_host_read_keeps_one_pending_slot() {
     static PAYLOAD: [u8; 64] = [b'h'; 64];
     let hstat = || host_file(PAYLOAD.len() as u64);
@@ -211,6 +215,7 @@ fn nested_host_read_keeps_one_pending_slot() {
 /// 05: each nested entry is charged exactly once, and a limit stops the script before its next
 /// command or any filesystem effect.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_limits_stop_before_the_next_command() {
     for (overrides, limit) in [
         (&[("maxCommandCount", 1u64)][..], "maxCommandCount"),
@@ -231,6 +236,7 @@ fn nested_limits_stop_before_the_next_command() {
 
 /// An empty stdin policy gives the child its own empty stream, not the wrapper's.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_empty_stdin_policy_keeps_the_wrapper_stream() {
     let (sh, _) = shell(&[], &[], 0);
     let r = run_fuel(sh, "printf 'one\\ntwo\\n' | { __nestede cat; cat; }", 1);
@@ -241,6 +247,7 @@ fn nested_empty_stdin_policy_keeps_the_wrapper_stream() {
 
 /// A child `exit` ends only the nested scope, including under a pipeline stage wrapper.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_exit_unwinds_the_child_scope_only() {
     let (sh, _) = shell(&[], &[], 0);
     let r = run_fuel(sh, "__nested exit 3 | cat; echo \"st=$?\"; __nested exit 4; echo \"st=$?\"", 1);
@@ -254,6 +261,7 @@ fn nested_exit_unwinds_the_child_scope_only() {
 
 /// A child `break`/`continue` resolves inside the child scope: the wrapper's loop keeps running.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_loop_jump_leaves_the_wrapper_loop_alone() {
     let (sh, _) = shell(&[], &[], 0);
     let r = run(sh, "for i in 1 2; do __nested break; __nested continue; echo \"[$i]\"; done");
@@ -263,6 +271,7 @@ fn nested_loop_jump_leaves_the_wrapper_loop_alone() {
 /// 06: a builtin that suspends inside the child scope resumes on the phase it was parked on, so the
 /// continuation reads the status it leaves instead of rerunning an empty command word.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_builtin_suspension_keeps_the_command_word() {
     static DATA: [u8; 2] = *b"h\n";
     for fuel in [100_000u64, 1] {
@@ -313,6 +322,7 @@ fn nested_builtin_suspension_keeps_the_command_word() {
 /// child stream consumes nothing, a forwarding child continues at the position it reached, and a
 /// child-local redirection never leaks back.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_stdin_policies_keep_the_wrapper_redirection() {
     for (script, want) in [
         ("{ __nestede cat; cat; } < f", "a\nb\n"),
@@ -329,6 +339,7 @@ fn nested_stdin_policies_keep_the_wrapper_redirection() {
 /// 08: a nested command runs the same way inside a pipeline stage, and a child scope opens its own
 /// nested scope with the wrapper's bindings restored afterwards.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_pipeline_stage_and_double_nesting() {
     let (sh, _) = shell(&[(b"/f", b"a\nb\n")], &[], 0);
     let r = run_fuel(
@@ -343,6 +354,7 @@ fn nested_pipeline_stage_and_double_nesting() {
 /// 09: `return` and `exit` inside the child scope end only that scope, restore the wrapper's state
 /// and its depth charge, and hand back one status.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_return_and_exit_restore_the_child_scope() {
     let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
     let r = run_fuel(
@@ -359,6 +371,7 @@ fn nested_return_and_exit_restore_the_child_scope() {
 
 /// 10: an argv target that is itself a nested request charges the next `maxExecDepth` level.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_depth_charges_the_inner_scope() {
     let (sh, _) = shell(&[], &[("maxExecDepth", 1)], 0);
     let r = run_fuel(sh, "__nested eval '__nested echo inner'; echo after", 1);
@@ -368,6 +381,7 @@ fn nested_depth_charges_the_inner_scope() {
 
 /// 11: the child scope's command word never reaches the caller's shell functions (§3.1).
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_lookup_skips_functions() {
     let (sh, _) = shell(&[], &[], 0);
     let r = run_fuel(sh, "f() { echo fn; }; __nested f; echo \" st=$?\"", 1);
@@ -529,6 +543,7 @@ fn bash_stream_forwarding_and_shared_cursor() -> Result<(), String> {
 /// 12: the child's own `EXIT` trap resolves inside the scope that set it (§3.1): it runs with the
 /// child's status before the parent state returns, and the parent's trap is only back afterwards.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_child_exit_trap_runs_before_the_state_returns() {
     let (sh, _) = shell(&[], &[], 0);
     let r = run_fuel(
@@ -547,6 +562,7 @@ fn nested_child_exit_trap_runs_before_the_state_returns() {
 /// level. The child scope of a nested command keeps resolving it as `command not found`, and a
 /// non-executable file is no command in either scope.
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_executable_files_stay_unresolved() {
     let files: [(&[u8], &[u8]); 2] = [
         (b"/work/echo", b"#!/bin/sh\nprintf 'ext-echo\\n'\n"),
@@ -624,6 +640,7 @@ fn bash_subshell_loop_jump_ignores_the_parent_loop() -> Result<(), String> {
 }
 
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_review_r3_returns_the_child_status() -> Result<(), String> {
     let cases = [
         (
@@ -676,6 +693,7 @@ fn nested_review_r3_returns_the_child_status() -> Result<(), String> {
 }
 
 #[test]
+#[cfg(feature = "test-commands")]
 fn nested_review_r3_preserves_the_wrapper_frames() -> Result<(), String> {
     let cases = [
         ("X=outer; f() { local X=local_f; g; }; g() { __nested eval 'unset X'; }; f; echo after:$X", "after:outer\n"),
@@ -695,6 +713,7 @@ fn nested_review_r3_preserves_the_wrapper_frames() -> Result<(), String> {
 }
 
 #[test]
+#[cfg(feature = "test-commands")]
 fn fatal_unwind_restores_parked_nested_scopes() -> Result<(), String> {
     let (sh, _) = shell(&[], &[], 0);
     let mut fiber = Fiber::spawn(sh, None, &Opts {
@@ -1070,4 +1089,62 @@ fn timeout_real_sleep_host_flush_concurrent_and_cancel() -> Result<(), String> {
         }
     };
     eq_or((collect(&mut fh, rh).out.as_str(), wrote.as_slice()), ("0\n", b"hok\n".as_slice()), "host flush")
+}
+
+#[cfg(all(test, feature = "split-loader"))]
+mod module_launch {
+    use super::*;
+    use crate::cmd::{CommandKind, CommandSpec};
+
+    fn start_error(_: &mut CmdCtx<'_>, _: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+        Err(Fail::Unsupported("jq: synthetic start failure"))
+    }
+
+    static ERROR: CommandSpec = CommandSpec {
+        name: "jq", kind: CommandKind::Standard, flags: &[], start: start_error,
+    };
+
+    #[test]
+    fn nested_module_launch_preserves_the_wrapper_continuation() {
+        for (fail_start, refuse_module, exit, stdout, stderr) in [
+            (false, false, 0, "17\nstatus:0:outer\n", ""),
+            (true, false, 1, "", "bash: jq: synthetic start failure\n"),
+            (false, true, 126, "", "bash: command module unavailable\n"),
+        ] {
+            let (sh, _) = shell(&[], &[], 0);
+            let mut f = Fiber::spawn(sh, None, &Opts {
+                script: b"export X=outer; env X=inner jq -n 17; echo status:$?:$X",
+                ..Opts::default()
+            }).unwrap();
+            let epoch = (0..1000).find_map(|_| match f.run(1) {
+                Step::OutOfFuel => None,
+                Step::Host { epoch, req: HostReq::Module(1) } => Some(epoch),
+                _ => panic!("expected a nested module request"),
+            }).expect("nested module request did not arrive");
+            assert!(matches!(f.vm.frames.last(), Some(Frame::Nested { .. })));
+            assert!(f.vm.simple.is_none());
+            assert!(!f.vm.launch.as_ref().unwrap().simple);
+            assert_eq!(f.env.get(b"X").unwrap().value.as_slice(), b"inner");
+
+            if fail_start {
+                f.vm.launch.as_mut().unwrap().spec = &ERROR;
+            }
+            let outcome = if refuse_module {
+                Outcome::Failed(&[])
+            } else {
+                f.mark_modules_installed(1);
+                Outcome::Completed
+            };
+            let mut step = Some(f.resume(epoch, outcome).unwrap());
+            assert!(f.vm.launch.is_none());
+            let res = (0..1000).find_map(|_| match step.take().unwrap_or_else(|| f.run(1)) {
+                Step::Done(res) => Some(res),
+                Step::OutOfFuel => None,
+                Step::Host { .. } => panic!("unexpected host call after installation"),
+            }).expect("nested command did not finish");
+            let result = collect(&mut f, res);
+            assert_eq!((result.exit, result.status, result.out.as_str(), result.err.as_str()),
+                (exit, Status::Completed, stdout, stderr));
+        }
+    }
 }

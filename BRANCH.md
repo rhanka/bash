@@ -1,30 +1,43 @@
-# Fix BC2 coverage slice yield
+# Feature: Park resolved launches before fd setup
 
 ## Objective
 
-Resolve Track bug `01MB0J1Y8PVWEVY63F7QKTS95E`. Yield the current BC2 slice when coverage reaches 4,096 hits and let the next ready poll continue with retained hits.
+Implement Browser Lazy Opt Lot 4a. The AST VM parks resolved jq and yq launches before command I/O until their readiness bits are installed.
 
-## Scope and guardrails
+## Scope / Guardrails
 
-- Branch `fix/bc2-coverage-yield` in `tmp/fix-bc2-cov-yield`, based on `origin/main` at `963ba66628`.
-- Scope is the BC2 coverage yield and bounded polling in the alias coverage regression tests.
-- Expected shipped size delta is `0/0/0` bytes (total gzip, total Brotli, cold gzip). The production changes require `bc2`, which is off in the default build.
-- The work stays in this worktree. Validation here uses source inspection and Node built-ins. All new text is in English and there are zero new runtime dependencies.
+- Branch `feat/lazy-park-launch`, based on `53127f4688`, in worktree `tmp/lazy-lot4a-park`.
+- Keep `split-loader` opt-in. Use the fixed jq and yq pilot masks. Leave the private JS carrier to Lot 4b.
+- Local validation is static only because the checkout volume is below the 50 GB free-space floor. GitHub CI owns the default and split-loader Rust build and test gates.
+- Zero Python and runtime dependencies. All new text is in English. No commits or pushes for this implementation.
 
-## Branch scope boundaries
+## Branch Scope Boundaries (MANDATORY)
 
-- **Allowed Paths**
+- **Allowed Paths (implementation scope)**
   - `BRANCH.md`
+  - `kernel/Cargo.toml`
+  - `kernel/build.rs`
   - `kernel/src/fiber.rs`
-  - `kernel/src/fiber/bc2.rs`
-  - `kernel/src/fiber/alias_tests.rs`
-  - `tmp/REPORT-fix-bc2-cov-yield.md` (ignored local report)
+  - `kernel/src/fiber/vm.rs`
+  - `kernel/src/fiber/fd_sched.rs`
+  - `kernel/src/fiber/dispatch_tests.rs`
+  - `kernel/src/fiber/nested_tests.rs`
+  - `kernel/src/glue/adapt.rs`
+- **Allowed local report**
+  - `tmp/REPORT-lazy-lot4a.md`
 - **Forbidden Paths**
-  - All other paths, including `wit/`, `kernel/src/glue/`, `host/`, `tools/`, `package.json`, `size-budget.json`, and `.github/workflows/`.
+  - All other paths, including public WIT, generated bindings, host JS, and CI workflows.
 - **Conditional Paths**
   - None.
 
-## CI gates
+## Feedback Loop
 
-- Run `bc2-probe` on this branch for `coverage_fatal_unwind_matches_drained_schedules`. Run `coverage_drains_during_alias_execution_match_undrained` with `bc2` as well, since the probe selects only the fatal test.
-- Run the default `check`, `bench`, and `size-gate`. Use the default CI builds to verify the shipped artifacts and measure size.
+- The experimental `bc2` interpreter owns a separate host protocol outside Lot 4a. The build script rejects combining it with `split-loader`.
+
+## Plan / Todo (lot-based)
+
+- [x] Confirm branch, base, allowed paths, and resource limits.
+- [x] Add readiness masks and park resolved launches before command I/O.
+- [x] Validate module replies, resume through the VM, and trap at the public adapter.
+- [x] Add feature-gated dispatch and nested tests and complete the static review.
+- [ ] Verify default and split-loader builds and tests in GitHub CI.

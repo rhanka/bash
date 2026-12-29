@@ -199,3 +199,264 @@ fn wrapper_depth_is_iterative() -> Result<(), std::string::String> {
     if res.exit == 0 && stdout.is_empty() && stderr.is_empty() { Ok(()) }
     else { Err(std::format!("{:?}: {stderr}", res.exit)) }
 }
+
+#[cfg(all(test, feature = "split-loader"))]
+mod module_launch {
+    use super::*;
+    use crate::cmd::{cmd_module_mask, CommandKind, CommandSpec, NestedStdin};
+    use crate::fiber::fdio::ActiveCmd;
+    use crate::fiber::fdtab::OpenFile;
+
+    fn spawn(script: &[u8]) -> Fiber {
+        Fiber::spawn(make_shell(&[], &[], false), None, &Opts { script, ..Opts::default() }).unwrap()
+    }
+
+    fn wait(f: &mut Fiber, fuel: u64) -> (u64, u32) {
+        for _ in 0..1000 {
+            match f.run(fuel) {
+                Step::Host { epoch, req: HostReq::Module(mask) } => return (epoch, mask),
+                Step::OutOfFuel => {}
+                _ => panic!("expected a module request"),
+            }
+        }
+        panic!("module request did not arrive")
+    }
+
+    fn done(f: &mut Fiber, mut step: Step) -> ExecResult {
+        for _ in 0..1000 {
+            match step {
+                Step::Done(result) => return result,
+                Step::OutOfFuel => step = f.run(100),
+                Step::Host { .. } => panic!("unexpected host call"),
+            }
+        }
+        panic!("command did not finish")
+    }
+
+    fn drain(f: &mut Fiber, err: bool) -> std::vec::Vec<u8> {
+        let mut bytes = std::vec::Vec::new();
+        f.drain_output(err, 65536, |chunk| bytes.extend_from_slice(chunk));
+        bytes
+    }
+
+    #[test]
+    fn module_miss_leaves_stdin_and_command_io_untouched() {
+        let mut f = spawn(b"");
+        let spec = f.shell.command(b"jq").unwrap();
+        let mut data = KChunks::new_in(&f.live);
+        data.try_append(b"descriptor").unwrap();
+        let file = OpenFile::input_in(data, false, &f.live).unwrap();
+        f.fds.std[0] = FdEntry::Input(file.clone());
+        file.pos.set(1);
+        file.group_pos.set(2);
+        f.write_stdin(b"stream", true).unwrap();
+        f.start_cmd_io(ActiveCmd::Static(b"outer"));
+        f.vm.io.stdout_write_err = true;
+        f.vm.io.stderr_write_err = true;
+        for has_lease in [false, true] {
+            if has_lease {
+                f.mount_stdin().unwrap();
+                f.stdin.drain_front(1, |_| {});
+            }
+            let before = (f.work.get(), f.stdin.len(), file.pos.get(), file.group_pos.get());
+            let args = KVec::new_in(&f.live);
+            assert!(matches!(f.invoke_kernel_cmd(spec, args), Ok(Flow::Host(Pending::Module, HostReq::Module(1)))));
+            assert_eq!((f.work.get(), f.stdin.len(), file.pos.get(), file.group_pos.get()), before);
+            assert_eq!(f.vm.io.stdin_lease.is_some(), has_lease);
+            assert!(f.vm.io.stdout_write_err && f.vm.io.stderr_write_err);
+            assert!(matches!(&f.vm.io.active_cmd, ActiveCmd::Static(name) if *name == b"outer"));
+            let args = KVec::new_in(&f.live);
+            assert!(matches!(f.invoke_kernel_cmd(spec, args), Err(Fail::Protocol)));
+            assert_eq!(f.vm.launch.take().unwrap().required, 1);
+        }
+        f.unmount_stdin();
+        assert_eq!((f.stdin.len(), file.pos.get(), file.group_pos.get()), (6, 2, 2));
+    }
+
+    #[test]
+    fn pilot_masks_and_eager_path() {
+        assert_eq!(cmd_module_mask("echo"), 0);
+        let (res, out, err) = run(make_shell(&[], &[], false), None, "echo eager");
+        assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "eager\n", ""));
+
+        let mut yq = spawn(b"yq --help");
+        let (_, mask) = wait(&mut yq, 100);
+        assert_eq!(mask, 3);
+        yq.mark_modules_installed(1 | (1 << 31));
+        yq.mark_modules_installed(0);
+        assert_eq!(yq.modules_ready(), 1);
+        assert!(matches!(yq.resume(yq.epoch, Outcome::Completed), Err(CallError::BadState)));
+        assert_eq!(yq.vm.launch.as_ref().unwrap().required, 3);
+
+        let mut partial = Fiber::spawn(yq.shell.clone(), None, &Opts { script: b"yq --help", ..Opts::default() }).unwrap();
+        assert_eq!(partial.modules_ready(), 0);
+        partial.mark_modules_installed(1);
+        assert_eq!(wait(&mut partial, 100).1, 2);
+
+        yq.mark_modules_installed(2);
+        let step = yq.resume(yq.epoch, Outcome::Completed).unwrap();
+        assert_eq!(done(&mut yq, step).exit, 0);
+        assert!(drain(&mut yq, false).starts_with(b"yq - "));
+    }
+
+    #[test]
+    fn bad_replies_and_mutators_preserve_the_parked_epoch() {
+        let mut f = spawn(b"jq -n 42");
+        let (epoch, mask) = wait(&mut f, 100);
+        assert_eq!(mask, 1);
+        let fuel = (f.fuel.get(), f.fuel_credit.get());
+        assert!(matches!(f.run(fuel.0 + 100), Step::OutOfFuel));
+        assert_eq!((f.fuel.get(), f.fuel_credit.get()), fuel);
+        assert!(!f.host_wait.get());
+
+        assert!(matches!(f.resume(epoch + 1, Outcome::Failed(&[])), Err(CallError::StaleEpoch)));
+        assert!(matches!(f.resume(epoch, Outcome::Completed), Err(CallError::BadState)));
+        assert!(matches!(f.resume(epoch, Outcome::CommandExit(0)), Err(CallError::BadState)));
+        assert!(matches!(f.resume(epoch, Outcome::Failed(b"untrusted")), Err(CallError::BadState)));
+        assert!(matches!(f.resume_charged(epoch, Outcome::Failed(&[]), 1), Err(CallError::BadState)));
+        assert_eq!(f.read_call_input(epoch, 0, 1), Err(CallError::BadState));
+        assert_eq!(f.push_call_data(epoch, Chan::Stdout, b"injected"), Err(CallError::BadState));
+        assert_eq!(f.assign_variable(epoch, b"INJECTED", b"1", None), Err(CallError::BadState));
+        assert_eq!(f.set_call_env(epoch, &[]), Err(CallError::BadState));
+        assert_eq!(f.epoch, epoch);
+        assert!(f.vm.launch.as_ref().unwrap().simple);
+        assert!(f.vm.simple.is_some());
+        assert!(!f.vm.frames.iter().any(|frame| matches!(frame, super::super::Frame::SimpleCmd(_))));
+
+        f.mark_modules_installed(mask);
+        let cmds = f.work.cmds.get();
+        let step = f.resume(epoch, Outcome::Completed).unwrap();
+        assert!(f.vm.launch.is_none() && f.vm.simple.is_none());
+        assert!(f.resume(epoch, Outcome::Completed).is_err());
+        assert_eq!(done(&mut f, step).exit, 0);
+        assert_eq!(f.work.cmds.get(), cmds);
+        assert_eq!(drain(&mut f, false).as_slice(), b"42\n");
+        assert!(drain(&mut f, true).is_empty());
+    }
+
+    #[test]
+    fn unavailable_is_terminal_and_keeps_committed_effects() {
+        let mut f = spawn(b"echo drained; echo saved >/saved; jq -n 42 >/created || echo no; echo no");
+        let (epoch, _) = wait(&mut f, 100);
+        assert_eq!(drain(&mut f, false).as_slice(), b"drained\n");
+        let Step::Done(res) = f.resume(epoch, Outcome::Failed(&[])).unwrap() else {
+            panic!("expected terminal module failure");
+        };
+        assert_eq!((res.status, res.exit), (Status::Completed, 126));
+        assert!(f.vm.launch.is_none() && f.vm.simple.is_none());
+        assert!(drain(&mut f, false).is_empty());
+        assert_eq!(drain(&mut f, true).as_slice(), b"bash: command module unavailable\n");
+        let (res, out, err) = run(f.shell.clone(), None, "cat /saved /created; echo status:$?");
+        assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "saved\nstatus:0\n", ""));
+    }
+
+    #[test]
+    fn module_wait_rejects_conflicting_host_state() {
+        for conflict in 0..5 {
+            let mut f = spawn(b"");
+            match conflict {
+                0 => f.fetch = Some(KChunks::new_in(&f.live)),
+                1 => f.body.try_append(b"unconsumed body").unwrap(),
+                2 => f.call_env = Some(Env::new_in(&f.live)),
+                3 => f.vm.redirect_reply = Some(Ok(())),
+                _ => f.vm.io.host_write_inflight = Some((KBytes::new_in(&f.live), false)),
+            }
+            let args = KVec::new_in(&f.live);
+            let spec = f.shell.command(b"jq").unwrap();
+            let Flow::Host(pending, req) = f.invoke_kernel_cmd(spec, args).unwrap() else {
+                panic!("expected a parked launch");
+            };
+            let Step::Done(result) = f.host(pending, req) else {
+                panic!("conflicting host state must fail closed");
+            };
+            assert_eq!(result.exit, 1);
+            assert_eq!(f.epoch, 0);
+            assert_eq!(drain(&mut f, true).as_slice(), b"bash: internal module protocol error\n");
+        }
+    }
+
+    #[test]
+    fn accepted_reply_survives_observability_backpressure() {
+        let mut f = spawn(b"jq -n 19");
+        let (epoch, mask) = wait(&mut f, 100);
+        f.mark_modules_installed(mask);
+        for _ in 0..COVERAGE_BUF_CAP * 2 {
+            f.coverage.try_push(0).unwrap();
+        }
+        assert!(matches!(f.resume(epoch, Outcome::Completed), Ok(Step::OutOfFuel)));
+        assert!(f.vm.launch.is_some());
+        assert!(matches!(f.resume(epoch, Outcome::Completed), Err(CallError::StaleEpoch)));
+        assert!(drain(&mut f, false).is_empty());
+        f.coverage.clear();
+        let step = f.run(100);
+        assert_eq!(done(&mut f, step).exit, 0);
+        assert_eq!(drain(&mut f, false).as_slice(), b"19\n");
+    }
+
+    struct PollFrame;
+
+    impl CmdFrame for PollFrame {
+        fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+            ctx.fiber.write_out(Chan::Stdout, b"resumed\n")?;
+            Ok(CmdPoll::Done(match outcome {
+                Some(Outcome::CommandExit(code)) => code,
+                _ => 0,
+            }))
+        }
+    }
+
+    fn probe_start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+        ctx.fiber.write_out(Chan::Stdout, b"start\n")?;
+        let poll = match args[0].as_slice() {
+            b"done" => return Ok(CmdPoll::Done(0)),
+            b"yield" => CmdPoll::Yield,
+            b"host" => CmdPoll::Host(HostReq::Clock),
+            b"request" => {
+                let mut argv = KVec::new_in(ctx.live_budget());
+                argv.try_push(bytes_in(b"echo", ctx.live_budget())?)?;
+                argv.try_push(bytes_in(b"child", ctx.live_budget())?)?;
+                CmdPoll::Request { argv, stdin: NestedStdin::Empty }
+            }
+            b"error" => return Err(Fail::Unsupported("jq: synthetic start failure")),
+            _ => panic!("unknown poll probe"),
+        };
+        let frame = KBox::try_new_in(PollFrame, ctx.live_budget()).map_err(|(_, err)| err)?;
+        ctx.suspend(crate::cmd::dyn_frame(frame));
+        Ok(poll)
+    }
+
+    static PROBE: CommandSpec = CommandSpec {
+        name: "jq", kind: CommandKind::Standard, flags: &[], start: probe_start,
+    };
+
+    #[test]
+    fn resumed_launch_hands_off_all_poll_kinds_and_simple_errors() {
+        for (script, expected, expected_err) in [
+            ("jq done; echo status:$?", "start\nstatus:0\n", ""),
+            ("jq yield; echo status:$?", "start\nresumed\nstatus:0\n", ""),
+            ("jq host; echo status:$?", "start\nresumed\nstatus:0\n", ""),
+            ("jq request; echo status:$?", "start\nchild\nresumed\nstatus:0\n", ""),
+            ("T=outer; T=inner jq error; echo status:$?:$T", "start\nstatus:1:outer\n", "bash: jq: synthetic start failure\n"),
+        ] {
+            let mut f = spawn(script.as_bytes());
+            let (epoch, mask) = wait(&mut f, 100);
+            f.vm.launch.as_mut().unwrap().spec = &PROBE;
+            f.mark_modules_installed(mask);
+            let step = f.resume(epoch, Outcome::Completed).unwrap();
+            assert!(f.vm.launch.is_none());
+            if script.starts_with("jq yield") {
+                assert!(matches!(step, Step::OutOfFuel));
+            }
+            let step = if let Step::Host { epoch: next, req: HostReq::Clock } = step {
+                assert!(next > epoch);
+                assert!(matches!(f.resume(epoch, Outcome::Completed), Err(CallError::StaleEpoch)));
+                f.resume(next, Outcome::Clock { wall_ms: 0, monotonic_ns: 0 }).unwrap()
+            } else {
+                step
+            };
+            assert_eq!(done(&mut f, step).exit, 0, "{script}");
+            assert_eq!(drain(&mut f, false).as_slice(), expected.as_bytes(), "{script}");
+            assert_eq!(drain(&mut f, true).as_slice(), expected_err.as_bytes(), "{script}");
+        }
+    }
+}
