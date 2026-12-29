@@ -7,11 +7,14 @@ use super::compile::Front;
 use super::dispatch::Run;
 use crate::fiber::vm::AliasCovRec;
 
+// The tail invocation is unique within an alias program.
+pub(super) const ALIAS_TAIL_KEY: u32 = 0;
+
 impl Fiber {
 
     /// Attempts exec-time alias expansion on a bare literal command word.
     /// Returns `Ok(true)` if entered (caller continues the dispatch loop).
-    pub(super) fn bc_try_alias(&mut self, name: &KBytes, args: &KVec<KBytes>, alias_arg0: bool, cov_mark: usize, cov_bounds: &[usize]) -> Result<bool, Fail> {
+    pub(super) fn bc_try_alias(&mut self, name: &KBytes, args: &KVec<KBytes>, alias_arg0: bool, cov_mark: usize, cov_bounds: &[usize], dispatch_key: Option<u32>) -> Result<bool, Fail> {
         if !self.shopt.expand_aliases { return Ok(false); }
         let mut eff_value = self.alias_value(name)?;
         if eff_value.is_empty() { return Ok(false); }
@@ -58,10 +61,10 @@ impl Fiber {
                 wg_from: if shape.single { shape.argc } else { shape.target_argc },
                 single: shape.single && target_key != u32::MAX, consumed: false, chained: false, finalized: target_key == u32::MAX,
             };
-            if let Some(parent) = self.vm.bc.aliases.last() {
+            if let (Some(parent), Some(key)) = (self.vm.bc.aliases.last(), dispatch_key) {
                 let pprog = parent.cov_prog;
                 for pr in self.vm.alias_cov_stack.as_mut_slice().iter_mut().rev() {
-                    if pr.prog == pprog { pr.chained = true; break; }
+                    if pr.prog == pprog && pr.target_key == key { pr.chained = true; break; }
                 }
             }
             self.vm.alias_cov_stack.try_push(rec)?;
@@ -156,7 +159,7 @@ impl Fiber {
                     if cmds > 0 {
                         pipes += 1; stmts += 1;
                         if stmts == 1 && pipes == 1 && cmds == 1 && simple {
-                            single_snap = ValueShape { single: true, name_only: named && argc == 0 && !has_asg && !has_redir, argc, named, lit_assign: false, target_key: if named { 0 } else { u32::MAX }, target_argc: argc, target_named: named };
+                            single_snap = ValueShape { single: true, name_only: named && argc == 0 && !has_asg && !has_redir, argc, named, lit_assign: false, target_key: if named { ALIAS_TAIL_KEY } else { u32::MAX }, target_argc: argc, target_named: named };
                         }
                     }
                     if eof { break; }
@@ -182,6 +185,6 @@ impl Fiber {
             }
         }
         if stmts == 1 && single_snap.single { return single_snap; }
-        ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, target_key: if last_named { 0 } else { u32::MAX }, target_argc: last_argc, target_named: last_named }
+        ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false, target_key: if last_named { ALIAS_TAIL_KEY } else { u32::MAX }, target_argc: last_argc, target_named: last_named }
     }
 }

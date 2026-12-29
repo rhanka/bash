@@ -164,8 +164,9 @@ impl Fiber {
         let alias_arg0 = core::mem::take(&mut self.vm.bc.run.alias_arg0);
         let cov_mark = core::mem::take(&mut self.vm.bc.run.cov_mark);
         let cov_bounds = core::mem::replace(&mut self.vm.bc.run.cov_bounds, KVec::new_in(&self.live));
-        if alias_cmd && self.bc_try_alias(&name, &args, alias_arg0, cov_mark, &cov_bounds)? { return Ok(()); }
-        self.bc_alias_mark_dispatch();
+        let dispatch_key = self.bc_alias_dispatch_key(i.next);
+        if alias_cmd && self.bc_try_alias(&name, &args, alias_arg0, cov_mark, &cov_bounds, dispatch_key)? { return Ok(()); }
+        self.bc_alias_mark_dispatch(dispatch_key);
         if let Some(((_, _, body, unit), swap)) = self.bc_fn_entry_loc(&name) { return self.bc_enter(body, unit, swap, &name, args, last); }
         self.vm.bc.run.ret = name.as_slice() == b"return" && (!self.vm.bc.run.calls.is_empty() || self.bc_in_fn_trap()) && func::ret_ok(&args);
         if !is_wrapper(&name) { self.bc_builtin_hit(&name)?; }

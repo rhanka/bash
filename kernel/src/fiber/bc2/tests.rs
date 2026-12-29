@@ -5,12 +5,16 @@ type Test = Result<(), &'static str>;
 const FUELS: [u64; 4] = [1, 7, 4096, u64::MAX];
 
 fn spawn(script: &[u8], overrides: &[(&str, u64)]) -> Result<Fiber, &'static str> {
+    spawn_with_coverage(script, overrides, false)
+}
+
+fn spawn_with_coverage(script: &[u8], overrides: &[(&str, u64)], coverage: bool) -> Result<Fiber, &'static str> {
     let ceiling = 1 << 30;
     testing::reset(ceiling);
     let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "meta")?;
     let volume = Vfs::create(1 << 20, LimitId::new(30)).map_err(|_| "volume")?;
     let vfs = KRc::try_new_in(volume, &meta).map_err(|_| "vfs")?;
-    let cfg = Config { profile: 1, grants: G_CUSTOM, custom_commands: &["foo"], overrides, ..Config::default() };
+    let cfg = Config { profile: 1, grants: G_CUSTOM, custom_commands: &["foo"], overrides, coverage, ..Config::default() };
     let shell = Shell::create(vfs, &cfg, ceiling).map_err(|_| "shell")?;
     let shell = KRc::try_new_in(shell, &meta).map_err(|_| "owner")?;
     Fiber::spawn(shell, None, &Opts { script, ..Opts::default() }).map_err(|_| "fiber")
@@ -38,6 +42,81 @@ fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
         }
     }
     Err("no progress")
+}
+
+#[test]
+fn alias_coverage_chains_only_the_tail_invocation() -> Test {
+    let script = b"shopt -s expand_aliases; alias n='echo nested'; \
+        alias m='n early one; n middle; n tail'; m $(echo sub)";
+    let mut f = spawn_with_coverage(script, &[], true)?;
+    let (mut last_child, mut children) = (None, 0);
+    let mut propagated = false;
+    for _ in 0..4000 {
+        match f.run(1) {
+            Step::Done(result) => {
+                return if result.exit == 0 && children == 3 && propagated { Ok(()) } else { Err("alias coverage chain incomplete") };
+            }
+            Step::OutOfFuel => {}
+            Step::Host { .. } => return Err("unexpected host request"),
+        }
+        if let [parent, child] = f.vm.alias_cov_stack.as_slice() {
+            if last_child != Some(child.prog) {
+                last_child = Some(child.prog);
+                children += 1;
+            }
+            if parent.chained != (children == 3) {
+                return Err("chained the wrong alias invocation");
+            }
+            if child.dispatch_at != 0 {
+                if children == 3 {
+                    if parent.dispatch_at != child.dispatch_at { return Err("missing chain endpoint"); }
+                    propagated = true;
+                } else if parent.dispatch_at != 0 {
+                    return Err("marked the parent before its tail invocation");
+                }
+            }
+        }
+    }
+    Err("alias coverage chain did not finish")
+}
+
+#[test]
+fn alias_coverage_marks_only_the_negated_tail_dispatch() -> Test {
+    let echo = crate::cmd::coverage_id("bash:builtin:echo").ok_or("missing echo coverage ID")?;
+    for script in [
+        b"shopt -s expand_aliases; alias m='echo one; ! echo two'; m $(echo sub)".as_slice(),
+        b"shopt -s expand_aliases; alias m='echo one && ! echo two'; m $(echo sub)",
+    ] {
+        let mut f = spawn_with_coverage(script, &[], true)?;
+        let mut marked = false;
+        let mut exit = None;
+        for _ in 0..4000 {
+            match f.run(1) {
+                Step::Done(result) => {
+                    exit = Some(result.exit);
+                    break;
+                }
+                Step::OutOfFuel => {}
+                Step::Host { .. } => return Err("unexpected host request"),
+            }
+            if let [rec] = f.vm.alias_cov_stack.as_slice() {
+                if rec.dispatch_at == 0 { continue; }
+                // Dispatch records its endpoint before adding the builtin hit.
+                // Only the first echo's hit should precede the endpoint inside the alias.
+                let before_dispatch = f.coverage.as_slice().get(rec.entered_at..rec.dispatch_at)
+                    .ok_or("invalid alias dispatch endpoint")?;
+                if before_dispatch.iter().filter(|&&id| id == echo).count() != 1 {
+                    return Err("marked the wrong alias invocation");
+                }
+                marked = true;
+            }
+        }
+        if exit != Some(1) || output(&f) != b"one\ntwo sub\n" {
+            return Err("negated alias did not finish with the expected output and status");
+        }
+        if !marked { return Err("negated alias tail was not marked"); }
+    }
+    Ok(())
 }
 
 #[test]

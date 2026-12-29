@@ -1,30 +1,25 @@
-# Fix BC2 coverage slice yield
+# Fix BC2 alias coverage dispatch targeting
 
 ## Objective
 
-Resolve Track bug `01MB0J1Y8PVWEVY63F7QKTS95E`. Yield the current BC2 slice when coverage reaches 4,096 hits and let the next ready poll continue with retained hits.
+Resolve Track bug `01MB0ZDHKES3W0EBBZYMZ46RCX`. Record the coverage reorder endpoint when the alias's target command dispatches, including when the target expands into another alias.
 
 ## Scope and guardrails
 
-- Branch `fix/bc2-coverage-yield` in `tmp/fix-bc2-cov-yield`, based on `origin/main` at `963ba66628`.
-- Scope is the BC2 coverage yield and bounded polling in the alias coverage regression tests.
-- Expected shipped size delta is `0/0/0` bytes (total gzip, total Brotli, cold gzip). The production changes require `bc2`, which is off in the default build.
-- The work stays in this worktree. Validation here uses source inspection and Node built-ins. All new text is in English and there are zero new runtime dependencies.
+- Branch `fix/bc2-alias-dispatch-target-key` in `tmp/fix-bc2-alias-target`, based on `fix/bc2-coverage-yield` at `092a164386`.
+- The shipped build has BC2 disabled. Expected shipped size delta is `0/0/0` bytes (total gzip, total Brotli, cold gzip).
+- Local verification is static. Zero local Cargo or Wasm builds, zero Python, and zero new runtime dependencies.
+- Leave changes uncommitted in the worktree for cross-family review.
 
 ## Branch scope boundaries
 
 - **Allowed Paths**
   - `BRANCH.md`
-  - `kernel/src/fiber.rs`
-  - `kernel/src/fiber/bc2.rs`
-  - `kernel/src/fiber/alias_tests.rs`
-  - `tmp/REPORT-fix-bc2-cov-yield.md` (ignored local report)
-- **Forbidden Paths**
-  - All other paths, including `wit/`, `kernel/src/glue/`, `host/`, `tools/`, `package.json`, `size-budget.json`, and `.github/workflows/`.
+  - `kernel/src/fiber/bc2/alias_err.rs`
+  - `tmp/REPORT-fix-bc2-alias-target.md` (ignored local report)
 - **Conditional Paths**
-  - None.
-
-## CI gates
-
-- Run `bc2-probe` on this branch for `coverage_fatal_unwind_matches_drained_schedules`. Run `coverage_drains_during_alias_execution_match_undrained` with `bc2` as well, since the probe selects only the fatal test.
-- Run the default `check`, `bench`, and `size-gate`. Use the default CI builds to verify the shipped artifacts and measure size.
+  - `kernel/src/fiber/bc2/alias.rs` for the shared target key and parent chain matching.
+  - `kernel/src/fiber/bc2/dispatch.rs` to pass the dispatch key.
+  - `kernel/src/fiber/bc2/alias_tests.rs` or `kernel/src/fiber/bc2/tests.rs` for a targeted regression test.
+- **Forbidden Paths**
+  - All other paths, including workflow files and default-build source.
