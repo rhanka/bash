@@ -349,11 +349,17 @@ fn coverage_drain_shifts_suspended_alias_indices() {
 
 fn run_cov_plain(script: &str) -> (Vec<u16>, String) {
     let mut f = spawn_fiber_cov(script, &[], true);
+    let mut slices = 0;
     loop {
-        match f.run(100_000) {
+        slices += 1;
+        let step = f.run(100_000);
+        match step {
             Step::Done(_) => break,
-            Step::OutOfFuel => {}
-            Step::Host { .. } => panic!("host"),
+            Step::OutOfFuel if slices < 10_000 => {}
+            step @ (Step::OutOfFuel | Step::Host { .. }) => {
+                let reason = if matches!(step, Step::OutOfFuel) { "slice cap reached" } else { "unexpected host request" };
+                panic!("{reason}: mode=0 (plain) coverage.len()={} slices={slices}", f.coverage.len());
+            }
         }
     }
     let hits = f.coverage.as_slice().to_vec();
@@ -397,7 +403,9 @@ fn run_cov_scheduled(script: &str, overrides: &[(&str, u64)], mode: u8) -> (Vec<
     let mut seen: Vec<u16> = Vec::new();
     let mut drains = 0usize;
     let mut finalized_by_consume = false;
+    let mut slices = 0;
     let res = loop {
+        slices += 1;
         let step = f.run(37);
         let done = matches!(step, Step::Done(_));
         if mode == 1 {
@@ -418,11 +426,13 @@ fn run_cov_scheduled(script: &str, overrides: &[(&str, u64)], mode: u8) -> (Vec<
                 finalized_by_consume = true;
             }
         }
-        if matches!(step, Step::Host { .. }) {
-            panic!("host");
-        }
-        if let Step::Done(r) = step {
-            break r;
+        match step {
+            Step::Done(r) => break r,
+            Step::OutOfFuel if slices < 50_000 => {}
+            step @ (Step::OutOfFuel | Step::Host { .. }) => {
+                let reason = if matches!(step, Step::OutOfFuel) { "slice cap reached" } else { "unexpected host request" };
+                panic!("{reason}: mode={mode} coverage.len()={} slices={slices}", f.coverage.len());
+            }
         }
     };
     if mode == 1 {

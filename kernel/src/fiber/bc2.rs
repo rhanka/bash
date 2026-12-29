@@ -224,10 +224,14 @@ impl Fiber {
         Ok(())
     }
 
+    pub(super) fn bc_yield_for_coverage(&mut self) {
+        self.vm.bc.end = self.vm.bc.end.min(self.work.get());
+    }
+
     // The shared work account survives suspension. Only an actual run on a
     // ready fiber may grant a new slice, never a pending run or a reply.
     pub(crate) fn bc_spent(&self) -> bool {
-        self.work.get() >= self.vm.bc.end || self.should_yield_observability()
+        self.work.get() >= self.vm.bc.end || self.trace.len() >= TRACE_BUF_CAP
             || self.shell.root.link_exhausted()
     }
 
