@@ -128,6 +128,21 @@ function uleb(value) {
   return Buffer.from(bytes);
 }
 
+function functionNameSubsection(entries) {
+  const parts = [uleb(entries.length)];
+  for (const [index, name] of entries) {
+    const bytes = Buffer.from(name);
+    parts.push(uleb(index), uleb(bytes.length), bytes);
+  }
+  const payload = Buffer.concat(parts);
+  return Buffer.concat([Buffer.from([1]), uleb(payload.length), payload]);
+}
+
+function nameCustomSection(subsections) {
+  const payload = Buffer.concat([Buffer.from("\x04name"), ...subsections]);
+  return Buffer.concat([Buffer.from([0]), uleb(payload.length), payload]);
+}
+
 function functionCounts(wasm, sections) {
   const core = new WebAssembly.Module(wasm);
   const imports = WebAssembly.Module.imports(core).filter(({ kind }) => kind === "function").length;
@@ -191,16 +206,13 @@ function selectNameSection(wasm) {
   for (const [index, names] of aliases) {
     for (const name of names) owners.set(name, owners.has(name) ? null : index);
   }
-  const entries = [uleb(defined)];
+  const entries = [];
   for (let index = imports; index < end; index++) {
     const name = [...aliases.get(index)].sort().find((name) => owners.get(name) === index);
     if (!name) throw new Error(`ambiguous linker function names for defined index ${index}`);
-    const bytes = Buffer.from(name);
-    entries.push(uleb(index), uleb(bytes.length), bytes);
+    entries.push([index, name]);
   }
-  const names = Buffer.concat(entries);
-  const payload = Buffer.concat([Buffer.from("\x04name\x01"), uleb(names.length), names]);
-  return { bytes: Buffer.concat([Buffer.from([0]), uleb(payload.length), payload]), source: "linking", defined };
+  return { bytes: nameCustomSection([functionNameSubsection(entries)]), source: "linking", defined };
 }
 
 /** Return the complete custom section, including its ID and size. */
@@ -217,6 +229,51 @@ export function withoutNames(wasm) {
   const { header, sections } = readCoreSections(wasm);
   readFunctionNames(wasm, sections);
   return Buffer.concat([header, ...sections.filter(({ customName }) => customName !== "name").map(({ bytes }) => bytes)]);
+}
+
+// The pilot supplies complete raw names before optimization. Binaryen can
+// create functions without explicit names, such as merge-similar-functions helpers.
+export function fillSyntheticTwinNames(twin) {
+  const { sections } = readCoreSections(twin);
+  const entries = readFunctionNames(twin, sections);
+  const { imports, defined: twinDefined } = functionCounts(twin, sections);
+  const end = imports + twinDefined;
+  const identities = new Set();
+  for (const [index, name] of entries) {
+    if (index >= end) throw new Error(`out-of-bounds function name index ${index}`);
+    if (!name) throw new Error(`empty function name at index ${index}`);
+    if (identities.has(name)) throw new Error(`duplicate function name ${JSON.stringify(name)} at index ${index}`);
+    identities.add(name);
+  }
+
+  const missing = [];
+  for (let index = imports; index < end; index++) {
+    if (!entries.has(index)) missing.push(index);
+  }
+  const coverage = { twinDefined, syntheticCount: missing.length, missing };
+  if (missing.length === 0) return { namedTwin: twin, ...coverage };
+  if (missing.length === twinDefined) throw new Error(`optimizer twin has no named defined functions (${twinDefined} defined)`);
+  for (const index of missing) {
+    const name = `__wasm_opt_synth_${index}`;
+    if (identities.has(name)) throw new Error(`synthetic function name collision: ${name}`);
+    entries.set(index, name);
+  }
+
+  const section = sections.find(({ customName }) => customName === "name");
+  const reader = new LinkingReader(twin, section.payloadOffset, section.end);
+  const subsections = [];
+  while (reader.offset < reader.end) {
+    const start = reader.offset;
+    const id = reader.u8();
+    reader.chunk(reader.u32());
+    subsections.push(id === 1
+      ? functionNameSubsection([...entries].sort(([a], [b]) => a - b))
+      : twin.subarray(start, reader.offset));
+  }
+  const namedTwin = Buffer.concat([
+    twin.subarray(0, section.offset), nameCustomSection(subsections), twin.subarray(section.end),
+  ]);
+  return { namedTwin, ...coverage };
 }
 
 export function assertUninstrumented(files, { control = false } = {}) {
@@ -245,12 +302,16 @@ export function assembleSplitPack(config, audit, files) {
   return { manifest, plan, entrySource: renderSplitBrowserEntry(manifest) };
 }
 
+function registryTargets(module) {
+  return new Set(module.elements.filter(({ tableIndex }) => tableIndex === 0)
+    .flatMap(({ refs }) => refs.map(({ target }) => target)));
+}
+
 // CommandSpec.start and these two CmdFrame implementations only run after
 // invoke_kernel_cmd has installed the command's mask. Use the optimized table
 // and exact symbol owners to locate those boundaries.
 export function guardedLaunches(module, names, config) {
-  const table = new Set(module.elements.filter(({ tableIndex }) => tableIndex === 0)
-    .flatMap(({ refs }) => refs.map(({ target }) => target)));
+  const table = registryTargets(module);
   return config.groups.flatMap(({ commands: [command] }) => {
     const owner = `sentropic_bash_kernel::cmd::cmd_${command}`;
     const startName = command === "jq" ? `${owner}::cli::start` : `${owner}::start`;
@@ -321,13 +382,16 @@ function buildNamedKernel(stage) {
     return withoutNames(twin);
   });
   run(toolBin("wasm-tools"), ["validate", "--features", wasmOpt.features, optimized]);
-  const { sections } = readCoreSections(twin);
-  const { imports, defined: twinDefined } = functionCounts(twin, sections);
-  const coverage = nameCoverage(readFunctionNames(twin, sections), imports, twinDefined);
+  const { namedTwin, twinDefined, syntheticCount, missing } = fillSyntheticTwinNames(twin);
+  const recovered = recoverNames(release, namedTwin);
+  const module = decodeWasm(recovered.namedWasm);
+  const table = registryTargets(module);
   console.log(`Pilot function names: ${JSON.stringify({
-    rawSource, rawDefined, twinDefined, twinNamed: twinDefined - coverage.missingCount, ...coverage,
+    rawSource, rawDefined, twinDefined, twinNamed: twinDefined - syntheticCount,
+    syntheticCount, syntheticSample: missing.slice(0, 20),
+    syntheticInRegistryTable0: missing.filter((index) => table.has(index)),
   })}`);
-  return recoverNames(release, twin);
+  return { ...recovered, module };
 }
 
 function copyInto(source, destination) {
@@ -337,8 +401,7 @@ function copyInto(source, destination) {
 
 async function stageCandidate(stage, source) {
   const config = loadGroups();
-  const { namedWasm, map } = buildNamedKernel(stage);
-  const module = decodeWasm(namedWasm);
+  const { namedWasm, map, module } = buildNamedKernel(stage);
   assert.equal(module.functionImports, 0, "Unexpected imports in the feature kernel");
   assert.ok(!Object.values(map.names).some((name) => PROFILE_SYMBOL.test(name)), "Instrumented feature kernel");
   const verifiedLaunches = guardedLaunches(module, map.names, config);

@@ -13,7 +13,8 @@ import { loadGroups } from "../../tools/lazy/groups.mjs";
 import { recoverNames } from "../../tools/lazy/names.mjs";
 import { ROOT_MONOLITH } from "../../tools/lazy/pack.mjs";
 import {
-  assembleSplitPack, assertUninstrumented, extractNameSection, guardedLaunches, withNameSection, withoutNames,
+  assembleSplitPack, assertUninstrumented, extractNameSection, fillSyntheticTwinNames, guardedLaunches,
+  withNameSection, withoutNames,
 } from "../../tools/lazy/pilot-build.mjs";
 import { collectRun, compressedAsset, graphSizes, newEvidence } from "../../tools/lazy/pilot-ci.mjs";
 import { runPilotGate } from "../../tools/lazy/pilot.mjs";
@@ -147,6 +148,72 @@ test("rejects an optimizer twin without function name subsection 1", () => {
     /missing function name subsection 1/);
 });
 
+test("fills only absent defined function names and preserves the rest of the optimized twin", () => {
+  const core = Buffer.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...wasmSection(1, [1, 0x60, 0, 0]),
+    ...wasmSection(2, [2,
+      ...wasmText("env"), ...wasmText("first"), 0, 0,
+      ...wasmText("env"), ...wasmText("second"), 0, 0,
+    ]),
+    ...wasmSection(3, [4, 0, 0, 0, 0]),
+    ...wasmSection(10, [4, 2, 0, 0x0b, 2, 0, 0x0b, 2, 0, 0x0b, 2, 0, 0x0b]),
+  ]);
+  const metadata = Buffer.from(customSection("metadata", [0x80, 0xff]));
+  const release = Buffer.concat([core, metadata]);
+  const twin = Buffer.concat([withNameSection(core, Buffer.from(functionNamesSection([
+    [0, "env.first"], [3, "béta::keep"], [5, "_ZN4core3runE"],
+  ]))), metadata]);
+  const expected = [
+    [0, "env.first"], [2, "__wasm_opt_synth_2"], [3, "béta::keep"],
+    [4, "__wasm_opt_synth_4"], [5, "_ZN4core3runE"],
+  ];
+
+  const { namedTwin, syntheticCount, missing } = fillSyntheticTwinNames(twin);
+  assert.equal(syntheticCount, 2);
+  assert.deepEqual(missing, [2, 4]);
+  assert.deepEqual([...readNames(namedTwin)], expected);
+  assert.deepEqual(namedTwin, Buffer.concat([core, Buffer.from(functionNamesSection(expected)), metadata]));
+  assert.deepEqual(withoutNames(namedTwin), release);
+  assert.throws(() => recoverNames(release, twin), /missing function name for defined index 2/);
+  assert.deepEqual(recoverNames(release, namedTwin).map.names, Object.fromEntries(expected.slice(1)));
+});
+
+test("rejects synthetic name collisions with existing import or definition names", () => {
+  for (const entries of [
+    [[0, "__wasm_opt_synth_2"], [1, "keep"]],
+    [[1, "__wasm_opt_synth_2"]],
+  ]) {
+    assert.throws(() => fillSyntheticTwinNames(pilotCore(functionNamesSection(entries))),
+      /synthetic function name collision: __wasm_opt_synth_2/);
+  }
+});
+
+test("rejects wholesale loss of defined names even when an import remains named", () => {
+  for (const entries of [[], [[0, "env.call"]]]) {
+    assert.throws(() => fillSyntheticTwinNames(pilotCore(functionNamesSection(entries))),
+      /optimizer twin has no named defined functions \(2 defined\)/);
+  }
+});
+
+test("rejects invalid existing twin names", () => {
+  for (const [entries, error] of [
+    [[[1, "keep"], [2, ""]], /empty function name at index 2/],
+    [[[1, "same"], [2, "same"]], /duplicate function name "same" at index 2/],
+    [[[1, "keep"], [3, "outside"]], /out-of-bounds function name index 3/],
+  ]) {
+    assert.throws(() => fillSyntheticTwinNames(pilotCore(functionNamesSection(entries))), error);
+  }
+});
+
+test("leaves an already-complete optimized twin untouched", () => {
+  const twin = pilotCore(functionNamesSection([[1, "first"], [2, "second"]]));
+  const { namedTwin, syntheticCount, missing } = fillSyntheticTwinNames(twin);
+  assert.equal(namedTwin, twin);
+  assert.equal(syntheticCount, 0);
+  assert.deepEqual(missing, []);
+});
+
 test("builds a content-bound browser manifest and validates the staged pack", (t) => {
   const root = scratch(t);
   const wasm = Buffer.from("0061736d01000000", "hex");
@@ -220,7 +287,11 @@ test("guarded table cuts retain real launches and reject absent attestations", (
   const result = computeClosures(wasm, { config, names, verifiedLaunches, guardedRegistry: true });
   assert.deepEqual(result.groups.map(({ labels }) => labels), [["f1"], ["f2"]]);
   assert.deepEqual(computeClosures(wasm, { config, names, verifiedLaunches }).guarded, []);
-  assert.throws(() => guardedLaunches(decodeWasm(wasm), { ...names, 2: "other" }, config), /one guarded yq start/);
+  const partialTwin = withNameSection(wasm, Buffer.from(functionNamesSection([[1, names[1]]])));
+  const { namedTwin } = fillSyntheticTwinNames(partialTwin);
+  const { map: partialMap } = recoverNames(wasm, namedTwin);
+  assert.equal(partialMap.names[2], "__wasm_opt_synth_2");
+  assert.throws(() => guardedLaunches(decodeWasm(wasm), partialMap.names, config), /one guarded yq start/);
   assert.throws(() => computeClosures(wasm, {
     config, names, verifiedLaunches: [{ command: "jq", index: 0 }], guardedRegistry: true,
   }), /absent from the static table/);
