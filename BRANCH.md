@@ -1,33 +1,31 @@
-# Build: Cut jq/yq and prove the slot map
+# Build: Compare four target-feature arms
 
 ## Objective
 
-Implement and test the standalone jq/yq split pilot with the pinned v132 splitter, post-split slot and interface proofs, and a trusted asset manifest.
+Implement Lot C1 of the browser lazy optimization plan. Compare the release baseline, tail calls, extended constants and both Wasm features using the pinned toolchain and a paired size, correctness, performance and compatibility gate.
 
 ## Scope / Guardrails
 
-- Branch `build/lazy-split-cut` in `tmp/lazy-lot3c-split`, based on Lot 2 at `46af647ad4`, which includes Lots 3a and 3b at `a05987748d`.
-- Apache-2.0. English source and documentation. Node built-ins only. No commits, pushes, or kernel builds in this worktree.
-- Required shipped-artifact delta is `0/0/0` (total gzip, total Brotli, cold gzip). The pilot uses ignored staging paths and its own CI entry point.
+- Branch `build/size-trial-features` in `tmp/lazy-a0-std`, stacked on `c4a59d50c7`.
+- Use ES modules and Node built-ins. Local verification uses Node syntax checks, offline `node:test` fixtures and Git diff and status checks.
+- CI owns real toolchain builds, validation, browser checks, stack stress and paired benchmarks.
+- English source and documentation. Zero Python, runtime dependencies, attribution trailers, commits or pushes in this worktree.
 
 ## Branch Scope Boundaries (MANDATORY)
 
-- **Allowed Paths (implementation scope)**:
+- **Allowed Paths (implementation scope)**
   - `BRANCH.md`
-  - `tools/lazy/split.mjs`
-  - `tools/lazy/audit.mjs`
-  - `tools/lazy/manifest.mjs`
+  - `tools/size-trials/features.mjs`
   - `tools/lazy/ci.mjs`
-  - `test/lazy/split.test.mjs`
-  - `test/lazy/audit.test.mjs`
-- **Forbidden Paths (must not change in this branch)**:
-  - Every tracked path outside the allowlist, including `kernel/**`, `host/**`, `.github/**`, and `.track/**`.
-  - `tools/build.mjs`, `tools/wasm-sections.mjs`, `tools/lib.mjs`, `tools/fetch-tools.mjs`, `tools/pins.json`, `tools/components.json`, `tools/size-gate.mjs`, and `size-budget.json`.
-  - `package.json`, `Makefile`, `LICENSE`, `.githooks/**`, `docker-compose*.yml`, `Dockerfile*`, and `harness.profile.json`.
-- **Conditional Paths (require an explicit exception)**:
+  - `test/lazy/features.test.mjs`
+  - `tmp/REPORT-lazy-c1.md` (ignored local verification report)
+- **Forbidden Paths (must not change in this branch)**
+  - Every path outside the allowlist, including `dist/`, `tools/components.json`, `tools/build.mjs`, `tools/strip-panic-relocs.mjs`, `tools/size-trials/std.mjs`, `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**` and `LICENSE`.
+  - `~/.codex`, `/tmp`, `tmp/refs/`, `tmp/bench-engines/` and `node_modules/`.
+- **Conditional Paths (allowed only with explicit exception)**
   - None.
-- **Exception process**:
-  - Record an approved exception ID, reason, impact, and rollback in the Feedback Loop before editing a protected path.
+- **Exception process**
+  - Record an approved exception ID `BRxx-EXn`, reason, impact and rollback in the Feedback Loop before editing a protected path.
 
 ## Feedback Loop
 
@@ -35,6 +33,6 @@ Implement and test the standalone jq/yq split pilot with the pinned v132 splitte
 
 ## Plan / Todo (lot-based)
 
-- **Baseline and constraints**. Confirm the Lot 2 base, inherited closure tooling, and branch scope.
-- **Lot 3c**. Stage the cut, prove the exact slot map and secondary imports, and generate the trusted manifest.
-- **Final validation**. Check JS syntax, run the network-free fixtures, and verify the diff and branch scope.
+- **Baseline and constraints.** Confirm the stack base, allowed paths and release flags.
+- **Lot C1.** Plan isolated kernel and kernel-test builds, probe engine support, audit emitted opcodes and select the smallest qualifying feature subset.
+- **Final validation.** Run the Node syntax checks and offline feature fixture mode, verify diff and scope, and record results for conductor review.
