@@ -182,6 +182,8 @@ pub enum HostReq {
     Clock,
     TraceClock,
     Entropy(u32),
+    #[cfg(feature = "split-loader")]
+    Module(u32),
 }
 
 pub enum Step {
@@ -335,6 +337,8 @@ pub enum Fail {
     PosixFatal { exit: i32, msg: KBytes },
     /// A construct this sandbox does not run (fails closed, status 1).
     Unsupported(&'static str),
+    #[cfg(feature = "split-loader")]
+    Protocol,
     /// A limit raised by a command with its own text. `end_fail` writes `bash: <text>\n` to stderr, ends the
     /// exec with exit code 126 and `Status::LimitExceeded`, and reports `limit` as the limit name.
     CmdLimit { text: KBytes, limit: &'static str },
@@ -348,6 +352,8 @@ impl Fail {
     /// never caught or contained by `[[ ]]`, compound bodies, or arithmetic fallbacks (§4.7).
     pub(crate) fn is_limit(&self) -> bool {
         match self {
+            #[cfg(feature = "split-loader")]
+            Self::Protocol => false,
             Self::Output
             | Self::Input
             | Self::StringLength
@@ -402,6 +408,8 @@ impl From<MemError> for Fail {
 pub(crate) enum Pending {
     Custom,
     Kernel,
+    #[cfg(feature = "split-loader")]
+    Module,
     Redirect,
     /// A command-path stat issued by VM dispatch against a host mount.
     ResolveStat,
@@ -571,6 +579,9 @@ pub struct Fiber {
     args: KVec<KBytes>,
     epoch: u64,
     state: State,
+    // The single-threaded fiber owns its readiness word across slices.
+    #[cfg(feature = "split-loader")]
+    modules_ready: u32,
     pub(crate) body: KChunks,
     // Some, even for an empty upload, isolates fd 0 from shell stdin.
     fetch: Option<KChunks>,
@@ -752,6 +763,8 @@ impl Fiber {
             last_exit: 0,
             epoch: 0,
             state: State::Ready,
+            #[cfg(feature = "split-loader")]
+            modules_ready: 0,
             call_env: None,
             fuel: Cell::new(0),
             fuel_credit: Cell::new(0),
@@ -937,6 +950,15 @@ impl Fiber {
         }
     }
 
+    #[inline(always)]
+    fn check_call_data(&self, epoch: u64) -> Result<(), CallError> {
+        match self.check_call(epoch)? {
+            #[cfg(feature = "split-loader")]
+            Pending::Module => Err(CallError::BadState),
+            _ => Ok(()),
+        }
+    }
+
     pub fn read_call_input(&mut self, epoch: u64, fd: u32, max: usize) -> Result<&[u8], CallError> {
         let data = self.call_input_chunk(epoch, fd, max)?;
         self.input_window = bytes_in(data, &self.live).map_err(|_| CallError::Denied)?;
@@ -950,7 +972,7 @@ impl Fiber {
         fd: u32,
         max: usize,
     ) -> Result<&[u8], CallError> {
-        self.check_call(epoch)?;
+        self.check_call_data(epoch)?;
         Ok(if fd == 0 {
             first_chunk(self.fetch.as_ref().unwrap_or(&self.stdin), max.min(1 << 20))
         } else {
@@ -1181,7 +1203,7 @@ impl Fiber {
         channel: Chan,
         chunk: &[u8],
     ) -> Result<(), CallError> {
-        self.check_call(epoch)?;
+        self.check_call_data(epoch)?;
         if self.fetch.is_some() {
             if channel != Chan::Body || chunk.len() > 1 << 20 {
                 return Err(CallError::Denied);
@@ -1265,7 +1287,7 @@ impl Fiber {
         value: &[u8],
         subscript: Option<&[u8]>,
     ) -> Result<(), CallError> {
-        self.check_call(epoch)?;
+        self.check_call_data(epoch)?;
         if subscript.is_some() || name.is_empty() || name.contains(&b'=') || readonly(name) {
             return Err(CallError::Denied);
         }
@@ -1281,7 +1303,7 @@ impl Fiber {
         epoch: u64,
         env: &[(&[u8], &[u8], bool)],
     ) -> Result<(), CallError> {
-        self.check_call(epoch)?;
+        self.check_call_data(epoch)?;
         let mut next = Env::new_in(&self.live);
         for &(name, value, exported) in env {
             if let Err(error) = next.set(name, value, exported) {
@@ -1297,7 +1319,22 @@ impl Fiber {
         &self.live
     }
 
+    #[cfg(feature = "split-loader")]
+    pub(crate) fn modules_ready(&self) -> u32 {
+        self.modules_ready
+    }
+
+    #[cfg(feature = "split-loader")]
+    #[allow(dead_code)] // Called by the private installer in Lot 4b.
+    pub(crate) fn mark_modules_installed(&mut self, mask: u32) {
+        self.modules_ready |= mask & crate::cmd::MODULE_BITS;
+    }
+
     pub fn run(&mut self, fuel: u64) -> Step {
+        #[cfg(feature = "split-loader")]
+        if matches!(self.state, State::Pending(Pending::Module)) {
+            return Step::OutOfFuel;
+        }
         #[cfg(feature = "bc2")]
         if let Some(step) = self.begin_slice(fuel) { return step; }
         self.fuel.set(fuel);
@@ -1417,6 +1454,27 @@ impl Fiber {
 
     fn resume_inner(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
         let pending = self.check_call(epoch)?;
+        #[cfg(feature = "split-loader")]
+        if matches!(pending, Pending::Module) || self.vm.launch.is_some() {
+            if !matches!(pending, Pending::Module) || work != 0 {
+                return Err(CallError::BadState);
+            }
+            let launch = self.vm.launch.as_ref().ok_or(CallError::BadState)?;
+            let unavailable = match outcome {
+                Outcome::Completed if launch.required & !self.modules_ready() == 0 => false,
+                Outcome::Failed(payload) if payload.is_empty() => true,
+                _ => return Err(CallError::BadState),
+            };
+            if let Some(fail) = self.take_failure() {
+                return Ok(self.end_fail(fail));
+            }
+            if unavailable {
+                self.finish_msg(126, Status::Completed, None, true, &[b"bash: command module unavailable\n"]);
+                return Ok(self.done_step());
+            }
+            self.state = State::Ready;
+            return Ok(self.advance());
+        }
         #[cfg(feature = "bc2")]
         self.check_reply(pending, &outcome)?;
         let fetching = self.fetch.is_some();
@@ -1644,6 +1702,30 @@ impl Fiber {
         None
     }
     fn host(&mut self, pending: Pending, req: HostReq) -> Step {
+        #[cfg(feature = "split-loader")]
+        if matches!(pending, Pending::Module) || matches!(req, HostReq::Module(_)) {
+            // A module wait owns no host-call streams or write reply. Queued writes
+            // stay parked in the VM for the normal flush after the launch.
+            if !matches!((&pending, &req), (Pending::Module, HostReq::Module(mask)) if *mask != 0)
+                || !matches!(self.state, State::Ready)
+                || self.vm.launch.is_none()
+                || self.has_active_cmd()
+                || self.fetch.is_some()
+                || !self.body.is_empty()
+                || self.call_env.is_some()
+                || self.vm.io.host_write_inflight.is_some()
+                || self.vm.redirect_reply.is_some()
+                || self.parked.is_some()
+            {
+                return self.end_fail(Fail::Protocol);
+            }
+            let Some(epoch) = self.epoch.checked_add(1) else {
+                return self.end_fail(Fail::Protocol);
+            };
+            self.epoch = epoch;
+            self.state = State::Pending(pending);
+            return Step::Host { epoch, req };
+        }
         #[cfg(feature = "bc2")]
         if self.bc_spent() {
             self.parked = Some((pending, req));
@@ -1869,6 +1951,8 @@ impl Fiber {
     #[cfg_attr(feature = "bc2", inline(never))]
     fn complete(&mut self, p: Pending, o: Outcome<'_>) -> Result<Option<(Pending, HostReq)>, CompleteError> {
         match p {
+            #[cfg(feature = "split-loader")]
+            Pending::Module => return Err(CompleteError::BadOutcome),
             Pending::Custom => {
                 if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
                 match o {
@@ -2149,6 +2233,11 @@ impl Fiber {
             }
             Fail::Unsupported(msg) => {
                 self.finish_msg(1, Status::Completed, None, true, &[b"bash: ", msg.as_bytes(), b"\n"]);
+                return self.done_step();
+            }
+            #[cfg(feature = "split-loader")]
+            Fail::Protocol => {
+                self.finish_msg(1, Status::Completed, None, true, &[b"bash: internal module protocol error\n"]);
                 return self.done_step();
             }
             Fail::GlobHost => {

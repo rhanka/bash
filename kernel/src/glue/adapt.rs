@@ -730,6 +730,9 @@ fn req_out(r: &HostReq) -> Result<T::HostReq, MemError> {
         HostReq::Clock => T::HostReq::Clock,
         HostReq::TraceClock => T::HostReq::TraceClock,
         HostReq::Entropy(n) => T::HostReq::Entropy(*n),
+        #[cfg(feature = "split-loader")]
+        // Lot 4b replaces this arm with the private mask/epoch carrier.
+        HostReq::Module(_) => core::arch::wasm32::unreachable(),
     })
 }
 

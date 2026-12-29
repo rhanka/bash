@@ -150,6 +150,30 @@ fn main() -> io::Result<()> {
         out.push_str(&format!("{index},"));
     }
     out.push_str("];\npub fn coverage_id(feature: &str) -> Option<u16> {\n    COVERAGE_SORTED.binary_search_by(|&i| COVERAGE_FEATURES[i as usize].cmp(feature)).ok().map(|p| COVERAGE_SORTED[p])\n}\n");
+    if env::var_os("CARGO_FEATURE_SPLIT_LOADER").is_some() {
+        assert!(
+            env::var_os("CARGO_FEATURE_BC2").is_none(),
+            "split-loader requires the AST VM and cannot be combined with bc2"
+        );
+        out.push_str(
+            r#"
+#[cfg(feature = "split-loader")]
+pub(crate) const MODULE_JQ: u32 = 1 << 0;
+#[cfg(feature = "split-loader")]
+pub(crate) const MODULE_YQ: u32 = 1 << 1;
+#[cfg(feature = "split-loader")]
+pub(crate) const MODULE_BITS: u32 = MODULE_JQ | MODULE_YQ;
+#[cfg(feature = "split-loader")]
+pub(crate) fn cmd_module_mask(name: &str) -> u32 {
+    match name {
+        "jq" => MODULE_JQ,
+        "yq" => MODULE_JQ | MODULE_YQ,
+        _ => 0,
+    }
+}
+"#,
+        );
+    }
     for adapter in YQ_ADAPTERS {
         println!("cargo:rustc-check-cfg=cfg({adapter})");
     }

@@ -110,9 +110,7 @@ mod program_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
-// The nested tests drive the test-only `__nested`/`__nestede` requester, so they need the
-// `test-commands` feature that defines it.
-#[cfg(all(test, feature = "test-commands"))]
+#[cfg(all(test, any(feature = "test-commands", feature = "split-loader")))]
 #[path = "nested_tests.rs"]
 mod nested_tests;
 #[cfg(test)]
@@ -170,6 +168,14 @@ pub(super) struct AliasCovRec {
     pub(super) finalized: bool,
 }
 
+#[cfg(feature = "split-loader")]
+pub(super) struct ParkedLaunch {
+    pub(super) spec: &'static CommandSpec,
+    pub(super) args: KVec<KBytes>,
+    pub(super) required: u32,
+    simple: bool,
+}
+
 pub(super) struct Vm {
     #[cfg(feature = "bc2")]
     pub(super) bc: bc2::Machine,
@@ -179,6 +185,8 @@ pub(super) struct Vm {
     switched: bool,
     pub(super) stream_limit: bool,
     pub(super) simple: Option<Simple>,
+    #[cfg(feature = "split-loader")]
+    pub(super) launch: Option<ParkedLaunch>,
     pub(super) functions: KMap<KBytes, FuncBody>,
     /// Completion names and suffixes alternate in registration order (see `complete.rs`).
     pub(super) comps: KVec<KBytes>,
@@ -243,6 +251,8 @@ impl Vm {
             switched: false,
             stream_limit: false,
             simple: None,
+            #[cfg(feature = "split-loader")]
+            launch: None,
             functions: KMap::new_in(live),
             comps: KVec::new_in(live),
             comp_default: KBytes::new_in(live),
@@ -745,6 +755,28 @@ impl Fiber {
     }
 
     fn run_frames(&mut self, program: &Program) -> Result<Option<Step>, Fail> {
+        #[cfg(feature = "split-loader")]
+        if let Some(launch) = self.vm.launch.take() {
+            let step = if launch.simple {
+                let mut simple = self.vm.simple.take().ok_or(Fail::Protocol)?;
+                let flow = match self.start_loaded_cmd(launch.spec, launch.args) {
+                    Ok(flow) => flow,
+                    Err(fail) => self.step_simple_err(&mut simple, fail)?,
+                };
+                match flow {
+                    Flow::Next => None,
+                    Flow::Yield => Some(Step::OutOfFuel),
+                    Flow::Host(pending, req) => Some(self.host(pending, req)),
+                    Flow::Spin | Flow::Exit | Flow::Fail(_) => return Err(Fail::Protocol),
+                }
+            } else {
+                let flow = self.start_loaded_cmd(launch.spec, launch.args)?;
+                self.nested_result_after(flow)?
+            };
+            if let Some(step) = step {
+                return Ok(Some(step));
+            }
+        }
         let ast = &program.ast;
         loop {
             if self.vm.io.has_pending_writes() {
@@ -1134,6 +1166,12 @@ impl Fiber {
                             return Ok(None);
                         }
                         Flow::Host(pending, req) => {
+                            #[cfg(feature = "split-loader")]
+                            if matches!(pending, Pending::Module) {
+                                self.vm.launch.as_mut().ok_or(Fail::Protocol)?.simple = true;
+                                self.vm.simple = Some(simple);
+                                return Ok(Some(self.host(pending, req)));
+                            }
                             if matches!(pending, Pending::ResolveStat) {
                                 self.vm.simple = Some(simple);
                                 self.vm.frames.try_push(Frame::SimpleCmd(cmd_id))?;
