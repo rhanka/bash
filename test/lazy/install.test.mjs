@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linkEngine } from "../../host/core/abi/binding.js";
+import { linkEngine } from "../../host/core/abi/split-binding.js";
 import { KernelPoisonedError } from "../../host/core/errors.js";
 import { createModuleInstaller } from "../../host/core/install.js";
 import { now, raceExec } from "../../host/core/race.js";
