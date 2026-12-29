@@ -13,8 +13,8 @@ import { loadGroups } from "../../tools/lazy/groups.mjs";
 import { recoverNames } from "../../tools/lazy/names.mjs";
 import { ROOT_MONOLITH } from "../../tools/lazy/pack.mjs";
 import {
-  assembleSplitPack, assertUninstrumented, extractNameSection, fillSyntheticTwinNames, guardedLaunches,
-  withNameSection, withoutNames,
+  assembleSplitPack, assertMatchingKernelImports, assertUninstrumented, extractNameSection,
+  fillSyntheticTwinNames, guardedLaunches, splitImportPolicy, withNameSection, withoutNames,
 } from "../../tools/lazy/pilot-build.mjs";
 import { collectRun, compressedAsset, graphSizes, newEvidence } from "../../tools/lazy/pilot-ci.mjs";
 import { runPilotGate } from "../../tools/lazy/pilot.mjs";
@@ -62,6 +62,58 @@ function pilotCore(...customSections) {
     ...customSections.flat(),
   ]);
 }
+
+test("requires the feature kernel to preserve the complete control import interface", () => {
+  const fn = (type, from = "host", name = "call") => [...wasmText(from), ...wasmText(name), 0, type];
+  const state = (name, kind, descriptor) => [...wasmText("host"), ...wasmText(name), kind, ...descriptor];
+  const table = state("table", 1, [0x70, 1, 1, 2]);
+  const memory = state("memory", 2, [1, 1, 2]);
+  const global = state("global", 3, [0x7f, 0]);
+  const empty = [0x60, 0, 0];
+  const returnsI32 = [0x60, 0, 1, 0x7f];
+  const core = (imports, types = [empty, returnsI32]) => decodeWasm(Buffer.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...wasmSection(1, [types.length, ...types.flat()]),
+    ...wasmSection(2, [imports.length, ...imports.flat()]),
+  ]));
+
+  const control = core([fn(0), table, memory, global]);
+  assertMatchingKernelImports(control, core([memory, global, fn(1), table], [returnsI32, empty]));
+  for (const imports of [
+    [fn(0), table, memory, global, fn(0, "host", "extra")],
+    [fn(0), table, memory, global, fn(0)],
+    [table, memory, global],
+    [fn(0, "other"), table, memory, global],
+    [fn(0, "host", "other"), table, memory, global],
+    [state("call", 3, [0x7f, 0]), table, memory, global],
+    [fn(1), table, memory, global],
+    [fn(0), state("table", 1, [0x6f, 1, 1, 2]), memory, global],
+    [fn(0), table, state("memory", 2, [1, 1, 3]), global],
+    [fn(0), table, memory, state("global", 3, [0x7f, 1])],
+  ]) {
+    assert.throws(() => assertMatchingKernelImports(control, core(imports)), /Feature kernel imports differ from control/);
+  }
+});
+
+test("only allows a host function re-export for the secondary that calls it", () => {
+  const module = decodeWasm(Buffer.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...wasmSection(1, [1, 0x60, 0, 0]),
+    ...wasmSection(2, [1, ...wasmText("host"), ...wasmText("call"), 0, 0]),
+    ...wasmSection(3, [2, 0, 0]),
+    ...wasmSection(10, [2, 4, 0, 0x10, 0, 0x0b, 2, 0, 0x0b]),
+  ]));
+  const groups = [{ name: "m-jq", labels: ["f0"] }, { name: "m-yq", labels: ["f1"] }];
+  const functions = (entries) => entries.filter(({ kind }) => kind === "function");
+  const policy = splitImportPolicy(module, groups);
+  assert.deepEqual(functions(policy["m-jq"]), [{ kind: "function", name: "lazy_fimport$0" }]);
+  assert.deepEqual(functions(policy["m-yq"]), []);
+
+  module.exports.push({ name: "first", kind: 0, index: 0 }, { name: "last", kind: 0, index: 0 });
+  assert.deepEqual(functions(splitImportPolicy(module, groups)["m-jq"]), [
+    { kind: "function", name: "last", index: 0 },
+  ]);
+});
 
 test("preserves the existing name section across panic stubbing and strips it from the release", () => {
   const section = functionNamesSection([[1, "original"], [2, "other"]]);

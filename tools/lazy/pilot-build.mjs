@@ -329,7 +329,21 @@ export function guardedLaunches(module, names, config) {
   });
 }
 
-function splitImportPolicy(module, groups) {
+function importRecords(module) {
+  const spaces = [module.functions, module.tables, module.memories, module.globals];
+  return module.imports.map(({ from, name, kind, index }) => {
+    const entry = spaces[kind][index];
+    // Resolve the signature so equivalent cores can use different type indices.
+    const descriptor = kind === 0 ? module.types[entry.typeIndex].signature : entry;
+    return JSON.stringify([from, name, kind, descriptor]);
+  }).sort();
+}
+
+export function assertMatchingKernelImports(control, feature) {
+  assert.deepEqual(importRecords(feature), importRecords(control), "Feature kernel imports differ from control");
+}
+
+export function splitImportPolicy(module, groups) {
   // v132 with descriptive exports uses the original function label and the
   // generic names memory/table/global for shared state. Globals can collide
   // with earlier exports and receive an export-count suffix.
@@ -344,14 +358,16 @@ function splitImportPolicy(module, groups) {
     sharedState.push({ kind: "global", name: `lazy_global_${index}` });
   }
   const movable = new Set(groups.flatMap(({ labels }) => labels));
-  const labelOf = (index) => `f${index - module.functionImports}`;
+  // recoverNames labels only definitions. Binaryen v132 names the unnamed
+  // function imports fimport$N and re-exports them from the primary on demand.
+  const labelOf = (index) => index < module.functionImports ? `fimport$${index}` : `f${index - module.functionImports}`;
   return Object.fromEntries(groups.map(({ name, labels }) => {
     const targets = new Set(labels.flatMap((label) =>
       module.functions[module.functionImports + Number(label.slice(1))].edges
         .flatMap(({ target }) => target === undefined || movable.has(labelOf(target)) ? [] : [target])));
-    return [name, [...sharedState, ...[...targets].flatMap((target) => {
-      const exports = existing.filter(({ kind, index }) => kind === "function" && index === target);
-      return exports.length ? exports : [{ kind: "function", name: `lazy_${labelOf(target)}` }];
+    return [name, [...sharedState, ...[...targets].map((target) => {
+      const exported = existing.findLast(({ kind, index }) => kind === "function" && index === target);
+      return exported ?? { kind: "function", name: `lazy_${labelOf(target)}` };
     })]];
   }));
 }
@@ -399,10 +415,13 @@ function copyInto(source, destination) {
   copyFileSync(source, destination);
 }
 
-async function stageCandidate(stage, source) {
+async function stageCandidate(stage, source, controlModule) {
   const config = loadGroups();
   const { namedWasm, map, module } = buildNamedKernel(stage);
-  assert.equal(module.functionImports, 0, "Unexpected imports in the feature kernel");
+  assertMatchingKernelImports(controlModule, module);
+  console.log(`Pilot kernel imports: ${JSON.stringify({
+    controlImports: controlModule.imports.length, featureImports: module.imports.length,
+  })}`);
   assert.ok(!Object.values(map.names).some((name) => PROFILE_SYMBOL.test(name)), "Instrumented feature kernel");
   const verifiedLaunches = guardedLaunches(module, map.names, config);
   const { groups, guarded } = computeClosures(namedWasm, {
@@ -467,7 +486,9 @@ export async function buildPilot(stage, controlSource, currentSource) {
   const control = join(controlSource, "dist/js/browser.js");
   assertUninstrumented(shippedPaths.filter((path) => /\.(?:js|wasm)$/.test(path))
     .map((path) => [path, readFileSync(join(controlSource, path))]), { control: true });
-  const pilot = await stageCandidate(stage, currentSource);
+  // The split browser binding supplies the same intrinsics as the control loader.
+  const controlModule = decodeWasm(readFileSync(join(controlSource, "dist/js/kernel/kernel.core.wasm")));
+  const pilot = await stageCandidate(stage, currentSource, controlModule);
   assertReleaseSnapshot(currentSource, currentSnapshot);
   assertReleaseSnapshot(controlSource, baseline);
   return { entries: { control, pilot }, baseline, currentSnapshot };
