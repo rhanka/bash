@@ -1,47 +1,46 @@
 import { now } from "./clock.js";
 
-function observe(promise, wake) {
-  Promise.resolve(promise).then(
-    (value) => wake?.({ kind: "ok", value }),
-    (error) => wake?.({ kind: "err", error }),
-  );
-  return () => { wake = undefined; };
-}
-
 /** Race a detachable wait against store poison, caller abort, and the deadline. */
 export async function raceExec({ inst, signal, deadline }, promise) {
-  let timer;
-  let offPoison;
-  let detach;
   let wake;
-  const interrupted = () => {
-    // Instance.check() uses this same poison state.
-    if (inst?.poisoned) return { kind: "poison" };
-    if (signal?.aborted) return { kind: "abort" };
-    if (now() >= deadline) return { kind: "deadline" };
-  };
-  const interrupt = () => {
-    const result = interrupted();
-    if (result) wake(result);
-    return result;
-  };
-  const tick = () => {
-    if (!interrupt() && deadline < Infinity) timer = setTimeout(tick, Math.min(2 ** 31 - 1, Math.max(1, Math.ceil(deadline - now()))));
-  };
+  const fulfilled = (value) => wake?.({ kind: "ok", value });
+  const rejected = (error) => wake?.({ kind: "err", error });
 
-  try {
-    const result = await new Promise((resolve) => {
-      wake = resolve;
-      detach = observe(promise, resolve);
-      signal?.addEventListener("abort", interrupt);
-      offPoison = inst?.onPoison(interrupt);
-      tick();
-    });
-    return interrupted() ?? result;
-  } finally {
-    detach?.();
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", interrupt);
-    offPoison?.();
+  // Keep the controls in a separate scope so late settlement retains only wake.
+  {
+    const store = inst;
+    const abortSignal = signal;
+    const end = deadline;
+    let timer;
+    let offPoison;
+    const outcome = (fallback) => store?.poisoned ? { kind: "poison" }
+      : abortSignal?.aborted ? { kind: "abort" }
+      : now() >= end ? { kind: "deadline" } : fallback;
+    // Listener callbacks only check interruption. The initial check and timer may rearm it.
+    const interrupt = (schedule) => {
+      const result = outcome();
+      if (result) wake(result);
+      else if (schedule === true && end < Infinity) {
+        timer = setTimeout(
+          interrupt, Math.min(2 ** 31 - 1, Math.max(1, Math.ceil(end - now()))), true,
+        );
+      }
+    };
+
+    try {
+      // Recheck priority when the wait resumes.
+      return outcome(await new Promise((resolve) => {
+        wake = resolve;
+        Promise.resolve(promise).then(fulfilled, rejected);
+        abortSignal?.addEventListener("abort", interrupt);
+        offPoison = store?.onPoison(interrupt);
+        interrupt(true);
+      }));
+    } finally {
+      wake = undefined;
+      clearTimeout(timer);
+      abortSignal?.removeEventListener("abort", interrupt);
+      offPoison?.();
+    }
   }
 }
