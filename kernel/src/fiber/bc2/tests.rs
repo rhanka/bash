@@ -46,15 +46,38 @@ fn finish(f: &mut Fiber, fuel: u64) -> Result<ExecResult, &'static str> {
 
 #[test]
 fn alias_coverage_chains_only_the_tail_invocation() -> Test {
+    let echo = crate::cmd::coverage_id("bash:builtin:echo").ok_or("missing echo coverage ID")?;
+    let printf =
+        crate::cmd::coverage_id("bash:builtin:printf").ok_or("missing printf coverage ID")?;
     let script = b"shopt -s expand_aliases; alias n='echo nested'; \
-        alias m='n early one; n middle; n tail'; m $(echo sub)";
+        alias m='n early one; n middle; n tail'; m $(printf sub)";
     let mut f = spawn_with_coverage(script, &[], true)?;
     let (mut last_child, mut children) = (None, 0);
-    let mut propagated = false;
     for _ in 0..4000 {
         match f.run(1) {
             Step::Done(result) => {
-                return if result.exit == 0 && children == 3 && propagated { Ok(()) } else { Err("alias coverage chain incomplete") };
+                if result.exit != 0 {
+                    return Err("alias coverage chain exited nonzero");
+                }
+                if children != 3 {
+                    return Err("alias coverage chain expected three child invocations");
+                }
+                // Both frames can pop in one slice. The parent's rotation leaves
+                // the substitution's printf hit immediately before the tail echo hit.
+                let propagated = f
+                    .coverage
+                    .as_slice()
+                    .iter()
+                    .copied()
+                    .filter(|&id| id == echo || id == printf)
+                    .eq([echo, echo, printf, echo]);
+                if !propagated {
+                    return Err("alias coverage endpoint did not propagate to the parent tail");
+                }
+                if output(&f) != b"nested early one\nnested middle\nnested tail sub\n" {
+                    return Err("alias coverage chain produced unexpected output");
+                }
+                return Ok(());
             }
             Step::OutOfFuel => {}
             Step::Host { .. } => return Err("unexpected host request"),
@@ -67,13 +90,11 @@ fn alias_coverage_chains_only_the_tail_invocation() -> Test {
             if parent.chained != (children == 3) {
                 return Err("chained the wrong alias invocation");
             }
-            if child.dispatch_at != 0 {
-                if children == 3 {
-                    if parent.dispatch_at != child.dispatch_at { return Err("missing chain endpoint"); }
-                    propagated = true;
-                } else if parent.dispatch_at != 0 {
-                    return Err("marked the parent before its tail invocation");
-                }
+            if children < 3 && parent.dispatch_at != 0 {
+                return Err("marked the parent before its tail invocation");
+            }
+            if children == 3 && parent.dispatch_at != child.dispatch_at {
+                return Err("missing chain endpoint");
             }
         }
     }
