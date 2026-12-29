@@ -1,7 +1,8 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
 import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { cancelReason, cancelledResult, envToObject, execLoop, loadExt, markKernelVolume, now,
+import { now } from "./clock.js";
+import { cancelReason, cancelledResult, envToObject, execLoop, loadExt, markKernelVolume,
   nullObject, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
@@ -11,6 +12,7 @@ import { DEFAULT_PROFILE, PROFILE_NAMES, PROFILES, resolveLimits, stringLimit } 
 import { dirname, resolvePath } from "./paths.js";
 import { INTERNAL } from "./instance.js";
 import { PREDICATE_OPTIONS, SNAPSHOT_CEILING } from "./snapshot.js";
+import { SPLIT_LOADER } from "./split-support.js";
 
 const OPTION_NAMES = new Set([
   ...PREDICATE_OPTIONS, "executionLimits", "executionLimitProfile", "maxCallDepth", "maxCommandCount", "maxLoopIterations", "logger",
@@ -363,10 +365,11 @@ export function createFacade(loader, { browser = false } = {}, network) {
       // Only behavior-changing internal overrides disqualify; passive observers do not
       // (the snapshot capture tool forces ordinary setup explicitly). A validated host-only
       // logger may be present, so `v.logger` never disqualifies.
-      const restorable = bindingRestore && given === undefined && userFs === null && !separate && !branded &&
+      const restorable = bindingRestore && given === undefined &&
         !(hooks !== undefined && (hooks.kernel !== undefined ||
           hooks.moduleProvider !== undefined || hooks.ceilingBytes !== undefined ||
-          hooks.snapshotCapture === true)) &&
+          hooks.snapshotCapture === true || (SPLIT_LOADER && (hooks.installer !== undefined ||
+            hooks.splitLoader !== undefined || hooks.moduleBits !== undefined)))) &&
         effective === SNAPSHOT_CEILING && profile === "contain" &&
         !Object.keys(overrides).length &&
         !PREDICATE_OPTIONS.some((name) => v[name] !== undefined);
@@ -623,7 +626,7 @@ export function createFacade(loader, { browser = false } = {}, network) {
 
     execSync(commandLine, options) {
       const B = STATE.get(this);
-      if (loader.isSplitReady?.() === false) {
+      if (SPLIT_LOADER && loader.isSplitReady?.() === false) {
         throw new AsyncCapabilityError("execSync needs all split modules: call `await Bash.precompile()` first");
       }
       if (typeof commandLine !== "string") throw fail("the command line must be a string");

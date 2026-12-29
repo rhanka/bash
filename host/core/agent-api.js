@@ -5,7 +5,8 @@ import { agentReadExecutor, agentResult, authorizeAgentRead, preflight, sealAgen
   snapshotAgentFiles } from "./agent.js";
 import { analysisRefusal, analyzeSites } from "./analysis.js";
 import { decodeUtf8, utf8, utf8Length } from "./bytes.js";
-import { cancelledResult, execLoop, FsLimit, now, runAsync } from "./driver.js";
+import { now } from "./clock.js";
+import { cancelledResult, execLoop, FsLimit, runAsync } from "./driver.js";
 import { bashState, deadlineFor, defineCommand, isObject, seedVolumeLayout, setupReason } from "./facade.js";
 import { fsError, fsState } from "./fs.js";
 import { DEFAULT_PROFILE, PROFILES, resolveLimits } from "./limits.js";

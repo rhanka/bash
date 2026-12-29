@@ -8,7 +8,7 @@ import { CHUNK, cancelReason, hostPathHints, nullObject } from "./driver.js";
 import { checkCommand } from "./facade.js";
 import { KernelPoisonedError } from "./errors.js";
 import { stringLimit } from "./limits.js";
-import { raceExec as raceWait } from "./race.js";
+import { raceExec } from "./race.js";
 import { FS_METHODS, Scope, settleWithin } from "./membrane.js";
 
 function anySignal(a, b) {
@@ -50,9 +50,6 @@ function sanitizeMessage(text) {
   }
   return String(text).replace(hostPath, "<path>");
 }
-
-// The extension entry also exposes this argument order to facade setup.
-export const raceExec = (control, promise) => raceWait(promise, control);
 
 function pushText(x, epoch, channel, text) {
   if (text) pushBytes(x, epoch, channel, utf8(text));

@@ -18,9 +18,11 @@ register(`data:text/javascript,${encodeURIComponent(`
   }
 `)}`, import.meta.url);
 
-const { createSplitBrowserLoader, AsyncCapabilityError } = await import("../../host/browser.js");
+const { createSplitBrowserLoader } = await import("../../host/browser-split.js");
+const { AsyncCapabilityError } = await import("../../host/browser.js");
 const { createFacade, bashState } = await import("../../host/core/facade.js");
 const { Holder } = await import("../../host/core/holder.js");
+const { createModuleInstaller } = await import("../../host/core/install.js");
 const { INTERNAL } = await import("../../host/core/instance.js");
 const { compact, journal } = await import("../../host/core/journal.js");
 if (!globalThis.crypto) Object.defineProperty(globalThis, "crypto", { value: webcrypto });
@@ -75,7 +77,9 @@ test("lazy precompile selects one map, compiles primary, and upgrades on a no-ar
   assert.equal(await loader.asyncModule(), loader.syncModule());
   await assert.rejects(Bash.precompile(split({ ...defaultAssets, "m-yq": "https://other.example/yq.wasm" })), /Conflicting/);
 
-  const { splitLoader } = loader.createHooks();
+  const hooks = loader.createHooks({ installer: assert.fail });
+  assert.equal(hooks.installer, createModuleInstaller);
+  const { splitLoader } = hooks;
   assert(await splitLoader.resolver.prepare(1) instanceof WebAssembly.Module);
   assert.deepEqual(requests, [defaultAssets.primary, defaultAssets["m-jq"]]);
   assert.equal(loader.isSplitReady(), false);
@@ -122,13 +126,14 @@ test("fetch and verification failures clear the flight while retaining the selec
 const freshLegacy = (name) => import(`../../host/browser.js?legacy=${name}`);
 
 test("legacy precompile rejects bare split primaries and can retry", async () => {
-  const { Bash, assertNotBareSplitPrimary } = await freshLegacy("marker");
-  const name = new TextEncoder().encode("__take_module_mask");
-  // A single immutable i32 global and one export referring to it.
-  const marked = new WebAssembly.Module(Uint8Array.of(...wasm, 6, 6, 1, 127, 0, 65, 0, 11,
-    7, name.length + 4, 1, name.length, ...name, 3, 0));
-  assert.throws(() => assertNotBareSplitPrimary(marked), /split primary/);
-  await assert.rejects(Bash.precompile(marked), /split primary/);
+  const { Bash } = await freshLegacy("marker");
+  for (const marker of ["__take_module_mask", "__take_module_epoch", "__modules_installed"]) {
+    const name = new TextEncoder().encode(marker);
+    // A single immutable i32 global and one export referring to it.
+    const marked = new WebAssembly.Module(Uint8Array.of(...wasm, 6, 6, 1, 127, 0, 65, 0, 11,
+      7, name.length + 4, 1, name.length, ...name, 3, 0));
+    await assert.rejects(Bash.precompile(marked), /split primary/);
+  }
   await Bash.precompile(new DataView(Uint8Array.of(255, ...wasm, 255).buffer, 1, wasm.length));
 });
 
@@ -183,7 +188,11 @@ test("Holder attachment and journal recovery link fresh side instances from cach
         }) },
         Shell: { create: (_vfs, config) => ({ cwd: () => config.cwd, env: () => config.env }) },
       },
-      _util: { stop() {}, guest: (fn) => fn({}, null, (mask) => published.push(mask)) },
+      _util: {
+        stop() {},
+        guest: (fn) => fn({}),
+        modulesInstalled: (mask) => published.push(mask),
+      },
     };
   } } };
   await loader.precompile();
