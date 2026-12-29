@@ -1,36 +1,32 @@
-# Fix: Reconcile A0 compile-log analysis with Cargo -vv
+# Build: Add opt-in split-loader CI
 
 ## Objective
 
-Validate target panic and size optimization flags against the Rust 1.96.0 Cargo logs from GitHub Actions run 52454017236.
+Run the kernel's split-loader feature matrix on GitHub Actions for Lot 4a (#456) and subsequent Plan A lots. Keep pilot smoke as the default dispatch.
 
 ## Scope / Guardrails
 
-- Branch `build/reconcile-a0-vv`, based on `f337d0dc5c`, in worktree `tmp/fix-a0-m2`.
-- Use JavaScript and Node's built-in test runner. Treat the archived logs as read-only.
-- Run a single suite with `--test-concurrency=2` when `free -m` reports more than 8000 MB available.
+- Branch `build/lazy-split-loader-ci`, based on `origin/main` at `53127f4688`, in worktree `tmp/lazy-split-loader-ci`.
+- Use static local validation. The available 38 GB is below the 50 GB floor for local Cargo and Wasm builds.
+- Zero Python, zero runtime dependencies, and all new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths (implementation scope)**
   - `BRANCH.md`
-  - `tools/size-trials/std.mjs`
-  - `test/std-trial.test.mjs`
-  - `test/size-trials-ci.test.mjs`
 - **Allowed local report**
-  - `tmp/REPORT-fix-a0-m2.md`
+  - `tmp/REPORT-lazy-split-loader-ci.md`
 - **Forbidden Paths**
-  - All other paths.
+  - All other paths, including the forbidden defaults in `harness.profile.json`, except the conditional path under its declared exception.
 - **Conditional Paths**
-  - None.
+  - `.github/workflows/lazy.yml` under `BR457-EX1`.
 
 ## Feedback Loop
 
-- The archived logs show the release profile panic flag preceding the target RUSTFLAGS override on the abort arm.
+- **BR457-EX1** permits changes to `.github/workflows/lazy.yml`. GitHub Actions verifies the split-loader feature matrix because available local disk is below the 50 GB build floor. Impact is `0/0/0` shipped bytes and is limited to `workflow_dispatch` CI tooling. Roll back by removing the dispatch input, job conditions, and split-loader job to restore the pilot-only workflow.
 
 ## Plan / Todo
 
-- [x] Confirm the branch, base, and archived log patterns.
-- [x] Filter for target Rust compiler invocations and validate the ordered abort override.
-- [x] Cover host invocations and accepted and rejected panic sequences with synthetic logs.
-- [x] Complete Node and Git checks and record the archived log results in the local report.
+- [x] Confirm the worktree and base, and declare the workflow scope exception.
+- [x] Add the opt-in feature matrix while preserving the pilot smoke steps.
+- [x] Validate the workflow and scope locally and record the results in the ignored report.
