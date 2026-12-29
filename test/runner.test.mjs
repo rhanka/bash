@@ -40,6 +40,20 @@ test("the memory suite, both shards and parity use one test worker each", () => 
   }
 });
 
+test("the full local run uses two test workers", () => {
+  const bin = scratch("node-workers");
+  writeFileSync(join(bin, "node"), `#!${process.execPath}
+    const [mode, concurrency] = process.argv.slice(2);
+    if (mode !== "--test" || concurrency !== "--test-concurrency=2") {
+      console.error("Unexpected runner arguments:", mode, concurrency);
+      process.exitCode = 1;
+    }
+  `, { mode: 0o755 });
+  execFileSync(process.execPath, ["tools/run-tests.mjs"], {
+    cwd: repoRoot, env: { PATH: bin },
+  });
+});
+
 test("the runner finds tests in nested subdirectories", () => {
   const root = scratch("runner");
   mkdirSync(join(root, "test", "parity", "deep"), { recursive: true });

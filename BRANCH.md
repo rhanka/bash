@@ -1,40 +1,34 @@
-# Build: Cut jq/yq and prove the slot map
+# Chore: Cap local test concurrency at two workers
 
 ## Objective
 
-Implement and test the standalone jq/yq split pilot with the pinned v132 splitter, post-split slot and interface proofs, and a trusted asset manifest.
+Cap full local Node test runs at two workers to limit fleet RAM usage. Keep suite runs at one worker.
 
 ## Scope / Guardrails
 
-- Branch `build/lazy-split-cut` in `tmp/lazy-lot3c-split`, based on Lot 2 at `46af647ad4`, which includes Lots 3a and 3b at `a05987748d`.
-- Apache-2.0. English source and documentation. Node built-ins only. No commits, pushes, or kernel builds in this worktree.
-- Required shipped-artifact delta is `0/0/0` (total gzip, total Brotli, cold gzip). The pilot uses ignored staging paths and its own CI entry point.
+- Branch `chore/local-test-concurrency-2` in `tmp/fix-test-concurrency`, based on `cc6348255a`.
+- Use JavaScript, Node built-ins, and `node:test`. Keep all new text in English.
+- Verification is limited to the specified Node syntax checks, runner test file, and Git diff and status checks. No Cargo, rustc, WASM, browser, network, or Python execution. No commits, pushes, or attribution trailers.
 
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `tools/lazy/split.mjs`
-  - `tools/lazy/audit.mjs`
-  - `tools/lazy/manifest.mjs`
-  - `tools/lazy/ci.mjs`
-  - `test/lazy/split.test.mjs`
-  - `test/lazy/audit.test.mjs`
+  - `tools/run-tests.mjs`
+  - `test/runner.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
-  - Every tracked path outside the allowlist, including `kernel/**`, `host/**`, `.github/**`, and `.track/**`.
-  - `tools/build.mjs`, `tools/wasm-sections.mjs`, `tools/lib.mjs`, `tools/fetch-tools.mjs`, `tools/pins.json`, `tools/components.json`, `tools/size-gate.mjs`, and `size-budget.json`.
-  - `package.json`, `Makefile`, `LICENSE`, `.githooks/**`, `docker-compose*.yml`, `Dockerfile*`, and `harness.profile.json`.
-- **Conditional Paths (require an explicit exception)**:
+  - All other tracked paths, including `tools/ci-check.sh`, `.github/**`, `package.json`, `Makefile`, and `dist/**`.
+- **Conditional Paths (allowed only with an explicit exception)**:
   - None.
 - **Exception process**:
-  - Record an approved exception ID, reason, impact, and rollback in the Feedback Loop before editing a protected path.
+  - Record an approved `BRxx-EXn` exception with its reason, impact, and rollback in the Feedback Loop before changing a protected path.
 
 ## Feedback Loop
 
-- No scope exceptions.
+- No tracked scope exceptions. The requested report is under the ignored `tmp/` directory.
 
 ## Plan / Todo (lot-based)
 
-- **Baseline and constraints**. Confirm the Lot 2 base, inherited closure tooling, and branch scope.
-- **Lot 3c**. Stage the cut, prove the exact slot map and secondary imports, and generate the trusted manifest.
-- **Final validation**. Check JS syntax, run the network-free fixtures, and verify the diff and branch scope.
+- **Baseline and constraints.** Confirm the branch, base, and allowed paths.
+- **Runner change.** Cap full local runs at two workers and check the no-argument invocation with a fake Node executable.
+- **Final validation.** Check JavaScript syntax, run `test/runner.test.mjs` with two workers, check the diff and status, and write the local report.
