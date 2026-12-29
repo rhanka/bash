@@ -75,7 +75,24 @@ impl Fiber {
         self.push_redir_setup(redirs, RedirPolicy::Bare, false)
     }
 
+    #[inline(always)]
     pub(super) fn invoke_kernel_cmd(&mut self, spec: &'static CommandSpec, args: KVec<KBytes>) -> Result<Flow, Fail> {
+        #[cfg(feature = "split-loader")]
+        {
+            let required = crate::cmd::cmd_module_mask(spec.name);
+            let missing = required & !self.modules_ready();
+            if missing != 0 {
+                if self.vm.launch.is_some() {
+                    return Err(Fail::Protocol);
+                }
+                self.vm.launch = Some(ParkedLaunch { spec, args, required, simple: false });
+                return Ok(Flow::Host(Pending::Module, HostReq::Module(missing)));
+            }
+        }
+        self.start_loaded_cmd(spec, args)
+    }
+
+    pub(super) fn start_loaded_cmd(&mut self, spec: &'static CommandSpec, args: KVec<KBytes>) -> Result<Flow, Fail> {
         if !matches!(self.fds.std[0], FdEntry::Stdin) { self.mount_stdin()?; }
         self.start_cmd_io(ActiveCmd::Static(spec.name.as_bytes()));
         let xpg_echo = self.shopt.xpg_echo;

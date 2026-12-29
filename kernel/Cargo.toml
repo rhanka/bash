@@ -17,6 +17,8 @@ harness = false
 [features]
 default = []
 test-commands = []
+# Private AST VM loader pilot. The experimental bc2 interpreter has its own host protocol.
+split-loader = []
 # Private SZ-BC2 build, never enabled by the package.
 bc2 = []
 # Exports plain integer functions that run allocator workloads inside the wasm module (lot L1a-2 tests).
