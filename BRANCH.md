@@ -17,9 +17,11 @@ Transfer the module request mask and epoch through the private split-loader core
 - `kernel/build.rs`
 - `tools/abi-check.mjs`
 - `host/core/abi/binding.js`
+- `host/core/abi/split-binding.js`
 - `tools/lazy/stage.mjs`
 - `test/lazy/protocol.test.mjs`
 - `tmp/REPORT-lazy-lot4b.md` (ignored local report)
+- `tmp/REPORT-fix-lot4b-zero-eager.md` (ignored local report)
 
 ## Forbidden paths
 

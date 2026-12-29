@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { linkEngine } from "../../host/core/abi/binding.js";
+import { linkEngine as linkDefault } from "../../host/core/abi/binding.js";
+import { instantiateEngine, linkEngine } from "../../host/core/abi/split-binding.js";
 import { Codec } from "../../host/core/abi/codec.js";
 import { functions, layout, namespace, resourceKinds } from "../../host/core/abi/layout.js";
 import { checkLoaderCore } from "../../tools/abi-check.mjs";
@@ -12,6 +13,16 @@ const privateExports = [
   ["__take_module_epoch", [], ["i64"]],
   ["__modules_installed", ["i32"], []],
 ];
+
+test("the default build adapter excludes the split-loader carrier", () => {
+  const binding = readFileSync(new URL("../../host/core/abi/binding.js", import.meta.url), "utf8");
+  const build = readFileSync(new URL("../../tools/build.mjs", import.meta.url), "utf8");
+  for (const name of [...privateExports.map(([name]) => name), "checkedModuleMask",
+    "takeModuleStep", "modulesInstalled", "moduleBits", "split-binding.js"]) {
+    assert.equal(binding.includes(name), false, name);
+  }
+  assert.match(build, /const binding = relative\(jsDir, join\(repoRoot, "host\/core\/abi\/binding\.js"\)\)/);
+});
 
 function skeleton(extra = []) {
   const exports = [
@@ -147,7 +158,8 @@ const requested = (mask, epoch) => ({ tag: "load-module", val: { mask, epoch } }
 const completed = { tag: "completed" };
 
 function fixture(options = {}) {
-  const { omitted = [], moduleBits, overrides, onPost } = { moduleBits: 3, ...options };
+  const { omitted = [], moduleBits, overrides, onPost, link = linkEngine, resumeUnwrap = true } =
+    { moduleBits: 3, ...options };
   const memory = new WebAssembly.Memory({ initial: 1 });
   const actions = [];
   const traps = [];
@@ -167,7 +179,10 @@ function fixture(options = {}) {
     },
     __take_module_mask() {
       actions.push("mask");
-      if (probe) assert.throws(() => binding._util.stop(), { name: "TypeError", message: "busy" });
+      if (probe) {
+        assert.throws(() => binding._util.stop(), { name: "TypeError", message: "busy" });
+        assert.throws(() => binding._util.modulesInstalled(1), { name: "TypeError", message: "busy" });
+      }
       const value = mask;
       mask = 0;
       return value;
@@ -206,13 +221,13 @@ function fixture(options = {}) {
   }
   for (const name of omitted) delete core[name];
   Object.assign(core, overrides);
-  binding = linkEngine((imports) => {
+  binding = link((imports) => {
     core[create.exportName] = () => {
       actions.push("create");
       return imports["[export]" + namespace]["[resource-new]fiber"](++nextRep);
     };
     return core;
-  }, { moduleBits, onTrap: (error) => traps.push(error) }, [create, run, resume]);
+  }, { moduleBits, onTrap: (error) => traps.push(error) }, [create, run, { ...resume, unwrap: resumeUnwrap }]);
   return {
     ...binding, actions, traps,
     createFiber: () => binding.engine.configure(1n),
@@ -222,12 +237,14 @@ function fixture(options = {}) {
 }
 
 test("public bindings keep ordinary fuel yields and omit the installer", () => {
-  const store = fixture({ omitted: privateExports.map(([name]) => name) });
-  const fiber = store.createFiber();
-  assert.equal(Object.hasOwn(store._util, "modulesInstalled"), false);
-  assert.deepEqual(fiber.run(1n), fuel);
-  assert.deepEqual(fiber.resume(1n, completed), fuel);
-  assert.deepEqual(store.actions, ["create", ["run", 1], "post", ["resume", 1], "post"]);
+  for (const options of [{ link: linkDefault }, { omitted: privateExports.map(([name]) => name) }]) {
+    const store = fixture(options);
+    const fiber = store.createFiber();
+    assert.equal(Object.hasOwn(store._util, "modulesInstalled"), false);
+    assert.deepEqual(fiber.run(1n), fuel);
+    assert.deepEqual(fiber.resume(1n, completed), fuel);
+    assert.deepEqual(store.actions, ["create", ["run", 1], "post", ["resume", 1], "post"]);
+  }
 });
 
 test("run and resume drain interleaved fiber requests and consecutive yields before releasing the store", async () => {
@@ -263,6 +280,16 @@ test("other guest calls, ordinary host steps and a resume error do not take the 
   assert.throws(() => fiber.resume(1n, completed), { code: "stale-epoch", detail: "" });
   assert.deepEqual(store.actions, ["create", ["run", 1], "post", ["resume", 1], "post"]);
   assert.deepEqual(fiber.run(1n), fuel);
+});
+
+test("the split adapter preserves an explicitly wrapped resume result", () => {
+  const store = fixture({ resumeUnwrap: false });
+  const fiber = store.createFiber();
+  const error = { code: "stale-epoch", detail: "" };
+  store.reply({ error });
+  assert.deepEqual(fiber.resume(1n, completed), { tag: "err", val: error });
+  store.reply({ pair: [1, 2n] });
+  assert.deepEqual(fiber.resume(1n, completed), { tag: "ok", val: requested(1, 2n) });
 });
 
 test("incomplete pairs and invalid module masks poison the store", () => {
@@ -302,6 +329,7 @@ test("the export set must be complete and callable", () => {
   ]) assert.throws(() => fixture({ omitted }), { name: "RuntimeError", message: /incomplete split-loader export set/ });
   assert.throws(() => fixture({ overrides: { __modules_installed: null } }),
     { name: "RuntimeError", message: /incomplete split-loader export set/ });
+  assert.throws(() => fixture({ moduleBits: 2 ** 32 }), { name: "RuntimeError", message: /invalid module bitmask/ });
 });
 
 test("modulesInstalled checks mask inputs and preserves Wasm bit patterns", () => {
@@ -317,6 +345,31 @@ test("modulesInstalled checks mask inputs and preserves Wasm bit patterns", () =
   assert.deepEqual(store.actions.at(-1), ["installed", -0x80000000]);
   store.reply({ pair: [-0x80000000, -1n] });
   assert.deepEqual(fiber.run(1n), requested(0x80000000, 0xffffffffffffffffn));
+  store._util.stop();
+  assert.throws(() => store._util.modulesInstalled(0x80000000), { name: "KernelPoisonedError" });
+  assert.deepEqual(store.actions.at(-1), "epoch");
+});
+
+test("the opt-in instantiator forwards core selection, inspection and trap notification", () => {
+  const calls = [];
+  const core = {
+    __take_module_mask: () => 0,
+    __take_module_epoch: () => 0n,
+    __modules_installed: (mask) => calls.push(mask),
+  };
+  const { _util } = instantiateEngine((name) => name, (module, imports) => {
+    assert.equal(module, "primary.wasm");
+    assert.equal(typeof imports["[export]" + namespace]["[resource-new]fiber"], "function");
+    return { exports: core };
+  }, {
+    moduleBits: 1,
+    inspect: ({ exports }) => assert.equal(exports, core),
+    onTrap: (error) => calls.push(error),
+  }, "primary.wasm");
+  assert.equal(_util.modulesInstalled(1), undefined);
+  assert.throws(() => _util.modulesInstalled(2), (error) => calls[1] === error && /invalid module mask/.test(error.message));
+  assert.equal(calls[0], 1);
+  assert.throws(() => _util.modulesInstalled(1), { name: "KernelPoisonedError" });
 });
 
 test("without a whitelist the carrier accepts positive i32 masks", () => {
