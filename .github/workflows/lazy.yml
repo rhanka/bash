@@ -107,7 +107,7 @@ jobs:
       - uses: ./.github/actions/rust
       - name: Fetch locked Cargo dependencies
         run: cargo fetch --locked
-      - name: Probe bc2 coverage_fatal_unwind_matches_drained_schedules
+      - name: Probe full bc2 lib test suite
         shell: bash
         run: |
           set -o pipefail
@@ -115,16 +115,25 @@ jobs:
           probe_log="$GITHUB_WORKSPACE/tmp/bc2-probe.log"
           TIMEFORMAT='Elapsed: %3R seconds'
           status=0
-          time timeout --verbose --kill-after=30s 18m cargo test --locked --offline -p sentropic-bash-kernel --lib --features bc2 -- fiber::vm::alias_tests::coverage_fatal_unwind_matches_drained_schedules --exact --nocapture 2>&1 | tee "$probe_log" || status=$?
+          time timeout --verbose --kill-after=30s 12m cargo test --locked --offline -p sentropic-bash-kernel --lib --features bc2 2>&1 | tee "$probe_log" || status=$?
           case "$status" in
             0)
-              if ! grep -Fq 'test result: ok. 1 passed;' "$probe_log"; then
-                echo '::error::bc2 probe did not run exactly 1 test.'
+              if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$probe_log"; then
+                echo '::error::Expected a successful bc2 suite summary with at least one passing test and zero failures.'
                 exit 1
               fi
-              printf 'bc2 probe passed (exit code %s).\n' "$status"
+              if ! grep -Fxq 'test fiber::vm::alias_tests::coverage_fatal_unwind_matches_drained_schedules ... ok' "$probe_log"; then
+                echo '::error::Expected coverage_fatal_unwind_matches_drained_schedules to pass.'
+                exit 1
+              fi
+              if ! grep -Fxq 'test fiber::vm::alias_tests::coverage_drains_during_alias_execution_match_undrained ... ok' "$probe_log"; then
+                echo '::error::Expected coverage_drains_during_alias_execution_match_undrained to pass.'
+                exit 1
+              fi
+              grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$probe_log"
+              printf 'full bc2 lib test suite passed (exit code %s).\n' "$status"
               ;;
-            124|137) printf '::error::bc2 probe did not finish in 18m (exit code %s).\n' "$status" ;;
-            *) printf '::error::bc2 probe failed (exit code %s).\n' "$status" ;;
+            124|137) printf '::error::full bc2 lib test suite did not finish in 12m (exit code %s).\n' "$status" ;;
+            *) printf '::error::full bc2 lib test suite failed (exit code %s).\n' "$status" ;;
           esac
           exit "$status"
