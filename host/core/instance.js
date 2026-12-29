@@ -1,7 +1,6 @@
 // One kernel instance: the instantiated component, its trap state and the hooks used by tests.
 import { instantiate as productionInstantiate } from "../../dist/js/kernel/kernel.js";
 import { KernelPoisonedError } from "./errors.js";
-import { createModuleInstaller } from "./install.js";
 
 /**
  * The internal options (not part of the public declarations). Tests use them to load the `kernel-test`
@@ -44,9 +43,12 @@ export class Instance {
     });
     this.engine = engine;
     this.util = _util;
-    if (hooks?.installer || split) {
+    const createInstaller = hooks?.installer;
+    if (createInstaller || split) {
       try {
-        this.installer = (hooks.installer ?? createModuleInstaller)({ ...split, inst: this });
+        // The split loader supplies the factory so eager instances never import it.
+        if (typeof createInstaller !== "function") throw new TypeError("Split loader requires an installer factory");
+        this.installer = createInstaller({ ...split, inst: this });
         this.check();
       } catch (error) {
         this.poison();

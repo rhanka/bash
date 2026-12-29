@@ -1060,6 +1060,8 @@ impl Fiber {
         if self.coverage.len() >= COVERAGE_BUF_CAP {
             self.fuel.set(0);
             self.fuel_credit.set(0);
+            #[cfg(feature = "bc2")]
+            self.bc_yield_for_coverage();
         }
         Ok(())
     }
