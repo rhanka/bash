@@ -180,7 +180,10 @@ test("CI keeps pilot smoke and rejects extra or unknown arguments", (t) => {
   const { toolDirectory } = context(t);
   const fixtureRoot = dirname(toolDirectory);
   mkdirSync(join(fixtureRoot, "tools", "lazy"), { recursive: true });
-  for (const path of ["tools/lazy/ci.mjs", "tools/lazy/smoke.mjs", "tools/lazy/stage.mjs", "tools/lib.mjs", "tools/pins.json"]) {
+  for (const path of [
+    "tools/lazy/ci.mjs", "tools/lazy/groups.mjs", "tools/lazy/smoke.mjs", "tools/lazy/stage.mjs",
+    "tools/lib.mjs", "tools/pins.json",
+  ]) {
     copyFileSync(join(repoRoot, path), join(fixtureRoot, path));
   }
   writeFileSync(join(fixtureRoot, "package.json"), '{"files":[]}\n');

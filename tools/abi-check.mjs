@@ -37,7 +37,7 @@ const signature = (line) => {
 const id = /\$"[^"]+"|\$[^\s()]+|\d+/;
 const coreFunc = new RegExp("\\(func(?: (" + id.source + "))? \\(;(\\d+);\\)");
 
-export function checkLoaderCore(wat) {
+export function checkLoaderCore(wat, { splitLoader = false } = {}) {
   const imports = Object.create(null);
   const exports = Object.create(null);
   const funcs = new Map();
@@ -69,6 +69,7 @@ export function checkLoaderCore(wat) {
       case "export": {
         const entry = line.match(/^  \(export "([^"]+)" \((\w+) (.+)\)\)$/);
         if (!entry) throw new Error("ABI core has an unexpected export " + line.trim());
+        if (splitLoader && Object.hasOwn(exports, entry[1])) throw new Error("ABI core has duplicate export " + entry[1]);
         exports[entry[1]] = [entry[2], entry[3]];
         break;
       }
@@ -97,6 +98,11 @@ export function checkLoaderCore(wat) {
     __analyze_sites: wasmSignature(Array(7).fill("i32"), ["i32"]),
     __analysis_release: wasmSignature(),
   };
+  if (splitLoader) {
+    expectedExports.__take_module_mask = wasmSignature([], ["i32"]);
+    expectedExports.__take_module_epoch = wasmSignature([], ["i64"]);
+    expectedExports.__modules_installed = wasmSignature(["i32"]);
+  }
   if (memories.length !== 1 || !/^  \(memory \(;0;\) \d+\)$/.test(memories[0])) {
     throw new Error("ABI core must have one unshared wasm32 memory without a maximum");
   }

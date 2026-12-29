@@ -1,5 +1,6 @@
 use std::{
-    env, fs, io,
+    collections::{HashMap, HashSet},
+    env, fmt::Write, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -155,24 +156,10 @@ fn main() -> io::Result<()> {
             env::var_os("CARGO_FEATURE_BC2").is_none(),
             "split-loader requires the AST VM and cannot be combined with bc2"
         );
-        out.push_str(
-            r#"
-#[cfg(feature = "split-loader")]
-pub(crate) const MODULE_JQ: u32 = 1 << 0;
-#[cfg(feature = "split-loader")]
-pub(crate) const MODULE_YQ: u32 = 1 << 1;
-#[cfg(feature = "split-loader")]
-pub(crate) const MODULE_BITS: u32 = MODULE_JQ | MODULE_YQ;
-#[cfg(feature = "split-loader")]
-pub(crate) fn cmd_module_mask(name: &str) -> u32 {
-    match name {
-        "jq" => MODULE_JQ,
-        "yq" => MODULE_JQ | MODULE_YQ,
-        _ => 0,
-    }
-}
-"#,
-        );
+        const GROUPS_PATH: &str = "../tools/lazy/groups.json";
+        println!("cargo:rerun-if-changed={GROUPS_PATH}");
+        let source = fs::read_to_string(GROUPS_PATH).expect("cannot read lazy groups.json");
+        write_module_masks(&source, &mut out);
     }
     for adapter in YQ_ADAPTERS {
         println!("cargo:rustc-check-cfg=cfg({adapter})");
@@ -184,6 +171,251 @@ pub(crate) fn cmd_module_mask(name: &str) -> u32 {
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("registry.rs"),
         out,
     )
+}
+
+// The group schema contains only objects, arrays and strings. Parse it directly so
+// the build script needs no JSON dependency. Keep the schema in sync with tools/lazy/groups.mjs.
+struct GroupJson<'a> {
+    rest: &'a str,
+}
+
+impl GroupJson<'_> {
+    fn whitespace(&mut self) {
+        self.rest = self.rest.trim_start_matches([' ', '\n', '\r', '\t']);
+    }
+
+    fn take(&mut self, token: char) -> bool {
+        self.whitespace();
+        if let Some(rest) = self.rest.strip_prefix(token) {
+            self.rest = rest;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, token: char) {
+        assert!(self.take(token), "lazy groups.json: expected {token:?}");
+    }
+
+    fn next_char(&mut self) -> char {
+        let ch = self.rest.chars().next().expect("lazy groups.json: unterminated string");
+        self.rest = &self.rest[ch.len_utf8()..];
+        ch
+    }
+
+    fn hex_quad(&mut self) -> u16 {
+        let hex = self.rest.get(..4).expect("lazy groups.json: incomplete Unicode escape");
+        assert!(hex.bytes().all(|byte| byte.is_ascii_hexdigit()), "lazy groups.json: invalid Unicode escape");
+        self.rest = &self.rest[4..];
+        u16::from_str_radix(hex, 16).unwrap()
+    }
+
+    fn unicode_escape(&mut self) -> char {
+        let high = self.hex_quad();
+        let value = if (0xd800..=0xdbff).contains(&high) {
+            self.rest = self.rest.strip_prefix("\\u").expect("lazy groups.json: missing low surrogate");
+            let low = self.hex_quad();
+            assert!((0xdc00..=0xdfff).contains(&low), "lazy groups.json: invalid low surrogate");
+            0x10000 + ((u32::from(high) - 0xd800) << 10) + (u32::from(low) - 0xdc00)
+        } else {
+            u32::from(high)
+        };
+        char::from_u32(value).expect("lazy groups.json: invalid Unicode scalar")
+    }
+
+    fn string(&mut self) -> String {
+        self.expect('"');
+        let mut value = String::new();
+        loop {
+            let ch = match self.next_char() {
+                '"' => return value,
+                '\\' => match self.next_char() {
+                    ch @ ('"' | '\\' | '/') => ch,
+                    'b' => '\u{08}',
+                    'f' => '\u{0c}',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'u' => self.unicode_escape(),
+                    _ => panic!("lazy groups.json: invalid string escape"),
+                },
+                '\0'..='\u{1f}' => panic!("lazy groups.json: unescaped control character"),
+                ch => ch,
+            };
+            value.push(ch);
+        }
+    }
+
+    fn entries(&mut self, open: char, close: char, mut entry: impl FnMut(&mut Self)) {
+        self.expect(open);
+        if self.take(close) {
+            return;
+        }
+        loop {
+            entry(self);
+            if self.take(close) {
+                return;
+            }
+            self.expect(',');
+        }
+    }
+
+    fn fields<const N: usize>(&mut self, keys: [&str; N], mut field: impl FnMut(&mut Self, &str)) {
+        let mut seen = [false; N];
+        self.entries('{', '}', |json| {
+            let key = json.string();
+            let index = keys.iter().position(|&name| name == key.as_str())
+                .unwrap_or_else(|| panic!("lazy groups.json: unknown field {key:?}"));
+            assert!(!seen[index], "lazy groups.json: duplicate field {key:?}");
+            seen[index] = true;
+            json.expect(':');
+            field(json, &key);
+        });
+        assert!(seen.into_iter().all(|present| present), "lazy groups.json: missing fields from {keys:?}");
+    }
+
+    fn strings(&mut self) -> Vec<String> {
+        let mut values = Vec::new();
+        self.entries('[', ']', |json| values.push(json.string()));
+        values
+    }
+}
+
+#[derive(Default)]
+struct ModuleGroup {
+    name: String,
+    commands: Vec<String>,
+    prefixes: Vec<String>,
+    dependencies: Vec<String>,
+}
+
+fn group_name(name: &str) -> bool {
+    name.strip_prefix("m-").is_some_and(|tail| {
+        tail.split('-').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+    })
+}
+
+fn command_name(name: &str) -> bool {
+    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    name.bytes().next().is_some_and(alnum)
+        && name.bytes().all(|b| alnum(b) || b == b'_' || b == b'-')
+}
+
+fn read_module_groups(source: &str) -> Vec<ModuleGroup> {
+    let mut json = GroupJson { rest: source };
+    let mut eager = Vec::new();
+    let mut groups = Vec::new();
+    json.fields(["eagerPrefixes", "groups"], |json, key| match key {
+        "eagerPrefixes" => eager = json.strings(),
+        "groups" => json.entries('[', ']', |json| {
+            assert!(groups.len() < 32, "lazy groups.json: at most 32 groups");
+            let mut group = ModuleGroup::default();
+            json.fields(["name", "commands", "symbolPrefixes", "dependsOn"], |json, field| match field {
+                "name" => group.name = json.string(),
+                "commands" => group.commands = json.strings(),
+                "symbolPrefixes" => group.prefixes = json.strings(),
+                "dependsOn" => group.dependencies = json.strings(),
+                _ => unreachable!(),
+            });
+            groups.push(group);
+        }),
+        _ => unreachable!(),
+    });
+    json.whitespace();
+    assert!(json.rest.is_empty(), "lazy groups.json: trailing input");
+    assert!(!groups.is_empty(), "lazy groups.json: expected at least one group");
+
+    let mut names = HashSet::new();
+    let mut commands = HashSet::new();
+    let mut prefixes = eager.iter().map(String::as_str).collect::<Vec<_>>();
+    for group in &groups {
+        assert!(group_name(&group.name), "lazy groups.json: invalid group name");
+        assert!(names.insert(&group.name), "lazy groups.json: duplicate group name {}", group.name);
+        assert!(!group.commands.is_empty(), "lazy groups.json: empty commands for {}", group.name);
+        for command in &group.commands {
+            assert!(command_name(command), "lazy groups.json: invalid command name {command:?}");
+            assert!(commands.insert(command), "lazy groups.json: duplicate command name {command}");
+        }
+        assert!(!group.prefixes.is_empty(), "lazy groups.json: empty symbolPrefixes for {}", group.name);
+        prefixes.extend(group.prefixes.iter().map(String::as_str));
+        let mut dependencies = HashSet::new();
+        for dependency in &group.dependencies {
+            assert!(group_name(dependency), "lazy groups.json: invalid dependsOn name {dependency:?}");
+            assert!(dependencies.insert(dependency), "lazy groups.json: duplicate dependsOn name {dependency}");
+        }
+    }
+    for prefix in &prefixes {
+        assert!(
+            !prefix.is_empty() && !prefix.chars().any(|ch| ch.is_whitespace() || ch.is_control() || ch == '\u{feff}'),
+            "lazy groups.json: invalid symbol prefix {prefix:?}"
+        );
+    }
+    prefixes.sort_unstable();
+    assert!(
+        prefixes.windows(2).all(|pair| !pair[1].starts_with(pair[0])),
+        "lazy groups.json: overlapping symbol prefixes"
+    );
+    groups
+}
+
+fn dependency_mask(
+    groups: &[ModuleGroup],
+    indices: &HashMap<&str, usize>,
+    masks: &mut [u32],
+    index: usize,
+    active: u32,
+) -> u32 {
+    let bit = 1u32 << index;
+    assert!(active & bit == 0, "lazy groups.json: dependsOn cycle at {}", groups[index].name);
+    if masks[index] != 0 {
+        return masks[index];
+    }
+    let mut mask = bit;
+    for dependency in &groups[index].dependencies {
+        let target = *indices.get(dependency.as_str())
+            .unwrap_or_else(|| panic!("lazy groups.json: unknown dependsOn group {dependency}"));
+        mask |= dependency_mask(groups, indices, masks, target, active | bit);
+    }
+    masks[index] = mask;
+    mask
+}
+
+fn write_module_masks(source: &str, out: &mut String) {
+    let groups = read_module_groups(source);
+    let indices = groups.iter().enumerate().map(|(i, group)| (group.name.as_str(), i)).collect();
+    let mut masks = vec![0; groups.len()];
+    for index in 0..groups.len() {
+        dependency_mask(&groups, &indices, &mut masks, index, 0);
+    }
+
+    let mut bits = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        let mut named = false;
+        for command in &group.commands {
+            let constant = match command.as_str() {
+                "jq" => "MODULE_JQ",
+                "yq" => "MODULE_YQ",
+                _ => continue,
+            };
+            writeln!(out, "#[cfg(feature = \"split-loader\")]\npub(crate) const {constant}: u32 = 1 << {index};").unwrap();
+            bits.push(constant.to_owned());
+            named = true;
+        }
+        if !named {
+            bits.push(format!("(1 << {index})"));
+        }
+    }
+    writeln!(out, "#[cfg(feature = \"split-loader\")]\npub(crate) const MODULE_BITS: u32 = {};", bits.join(" | ")).unwrap();
+    out.push_str("#[cfg(feature = \"split-loader\")]\npub(crate) fn cmd_module_mask(name: &str) -> u32 {\n    match name {\n");
+    for (group, mask) in groups.iter().zip(masks) {
+        for command in &group.commands {
+            writeln!(out, "        {command:?} => {mask},").unwrap();
+        }
+    }
+    out.push_str("        _ => 0,\n    }\n}\n");
 }
 
 const BASE_FEATURES: &[(&str, &str)] = &[

@@ -8,6 +8,8 @@
 pub mod kernel;
 mod adapt;
 mod analysis;
+#[cfg(feature = "split-loader")]
+mod modules;
 mod restore;
 pub mod rt;
 

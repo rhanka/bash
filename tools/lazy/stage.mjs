@@ -1,9 +1,32 @@
-import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { dependencyOrder, validateGroups } from "./groups.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const scratch = resolve(root, "tmp");
+
+export function readGroupMasks(groupsPath = new URL("./groups.json", import.meta.url)) {
+  return groupMasksOf(JSON.parse(readFileSync(groupsPath, "utf8")));
+}
+
+/** Return unsigned masks, with bit positions assigned in declaration order. */
+export function groupMasksOf(config) {
+  const { groups } = validateGroups(config);
+  if (groups.length > 32) throw new Error("module masks support at most 32 groups");
+  const bits = new Map(groups.map(({ name }, index) => [name, 1 << index]));
+  const groupMasks = new Map();
+  const commandMasks = new Map();
+  let allBits = 0;
+  for (const { name, commands, dependsOn } of dependencyOrder(groups)) {
+    let mask = bits.get(name);
+    allBits |= mask;
+    for (const dependency of dependsOn) mask |= groupMasks.get(dependency);
+    groupMasks.set(name, mask >>> 0);
+    for (const command of commands) commandMasks.set(command, mask >>> 0);
+  }
+  return { allBits: allBits >>> 0, groupMasks, commandMasks };
+}
 
 /** Resolve a staging directory inside the worktree's ignored tmp tree. */
 export function resolveStageDir(directory = "tmp/lazy/pkg") {

@@ -731,13 +731,13 @@ fn req_out(r: &HostReq) -> Result<T::HostReq, MemError> {
         HostReq::TraceClock => T::HostReq::TraceClock,
         HostReq::Entropy(n) => T::HostReq::Entropy(*n),
         #[cfg(feature = "split-loader")]
-        // Lot 4b replaces this arm with the private mask/epoch carrier.
+        // Only step_out may lower a module wait, through the private carrier.
         HostReq::Module(_) => core::arch::wasm32::unreachable(),
     })
 }
 
 fn step_out(f: &mut Fiber, s: Step) -> T::Step {
-    let result = match s {
+    let result = match with_split_loader!(s => publish_module_wait) {
         Step::Done(r) if r.status != Status::Completed => {
             return T::Step::Done(mem::reserve_scope(|| result_out(&r, 0, 0)).unwrap_or_else(|_| result_header(&r)));
         }
@@ -913,14 +913,14 @@ impl E::GuestFiber for FiberRes {
 
     fn run(&self, fuel: u64) -> T::Step {
         let mut f = self.0.borrow_mut();
-        let step = f.run(fuel);
+        let step = with_split_loader!(sync_module_readiness(&mut f); f.run(fuel));
         step_out(&mut f, step)
     }
 
     fn resume(&self, epoch: u64, outcome: T::HostOutcome) -> Result<T::Step, T::KernelError> {
         let mut f = self.0.borrow_mut();
         let work = HOST_WORK_SPENT.swap(0, Relaxed);
-        let step = resume_in(&mut f, epoch, &outcome, work).map_err(call_err)?;
+        let step = with_split_loader!(sync_module_readiness(&mut f); resume_in(&mut f, epoch, &outcome, work).map_err(call_err)?);
         Ok(step_out(&mut f, step))
     }
 
@@ -1066,7 +1066,7 @@ fn oneshot(req: T::OneshotReq) -> Result<T::OneshotResult, T::KernelError> {
         vfs.op(w).map_err(|_| kerr(T::KernelErrorCode::InvalidConfig, "cannot place an input file"))?;
     }
     let sh = rc(create_shell(vfs.clone(), &req.config)?)?;
-    let mut f = spawn_fiber(sh, None, &req.opts)?;
+    let mut f = with_split_loader!(spawn_fiber(sh, None, &req.opts)? => prepare_oneshot_fiber);
     for (i, c) in req.stdin.chunks(1 << 20).enumerate() {
         let _ = i;
         f.write_stdin(c, false).map_err(call_err)?;
@@ -1075,7 +1075,7 @@ fn oneshot(req: T::OneshotReq) -> Result<T::OneshotResult, T::KernelError> {
     let mut left = req.fuel;
     let result = loop {
         let slice = left.min(100_000);
-        match f.run(slice) {
+        match with_split_loader!(f.run(slice) => reject_oneshot_module_wait) {
             Step::Done(r) => break r,
             Step::OutOfFuel => {
                 left -= slice;
@@ -1151,5 +1151,53 @@ mod tests {
         let mut small = KVec::new_in(&scratch);
         small.try_push(write_op(&scratch, 16)).unwrap();
         assert_eq!(batch_total_bytes(&small), 18);
+    }
+}
+
+// Keep the default expressions and their panic locations aligned with the baseline.
+#[cfg(not(feature = "split-loader"))]
+macro_rules! with_split_loader {
+    ($prepare:expr; $value:expr) => { $value };
+    ($value:expr => $hook:path) => { $value };
+}
+
+#[cfg(feature = "split-loader")]
+macro_rules! with_split_loader {
+    ($prepare:expr; $value:expr) => {{
+        $prepare;
+        $value
+    }};
+    ($value:expr => $hook:path) => { $hook($value) };
+}
+
+use with_split_loader;
+
+#[cfg(feature = "split-loader")]
+fn sync_module_readiness(f: &mut Fiber) {
+    f.mark_modules_installed(super::modules::ready_mask());
+}
+
+#[cfg(feature = "split-loader")]
+fn publish_module_wait(step: Step) -> Step {
+    match step {
+        Step::Host { epoch, req: HostReq::Module(mask) } => {
+            super::modules::publish(mask, epoch);
+            Step::OutOfFuel
+        }
+        step => step,
+    }
+}
+
+#[cfg(feature = "split-loader")]
+fn prepare_oneshot_fiber(mut f: Fiber) -> Fiber {
+    sync_module_readiness(&mut f);
+    f
+}
+
+#[cfg(feature = "split-loader")]
+fn reject_oneshot_module_wait(step: Step) -> Step {
+    match step {
+        Step::Host { req: HostReq::Module(_), .. } => core::arch::wasm32::unreachable(),
+        step => step,
     }
 }

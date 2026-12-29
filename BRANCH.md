@@ -1,25 +1,36 @@
-# Fix BC2 alias coverage dispatch targeting
+# Feature | Browser Lazy Opt Lot 4b
 
-## Objective
-
-Resolve Track bug `01MB0ZDHKES3W0EBBZYMZ46RCX`. Record the coverage reorder endpoint when the alias's target command dispatches, including when the target expands into another alias.
+Transfer the module request mask and epoch through the private split-loader core exports. Preserve the public WIT, generated bindings, and default loader ABI.
 
 ## Scope and guardrails
 
-- Branch `fix/bc2-alias-dispatch-target-key` in `tmp/fix-bc2-alias-target`, based on `fix/bc2-coverage-yield` at `092a164386`.
-- The shipped build has BC2 disabled. Expected shipped size delta is `0/0/0` bytes (total gzip, total Brotli, cold gzip).
-- Local verification is static. Zero local Cargo or Wasm builds, zero Python, and zero new runtime dependencies.
-- Leave changes uncommitted in the worktree for cross-family review.
+- Branch `feat/lazy-private-carrier`, based on `feat/lazy-park-launch` at `aecabf8c35`, in `tmp/lazy-lot4b-carrier`.
+- Assign module bits from `tools/lazy/groups.json`. Install readiness per Wasm instance and lift module waits in the synchronous host binding.
+- Use Node built-ins and run the protocol suite only when `free -m` reports more than 8000 MB available. Zero local Rust or Wasm builds, Python, and runtime dependencies. Work stays local to this worktree.
 
-## Branch scope boundaries
+## Allowed paths
 
-- **Allowed Paths**
-  - `BRANCH.md`
-  - `kernel/src/fiber/bc2/alias_err.rs`
-  - `tmp/REPORT-fix-bc2-alias-target.md` (ignored local report)
-- **Conditional Paths**
-  - `kernel/src/fiber/bc2/alias.rs` for the shared target key and parent chain matching.
-  - `kernel/src/fiber/bc2/dispatch.rs` to pass the dispatch key.
-  - `kernel/src/fiber/bc2/alias_tests.rs` or `kernel/src/fiber/bc2/tests.rs` for a targeted regression test.
-- **Forbidden Paths**
-  - All other paths, including workflow files and default-build source.
+- `BRANCH.md`
+- `kernel/src/glue/mod.rs`
+- `kernel/src/glue/adapt.rs`
+- `kernel/src/glue/modules.rs`
+- `kernel/build.rs`
+- `tools/abi-check.mjs`
+- `host/core/abi/binding.js`
+- `host/core/abi/split-binding.js`
+- `tools/lazy/stage.mjs`
+- `test/lazy/protocol.test.mjs`
+- `tmp/REPORT-lazy-lot4b.md` (ignored local report)
+- `tmp/REPORT-fix-lot4b-zero-eager.md` (ignored local report)
+
+## Forbidden paths
+
+Every other path, including `wit/`, `kernel/src/bindings/`, `kernel/src/fiber.rs`, `host/core/driver.js`, `size-budget.json`, `package.json`, and `.github/workflows/`.
+
+## Conditional paths
+
+None.
+
+## CI gate
+
+Verify default ABI conformance and default registry output against `53127f4688`. Run split-loader kernel tests and a `wasm32-wasip2` split-loader check, retain the incompatible-feature check, and validate the split loader core's three private exports with `tools/abi-check.mjs`.
