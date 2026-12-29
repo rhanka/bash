@@ -38,6 +38,10 @@ const customSection = (name, payload) => wasmSection(0, [...wasmText(name), ...p
 const functionSymbol = (index, name) => [0, 0, index, ...wasmText(name)];
 const linkingSection = (symbols) => customSection("linking", [2, ...wasmSection(8, [symbols.length, ...symbols.flat()])]);
 const moduleName = wasmSection(0, wasmText("pilot"));
+const functionNamesSection = (entries) => customSection("name", [
+  ...moduleName,
+  ...wasmSection(1, [entries.length, ...entries.flatMap(([index, name]) => [index, ...wasmText(name)])]),
+]);
 const readNames = (wasm) => readFunctionNames(wasm, readCoreSections(wasm).sections);
 const panic = "_ZN4core9panicking5panicE";
 
@@ -59,10 +63,7 @@ function pilotCore(...customSections) {
 }
 
 test("preserves the existing name section across panic stubbing and strips it from the release", () => {
-  const section = customSection("name", [
-    ...moduleName,
-    ...wasmSection(1, [2, 1, ...wasmText("original"), 2, ...wasmText("other")]),
-  ]);
+  const section = functionNamesSection([[1, "original"], [2, "other"]]);
   const raw = pilotCore(linkingSection([functionSymbol(1, panic), functionSymbol(2, "other")]), section);
   const names = extractNameSection(raw);
   assert.deepEqual(names, Buffer.from(section));
@@ -79,6 +80,25 @@ test("preserves the existing name section across panic stubbing and strips it fr
   assert.ok(readCoreSections(release).sections.every(({ id }) => id !== 0));
   assert.deepEqual(recoverNames(release, twin).map.names, { 1: "original", 2: "other" });
   assert.throws(() => stripPanicData(raw, (stub) => withNameSection(stub, names)), /section name survived/);
+});
+
+test("falls back to linker names when the existing function map has a missing or empty name", () => {
+  const linking = linkingSection([functionSymbol(1, panic), functionSymbol(2, "other")]);
+  for (const entries of [[[1, "debug"]], [[1, "debug"], [2, ""]]]) {
+    const raw = pilotCore(linking, functionNamesSection(entries));
+    assert.deepEqual(readNames(raw), new Map(entries));
+    const names = extractNameSection(raw);
+    assert.deepEqual(readNames(withNameSection(pilotCore(), names)), new Map([[1, panic], [2, "other"]]));
+  }
+});
+
+test("falls back to linker names when two defined functions share an existing name", () => {
+  const entries = [[1, "same"], [2, "same"]];
+  const linking = linkingSection([functionSymbol(1, panic), functionSymbol(2, "other")]);
+  const raw = pilotCore(linking, functionNamesSection(entries));
+  assert.deepEqual(readNames(raw), new Map(entries));
+  const names = extractNameSection(raw);
+  assert.deepEqual(readNames(withNameSection(pilotCore(), names)), new Map([[1, panic], [2, "other"]]));
 });
 
 test("synthesizes sorted raw function names from linker symbols with deterministic aliases", () => {
@@ -113,7 +133,9 @@ test("rejects absent, malformed, incomplete, or ambiguous linker names", () => {
   assert.throws(() => extractNameSection(pilotCore(customSection("linking", [2, 8, 8, 1]))), /truncated payload/);
   assert.throws(() => extractNameSection(pilotCore(linkingSection([[7, 0]]))), /unknown symbol kind 7/);
   assert.throws(() => extractNameSection(pilotCore(linkingSection([functionSymbol(3, "outside")]))), /invalid function symbol index 3/);
-  assert.throws(() => extractNameSection(pilotCore(linkingSection([a, functionSymbol(2, "")]))), /missing linker function name for defined index 2/);
+  const incomplete = pilotCore(linkingSection([a, functionSymbol(2, "")]), functionNamesSection([[1, "debug"]]));
+  assert.throws(() => extractNameSection(incomplete),
+    /missing linker function name for defined index 2: \{"missingCount":1,"missingSample":\[2\]\}/);
   assert.throws(() => extractNameSection(pilotCore(linkingSection([a, b]))), /ambiguous linker function names for defined index 1/);
 });
 

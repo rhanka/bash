@@ -128,30 +128,61 @@ function uleb(value) {
   return Buffer.from(bytes);
 }
 
-/** Return the complete custom section, including its ID and size. */
-export function extractNameSection(wasm) {
+function functionCounts(wasm, sections) {
+  const core = new WebAssembly.Module(wasm);
+  const imports = WebAssembly.Module.imports(core).filter(({ kind }) => kind === "function").length;
+  return { imports, defined: definedFunctionCount(wasm, sections) };
+}
+
+function nameCoverage(entries, imports, defined) {
+  let missingCount = 0;
+  const missingSample = [];
+  for (let index = imports; index < imports + defined; index++) {
+    if (entries?.get(index)) continue;
+    missingCount++;
+    if (missingSample.length < 20) missingSample.push(index);
+  }
+  return { missingCount, missingSample };
+}
+
+function selectNameSection(wasm) {
   const { sections } = readCoreSections(wasm);
+  const { imports, defined } = functionCounts(wasm, sections);
+  const end = imports + defined;
   const existing = sections.find(({ customName }) => customName === "name");
+  let existingNames;
   if (existing) {
     try {
-      readFunctionNames(wasm, sections);
-      return existing.bytes;
+      existingNames = readFunctionNames(wasm, sections);
+      const identities = new Set();
+      let outOfBounds = false;
+      for (const [index, name] of existingNames) {
+        if (index >= end) outOfBounds = true;
+        else if (index >= imports && name) identities.add(name);
+      }
+      if (!outOfBounds && identities.size === defined) {
+        return { bytes: existing.bytes, source: "name", defined };
+      }
     } catch {
       // Fall back to linker symbols when the debug section has no usable function map.
     }
   }
 
   const linking = sections.filter(({ customName }) => customName === "linking");
-  if (!linking.length) throw new Error("missing linking section for pilot function names");
+  if (!linking.length) {
+    const coverage = nameCoverage(existingNames, imports, defined);
+    throw new Error(`missing linking section for pilot function names: ${JSON.stringify(coverage)}`);
+  }
   if (linking.length !== 1) throw new Error("duplicate linking sections for pilot function names");
-  const core = new WebAssembly.Module(wasm);
-  const imports = WebAssembly.Module.imports(core).filter(({ kind }) => kind === "function").length;
-  const defined = definedFunctionCount(wasm, sections);
   let aliases;
   try {
-    aliases = readLinkerAliases(wasm, linking[0], imports, imports + defined);
+    aliases = readLinkerAliases(wasm, linking[0], imports, end);
   } catch (error) {
     throw new Error(`malformed linking section for pilot function names: ${error.message}`, { cause: error });
+  }
+  const coverage = nameCoverage(aliases, imports, defined);
+  if (coverage.missingCount) {
+    throw new Error(`missing linker function name for defined index ${coverage.missingSample[0]}: ${JSON.stringify(coverage)}`);
   }
 
   // Use only raw names that identify one function. Choosing lexically among
@@ -161,17 +192,20 @@ export function extractNameSection(wasm) {
     for (const name of names) owners.set(name, owners.has(name) ? null : index);
   }
   const entries = [uleb(defined)];
-  for (let index = imports; index < imports + defined; index++) {
-    const candidates = aliases.get(index);
-    if (!candidates) throw new Error(`missing linker function name for defined index ${index}`);
-    const name = [...candidates].sort().find((name) => owners.get(name) === index);
+  for (let index = imports; index < end; index++) {
+    const name = [...aliases.get(index)].sort().find((name) => owners.get(name) === index);
     if (!name) throw new Error(`ambiguous linker function names for defined index ${index}`);
     const bytes = Buffer.from(name);
     entries.push(uleb(index), uleb(bytes.length), bytes);
   }
   const names = Buffer.concat(entries);
   const payload = Buffer.concat([Buffer.from("\x04name\x01"), uleb(names.length), names]);
-  return Buffer.concat([Buffer.from([0]), uleb(payload.length), payload]);
+  return { bytes: Buffer.concat([Buffer.from([0]), uleb(payload.length), payload]), source: "linking", defined };
+}
+
+/** Return the complete custom section, including its ID and size. */
+export function extractNameSection(wasm) {
+  return selectNameSection(wasm).bytes;
 }
 
 export function withNameSection(stubBytes, nameSection) {
@@ -278,7 +312,7 @@ function buildNamedKernel(stage) {
   const stub = join(stage, "stub.wasm");
   const optimized = join(stage, "optimized.wasm");
   const raw = readFileSync(wasm);
-  const nameSection = extractNameSection(raw);
+  const { bytes: nameSection, source: rawSource, defined: rawDefined } = selectNameSection(raw);
   let twin;
   const { wasm: release } = stripPanicData(raw, (bytes) => {
     writeFileSync(stub, withNameSection(bytes, nameSection));
@@ -287,6 +321,12 @@ function buildNamedKernel(stage) {
     return withoutNames(twin);
   });
   run(toolBin("wasm-tools"), ["validate", "--features", wasmOpt.features, optimized]);
+  const { sections } = readCoreSections(twin);
+  const { imports, defined: twinDefined } = functionCounts(twin, sections);
+  const coverage = nameCoverage(readFunctionNames(twin, sections), imports, twinDefined);
+  console.log(`Pilot function names: ${JSON.stringify({
+    rawSource, rawDefined, twinDefined, twinNamed: twinDefined - coverage.missingCount, ...coverage,
+  })}`);
   return recoverNames(release, twin);
 }
 
