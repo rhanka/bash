@@ -24,7 +24,7 @@ const runtimeReason = "missing runtime regression evidence (trap/poison/stack/li
 function compileLog(arm) {
   const panic = arm === "abort" ? "immediate-abort" : "abort";
   return ["core", "alloc"].map(crate =>
-    "Running `rustc --crate-name " + crate + " -C opt-level=z -C panic=" + panic + "`\n").join("");
+    "Running `rustc --crate-name " + crate + " --target wasm32-wasip2 -C opt-level=z -C panic=" + panic + "`\n").join("");
 }
 
 function scratch(t) {

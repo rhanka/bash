@@ -87,6 +87,8 @@ export function analyzeCompileLog(log, arm) {
     const args = tokens.map(token => token.replace(/["']/g, ""));
     const rustc = args.findIndex(arg => !/^\w+=/.test(arg) && /(?:^|[/\\])rustc(?:\.exe)?$/.test(arg));
     if (rustc < 0) continue;
+    const targetFlag = args.indexOf("--target", rustc + 1);
+    if (targetFlag < 0 || args[targetFlag + 1] !== target) continue;
     invocations++;
     const crateName = args.indexOf("--crate-name", rustc + 1);
     const name = crateName < 0 ? "rustc invocation" : args[crateName + 1];
@@ -97,8 +99,12 @@ export function analyzeCompileLog(log, arm) {
       else if (args[i].startsWith("--codegen=")) codegen.push(args[i].slice(10));
     }
     const panic = codegen.filter(option => option.startsWith("panic="));
-    if (panic.length > 1) reasons.push(`duplicate panic strategy in ${name}: ${panic.join(", ")}`);
     const effectivePanic = panic.at(-1);
+    const cargoAbortOverride = arm === "abort" && panic.length === 2 &&
+      panic[0] === "panic=abort" && effectivePanic === "panic=immediate-abort";
+    if (panic.length > 1 && !cargoAbortOverride) {
+      reasons.push(`duplicate panic strategy in ${name}: ${panic.join(", ")}`);
+    }
     if (arm === "abort" && effectivePanic !== "panic=immediate-abort") {
       reasons.push(`${name}: expected panic=immediate-abort, found ${effectivePanic ?? "no panic strategy"}`);
     } else if (arm !== "abort" && effectivePanic === "panic=immediate-abort") {
@@ -253,7 +259,7 @@ async function fixture() {
     exec(_command, _args, { arm }) {
       const panic = arm === "abort" ? "immediate-abort" : "abort";
       const stderr = ["core", "alloc"].map(name =>
-        `Running \`rustc --crate-name ${name} -C opt-level=z -C panic=${panic}\``).join("\n");
+        `Running \`rustc --crate-name ${name} --target ${target} -C opt-level=z -C panic=${panic}\``).join("\n");
       return { status: 0, stderr };
     },
     postLink: () => ({ bytes: Buffer.from("std trial fixture"), relocationProof: { status: "ok" } }),
