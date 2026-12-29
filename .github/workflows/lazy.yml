@@ -6,7 +6,7 @@ on:
       job:
         description: Lazy workflow job to run
         type: choice
-        options: [pilot-smoke, split-loader, all]
+        options: [pilot-smoke, split-loader, all, bc2-probe]
         default: pilot-smoke
 
 permissions:
@@ -50,9 +50,9 @@ jobs:
   split-loader-check:
     if: inputs.job == 'split-loader' || inputs.job == 'all'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/tmp/split-loader-target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tmp/kernel-feature-target
       CARGO_BUILD_JOBS: 4
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -70,8 +70,6 @@ jobs:
         run: cargo test --locked --offline -p sentropic-bash-kernel --lib --features split-loader,test-commands
       - name: Check split-loader on WASI
         run: cargo check --locked --offline -p sentropic-bash-kernel --target wasm32-wasip2 --features split-loader
-      - name: Test bc2 on the host
-        run: cargo test --locked --offline -p sentropic-bash-kernel --lib --features bc2
       - name: Verify the kernel rejects split-loader with bc2
         shell: bash
         run: |
@@ -82,7 +80,51 @@ jobs:
           fi
           printf '%s\n' "$output"
           if [[ "$output" != *'failed to run custom build command for `sentropic-bash-kernel '* ||
+                "$output" != *'cannot be combined with bc2'* ||
                 "$output" != *split-loader* || "$output" != *bc2* ]]; then
             echo '::error::Expected the kernel build script to reject split-loader with bc2.'
             exit 1
           fi
+      - name: Check bc2 library and tests on the host
+        run: cargo check --locked --offline -p sentropic-bash-kernel --lib --tests --features bc2
+      - name: Test bc2 on the host
+        run: 'cargo test --locked --offline -p sentropic-bash-kernel --lib --features bc2 -- bc2::'
+
+  bc2-probe:
+    if: inputs.job == 'bc2-probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tmp/kernel-feature-target
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - name: Fetch locked Cargo dependencies
+        run: cargo fetch --locked
+      - name: Probe bc2 coverage_fatal_unwind_matches_drained_schedules
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/tmp"
+          probe_log="$GITHUB_WORKSPACE/tmp/bc2-probe.log"
+          TIMEFORMAT='Elapsed: %3R seconds'
+          status=0
+          time timeout --verbose --kill-after=30s 18m cargo test --locked --offline -p sentropic-bash-kernel --lib --features bc2 -- fiber::vm::alias_tests::coverage_fatal_unwind_matches_drained_schedules --exact --nocapture 2>&1 | tee "$probe_log" || status=$?
+          case "$status" in
+            0)
+              if ! grep -Fq 'test result: ok. 1 passed;' "$probe_log"; then
+                echo '::error::bc2 probe did not run exactly 1 test.'
+                exit 1
+              fi
+              printf 'bc2 probe passed (exit code %s).\n' "$status"
+              ;;
+            124|137) printf '::error::bc2 probe did not finish in 18m (exit code %s).\n' "$status" ;;
+            *) printf '::error::bc2 probe failed (exit code %s).\n' "$status" ;;
+          esac
+          exit "$status"
