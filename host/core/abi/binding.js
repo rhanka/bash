@@ -10,12 +10,11 @@ export function instantiateEngine(getCoreModule, instantiateCore, options, coreN
   return linkEngine((imports) => instantiate(getCoreModule(coreName), imports).exports, {
     onTrap: options?.onTrap,
     inspect: options?.inspect,
-    moduleBits: options?.moduleBits,
   });
 }
 
 /** Links core exports. The linker and registry are injectable for deterministic ABI fixtures. */
-export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, inspect, moduleBits } = {}, bindings = functions) {
+export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, inspect } = {}, bindings = functions) {
   const table = new Map();
   // Call log for the offline snapshot capture and its tests (spec L2c exit gates 1-3): which
   // entry ran, in order. Allocated only when `inspect` is set; production passes none.
@@ -31,18 +30,11 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
   let stopped = false;
   let ceiling;
   let core;
-  let restoreExport;
-  let takeModuleMask;
-  let takeModuleEpoch;
-  let installModules;
 
   function stop() {
     if (stopped) return;
     stopped = true;
     core = undefined;
-    codec = null;
-    restoreExport = undefined;
-    takeModuleMask = takeModuleEpoch = installModules = undefined;
     for (const entry of table.values()) registry.unregister(entry);
     table.clear();
     for (const { reps } of resources.values()) reps.clear();
@@ -108,28 +100,6 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     checkEntry();
     busy = inGuest = true;
     try { return run(); } catch (error) { throw fail(error); } finally { inGuest = busy = false; }
-  }
-
-  function checkedModuleMask(mask) {
-    if (!Number.isInteger(mask) || mask <= 0 || mask > (moduleBits ?? 0x7fffffff) ||
-        (moduleBits !== undefined && (mask & ~moduleBits) !== 0)) {
-      throw trap("invalid module mask");
-    }
-    return mask;
-  }
-
-  // Only run/resume publish, and only when returning this sentinel. Consume the pair
-  // in the same guarded call, before any further guest work or return to the caller.
-  function takeModuleStep(step) {
-    const rawMask = takeModuleMask();
-    const rawEpoch = takeModuleEpoch();
-    if (rawMask === 0 && rawEpoch === 0n) return step;
-    if (rawMask === 0 || rawEpoch === 0n) throw trap("incomplete module request");
-    if (typeof rawEpoch !== "bigint" || BigInt.asIntN(64, rawEpoch) !== rawEpoch) {
-      throw trap("invalid module epoch");
-    }
-    const mask = checkedModuleMask(moduleBits === undefined ? rawMask : unsigned32(rawMask));
-    return { tag: "load-module", val: { epoch: BigInt.asUintN(64, rawEpoch), mask } };
   }
 
   function destroyOwner(entry) {
@@ -233,13 +203,6 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
           const raw = core[fn.exportName](...slots);
           result = fn.indirectResult ? codec.read(fn.result, unsigned32(raw), streamLimit) : codec.liftFlat(fn.result, [raw]);
           if (fn.postName) core[fn.postName](raw);
-          if (takeModuleMask) {
-            if (fn.name === "[method]fiber.run" && result.tag === "out-of-fuel") {
-              result = takeModuleStep(result);
-            } else if (fn.name === "[method]fiber.resume" && result.tag === "ok" && result.val.tag === "out-of-fuel") {
-              result = { ...result, val: takeModuleStep(result.val) };
-            }
-          }
           if (scan) result = { result, visited: core.__vfs_read_dir_work(-1n, -1n) };
           const step = fn.name === "[method]fiber.resume" ? result.val : result;
           if (step?.tag === "host-call" && step.val.req.tag === "fs-batch") {
@@ -265,18 +228,7 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
   }
 
   core = link({ ["[export]" + namespace]: intrinsics });
-  const moduleExports = ["__take_module_mask", "__take_module_epoch", "__modules_installed"];
-  if (moduleExports.some((name) => name in core)) {
-    const carriers = moduleExports.map((name) => core[name]);
-    if (!carriers.every((entry) => typeof entry === "function")) {
-      throw fail(trap("incomplete split-loader export set"));
-    }
-    if (moduleBits !== undefined && (!Number.isInteger(moduleBits) || moduleBits < 0 || moduleBits > 0xffffffff)) {
-      throw fail(trap("invalid module bitmask"));
-    }
-    [takeModuleMask, takeModuleEpoch, installModules] = carriers;
-  }
-  restoreExport = typeof core["__restore_default"] === "function" ? core["__restore_default"] : null;
+  const restoreExport = typeof core["__restore_default"] === "function" ? core["__restore_default"] : null;
 
   function restoreDefault() {
     return runGuest(() => {
@@ -293,24 +245,8 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     });
   }
 
-  function publishModules(mask) {
-    installModules(checkedModuleMask(mask) | 0);
-  }
-
-  /** Private guarded entry for command-site analysis and split-module linking. */
-  const guest = (run) => runGuest(() => {
-    if (!installModules) return run(core, calls);
-    // The installer must publish inside this guard. Calling the public utility here would re-enter it.
-    let active = true;
-    try {
-      return run(core, calls, (mask) => {
-        if (!active || stopped) throw new KernelPoisonedError();
-        publishModules(mask);
-      });
-    } finally {
-      active = false;
-    }
-  });
+  /** Private guarded entry for the agent entry's command-site analysis (owner decision 04/12). */
+  const guest = (run) => runGuest(() => run(core, calls));
 
   // Passive observation for the offline snapshot capture tool (and ABI fixtures). Production
   // passes no `inspect`, so this changes nothing observable there.
@@ -336,11 +272,6 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
       },
       async whenIdle() {},
       ...(restoreExport ? { restoreDefault } : null),
-      ...(installModules ? {
-        modulesInstalled(mask) {
-          runGuest(() => publishModules(mask));
-        },
-      } : null),
       guest,
     },
   };
