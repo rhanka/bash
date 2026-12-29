@@ -4,7 +4,7 @@ import { dirname, join, relative } from "node:path";
 import { bundlePackage } from "../bundle.mjs";
 import { components, readJson, repoRoot, run, toolBin, walk } from "../lib.mjs";
 import { ABORT_PASSES, stripPanicData } from "../strip-panic-relocs.mjs";
-import { demangle, genericKey, readCoreSections } from "../wasm-sections.mjs";
+import { definedFunctionCount, demangle, genericKey, readCoreSections, readFunctionNames } from "../wasm-sections.mjs";
 import { assertReleaseSnapshot, defaultReleasePaths, releaseSnapshot } from "./ci.mjs";
 import { decodeWasm } from "./decode.mjs";
 import { renderSplitBrowserEntry, validateLiteralBrowserAssets } from "./entries.mjs";
@@ -22,8 +22,166 @@ const SPLIT_DIR = "dist/js/split";
 const PROFILE_SYMBOL = /__(?:write_profile|llvm_profile|cyg_profile|wasm_split_profile)|\bprofile-memory\b/;
 const PRIVATE_CARRIER = /^__(?:take_module_(?:mask|epoch)|modules_installed)$/;
 
-function withoutNames(wasm) {
+const WASM_SYMBOL_TABLE = 8;
+const WASM_SYMBOL_TYPE_FUNCTION = 0;
+const WASM_SYMBOL_UNDEFINED = 0x10;
+const WASM_SYMBOL_EXPLICIT_NAME = 0x40;
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+class LinkingReader {
+  constructor(bytes, offset, end) {
+    this.bytes = bytes;
+    this.offset = offset;
+    this.end = end;
+  }
+
+  u8() {
+    if (this.offset >= this.end) throw new Error("truncated field");
+    return this.bytes[this.offset++];
+  }
+
+  u32() {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = this.u8();
+      if (shift === 28 && byte > 0x0f) throw new Error("invalid u32");
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+    }
+  }
+
+  chunk(size) {
+    if (size > this.end - this.offset) throw new Error("truncated payload");
+    const start = this.offset;
+    this.offset += size;
+    return new LinkingReader(this.bytes, start, this.offset);
+  }
+
+  string() {
+    const { offset, end } = this.chunk(this.u32());
+    return UTF8.decode(this.bytes.subarray(offset, end));
+  }
+}
+
+function readLinkerAliases(wasm, linking, imports, end) {
+  const reader = new LinkingReader(wasm, linking.payloadOffset, linking.end);
+  if (reader.u32() !== 2) throw new Error("unsupported linking version");
+  let symbols;
+  while (reader.offset < reader.end) {
+    const kind = reader.u8();
+    const subsection = reader.chunk(reader.u32());
+    if (kind !== WASM_SYMBOL_TABLE) continue;
+    if (symbols) throw new Error("duplicate symbol table");
+    symbols = subsection;
+  }
+  if (!symbols) throw new Error("missing symbol table");
+
+  const aliases = new Map();
+  const count = symbols.u32();
+  for (let ordinal = 0; ordinal < count; ordinal++) {
+    const kind = symbols.u8();
+    const flags = symbols.u32();
+    const undefinedSymbol = (flags & WASM_SYMBOL_UNDEFINED) !== 0;
+    switch (kind) {
+      case 1: // Data symbols always carry a name.
+        symbols.string();
+        if (!undefinedSymbol) {
+          symbols.u32(); // Segment
+          symbols.u32(); // Offset
+          symbols.u32(); // Size
+        }
+        break;
+      case 3: // Section symbol.
+        symbols.u32();
+        break;
+      case WASM_SYMBOL_TYPE_FUNCTION:
+      case 2: // Global
+      case 4: // Tag
+      case 5: { // Table
+        const index = symbols.u32();
+        // An undefined symbol without an explicit name uses its import name.
+        const name = !undefinedSymbol || flags & WASM_SYMBOL_EXPLICIT_NAME ? symbols.string() : null;
+        if (kind !== WASM_SYMBOL_TYPE_FUNCTION) break;
+        if (index >= end || undefinedSymbol !== (index < imports)) {
+          throw new Error(`invalid function symbol index ${index}`);
+        }
+        if (undefinedSymbol || !name) break;
+        if (!aliases.has(index)) aliases.set(index, new Set());
+        aliases.get(index).add(name);
+        break;
+      }
+      default:
+        throw new Error(`unknown symbol kind ${kind}`);
+    }
+  }
+  if (symbols.offset !== symbols.end) throw new Error("trailing bytes in symbol table");
+  return aliases;
+}
+
+function uleb(value) {
+  const bytes = [];
+  do {
+    const low = value & 0x7f;
+    value >>>= 7;
+    bytes.push(value ? low | 0x80 : low);
+  } while (value);
+  return Buffer.from(bytes);
+}
+
+/** Return the complete custom section, including its ID and size. */
+export function extractNameSection(wasm) {
+  const { sections } = readCoreSections(wasm);
+  const existing = sections.find(({ customName }) => customName === "name");
+  if (existing) {
+    try {
+      readFunctionNames(wasm, sections);
+      return existing.bytes;
+    } catch {
+      // Fall back to linker symbols when the debug section has no usable function map.
+    }
+  }
+
+  const linking = sections.filter(({ customName }) => customName === "linking");
+  if (!linking.length) throw new Error("missing linking section for pilot function names");
+  if (linking.length !== 1) throw new Error("duplicate linking sections for pilot function names");
+  const core = new WebAssembly.Module(wasm);
+  const imports = WebAssembly.Module.imports(core).filter(({ kind }) => kind === "function").length;
+  const defined = definedFunctionCount(wasm, sections);
+  let aliases;
+  try {
+    aliases = readLinkerAliases(wasm, linking[0], imports, imports + defined);
+  } catch (error) {
+    throw new Error(`malformed linking section for pilot function names: ${error.message}`, { cause: error });
+  }
+
+  // Use only raw names that identify one function. Choosing lexically among
+  // those aliases keeps the result independent of symbol table order.
+  const owners = new Map();
+  for (const [index, names] of aliases) {
+    for (const name of names) owners.set(name, owners.has(name) ? null : index);
+  }
+  const entries = [uleb(defined)];
+  for (let index = imports; index < imports + defined; index++) {
+    const candidates = aliases.get(index);
+    if (!candidates) throw new Error(`missing linker function name for defined index ${index}`);
+    const name = [...candidates].sort().find((name) => owners.get(name) === index);
+    if (!name) throw new Error(`ambiguous linker function names for defined index ${index}`);
+    const bytes = Buffer.from(name);
+    entries.push(uleb(index), uleb(bytes.length), bytes);
+  }
+  const names = Buffer.concat(entries);
+  const payload = Buffer.concat([Buffer.from("\x04name\x01"), uleb(names.length), names]);
+  return Buffer.concat([Buffer.from([0]), uleb(payload.length), payload]);
+}
+
+export function withNameSection(stubBytes, nameSection) {
+  // Binaryen scans custom sections before decoding code, including after data.
+  return Buffer.concat([stubBytes, nameSection]);
+}
+
+export function withoutNames(wasm) {
   const { header, sections } = readCoreSections(wasm);
+  readFunctionNames(wasm, sections);
   return Buffer.concat([header, ...sections.filter(({ customName }) => customName !== "name").map(({ bytes }) => bytes)]);
 }
 
@@ -119,9 +277,11 @@ function buildNamedKernel(stage) {
   });
   const stub = join(stage, "stub.wasm");
   const optimized = join(stage, "optimized.wasm");
+  const raw = readFileSync(wasm);
+  const nameSection = extractNameSection(raw);
   let twin;
-  const { wasm: release } = stripPanicData(readFileSync(wasm), (bytes) => {
-    writeFileSync(stub, bytes);
+  const { wasm: release } = stripPanicData(raw, (bytes) => {
+    writeFileSync(stub, withNameSection(bytes, nameSection));
     run(toolBin("binaryen"), [...ABORT_PASSES, ...wasmOpt.args, "-g", stub, "-o", optimized]);
     twin = readFileSync(optimized);
     return withoutNames(twin);
