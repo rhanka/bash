@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/bash",
-  "version": "0.1.0",
+  "version": "0.1.0-rc.0",
   "description": "A zero-dependency, WASM-first, security- and performance-focused bash sandbox (clean-room reimplementation with functional parity to vercel-labs/just-bash).",
   "keywords": [
     "bash",
