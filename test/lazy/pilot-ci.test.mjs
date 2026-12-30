@@ -4,12 +4,18 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { gunzipSync, brotliCompressSync } from "node:zlib";
 import { repoRoot, sha256 } from "../../tools/lib.mjs";
+import { stripPanicData } from "../../tools/strip-panic-relocs.mjs";
+import { readCoreSections, readFunctionNames } from "../../tools/wasm-sections.mjs";
 import { assertReleaseSnapshot, releaseSnapshot } from "../../tools/lazy/ci.mjs";
 import { decodeWasm } from "../../tools/lazy/decode.mjs";
 import { computeClosures } from "../../tools/lazy/graph.mjs";
 import { loadGroups } from "../../tools/lazy/groups.mjs";
+import { recoverNames } from "../../tools/lazy/names.mjs";
 import { ROOT_MONOLITH } from "../../tools/lazy/pack.mjs";
-import { assembleSplitPack, assertUninstrumented, guardedLaunches } from "../../tools/lazy/pilot-build.mjs";
+import {
+  assembleSplitPack, assertMatchingKernelImports, assertUninstrumented, extractNameSection,
+  fillSyntheticTwinNames, guardedLaunches, splitImportPolicy, withNameSection, withoutNames,
+} from "../../tools/lazy/pilot-build.mjs";
 import { collectRun, compressedAsset, graphSizes, newEvidence } from "../../tools/lazy/pilot-ci.mjs";
 import { runPilotGate } from "../../tools/lazy/pilot.mjs";
 import { validateSplitPack } from "../../tools/lazy/validate-pack.mjs";
@@ -21,6 +27,260 @@ function scratch(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
+
+const wasmText = (name) => [Buffer.byteLength(name), ...Buffer.from(name)];
+const wasmSection = (id, payload) => {
+  const size = payload.length;
+  assert.ok(size < 16384, "fixture supports at most two bytes of section length");
+  const length = size < 128 ? [size] : [(size & 0x7f) | 0x80, size >>> 7];
+  return [id, ...length, ...payload];
+};
+const customSection = (name, payload) => wasmSection(0, [...wasmText(name), ...payload]);
+const functionSymbol = (index, name) => [0, 0, index, ...wasmText(name)];
+const linkingSection = (symbols) => customSection("linking", [2, ...wasmSection(8, [symbols.length, ...symbols.flat()])]);
+const moduleName = wasmSection(0, wasmText("pilot"));
+const functionNamesSection = (entries) => customSection("name", [
+  ...moduleName,
+  ...wasmSection(1, [entries.length, ...entries.flatMap(([index, name]) => [index, ...wasmText(name)])]),
+]);
+const readNames = (wasm) => readFunctionNames(wasm, readCoreSections(wasm).sections);
+const panic = "_ZN4core9panicking5panicE";
+
+function pilotCore(...customSections) {
+  // One function import followed by two definitions. Empty relocation vectors
+  // target code and data, as required by stripPanicData.
+  return Buffer.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...wasmSection(1, [1, 0x60, 0, 0]),
+    ...wasmSection(2, [1, ...wasmText("env"), ...wasmText("call"), 0, 0]),
+    ...wasmSection(3, [2, 0, 0]),
+    ...wasmSection(5, [1, 0, 1]),
+    ...wasmSection(10, [2, 4, 0, 1, 0, 0x0b, 2, 0, 0x0b]),
+    ...wasmSection(11, [0]),
+    ...customSection("reloc.CODE", [4, 0]),
+    ...customSection("reloc.DATA", [5, 0]),
+    ...customSections.flat(),
+  ]);
+}
+
+test("requires the feature kernel to preserve the complete control import interface", () => {
+  const fn = (type, from = "host", name = "call") => [...wasmText(from), ...wasmText(name), 0, type];
+  const state = (name, kind, descriptor) => [...wasmText("host"), ...wasmText(name), kind, ...descriptor];
+  const table = state("table", 1, [0x70, 1, 1, 2]);
+  const memory = state("memory", 2, [1, 1, 2]);
+  const global = state("global", 3, [0x7f, 0]);
+  const empty = [0x60, 0, 0];
+  const returnsI32 = [0x60, 0, 1, 0x7f];
+  const core = (imports, types = [empty, returnsI32]) => decodeWasm(Buffer.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...wasmSection(1, [types.length, ...types.flat()]),
+    ...wasmSection(2, [imports.length, ...imports.flat()]),
+  ]));
+
+  const control = core([fn(0), table, memory, global]);
+  assertMatchingKernelImports(control, core([memory, global, fn(1), table], [returnsI32, empty]));
+  for (const imports of [
+    [fn(0), table, memory, global, fn(0, "host", "extra")],
+    [fn(0), table, memory, global, fn(0)],
+    [table, memory, global],
+    [fn(0, "other"), table, memory, global],
+    [fn(0, "host", "other"), table, memory, global],
+    [state("call", 3, [0x7f, 0]), table, memory, global],
+    [fn(1), table, memory, global],
+    [fn(0), state("table", 1, [0x6f, 1, 1, 2]), memory, global],
+    [fn(0), table, state("memory", 2, [1, 1, 3]), global],
+    [fn(0), table, memory, state("global", 3, [0x7f, 1])],
+  ]) {
+    assert.throws(() => assertMatchingKernelImports(control, core(imports)), /Feature kernel imports differ from control/);
+  }
+});
+
+test("only allows a host function re-export for the secondary that calls it", () => {
+  const module = decodeWasm(Buffer.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...wasmSection(1, [1, 0x60, 0, 0]),
+    ...wasmSection(2, [1, ...wasmText("host"), ...wasmText("call"), 0, 0]),
+    ...wasmSection(3, [2, 0, 0]),
+    ...wasmSection(10, [2, 4, 0, 0x10, 0, 0x0b, 2, 0, 0x0b]),
+  ]));
+  const groups = [{ name: "m-jq", labels: ["f0"] }, { name: "m-yq", labels: ["f1"] }];
+  const functions = (entries) => entries.filter(({ kind }) => kind === "function");
+  const policy = splitImportPolicy(module, groups);
+  assert.deepEqual(functions(policy["m-jq"]), [{ kind: "function", name: "lazy_fimport$0" }]);
+  assert.deepEqual(functions(policy["m-yq"]), []);
+
+  module.exports.push({ name: "first", kind: 0, index: 0 }, { name: "last", kind: 0, index: 0 });
+  assert.deepEqual(functions(splitImportPolicy(module, groups)["m-jq"]), [
+    { kind: "function", name: "last", index: 0 },
+  ]);
+});
+
+test("allows only Binaryen's bounded shared-state export names", () => {
+  const module = {
+    exports: [{ name: "first", kind: 0, index: 0 }, { name: "last", kind: 0, index: 0 }],
+    functionImports: 0,
+    functions: [{ edges: [] }],
+    memories: [{}],
+    tables: [{}],
+    globals: [{}],
+  };
+  const policy = splitImportPolicy(module, [{ name: "m-jq", labels: ["f0"] }]);
+  assert.deepEqual(new Set(policy["m-jq"].map(({ kind, name }) => `${kind}:${name}`)), new Set(
+    ["memory", "table", "global"].flatMap((kind) =>
+      ["", "_2", "_3", "_4", "_5"].map((suffix) => `${kind}:lazy_${kind}${suffix}`)),
+  ));
+});
+
+test("preserves the existing name section across panic stubbing and strips it from the release", () => {
+  const section = functionNamesSection([[1, "original"], [2, "other"]]);
+  const raw = pilotCore(linkingSection([functionSymbol(1, panic), functionSymbol(2, "other")]), section);
+  const names = extractNameSection(raw);
+  assert.deepEqual(names, Buffer.from(section));
+  let twin;
+  const { wasm: release, stats } = stripPanicData(raw, (stub) => {
+    assert.ok(readCoreSections(stub).sections.every(({ id }) => id !== 0));
+    twin = withNameSection(stub, names);
+    assert.deepEqual(twin.subarray(0, stub.length), stub);
+    assert.deepEqual(twin.subarray(stub.length), names);
+    assert.deepEqual(readNames(twin), readNames(raw));
+    return withoutNames(twin);
+  });
+  assert.equal(stats.helpers, 1);
+  assert.ok(readCoreSections(release).sections.every(({ id }) => id !== 0));
+  assert.deepEqual(recoverNames(release, twin).map.names, { 1: "original", 2: "other" });
+  assert.throws(() => stripPanicData(raw, (stub) => withNameSection(stub, names)), /section name survived/);
+});
+
+test("falls back to linker names when the existing function map has a missing or empty name", () => {
+  const linking = linkingSection([functionSymbol(1, panic), functionSymbol(2, "other")]);
+  for (const entries of [[[1, "debug"]], [[1, "debug"], [2, ""]]]) {
+    const raw = pilotCore(linking, functionNamesSection(entries));
+    assert.deepEqual(readNames(raw), new Map(entries));
+    const names = extractNameSection(raw);
+    assert.deepEqual(readNames(withNameSection(pilotCore(), names)), new Map([[1, panic], [2, "other"]]));
+  }
+});
+
+test("falls back to linker names when two defined functions share an existing name", () => {
+  const entries = [[1, "same"], [2, "same"]];
+  const linking = linkingSection([functionSymbol(1, panic), functionSymbol(2, "other")]);
+  const raw = pilotCore(linking, functionNamesSection(entries));
+  assert.deepEqual(readNames(raw), new Map(entries));
+  const names = extractNameSection(raw);
+  assert.deepEqual(readNames(withNameSection(pilotCore(), names)), new Map([[1, panic], [2, "other"]]));
+});
+
+test("synthesizes sorted raw function names from linker symbols with deterministic aliases", () => {
+  const symbols = [
+    functionSymbol(1, "z_alias"),
+    [0, 0x10, 0], // Implicit import name.
+    [0, 0x50, 0, ...wasmText("explicit_import")],
+    [1, 0, ...wasmText("data"), 0, 0, 1],
+    [1, 0x10, ...wasmText("undefined_data")],
+    [2, 0x40, 0, ...wasmText("global")],
+    [3, 0, 4],
+    [4, 0x10, 0],
+    [5, 0, 0, ...wasmText("table")],
+    functionSymbol(2, "béta"),
+    functionSymbol(1, panic),
+    functionSymbol(1, panic),
+    functionSymbol(1, "00_shared"),
+    functionSymbol(2, "00_shared"),
+  ];
+  const raw = pilotCore(linkingSection(symbols));
+  const names = extractNameSection(raw);
+  assert.deepEqual(readNames(withNameSection(raw, names)), new Map([[1, panic], [2, "béta"]]));
+  assert.deepEqual(extractNameSection(pilotCore(linkingSection(symbols.toReversed()))), names);
+  assert.deepEqual(extractNameSection(pilotCore(linkingSection(symbols), customSection("name", moduleName))), names);
+});
+
+test("rejects absent, malformed, incomplete, or ambiguous linker names", () => {
+  const a = functionSymbol(1, "same");
+  const b = functionSymbol(2, "same");
+  assert.throws(() => extractNameSection(pilotCore()), /missing linking section/);
+  assert.throws(() => extractNameSection(pilotCore(customSection("linking", [2]))), /missing symbol table/);
+  assert.throws(() => extractNameSection(pilotCore(customSection("linking", [2, 8, 8, 1]))), /truncated payload/);
+  assert.throws(() => extractNameSection(pilotCore(linkingSection([[7, 0]]))), /unknown symbol kind 7/);
+  assert.throws(() => extractNameSection(pilotCore(linkingSection([functionSymbol(3, "outside")]))), /invalid function symbol index 3/);
+  const incomplete = pilotCore(linkingSection([a, functionSymbol(2, "")]), functionNamesSection([[1, "debug"]]));
+  assert.throws(() => extractNameSection(incomplete),
+    /missing linker function name for defined index 2: \{"missingCount":1,"missingSample":\[2\]\}/);
+  assert.throws(() => extractNameSection(pilotCore(linkingSection([a, b]))), /ambiguous linker function names for defined index 1/);
+});
+
+test("rejects an optimizer twin without function name subsection 1", () => {
+  const raw = pilotCore(linkingSection([functionSymbol(1, panic), functionSymbol(2, "other")]));
+  assert.throws(() => stripPanicData(raw, withoutNames), /expected exactly one name custom section in the twin/);
+  const moduleOnly = Buffer.from(customSection("name", moduleName));
+  assert.throws(() => stripPanicData(raw, (stub) => withoutNames(withNameSection(stub, moduleOnly))),
+    /missing function name subsection 1/);
+});
+
+test("fills only absent defined function names and preserves the rest of the optimized twin", () => {
+  const core = Buffer.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...wasmSection(1, [1, 0x60, 0, 0]),
+    ...wasmSection(2, [2,
+      ...wasmText("env"), ...wasmText("first"), 0, 0,
+      ...wasmText("env"), ...wasmText("second"), 0, 0,
+    ]),
+    ...wasmSection(3, [4, 0, 0, 0, 0]),
+    ...wasmSection(10, [4, 2, 0, 0x0b, 2, 0, 0x0b, 2, 0, 0x0b, 2, 0, 0x0b]),
+  ]);
+  const metadata = Buffer.from(customSection("metadata", [0x80, 0xff]));
+  const release = Buffer.concat([core, metadata]);
+  const twin = Buffer.concat([withNameSection(core, Buffer.from(functionNamesSection([
+    [0, "env.first"], [3, "béta::keep"], [5, "_ZN4core3runE"],
+  ]))), metadata]);
+  const expected = [
+    [0, "env.first"], [2, "__wasm_opt_synth_2"], [3, "béta::keep"],
+    [4, "__wasm_opt_synth_4"], [5, "_ZN4core3runE"],
+  ];
+
+  const { namedTwin, syntheticCount, missing } = fillSyntheticTwinNames(twin);
+  assert.equal(syntheticCount, 2);
+  assert.deepEqual(missing, [2, 4]);
+  assert.deepEqual([...readNames(namedTwin)], expected);
+  assert.deepEqual(namedTwin, Buffer.concat([core, Buffer.from(functionNamesSection(expected)), metadata]));
+  assert.deepEqual(withoutNames(namedTwin), release);
+  assert.throws(() => recoverNames(release, twin), /missing function name for defined index 2/);
+  assert.deepEqual(recoverNames(release, namedTwin).map.names, Object.fromEntries(expected.slice(1)));
+});
+
+test("rejects synthetic name collisions with existing import or definition names", () => {
+  for (const entries of [
+    [[0, "__wasm_opt_synth_2"], [1, "keep"]],
+    [[1, "__wasm_opt_synth_2"]],
+  ]) {
+    assert.throws(() => fillSyntheticTwinNames(pilotCore(functionNamesSection(entries))),
+      /synthetic function name collision: __wasm_opt_synth_2/);
+  }
+});
+
+test("rejects wholesale loss of defined names even when an import remains named", () => {
+  for (const entries of [[], [[0, "env.call"]]]) {
+    assert.throws(() => fillSyntheticTwinNames(pilotCore(functionNamesSection(entries))),
+      /optimizer twin has no named defined functions \(2 defined\)/);
+  }
+});
+
+test("rejects invalid existing twin names", () => {
+  for (const [entries, error] of [
+    [[[1, "keep"], [2, ""]], /empty function name at index 2/],
+    [[[1, "same"], [2, "same"]], /duplicate function name "same" at index 2/],
+    [[[1, "keep"], [3, "outside"]], /out-of-bounds function name index 3/],
+  ]) {
+    assert.throws(() => fillSyntheticTwinNames(pilotCore(functionNamesSection(entries))), error);
+  }
+});
+
+test("leaves an already-complete optimized twin untouched", () => {
+  const twin = pilotCore(functionNamesSection([[1, "first"], [2, "second"]]));
+  const { namedTwin, syntheticCount, missing } = fillSyntheticTwinNames(twin);
+  assert.equal(namedTwin, twin);
+  assert.equal(syntheticCount, 0);
+  assert.deepEqual(missing, []);
+});
 
 test("builds a content-bound browser manifest and validates the staged pack", (t) => {
   const root = scratch(t);
@@ -85,10 +345,21 @@ test("guarded table cuts retain real launches and reject absent attestations", (
     2: "sentropic_bash_kernel::cmd::cmd_yq::start",
   };
   const verifiedLaunches = guardedLaunches(decodeWasm(wasm), names, config);
+  const symbols = Object.entries(names).map(([index, name]) => {
+    const path = name.split("::").map((part) => part.length + part).join("");
+    return functionSymbol(Number(index), `_ZN${path}E`);
+  });
+  const linked = Buffer.concat([wasm, Buffer.from(linkingSection([functionSymbol(0, "entry"), ...symbols]))]);
+  const { map } = recoverNames(wasm, withNameSection(wasm, extractNameSection(linked)));
+  assert.deepEqual(guardedLaunches(decodeWasm(wasm), map.names, config), verifiedLaunches);
   const result = computeClosures(wasm, { config, names, verifiedLaunches, guardedRegistry: true });
   assert.deepEqual(result.groups.map(({ labels }) => labels), [["f1"], ["f2"]]);
   assert.deepEqual(computeClosures(wasm, { config, names, verifiedLaunches }).guarded, []);
-  assert.throws(() => guardedLaunches(decodeWasm(wasm), { ...names, 2: "other" }, config), /one guarded yq start/);
+  const partialTwin = withNameSection(wasm, Buffer.from(functionNamesSection([[1, names[1]]])));
+  const { namedTwin } = fillSyntheticTwinNames(partialTwin);
+  const { map: partialMap } = recoverNames(wasm, namedTwin);
+  assert.equal(partialMap.names[2], "__wasm_opt_synth_2");
+  assert.throws(() => guardedLaunches(decodeWasm(wasm), partialMap.names, config), /one guarded yq start/);
   assert.throws(() => computeClosures(wasm, {
     config, names, verifiedLaunches: [{ command: "jq", index: 0 }], guardedRegistry: true,
   }), /absent from the static table/);
