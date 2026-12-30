@@ -1,12 +1,12 @@
-# Fix | Use the browser entry manifest for the split pilot
+# Profile | Measure the split browser pilot overhead
 
-Branch `fix/pilot-entry-manifest` starts at commit `f4fc26fed4373ab7832d6d99b982048405c72dfa`. Emit the browser entry manifest to fix the `Invalid asset fields` error reported by Chromium for `pilot/eager` in `pilot-browser` run `52656900927`. Use the pack manifest with filenames for pack planning, validation, and staging. Cover both manifest formats in the pilot CI test.
+Branch `feat/pilot-overhead-profile` starts at commit `764a57cf1cbe0251017b2a278d2860a75007873e`. Add an opt-in measurement pass for the split browser pilot's warm navigation latency, compressed graph growth, and cold 4G startup for eager commands.
 
 ## Allowed Paths
 
 - `BRANCH.md`
 - `test/lazy/pilot-ci.test.mjs`
-- `tools/lazy/pilot-build.mjs`
+- `tools/lazy/pilot-ci.mjs`
 
 ## Forbidden Paths
 
@@ -22,6 +22,8 @@ All other tracked paths.
 
 ## Verification
 
-- `node --test --test-concurrency=2 test/lazy/pilot-ci.test.mjs`
-- `BASE_SHA=f4fc26fed4373ab7832d6d99b982048405c72dfa node tools/ci-scope.mjs`
+- `node --check tools/lazy/pilot-ci.mjs`
+- `node --check test/lazy/pilot-ci.test.mjs`
+- `node --test --test-concurrency=1 test/lazy/pilot-ci.test.mjs` when `free -m` reports at least 8,000 MB available
+- `BASE_SHA=764a57cf1cbe0251017b2a278d2860a75007873e node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`

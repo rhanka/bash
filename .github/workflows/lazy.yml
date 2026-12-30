@@ -12,6 +12,10 @@ on:
         description: Initial pair-order seed for pilot-browser
         type: string
         default: '0'
+      profile:
+        description: Run overhead profiling pass instead of 3x30 gate in pilot-browser
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,6 +66,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       PILOT_BASE_SHA: 9bf26a8baea2dd386bcaedfe96a05fe7c062679b
       PILOT_SEED: ${{ inputs.seed }}
+      PILOT_PROFILE: ${{ inputs.profile && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,13 +129,19 @@ jobs:
       - name: Build the two packages and measure paired Chromium samples
         run: node tools/lazy/pilot-ci.mjs
       - name: Print timing and size summaries and enforce the gate
-        if: always()
+        if: always() && !inputs.profile
         run: node tools/lazy/pilot.mjs --profile jq-yq --gate --evidence tmp/lazy-pilot-ci/evidence.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: always() && !inputs.profile
         with:
           name: jq-yq-browser-evidence
           path: tmp/lazy-pilot-ci/evidence.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.profile
+        with:
+          name: jq-yq-overhead-profile
+          path: tmp/lazy-pilot-ci/profile.json
           if-no-files-found: error
 
   split-loader-check:
