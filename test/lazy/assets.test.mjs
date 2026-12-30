@@ -45,6 +45,16 @@ test("manifest is closed, copied and frozen before use", async () => {
   await resolver.prepare(1);
 });
 
+test("validate plain, modified, and forged metadata before verification", async () => {
+  const plain = structuredClone(jq);
+  const validated = validateEntry(plain);
+  plain.imports[0].kind = "invalid";
+  await assert.rejects(verifyAsset(plain, bytes), /Invalid asset kind/);
+  await assert.rejects(verifyAsset({ ...validated, id: -1 }, bytes), /Invalid asset id/);
+  await assert.rejects(verifyAsset(Object.freeze({ ...validated, extra: true }), bytes), /Invalid asset fields/);
+  assert.ok(await verifyAsset(validated, bytes) instanceof WebAssembly.Module);
+});
+
 test("reject invalid metadata and inconsistent dependency graphs at construction", () => {
   for (const change of [
     { id: -1 }, { id: "1" }, { url: "/relative" }, { url: "https://user@assets.example/" },
@@ -195,8 +205,9 @@ test("check exact reflected interfaces", async () => {
     const descriptor = jq[field][0];
     const changes = [{ name: "other" }, { kind: "memory" }];
     if (field === "imports") changes.push({ module: "other" });
-    for (const list of [[], ...changes.map(change => [{ ...descriptor, ...change }])]) {
-      await assert.rejects(verifyAsset({ ...jq, [field]: list }, bytes), new RegExp(field));
+    const extra = { ...descriptor, name: "extra" };
+    for (const list of [[], [descriptor, extra], ...changes.map(change => [{ ...descriptor, ...change }])]) {
+      await assert.rejects(verifyAsset({ ...jq, [field]: list }, bytes), new RegExp(`Asset ${field} mismatch`));
     }
   }
 });
@@ -311,6 +322,18 @@ test("start the digest even when compilation fails", async t => {
   });
   await assert.rejects(verifyAsset(jq, response()), /invalid code/);
   assert.equal(digest.mock.callCount(), 1);
+});
+
+test("a pending SHA-256 mismatch takes priority over a compilation rejection", async t => {
+  const digest = Promise.withResolvers();
+  t.mock.method(globalThis.crypto.subtle, "digest", () => digest.promise);
+  const compile = t.mock.method(WebAssembly, "compile", async () => {
+    throw new WebAssembly.CompileError("invalid code");
+  });
+  const result = assert.rejects(verifyAsset(jq, bytes), /SHA-256 mismatch/);
+  await assert.rejects(compile.mock.calls[0].result, /invalid code/);
+  digest.resolve(new ArrayBuffer(32));
+  await result;
 });
 
 test("reject non-byte chunks and cancel the upstream reader", async () => {

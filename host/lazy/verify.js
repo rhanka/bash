@@ -1,4 +1,6 @@
 // Only the trusted entry supplies metadata. Snapshot every level before any async work.
+const validatedEntries = new WeakSet();
+
 function check(condition, field) {
   if (!condition) throw new TypeError(`Invalid asset ${field}`);
 }
@@ -53,9 +55,11 @@ export function validateEntry(value) {
   check(typeof entry.buildId === "string" && entry.buildId.trim().length, "buildId");
   const dependencies = list(entry.dependencies, assetId);
   check(!dependencies.includes(entry.id) && new Set(dependencies).size === dependencies.length, "dependencies");
-  return Object.freeze({
+  const validated = Object.freeze({
     ...entry, dependencies, imports: descriptors(entry.imports, true), exports: descriptors(entry.exports, false),
   });
+  validatedEntries.add(validated);
+  return validated;
 }
 
 function cancel(stream, error) {
@@ -107,14 +111,15 @@ async function authenticate(bytes, entry, subtle) {
 }
 
 function match(actual, expected, field) {
-  if (actual.length !== expected.length || !expected.every(item =>
-    actual.some(other => item.module === other.module && item.name === other.name && item.kind === other.kind))) {
+  const key = item => JSON.stringify([item.module, item.name, item.kind]);
+  const remaining = new Set(actual.map(key));
+  if (actual.length !== expected.length || !expected.every(item => remaining.delete(key(item)))) {
     throw new Error(`Asset ${field} mismatch`);
   }
 }
 
 export async function verifyAsset(metadata, source, { signal } = {}) {
-  const entry = validateEntry(metadata);
+  const entry = validatedEntries.has(metadata) ? metadata : validateEntry(metadata);
   const subtle = globalThis.crypto?.subtle;
   const response = source instanceof Response;
   if (response) checkResponse(source);
@@ -127,6 +132,7 @@ export async function verifyAsset(metadata, source, { signal } = {}) {
   let bytes;
   if (response) {
     bytes = await readBounded(source.body, entry.byteLength, signal);
+    signal?.throwIfAborted();
   } else {
     check(source instanceof ArrayBuffer || ArrayBuffer.isView(source), "source");
     check(source.byteLength === entry.byteLength, "byteLength");
