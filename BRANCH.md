@@ -1,12 +1,11 @@
-# Fix | Data URL detection in split package validation
+# Fix | Use ES worker format for Vite pilot code splitting
 
-Branch `fix/validate-pack-data-url` starts at commit `11796e5cd4`. Fix the false positive from minified object destructuring in `dist/js/core/ext.js` on `pilot-browser` run `52647904060` (PR #471) and verify that the validator still rejects data URLs.
+Branch `fix/pilot-vite-worker-es` starts at commit `c7e5bf7765`. Set `worker: { format: "es" }` in the Vite pilot fixture so code-splitting module workers build under Vite 6.4.1 (unblocks `pilot-browser` run `52650805168`).
 
 ## Allowed Paths
 
 - `BRANCH.md`
-- `tools/lazy/validate-pack.mjs`
-- `test/lazy/pack.test.mjs`
+- `tools/lazy/vite/vite.config.mjs`
 
 ## Forbidden Paths
 
