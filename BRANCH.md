@@ -1,12 +1,13 @@
-# Fix | Data URL detection in split package validation
+# Fix | Use ES worker format for Vite pilot code splitting
 
-Branch `fix/validate-pack-data-url` starts at commit `11796e5cd4`. Fix the false positive from minified object destructuring in `dist/js/core/ext.js` on `pilot-browser` run `52647904060` (PR #471) and verify that the validator still rejects data URLs.
+Branch `fix/pilot-vite-worker-es` starts at commit `c7e5bf7765`. Use ES worker output so the Vite 6.4.1 pilot fixture builds with code splitting. Add bounded Chromium diagnostics and fail fast on uncaught page errors to investigate the `control/eager` timeout in `pilot-browser` run `52652006062`.
 
 ## Allowed Paths
 
 - `BRANCH.md`
-- `tools/lazy/validate-pack.mjs`
-- `test/lazy/pack.test.mjs`
+- `test/lazy/pilot-ci.test.mjs`
+- `tools/lazy/pilot-ci.mjs`
+- `tools/lazy/vite/vite.config.mjs`
 
 ## Forbidden Paths
 
@@ -22,7 +23,7 @@ All other tracked paths.
 
 ## Verification
 
-Run `node --test test/lazy/pack.test.mjs` and check branch scope with both bases:
-
-- `BASE_SHA=11796e5cd413bc0a61fb626d4b3d509603deae73 node tools/ci-scope.mjs`
+- `node --test --test-concurrency=2 test/lazy/pilot-ci.test.mjs`
+- `node --test --test-concurrency=2 test/lazy/pack.test.mjs`
+- `BASE_SHA=c7e5bf7765 node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`
