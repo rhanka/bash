@@ -12,6 +12,7 @@ const config = { eagerPrefixes: [], groups: [
 ] };
 const audit = ["primary", "m-jq", "m-yq"].map((name, index) => ({
   name, byteLength: 8, sha256: "a".repeat(64), exports: [], imports: index ? [table] : [],
+  dispatchImport: index ? table.name : undefined,
   patchRanges: index ? [{ start: index, count: 1 }] : [],
 }));
 const manifest = splitBrowserManifestOf(config, audit, { buildId: "test", abiRevision: 1 });

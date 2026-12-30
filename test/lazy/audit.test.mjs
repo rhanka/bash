@@ -171,14 +171,76 @@ test("checks the generated trampoline behind an original export", () => {
   assert.throws(() => auditSplit(input), /trampoline trampoline_f1 has wrong target at table 0 slot 2/);
 });
 
-test("maps secondary table index zero to the primary's separate dispatch table", () => {
+function twoTableFixture({ registrySize = 4, registryExport = 0, dispatchFirst = false,
+  patchTable = dispatchFirst ? 0 : 1, jqTables = [], includeDispatch = true } = {}) {
   const input = fixture({ placeholders: "table 1\n1:f1\n2:f2\n" });
-  input.primary.bytes = wasm(types, functions(0), section(4, [2, 0x70, 0, 4, 0x70, 0, 4]), memory,
-    section(7, vector([[...str("dispatch"), 1, 1]])),
-    element(segment(1, 0)), code([0x41, 1, 0x11, 0, 1]));
+  const registryCall = [0x41, 1, 0x11, 1, 0, 0x1a];
+  input.namedWasm = wasm(types, functions(1, 0, 0), table, memory,
+    element(segment(1, 0)), code([0x41, 7], registryCall, []), names);
+  input.primary.bytes = wasm(types, functions(1), section(4, vector([[0x70, 0, 4], [0x70, 0, 4]])), memory,
+    section(7, vector([[...str("lazy_table"), 1, registryExport], [...str("lazy_table_75"), 1, 1]])),
+    element(segment(1, 0)), code([0x41, 7]));
+  const registry = imported("primary", "lazy_table", 1, [0x70, 0, registrySize]);
+  const dispatch = imported("primary", "lazy_table_75", 1, [0x70, 0, 4]);
+  const imports = includeDispatch ? (dispatchFirst ? [dispatch, registry] : [registry, dispatch]) : [registry];
+  const secondaryRegistryCall = [0x41, 1, 0x11, 1, dispatchFirst ? 1 : 0, 0x1a];
+  input.secondaries[0].bytes = wasm(types, section(2, vector(imports)),
+    functions(0), jqTables, element([2, patchTable, 0x41, 1, 0x0b, 0, 1, 0]), code(secondaryRegistryCall));
+  input.secondaries[1].bytes = wasm(types, section(2, vector([dispatch])),
+    functions(0), element(segment(2, 0)), code([]));
+  input.allowedImports = {
+    "m-jq": [{ name: "lazy_table", kind: "table" }, { name: "lazy_table_75", kind: "table" }],
+    "m-yq": [{ name: "lazy_table_75", kind: "table" }],
+  };
+  return input;
+}
+
+test("audits v132 secondary imports of both the original and dispatch tables", () => {
+  const input = twoTableFixture();
   const audit = auditSplit(input);
+  assert.equal(audit[1].dispatchImport, "lazy_table_75");
+  assert.equal(audit[2].dispatchImport, "lazy_table_75");
+  assert(Object.isFrozen(audit[1]));
   assert.deepEqual(audit[1].patchRanges, [{ table: 1, start: 1, count: 1 }]);
   assert.deepEqual(audit[2].patchRanges, [{ table: 1, start: 2, count: 1 }]);
+  const primary = new WebAssembly.Instance(new WebAssembly.Module(input.primary.bytes)).exports;
+  const registryEntry = primary.lazy_table.get(1);
+  assert.equal(primary.lazy_table_75.get(1), null);
+  for (const { bytes } of input.secondaries) new WebAssembly.Instance(new WebAssembly.Module(bytes), { primary });
+  assert.equal(primary.lazy_table.get(1), registryEntry);
+  assert.doesNotThrow(() => primary.lazy_table_75.get(1)());
+  assert.equal(typeof primary.lazy_table_75.get(2), "function");
+});
+
+test("identifies the dispatch import when the registry follows it", () => {
+  const [, jq] = auditSplit(twoTableFixture({ dispatchFirst: true }));
+  assert.deepEqual(jq.imports.map(({ name }) => name), ["lazy_table_75", "lazy_table"]);
+  assert.equal(jq.dispatchImport, "lazy_table_75");
+  assert.deepEqual(jq.patchRanges, [{ table: 1, start: 1, count: 1 }]);
+});
+
+test("reports imported and local table counts when a secondary defines a table", () => {
+  assert.throws(() => auditSplit(twoTableFixture({ jqTables: table })),
+    /m-jq: expected one imported dispatch table.*"tables":3,"importedTables":2,"localTables":1.*"name":"lazy_table_75","index":1,"primaryTable":1/);
+});
+
+test("checks the descriptor of the original table as well as the dispatch table", () => {
+  assert.throws(() => auditSplit(twoTableFixture({ registrySize: 3 })),
+    /m-jq: import \["primary","lazy_table","table"\] does not match/);
+});
+
+test("rejects an allowlisted original table in place of the dispatch table", () => {
+  assert.throws(() => auditSplit(twoTableFixture({ includeDispatch: false, patchTable: 0 })),
+    /m-jq: expected one imported dispatch table.*"dispatchTable":1.*"name":"lazy_table","index":0,"primaryTable":0/);
+});
+
+test("rejects two imports that alias the same primary dispatch table", () => {
+  assert.throws(() => auditSplit(twoTableFixture({ registryExport: 1 })),
+    /m-jq: expected one imported dispatch table.*"name":"lazy_table","index":0,"primaryTable":1.*"name":"lazy_table_75","index":1,"primaryTable":1/);
+});
+
+test("rejects a patch to the original table even when the dispatch table is also imported", () => {
+  assert.throws(() => auditSplit(twoTableFixture({ patchTable: 0 })), /m-jq: unreserved patch table 0 slot 1/);
 });
 
 test("rejects skipped and empty output families", () => {

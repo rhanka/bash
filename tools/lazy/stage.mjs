@@ -38,12 +38,16 @@ export function installerManifestOf(config, audit, assetIds) {
     groups: groups.map(({ name: id, dependsOn }) => {
       const asset = audited.get(id);
       const assetId = assetIds.get(id);
-      const table = asset?.imports.find((entry) => entry.kind === "table")?.name;
-      if (!table || !Number.isSafeInteger(assetId) || assetId < 0) {
+      if (!asset || !Number.isSafeInteger(assetId) || assetId < 0) {
         throw new TypeError("Missing audited group or asset ID");
       }
-      return { id, assetId, dependsOn, mask: groupMasks.get(id), imports: asset.imports,
-        slots: asset.patchRanges.map(({ start, count }) => ({ table, start, count })) };
+      const { dispatchImport: table, imports, patchRanges } = asset;
+      if (typeof table !== "string" || !table || !Array.isArray(imports) ||
+          !imports.some((entry) => entry?.module === "primary" && entry.kind === "table" && entry.name === table)) {
+        throw new TypeError(`Invalid audited dispatch import for ${id}`);
+      }
+      return { id, assetId, dependsOn, mask: groupMasks.get(id), imports,
+        slots: patchRanges.map(({ start, count }) => ({ table, start, count })) };
     }),
   };
 }
