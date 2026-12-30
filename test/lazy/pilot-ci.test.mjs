@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { gunzipSync, brotliCompressSync } from "node:zlib";
-import { createSplitBrowserLoader } from "../../host/browser-split.js";
+import { createAssetResolver } from "../../host/lazy/assets.js";
+import { validateEntry } from "../../host/lazy/verify.js";
 import { repoRoot, sha256 } from "../../tools/lib.mjs";
 import { stripPanicData } from "../../tools/strip-panic-relocs.mjs";
 import { readCoreSections, readFunctionNames } from "../../tools/wasm-sections.mjs";
@@ -301,10 +302,13 @@ test("builds a content-bound browser manifest and validates the staged pack", (t
   assert.ok(literal, "Expected a manifest literal in the browser entry");
   const embeddedManifest = JSON.parse(literal[1]);
   assert.deepEqual(embeddedManifest, entryManifest);
-  const defaults = Object.fromEntries(audit.map(({ name }) =>
-    [name, new URL(`https://pilot.invalid/split/${name}.wasm`)]));
-  assert.doesNotThrow(() => createSplitBrowserLoader(embeddedManifest, { assets: defaults }));
-  assert.throws(() => createSplitBrowserLoader(manifest, { assets: defaults }), /Invalid asset fields/);
+  const validateLoaderManifest = (candidate) => createAssetResolver(
+    Object.values(candidate.assets).map((asset, index) =>
+      validateEntry({ ...asset, url: `https://split.invalid/${index}` })),
+    { fetch: async () => new Response() },
+  );
+  assert.doesNotThrow(() => validateLoaderManifest(embeddedManifest));
+  assert.throws(() => validateLoaderManifest(manifest), /Invalid asset fields/);
   assert.match(assets.primary.buildId, /^[a-f0-9]{64}$/);
   assert.equal(assets["m-jq"].buildId, assets.primary.buildId);
   assert.deepEqual(assets["m-yq"].dependencies, [assets["m-jq"].id]);
