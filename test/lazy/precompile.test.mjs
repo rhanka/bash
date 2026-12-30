@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHash, webcrypto } from "node:crypto";
 import { register } from "node:module";
 import { test } from "node:test";
-import { renderSplitBrowserEntry } from "../../tools/lazy/entries.mjs";
 
 // Resolve the generated imports without building a kernel or writing fixtures to dist/.
 const generated = {
@@ -56,46 +55,26 @@ function fixture() {
 test("compact descriptors round-trip through Wasm verification and installer metadata", async () => {
   const module = "host:\0雪";
   const name = 'call:"\0雪';
-  const type = [1, 4, 1, 0x60, 0, 0];
   const wasmString = (str) => [Buffer.byteLength(str), ...Buffer.from(str)];
-  const wasmImport = ({ module, name }) => [...wasmString(module), ...wasmString(name), 0, 0];
-  const primaryImports = [{ module, name, kind: "function" }];
-  const sideImports = [
-    { module: "primary", name, kind: "function" },
-    { module, name, kind: "function" },
-    { module: "primary", name: "fallback", kind: "function" },
-  ];
-  const imports = [1, ...primaryImports.flatMap(wasmImport)];
-  const sideImportSection = [sideImports.length, ...sideImports.flatMap(wasmImport)];
+  const imports = [1, ...wasmString(module), ...wasmString(name), 0, 0];
   const exports = [1, ...wasmString(name), 0, 0];
-  const primary = Uint8Array.of(...wasm, ...type,
+  const primary = Uint8Array.of(...wasm, 1, 4, 1, 0x60, 0, 0,
     2, imports.length, ...imports, 7, exports.length, ...exports);
-  const side = Uint8Array.of(...wasm, ...type, 2, sideImportSection.length, ...sideImportSection);
   const candidate = structuredClone(manifest);
   Object.assign(candidate.assets.primary, {
     byteLength: primary.length, sha256: createHash("sha256").update(primary).digest("hex"),
-    imports: primaryImports, exports: [{ name, kind: "function" }],
+    imports: [[module, `f${name}`]], exports: [`f${name}`],
   });
-  Object.assign(candidate.assets["m-jq"], {
-    byteLength: side.length, sha256: createHash("sha256").update(side).digest("hex"), imports: sideImports,
-  });
-  candidate.installer.groups[0].imports = sideImports;
-  candidate.installer.groups[1].imports = [];
-  const { primary: primaryAsset, ...secondary } = candidate.assets;
-  candidate.assets = { ...secondary, primary: primaryAsset };
-  const source = renderSplitBrowserEntry(candidate);
-  const compactManifest = JSON.parse(source.match(/^const manifest = ([^\n]+);$/m)[1]);
-  const loader = createSplitBrowserLoader(compactManifest);
+  candidate.assets["m-jq"].imports = [`t${name}`];
+  const loader = createSplitBrowserLoader(candidate);
   const [{ imports: restored }] = loader.createHooks().splitLoader.manifest.groups;
-  assert.deepEqual(restored, sideImports);
+  assert.deepEqual(restored, [{ module: "primary", kind: "table", name }]);
   assert.ok(Object.isFrozen(restored) && Object.isFrozen(restored[0]));
-  const assets = { primary, "m-jq": side, "m-yq": wasm };
-  await loader.precompile(split(assets, "all"));
-  assert.ok(loader.isSplitReady());
-  assert.deepEqual(WebAssembly.Module.imports(loader.syncModule()), primaryImports);
+  await loader.precompile(split({ ...defaultAssets, primary }));
+  assert.deepEqual(WebAssembly.Module.imports(loader.syncModule()), [{ module, name, kind: "function" }]);
   assert.deepEqual(WebAssembly.Module.exports(loader.syncModule()), [{ name, kind: "function" }]);
-  const { Bash } = createSplitBrowserFacade(compactManifest, defaultAssets);
-  await Bash.precompile(split(assets, "all"));
+  const { Bash } = createSplitBrowserFacade(candidate, defaultAssets);
+  await Bash.precompile(split({ ...defaultAssets, primary }));
 });
 
 test("compact format rejects malformed metadata before fetching, including through the lazy facade", async () => {
@@ -118,18 +97,6 @@ test("compact format rejects malformed metadata before fetching, including throu
   const candidate = structuredClone(manifest);
   candidate.installer.groups[0].assetId = 9;
   assert.throws(() => createSplitBrowserLoader(candidate), /Expected a secondary installer asset/);
-});
-
-test("reject invalid primary export indices and non-descriptor import entries", () => {
-  const candidate = structuredClone(manifest);
-  candidate.assets.primary.exports = ["fname"];
-  for (const value of [-1, 0.5, 1, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, ["host", 0], null, false, {}]) {
-    candidate.assets["m-jq"].imports = [value];
-    assert.throws(() => createSplitBrowserLoader(candidate), TypeError);
-  }
-  candidate.assets["m-jq"].imports = [0];
-  candidate.assets.primary.imports = [0];
-  assert.throws(() => createSplitBrowserLoader(candidate), TypeError);
 });
 
 test("split precompile rejects invalid options and requires exact own asset keys", async () => {

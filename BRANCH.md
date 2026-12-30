@@ -1,16 +1,12 @@
-# O3 | Index primary imports in compact manifest and make descriptor match O(n)
+# O3b | Make descriptor match O(n) and reuse validated entries
 
-Branch `feat/lazy-o3-dedup` starts at commit `b2cc41ebb51d33395ec023f9c61755eed0d08f19`. Encode secondary assets' `primary` imports that match `primary.exports` as integer indices in the compact browser manifest, decode them with strict validation, reuse deeply frozen validated entries inside `verifyAsset`, switch descriptor matching to an `O(n)` `Set`, and add an immediate post-read abort check plus a delayed-digest rejection priority test. Unconditional SHA-256 verification remains mandatory on every asset. The default release byte budget is 0 B.
+Branch `feat/lazy-o3-dedup` starts at commit `b2cc41ebb51d33395ec023f9c61755eed0d08f19`. Revert the integer-index manifest encoding after `pilot-browser` profiling (`52810618736`) proved it regressed compressed size (`+1,180 B gz / +560 B br` due to lost LZ77 back-references to `primary.exports`). Keep the `verify.js` improvements: reuse deeply frozen validated entries via a private `WeakSet`, switch descriptor matching to an `O(n)` `Set` bijection, check `signal?.throwIfAborted()` right after `readBounded()`, and add the delayed-digest rejection priority test. Unconditional SHA-256 verification remains mandatory on every asset. The default release byte budget is 0 B.
 
 ## Allowed Paths
 
 - `BRANCH.md`
-- `host/browser-split.js`
 - `host/lazy/verify.js`
-- `tools/lazy/entries.mjs`
 - `test/lazy/assets.test.mjs`
-- `test/lazy/entries.test.mjs`
-- `test/lazy/precompile.test.mjs`
 
 ## Forbidden Paths
 
@@ -26,7 +22,7 @@ All other tracked paths.
 
 ## Verification
 
-- `node --check` on each changed JavaScript file and `git diff --check`
-- `node --test --test-concurrency=2 test/lazy/*.test.mjs`
+- `node --check host/lazy/verify.js test/lazy/assets.test.mjs && git diff --check`
+- `node --test --test-concurrency=2 test/lazy/assets.test.mjs test/lazy/entries.test.mjs test/lazy/precompile.test.mjs`
 - `BASE_SHA=b2cc41ebb51d33395ec023f9c61755eed0d08f19 node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`
