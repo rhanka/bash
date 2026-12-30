@@ -1,3 +1,35 @@
+import { isDeepStrictEqual } from "node:util";
+import { validateEntry } from "../../host/lazy/verify.js";
+
+// One kind character precedes the name. Only non-primary imports carry a module tuple.
+const kindCodes = { function: "f", memory: "m", table: "t", global: "g", tag: "x" };
+const encodeDescriptor = ({ kind, name }) => kindCodes[kind] + name;
+
+function compactBrowserManifest({ assets, installer }) {
+  const byId = new Map(Object.values(assets).map((asset) => [asset.id, asset]));
+  const groups = installer.groups.map(({ imports, ...group }) => {
+    if (!Array.isArray(imports) || !isDeepStrictEqual(imports, byId.get(group.assetId)?.imports)) {
+      throw new TypeError("Installer imports must match the browser asset");
+    }
+    return group;
+  });
+  return {
+    assets: Object.fromEntries(Object.entries(assets).map(([name, asset]) => {
+      if (Object.hasOwn(asset, "url")) throw new TypeError("The browser asset URL must be a separate literal");
+      const { imports, exports } = validateEntry({ ...asset, url: "https://split.invalid/" });
+      return [name, {
+        ...asset,
+        imports: imports.map((item) => {
+          const code = encodeDescriptor(item);
+          return item.module === "primary" ? code : [item.module, code];
+        }),
+        exports: exports.map(encodeDescriptor),
+      }];
+    })),
+    installer: { ...installer, groups },
+  };
+}
+
 function assetNames(manifest) {
   const assets = manifest?.assets;
   if (!assets || !Object.hasOwn(assets, "primary")) throw new TypeError("Missing primary browser asset");
@@ -25,13 +57,13 @@ function entrySource(manifest, browserImport, splitImport) {
 export * from ${JSON.stringify(browserImport)};
 
 const assets = ${renderSplitBrowserAssets(manifest)};
-const manifest = ${JSON.stringify(manifest)};
+const manifest = ${JSON.stringify(compactBrowserManifest(manifest))};
 export const { Bash, InMemoryFs, MountableFs } = createSplitBrowserFacade(manifest, assets);
 `;
 }
 
 export function validateLiteralBrowserAssets(code, manifest, browserImport = "./browser.js", splitImport = "./browser-split-loader.js") {
-  if (typeof code !== "string" || /data:/i.test(code)) throw new Error("Invalid split browser asset source");
+  if (typeof code !== "string") throw new Error("Invalid split browser asset source");
   // The generated format is canonical. Validate the whole source so a literal in a comment or
   // string cannot stand in for an asset, and extra URL expressions cannot pass the gate.
   if (code !== renderSplitBrowserAssets(manifest) && code !== entrySource(manifest, browserImport, splitImport)) {

@@ -50,7 +50,7 @@ function byteSizes(bytes) {
 
 /** Measure the generated JSON literal and its sections as standalone payloads. */
 export function manifestBreakdown(entrySource) {
-  const literal = entrySource.match(/^const manifest = (.+);$/m)?.[1];
+  const literal = entrySource.match(/^const manifest = ([^\n]+);$/m)?.[1];
   assert.ok(literal, "Missing generated browser manifest literal");
   const { assets, installer } = JSON.parse(literal);
   const size = (value) => byteSizes(JSON.stringify(value));
@@ -68,8 +68,8 @@ export function manifestBreakdown(entrySource) {
       groupsCount: groups.length,
       metadata: size(installerMetadata),
       groups: groups.map((group) => {
-        const { id, imports, slots, dependsOn, ...metadata } = group;
-        return { id, total: size(group), imports: list(imports), slots: list(slots),
+        const { id, slots, dependsOn, ...metadata } = group;
+        return { id, total: size(group), slots: list(slots),
           metadata: { ...size({ id, dependsOn, ...metadata }), dependsOnCount: dependsOn.length } };
       }),
     },

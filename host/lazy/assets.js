@@ -90,5 +90,5 @@ export function createAssetResolver(manifest, {
     return Promise.all(Array.from(ids, key => acquire(key, signal)));
   }
 
-  return Object.freeze({ prepare });
+  return Object.freeze({ prepare, entries: Object.freeze([...entries.values()]) });
 }

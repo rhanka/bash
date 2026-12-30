@@ -35,6 +35,8 @@ test("staging maps audited asset IDs to a literal URL for each declared file", (
 test("validation refuses data URLs, missing or undeclared files, and dynamic expressions", () => {
   const code = renderSplitBrowserEntry(manifest);
   for (const variant of [
+    code.replace('"tdispatch"', '"fdispatch"'),
+    code.replace(/^const manifest = .*;$/m, `const manifest = ${JSON.stringify(manifest)};`),
     code.replace("./split/primary.wasm", "data:application/wasm;base64,AAAA"),
     code.replace(/^.*"m-jq": new URL.*\n/m, ""),
     code.replace("./split/m-yq.wasm", "./split/m-extra.wasm"),
@@ -43,6 +45,26 @@ test("validation refuses data URLs, missing or undeclared files, and dynamic exp
     code.replace('  "m-yq": new URL', '  // "m-yq": new URL'),
     `${code}new URL("./split/m-extra.wasm", import.meta.url);`,
   ]) assert.throws(() => validateLiteralBrowserAssets(variant, manifest), /split browser/i);
+});
+
+test("the embedded encoding preserves descriptor names and refuses inconsistent installer imports", () => {
+  const candidate = structuredClone(manifest);
+  const name = 'quote":\0雪;data:';
+  const module = 'host:\0雪';
+  candidate.assets.primary.imports = [{ module, name, kind: "function" }];
+  candidate.assets.primary.exports = ["function", "memory", "table", "global", "tag"].map((kind) => ({
+    kind, name: kind + name,
+  }));
+  const code = renderSplitBrowserEntry(candidate);
+  const embedded = JSON.parse(code.match(/^const manifest = ([^\n]+);$/m)[1]);
+  assert.deepEqual(embedded.assets.primary.imports, [[module, `f${name}`]]);
+  assert.deepEqual(embedded.assets.primary.exports, ["f", "m", "t", "g", "x"].map((prefix, index) =>
+    prefix + candidate.assets.primary.exports[index].name));
+  assert.deepEqual(embedded.assets["m-jq"].imports, ["tdispatch"]);
+  assert.ok(embedded.installer.groups.every((group) => !Object.hasOwn(group, "imports")));
+
+  candidate.installer.groups[0].imports = [];
+  assert.throws(() => renderSplitBrowserEntry(candidate), /Installer imports must match/);
 });
 
 test("shared bundles reject import.meta while the dedicated split browser entry preserves literals", () => {

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { brotliCompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { createAssetResolver } from "../../host/lazy/assets.js";
-import { validateEntry } from "../../host/lazy/verify.js";
 import { repoRoot, sha256 } from "../../tools/lib.mjs";
 import { stripPanicData } from "../../tools/strip-panic-relocs.mjs";
 import { readCoreSections, readFunctionNames } from "../../tools/wasm-sections.mjs";
@@ -303,14 +302,16 @@ test("builds a content-bound browser manifest and validates the staged pack", (t
   const literal = entrySource.match(/^const manifest = (.+);$/m);
   assert.ok(literal, "Expected a manifest literal in the browser entry");
   const embeddedManifest = JSON.parse(literal[1]);
-  assert.deepEqual(embeddedManifest, entryManifest);
-  const validateLoaderManifest = (candidate) => createAssetResolver(
-    Object.values(candidate.assets).map((asset, index) =>
-      validateEntry({ ...asset, url: `https://split.invalid/${index}` })),
+  assert.deepEqual(embeddedManifest.assets["m-jq"].imports, ["ttable"]);
+  assert.deepEqual(embeddedManifest.installer.groups, installer.groups.map(({ imports, ...group }) => group));
+  const validateResolverManifest = (candidate) => createAssetResolver(
+    Object.values(candidate.assets).map((asset, index) => ({ ...asset, url: `https://split.invalid/${index}` })),
     { fetch: async () => new Response() },
   );
-  assert.doesNotThrow(() => validateLoaderManifest(embeddedManifest));
-  assert.throws(() => validateLoaderManifest(manifest), /Invalid asset fields/);
+  assert.doesNotThrow(() => validateResolverManifest(entryManifest));
+  assert.throws(() => validateResolverManifest(embeddedManifest), /Invalid asset record/);
+  assert.throws(() => validateResolverManifest(manifest), /Invalid asset fields/);
+  assert.deepEqual(manifest.installer.groups[0].imports, assets["m-jq"].imports);
   assert.match(assets.primary.buildId, /^[a-f0-9]{64}$/);
   assert.equal(assets["m-jq"].buildId, assets.primary.buildId);
   assert.deepEqual(assets["m-yq"].dependencies, [assets["m-jq"].id]);
@@ -410,16 +411,17 @@ function expectedByteSizes(bytes) {
 }
 
 test("breaks down the embedded manifest by asset and installer group", () => {
-  const hint = { module: "primary", name: "dispatch;étable", kind: "table" };
+  const name = "dispatch;étable";
+  const hint = `t${name}`;
   const primaryMetadata = { id: 0, dependencies: [], byteLength: 20 };
   const jqMetadata = { id: 1, dependencies: [], byteLength: 10 };
   const yqMetadata = { id: 2, dependencies: [1], byteLength: 30 };
-  const groupMetadata = { id: "jq", dependsOn: [], mask: 1 };
-  const slots = [{ table: hint.name, start: 3, count: 2 }];
-  const group = { ...groupMetadata, imports: [hint], slots };
-  const yqGroup = { id: "yq", dependsOn: ["jq"], mask: 3, imports: [], slots: [] };
+  const groupMetadata = { id: "jq", assetId: 1, dependsOn: [], mask: 1 };
+  const slots = [{ table: name, start: 3, count: 2 }];
+  const group = { ...groupMetadata, slots };
+  const yqGroup = { id: "yq", assetId: 2, dependsOn: ["jq"], mask: 3, slots: [] };
   const assets = {
-    primary: { ...primaryMetadata, imports: [], exports: [{ name: hint.name, kind: hint.kind }] },
+    primary: { ...primaryMetadata, imports: [], exports: [hint] },
     "m-jq": { ...jqMetadata, imports: [hint], exports: [] },
     "m-yq": { ...yqMetadata, imports: [], exports: [] },
   };
@@ -441,10 +443,10 @@ test("breaks down the embedded manifest by asset and installer group", () => {
     installer: {
       total: size(installer), groupsCount: 2, metadata: size({ abiRevision: 1 }),
       groups: [
-        { id: "jq", total: size(group), imports: list([hint]), slots: list(slots),
+        { id: "jq", total: size(group), slots: list(slots),
           metadata: { ...size(groupMetadata), dependsOnCount: 0 } },
-        { id: "yq", total: size(yqGroup), imports: list([]), slots: list([]),
-          metadata: { ...size({ id: "yq", dependsOn: ["jq"], mask: 3 }), dependsOnCount: 1 } },
+        { id: "yq", total: size(yqGroup), slots: list([]),
+          metadata: { ...size({ id: "yq", dependsOn: ["jq"], assetId: 2, mask: 3 }), dependsOnCount: 1 } },
       ],
     },
   });
