@@ -1,10 +1,12 @@
 # Fix | Use ES worker format for Vite pilot code splitting
 
-Branch `fix/pilot-vite-worker-es` starts at commit `c7e5bf7765`. Set `worker: { format: "es" }` in the Vite pilot fixture so code-splitting module workers build under Vite 6.4.1 (unblocks `pilot-browser` run `52650805168`).
+Branch `fix/pilot-vite-worker-es` starts at commit `c7e5bf7765`. Use ES worker output so the Vite 6.4.1 pilot fixture builds with code splitting. Add bounded Chromium diagnostics and fail fast on uncaught page errors to investigate the `control/eager` timeout in `pilot-browser` run `52652006062`.
 
 ## Allowed Paths
 
 - `BRANCH.md`
+- `test/lazy/pilot-ci.test.mjs`
+- `tools/lazy/pilot-ci.mjs`
 - `tools/lazy/vite/vite.config.mjs`
 
 ## Forbidden Paths
@@ -21,7 +23,7 @@ All other tracked paths.
 
 ## Verification
 
-Run `node --test test/lazy/pack.test.mjs` and check branch scope with both bases:
-
-- `BASE_SHA=11796e5cd413bc0a61fb626d4b3d509603deae73 node tools/ci-scope.mjs`
+- `node --test --test-concurrency=2 test/lazy/pilot-ci.test.mjs`
+- `node --test --test-concurrency=2 test/lazy/pack.test.mjs`
+- `BASE_SHA=c7e5bf7765 node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`

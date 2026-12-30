@@ -16,6 +16,8 @@ const ARMS = ["control", "pilot"];
 const PROFILE = { installedRepeat: "none", compiledFreshStore: "none", warmHttpNewRealm: "legacy-20ms", cold4g: "4g-80ms" };
 const STDOUT = { echo: "hi\n", grep: "2\n", jq: "2\n", yq: "2\n" };
 const TIMEOUT = 45_000;
+const DIAGNOSTIC_ENTRIES = 20;
+const DIAGNOSTIC_STRING_LENGTH = 500;
 
 export function newEvidence(buildSha, seed) {
   return { engine: "chromium", browserVersion: null, buildSha, seed,
@@ -131,37 +133,95 @@ function completedRequests(server, since, arm) {
   return new Set(requests.map(({ path }) => path));
 }
 
-async function trip(context, url) {
+function limitDiagnosticString(value) {
+  return typeof value === "string" ? value.slice(0, DIAGNOSTIC_STRING_LENGTH) : value;
+}
+
+async function withPageDiagnostics(page, url, server, since, operation) {
+  const pageErrors = [];
+  const consoleMessages = [];
+  const failedRequests = [];
+  const { promise: pageError, reject } = Promise.withResolvers();
+  const listeners = {
+    pageerror(error) {
+      if (pageErrors.length < DIAGNOSTIC_ENTRIES) pageErrors.push(limitDiagnosticString(String(error)));
+      reject(error);
+    },
+    console(message) {
+      const type = message.type();
+      if (consoleMessages.length < DIAGNOSTIC_ENTRIES && (type === "error" || type === "warning")) {
+        consoleMessages.push({ type, text: limitDiagnosticString(message.text()) });
+      }
+    },
+    requestfailed(request) {
+      if (failedRequests.length < DIAGNOSTIC_ENTRIES) {
+        failedRequests.push({ url: limitDiagnosticString(request.url()),
+          errorText: limitDiagnosticString(request.failure()?.errorText ?? null) });
+      }
+    },
+  };
+  for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
+  // Race each step so a page error also prevents subsequent Playwright calls.
+  const waitFor = (step) => Promise.race([pageError, Promise.resolve().then(step)]);
+  try {
+    return await operation(waitFor);
+  } catch (error) {
+    const requests = server.log.slice(since).slice(-DIAGNOSTIC_ENTRIES).map((entry) =>
+      Object.fromEntries(Object.entries(entry).map(([key, value]) => [key, limitDiagnosticString(value)])));
+    const diagnostics = { url: limitDiagnosticString(url), pageErrors, consoleMessages, failedRequests, requests };
+    const failure = new Error(`${limitDiagnosticString(error.message)}\nChromium diagnostics: ${JSON.stringify(diagnostics)}`,
+      { cause: error });
+    failure.name = error.name;
+    throw failure;
+  } finally {
+    for (const [event, listener] of Object.entries(listeners)) page.off(event, listener);
+  }
+}
+
+export async function trip(context, url, server, since, { expectWorker = false } = {}) {
   const page = await context.newPage();
   try {
-    await page.goto(url, { waitUntil: "commit", timeout: TIMEOUT });
-    const handle = await page.waitForFunction(() => window.__pilotResult, undefined, { timeout: TIMEOUT });
-    const result = await handle.jsonValue();
-    if (result.error) throw new Error(result.error);
-    return result;
+    return await withPageDiagnostics(page, url, server, since, async (waitFor) => {
+      await waitFor(() => page.goto(url, { waitUntil: "commit", timeout: TIMEOUT }));
+      const handle = await waitFor(() => page.waitForFunction(() => window.__pilotResult, undefined, { timeout: TIMEOUT }));
+      const result = await waitFor(() => handle.jsonValue());
+      if (result?.error) throw new Error(result.error);
+      if (result?.worker?.error || (expectWorker && !result?.worker?.commands)) {
+        throw new Error(`Worker failed: ${result?.worker?.error ?? "missing result"}`);
+      }
+      return result;
+    });
   } finally {
     await page.close();
   }
 }
 
+async function samplePage(page, url, server, since, command, cohort, { navigate = false } = {}) {
+  return withPageDiagnostics(page, url, server, since, async (waitFor) => {
+    if (navigate) await waitFor(() => page.goto(url, { timeout: TIMEOUT }));
+    return withTimeout(() => waitFor(() => page.evaluate(
+      ({ command, cohort }) => window.__pilot.sample(command, cohort), { command, cohort })));
+  });
+}
+
 async function checkSmoke(context, server, arm, phase, run) {
+  console.log(`Chromium smoke: ${arm}/${phase}`);
+  const start = performance.now();
   const since = server.log.length;
   let result;
   try {
-    result = await trip(context, `${server.url}/${arm}/index.html#${phase}`);
+    result = await trip(context, `${server.url}/${arm}/index.html#${phase}`, server, since, { expectWorker: true });
   } catch (error) {
     run.skippedWorkers++;
     throw error;
-  }
-  if (!result?.worker?.commands) {
-    run.skippedWorkers++;
-    throw new Error(`${arm} ${phase} worker failed: ${result?.worker?.error ?? result?.error ?? "missing result"}`);
   }
   for (const name of phase === "eager" ? ["echo", "grep"] : Object.keys(STDOUT)) {
     assertResult(run, arm, name, result.commands?.[name]);
     assertResult(run, arm, name, result.worker.commands[name]);
   }
-  return completedRequests(server, since, arm);
+  const requests = completedRequests(server, since, arm);
+  console.log(`Chromium smoke: ${arm}/${phase} complete (${requests.size} requests, ${Math.round(performance.now() - start)} ms)`);
+  return requests;
 }
 
 async function measureGraph(browser, server, files, arm, run) {
@@ -195,7 +255,7 @@ async function browserRun(browser, files, servers, run, seed) {
           const context = await browser.newContext({ serviceWorkers: "block" });
           try {
             const since = server.log.length;
-            const result = await trip(context, `${url}#${command}`);
+            const result = await trip(context, `${url}#${command}`, server, since);
             assertResult(run, arm, command, result?.result);
             const requests = completedRequests(server, since, arm);
             const kernels = [...requests].filter((path) => path.endsWith(".wasm"));
@@ -214,22 +274,21 @@ async function browserRun(browser, files, servers, run, seed) {
           if (cohort === "warmHttpNewRealm") {
             await checkSmoke(session.context, server, arm, "smoke", run);
           } else {
+            const since = server.log.length;
             session.page = await session.context.newPage();
-            await session.page.goto(url, { timeout: TIMEOUT });
-            const primed = await withTimeout(() => session.page.evaluate(
-              ({ command, cohort }) => window.__pilot.sample(command, cohort), { command, cohort }));
+            const primed = await samplePage(session.page, url, server, since, command, cohort, { navigate: true });
             assertResult(run, arm, command, primed.result);
           }
         }
         const since = server.log.length;
-        const result = cohort === "warmHttpNewRealm" ? await trip(session.context, `${url}#${command}`)
-          : await withTimeout(() => session.page.evaluate(
-            ({ command, cohort }) => window.__pilot.sample(command, cohort), { command, cohort }));
+        const result = cohort === "warmHttpNewRealm" ? await trip(session.context, `${url}#${command}`, server, since)
+          : await samplePage(session.page, url, server, since, command, cohort);
         assertResult(run, arm, command, result?.result);
         assert.equal(completedRequests(server, since, arm).size, 0, `Unexpected HTTP cache miss for ${arm}/${cohort}`);
         return result.ms;
       } catch (error) {
-        throw new Error(`${arm}/${cohort}/${command}: ${error.message}`, { cause: error });
+        error.message = `${arm}/${cohort}/${command}: ${error.message}`;
+        throw error;
       }
     });
   } finally {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,7 +17,7 @@ import {
   assembleSplitPack, assertMatchingKernelImports, assertUninstrumented, extractNameSection,
   fillSyntheticTwinNames, guardedLaunches, splitImportPolicy, withNameSection, withoutNames,
 } from "../../tools/lazy/pilot-build.mjs";
-import { collectRun, compressedAsset, graphSizes, newEvidence } from "../../tools/lazy/pilot-ci.mjs";
+import { collectRun, compressedAsset, graphSizes, newEvidence, trip } from "../../tools/lazy/pilot-ci.mjs";
 import { runPilotGate } from "../../tools/lazy/pilot.mjs";
 import { validateSplitPack } from "../../tools/lazy/validate-pack.mjs";
 
@@ -386,6 +387,124 @@ test("graph bytes sum compressed payloads once and reject a partial eager graph"
     brotli: { eagerBytes: brotli, totalBytes: 2 * brotli },
   });
   assert.throws(() => graphSizes(files, new Set(["/not-built"]), total), /absent/);
+});
+
+const smokeUrl = "http://127.0.0.1:8000/control/index.html#eager";
+
+function stubPage() {
+  return Object.assign(new EventEmitter(), {
+    async goto() {
+      assert.deepEqual(this.eventNames().sort(), ["console", "pageerror", "requestfailed"]);
+    },
+    async close() {
+      assert.deepEqual(this.eventNames(), []);
+      this.closed = true;
+    },
+  });
+}
+
+function diagnosticsFrom(error) {
+  const marker = "\nChromium diagnostics: ";
+  assert.ok(error.message.includes(marker), error.message);
+  return JSON.parse(error.message.split(marker)[1]);
+}
+
+test("trip fails fast on the first page error while the result wait is pending", { timeout: 1_000 }, async () => {
+  const page = stubPage();
+  const pending = Promise.withResolvers();
+  page.waitForFunction = () => {
+    page.emit("pageerror", new ReferenceError("module initialization failed"));
+    page.emit("pageerror", new Error("another page error"));
+    return pending.promise;
+  };
+  await assert.rejects(trip({ newPage: async () => page }, smokeUrl, { log: [] }, 0), (error) => {
+    assert.equal(error.name, "ReferenceError");
+    assert.match(error.message, /^module initialization failed/);
+    assert.deepEqual(diagnosticsFrom(error).pageErrors,
+      ["ReferenceError: module initialization failed", "Error: another page error"]);
+    return true;
+  });
+  assert.ok(page.closed);
+  pending.reject(new Error("result wait rejected after close"));
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test("trip preserves a timeout and bounds browser diagnostics to the current request window", async () => {
+  const page = stubPage();
+  const oversized = "x".repeat(700);
+  const previous = { path: "/previous", status: 200 };
+  const requests = Array.from({ length: 25 }, (_, index) => ({
+    path: `/${index}/${oversized}`, status: 404, finishedAt: 1,
+  }));
+  const timeout = new Error("waitForFunction timed out");
+  timeout.name = "TimeoutError";
+  page.waitForFunction = async () => {
+    page.emit("console", { type: () => "log", text: () => "ignore me" });
+    for (let index = 0; index < 25; index++) {
+      page.emit("console", { type: () => index % 2 ? "warning" : "error", text: () => oversized });
+      page.emit("requestfailed", { url: () => smokeUrl + oversized, failure: () => ({ errorText: oversized }) });
+    }
+    throw timeout;
+  };
+  const context = { newPage: async () => page };
+  const url = smokeUrl + oversized;
+  const server = { log: [previous, ...requests] };
+  await assert.rejects(trip(context, url, server, 1), (error) => {
+    assert.equal(error.name, "TimeoutError");
+    assert.equal(error.cause, timeout);
+    const diagnostics = diagnosticsFrom(error);
+    assert.deepEqual(diagnostics, {
+      url: url.slice(0, 500),
+      pageErrors: [],
+      consoleMessages: Array.from({ length: 20 }, (_, index) => ({
+        type: index % 2 ? "warning" : "error", text: oversized.slice(0, 500),
+      })),
+      failedRequests: Array.from({ length: 20 }, () => ({ url: url.slice(0, 500), errorText: oversized.slice(0, 500) })),
+      requests: requests.slice(-20).map((request) => ({ ...request, path: request.path.slice(0, 500) })),
+    });
+    return true;
+  });
+  assert.ok(page.closed);
+});
+
+test("trip bounds page errors captured during navigation and skips the result wait", async () => {
+  const page = stubPage();
+  const goto = page.goto;
+  const oversized = "x".repeat(700);
+  page.goto = async () => {
+    await goto.call(page);
+    for (let index = 0; index < 25; index++) page.emit("pageerror", new Error(oversized));
+  };
+  page.waitForFunction = () => assert.fail("Result wait started after a navigation page error");
+  await assert.rejects(trip({ newPage: async () => page }, smokeUrl, { log: [] }, 0), (error) => {
+    assert.deepEqual(diagnosticsFrom(error).pageErrors, Array(20).fill(`Error: ${oversized}`.slice(0, 500)));
+    return true;
+  });
+  assert.ok(page.closed);
+});
+
+test("trip includes diagnostics on fixture and worker failures and cleans up on success", async () => {
+  const result = { commands: {}, worker: { commands: {} } };
+  for (const [fixtureResult, message] of [
+    [{ error: "fixture error" }, /^fixture error/],
+    [{ worker: { error: "worker error" } }, /^Worker failed: worker error/],
+    [{}, /^Worker failed: missing result/],
+    [result, null],
+  ]) {
+    const page = stubPage();
+    page.waitForFunction = async () => ({ jsonValue: async () => fixtureResult });
+    const pending = trip({ newPage: async () => page }, smokeUrl, { log: [] }, 0, { expectWorker: true });
+    if (message) {
+      await assert.rejects(pending, (error) => {
+        assert.match(error.message, message);
+        assert.equal(diagnosticsFrom(error).url, smokeUrl);
+        return true;
+      });
+    } else {
+      assert.equal(await pending, result);
+    }
+    assert.ok(page.closed);
+  }
 });
 
 test("records all paired cohorts and the CLI gate fails closed on partial evidence", async (t) => {
