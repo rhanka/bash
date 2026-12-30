@@ -51,19 +51,25 @@ test("the embedded encoding preserves descriptor names and refuses inconsistent 
   const candidate = structuredClone(manifest);
   const name = 'quote":\0雪;data:';
   const module = 'host:\0雪';
-  candidate.assets.primary.imports = [{ module, name, kind: "function" }];
+  const primaryImport = { module: "primary", name: "function" + name, kind: "function" };
+  candidate.assets.primary.imports = [{ module, name, kind: "function" }, primaryImport];
   candidate.assets.primary.exports = ["function", "memory", "table", "global", "tag"].map((kind) => ({
     kind, name: kind + name,
   }));
+  candidate.assets.primary.exports.push({ name: table.name, kind: table.kind });
+  candidate.assets["m-jq"].imports.push({ ...table, module }, { ...primaryImport, kind: "global" });
+  candidate.installer.groups[0].imports = structuredClone(candidate.assets["m-jq"].imports);
   const code = renderSplitBrowserEntry(candidate);
   const embedded = JSON.parse(code.match(/^const manifest = ([^\n]+);$/m)[1]);
-  assert.deepEqual(embedded.assets.primary.imports, [[module, `f${name}`]]);
-  assert.deepEqual(embedded.assets.primary.exports, ["f", "m", "t", "g", "x"].map((prefix, index) =>
+  assert.deepEqual(embedded.assets.primary.imports, [[module, `f${name}`], `f${primaryImport.name}`]);
+  assert.deepEqual(embedded.assets.primary.exports, ["f", "m", "t", "g", "x", "t"].map((prefix, index) =>
     prefix + candidate.assets.primary.exports[index].name));
-  assert.deepEqual(embedded.assets["m-jq"].imports, ["tdispatch"]);
+  assert.deepEqual(embedded.assets["m-jq"].imports, [5, [module, "tdispatch"], `g${primaryImport.name}`]);
+  assert.throws(() => validateLiteralBrowserAssets(
+    code.replace('"imports":[5,', '"imports":["tdispatch",'), candidate), /split browser/i);
   assert.ok(embedded.installer.groups.every((group) => !Object.hasOwn(group, "imports")));
 
-  candidate.installer.groups[0].imports = [];
+  candidate.installer.groups[0].imports[1].kind = "function";
   assert.throws(() => renderSplitBrowserEntry(candidate), /Installer imports must match/);
 });
 

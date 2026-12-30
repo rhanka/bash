@@ -5,6 +5,11 @@ import { validateEntry } from "../../host/lazy/verify.js";
 const kindCodes = { function: "f", memory: "m", table: "t", global: "g", tag: "x" };
 const encodeDescriptor = ({ kind, name }) => kindCodes[kind] + name;
 
+function validateBrowserAsset(asset) {
+  if (Object.hasOwn(asset, "url")) throw new TypeError("The browser asset URL must be a separate literal");
+  return validateEntry({ ...asset, url: "https://split.invalid/" });
+}
+
 function compactBrowserManifest({ assets, installer }) {
   const byId = new Map(Object.values(assets).map((asset) => [asset.id, asset]));
   const groups = installer.groups.map(({ imports, ...group }) => {
@@ -13,17 +18,20 @@ function compactBrowserManifest({ assets, installer }) {
     }
     return group;
   });
+  const primary = validateBrowserAsset(assets.primary);
+  const primaryExports = primary.exports.map(encodeDescriptor);
+  const primaryExportIndex = new Map(primaryExports.map((code, index) => [code, index]));
   return {
     assets: Object.fromEntries(Object.entries(assets).map(([name, asset]) => {
-      if (Object.hasOwn(asset, "url")) throw new TypeError("The browser asset URL must be a separate literal");
-      const { imports, exports } = validateEntry({ ...asset, url: "https://split.invalid/" });
+      const { imports, exports } = name === "primary" ? primary : validateBrowserAsset(asset);
       return [name, {
         ...asset,
         imports: imports.map((item) => {
           const code = encodeDescriptor(item);
-          return item.module === "primary" ? code : [item.module, code];
+          if (item.module !== "primary") return [item.module, code];
+          return name !== "primary" && primaryExportIndex.has(code) ? primaryExportIndex.get(code) : code;
         }),
-        exports: exports.map(encodeDescriptor),
+        exports: name === "primary" ? primaryExports : exports.map(encodeDescriptor),
       }];
     })),
     installer: { ...installer, groups },

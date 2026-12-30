@@ -40,19 +40,25 @@ function decodeDescriptor(code) {
   return { name: code.slice(1), kind: importExportKinds[code[0]] };
 }
 
-function decodeImport(value) {
+function decodeImport(value, primaryExports) {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 0 || value >= primaryExports.length) {
+      throw new TypeError("Invalid primary export index");
+    }
+    return { module: "primary", ...primaryExports[value] };
+  }
   if (!Array.isArray(value)) return { module: "primary", ...decodeDescriptor(value) };
   const [module, code, length] = ownRecord(value, ["0", "1", "length"], Array.prototype);
   if (length !== 2) throw new TypeError("Expected a split import tuple");
   return { module, ...decodeDescriptor(code) };
 }
 
-function decodeAsset(value, index) {
+function decodeAsset(value, index, primaryExports = []) {
   const [id, byteLength, sha256, buildId, abiRevision, dependencies, imports, exports] = ownRecord(value,
     ["id", "byteLength", "sha256", "buildId", "abiRevision", "dependencies", "imports", "exports"]);
   if (!Array.isArray(imports) || !Array.isArray(exports)) throw new TypeError("Expected split descriptor lists");
   return { id, byteLength, sha256, buildId, abiRevision, dependencies, url: `https://split.invalid/${index}`,
-    imports: Array.from(imports, decodeImport), exports: Array.from(exports, decodeDescriptor) };
+    imports: Array.from(imports, (item) => decodeImport(item, primaryExports)), exports: Array.from(exports, decodeDescriptor) };
 }
 
 /** The candidate entry supplies trusted metadata keyed by filename stem and its default URLs. */
@@ -60,9 +66,13 @@ export function createSplitBrowserLoader({ assets: metadata, installer }, {
   assets: defaults, fetch: request = (...args) => globalThis.fetch(...args),
 } = {}) {
   const names = Object.keys(metadata);
+  const primaryIndex = names.indexOf("primary");
+  if (primaryIndex < 0) throw new TypeError("Missing primary asset");
+  const decodedPrimary = decodeAsset(metadata.primary, primaryIndex);
   // Private routing keys keep explicit inputs and URL overrides behind the same verifier.
   const sources = new Map();
-  const resolver = createAssetResolver(names.map((name, index) => decodeAsset(metadata[name], index)), {
+  const resolver = createAssetResolver(names.map((name, index) => index === primaryIndex
+    ? decodedPrimary : decodeAsset(metadata[name], index, decodedPrimary.exports)), {
     fetch(url, options) {
       const source = sources.get(url);
       if (typeof source === "string") return request(source, options);
@@ -71,8 +81,8 @@ export function createSplitBrowserLoader({ assets: metadata, installer }, {
     },
   });
   const { entries } = resolver;
-  const primary = entries[names.indexOf("primary")];
-  if (!primary || primary.dependencies.length) throw new TypeError("Expected a primary asset without dependencies");
+  const primary = entries[primaryIndex];
+  if (primary.dependencies.length) throw new TypeError("Expected a primary asset without dependencies");
   const primaryId = primary.id;
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const installerManifest = { ...installer, groups: Array.from(installer.groups, (group) => {
