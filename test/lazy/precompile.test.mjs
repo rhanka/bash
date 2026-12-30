@@ -18,7 +18,7 @@ register(`data:text/javascript,${encodeURIComponent(`
   }
 `)}`, import.meta.url);
 
-const { createSplitBrowserLoader } = await import("../../host/browser-split.js");
+const { createSplitBrowserFacade, createSplitBrowserLoader } = await import("../../host/browser-split.js");
 const { AsyncCapabilityError } = await import("../../host/browser.js");
 const { createFacade, bashState } = await import("../../host/core/facade.js");
 const { Holder } = await import("../../host/core/holder.js");
@@ -35,8 +35,8 @@ const entry = (id, dependencies = []) => ({
 const manifest = {
   assets: { primary: entry(0), "m-jq": entry(1), "m-yq": entry(2, [1]) },
   installer: { allBits: 3, groups: [
-    { id: "m-jq", assetId: 1, mask: 1, dependsOn: [], imports: [] },
-    { id: "m-yq", assetId: 2, mask: 3, dependsOn: ["m-jq"], imports: [] },
+    { id: "m-jq", assetId: 1, mask: 1, dependsOn: [], slots: [] },
+    { id: "m-yq", assetId: 2, mask: 3, dependsOn: ["m-jq"], slots: [] },
   ] },
 };
 const defaultAssets = Object.fromEntries(Object.keys(manifest.assets).map((name) => [name, `https://assets.example/${name}.wasm`]));
@@ -51,6 +51,53 @@ function fixture() {
   } });
   return { loader, requests };
 }
+
+test("compact descriptors round-trip through Wasm verification and installer metadata", async () => {
+  const module = "host:\0雪";
+  const name = 'call:"\0雪';
+  const wasmString = (str) => [Buffer.byteLength(str), ...Buffer.from(str)];
+  const imports = [1, ...wasmString(module), ...wasmString(name), 0, 0];
+  const exports = [1, ...wasmString(name), 0, 0];
+  const primary = Uint8Array.of(...wasm, 1, 4, 1, 0x60, 0, 0,
+    2, imports.length, ...imports, 7, exports.length, ...exports);
+  const candidate = structuredClone(manifest);
+  Object.assign(candidate.assets.primary, {
+    byteLength: primary.length, sha256: createHash("sha256").update(primary).digest("hex"),
+    imports: [[module, `f${name}`]], exports: [`f${name}`],
+  });
+  candidate.assets["m-jq"].imports = [`t${name}`];
+  const loader = createSplitBrowserLoader(candidate);
+  const [{ imports: restored }] = loader.createHooks().splitLoader.manifest.groups;
+  assert.deepEqual(restored, [{ module: "primary", kind: "table", name }]);
+  assert.ok(Object.isFrozen(restored) && Object.isFrozen(restored[0]));
+  await loader.precompile(split({ ...defaultAssets, primary }));
+  assert.deepEqual(WebAssembly.Module.imports(loader.syncModule()), [{ module, name, kind: "function" }]);
+  assert.deepEqual(WebAssembly.Module.exports(loader.syncModule()), [{ name, kind: "function" }]);
+  const { Bash } = createSplitBrowserFacade(candidate, defaultAssets);
+  await Bash.precompile(split({ ...defaultAssets, primary }));
+});
+
+test("compact format rejects malformed metadata before fetching, including through the lazy facade", async () => {
+  for (const partial of [
+    { imports: [["host", "fname", "extra"]] },
+    { imports: [["", "fname"]] },
+    { imports: ["fname", ["primary", "tname"]] },
+    { exports: ["zname"] },
+    { exports: ["f"] },
+    { exports: ["fname", "tname"] },
+    { exports: [{ name: "name", kind: "function" }] },
+    { url: defaultAssets.primary },
+  ]) {
+    const candidate = structuredClone(manifest);
+    Object.assign(candidate.assets.primary, partial);
+    assert.throws(() => createSplitBrowserLoader(candidate), TypeError);
+    const { Bash } = createSplitBrowserFacade(candidate, defaultAssets);
+    await assert.rejects(Bash.precompile(), TypeError);
+  }
+  const candidate = structuredClone(manifest);
+  candidate.installer.groups[0].assetId = 9;
+  assert.throws(() => createSplitBrowserLoader(candidate), /Expected a secondary installer asset/);
+});
 
 test("split precompile rejects invalid options and requires exact own asset keys", async () => {
   const { loader, requests } = fixture();

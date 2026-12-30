@@ -2,7 +2,8 @@ import { instantiateEngine } from "./core/abi/split-binding.js";
 import { createFacade } from "./core/facade.js";
 import { createModuleInstaller } from "./core/install.js";
 import { createAssetResolver } from "./lazy/assets.js";
-import { validateEntry } from "./lazy/verify.js";
+
+const importExportKinds = { __proto__: null, f: "function", m: "memory", t: "table", g: "global", x: "tag" };
 
 const splitKernel = {
   instantiate(getCoreModule, _imports, instantiateCore, options) {
@@ -10,8 +11,8 @@ const splitKernel = {
   },
 };
 
-function ownRecord(value, keys) {
-  if (!value || ![Object.prototype, null].includes(Object.getPrototypeOf(value)) ||
+function ownRecord(value, keys, prototype = Object.prototype) {
+  if (!value || ![prototype, null].includes(Object.getPrototypeOf(value)) ||
       Reflect.ownKeys(value).length !== keys.length) {
     throw new TypeError("Expected exact split asset record fields");
   }
@@ -34,22 +35,34 @@ function assetSource(value) {
   throw new TypeError("Expected a split asset URL, bytes, or Response");
 }
 
+function decodeDescriptor(code) {
+  if (typeof code !== "string") throw new TypeError("Expected a split descriptor string");
+  return { name: code.slice(1), kind: importExportKinds[code[0]] };
+}
+
+function decodeImport(value) {
+  if (!Array.isArray(value)) return { module: "primary", ...decodeDescriptor(value) };
+  const [module, code, length] = ownRecord(value, ["0", "1", "length"], Array.prototype);
+  if (length !== 2) throw new TypeError("Expected a split import tuple");
+  return { module, ...decodeDescriptor(code) };
+}
+
+function decodeAsset(value, index) {
+  const [id, byteLength, sha256, buildId, abiRevision, dependencies, imports, exports] = ownRecord(value,
+    ["id", "byteLength", "sha256", "buildId", "abiRevision", "dependencies", "imports", "exports"]);
+  if (!Array.isArray(imports) || !Array.isArray(exports)) throw new TypeError("Expected split descriptor lists");
+  return { id, byteLength, sha256, buildId, abiRevision, dependencies, url: `https://split.invalid/${index}`,
+    imports: Array.from(imports, decodeImport), exports: Array.from(exports, decodeDescriptor) };
+}
+
 /** The candidate entry supplies trusted metadata keyed by filename stem and its default URLs. */
 export function createSplitBrowserLoader({ assets: metadata, installer }, {
   assets: defaults, fetch: request = (...args) => globalThis.fetch(...args),
 } = {}) {
   const names = Object.keys(metadata);
-  if (!Object.hasOwn(metadata, "primary") || metadata.primary.dependencies.length) {
-    throw new TypeError("Expected a primary asset without dependencies");
-  }
-  const primaryId = metadata.primary.id;
   // Private routing keys keep explicit inputs and URL overrides behind the same verifier.
-  const entries = names.map((name, index) => validateEntry({
-    ...metadata[name], url: `https://split.invalid/${index}`,
-  }));
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const sources = new Map();
-  const resolver = createAssetResolver(entries, {
+  const resolver = createAssetResolver(names.map((name, index) => decodeAsset(metadata[name], index)), {
     fetch(url, options) {
       const source = sources.get(url);
       if (typeof source === "string") return request(source, options);
@@ -57,6 +70,17 @@ export function createSplitBrowserLoader({ assets: metadata, installer }, {
       return new Response(source);
     },
   });
+  const { entries } = resolver;
+  const primary = entries[names.indexOf("primary")];
+  if (!primary || primary.dependencies.length) throw new TypeError("Expected a primary asset without dependencies");
+  const primaryId = primary.id;
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const installerManifest = { ...installer, groups: Array.from(installer.groups, (group) => {
+    const [id, assetId, dependsOn, mask, slots] = ownRecord(group, ["id", "assetId", "dependsOn", "mask", "slots"]);
+    const asset = byId.get(assetId);
+    if (!asset || asset === primary) throw new TypeError("Expected a secondary installer asset");
+    return { id, assetId, dependsOn, mask, slots, imports: asset.imports };
+  }) };
   const defaultMap = defaults === undefined ? undefined : ownRecord(defaults, names).map(assetSource);
   let selected;
   const modules = new Map();
@@ -126,12 +150,21 @@ export function createSplitBrowserLoader({ assets: metadata, installer }, {
         kernel: splitKernel,
         ...baseHooks,
         installer: createModuleInstaller,
-        splitLoader: { manifest: installer, resolver: storeResolver },
+        splitLoader: { manifest: installerManifest, resolver: storeResolver },
       };
     },
   });
 }
 
 export function createSplitBrowserFacade(manifest, assets) {
-  return createFacade(createSplitBrowserLoader(manifest, { assets }), { browser: true });
+  // Expand the private manifest on first use.
+  let loader;
+  const initialize = () => loader ??= createSplitBrowserLoader(manifest, { assets });
+  return createFacade({
+    syncModule: () => loader?.syncModule() ?? null,
+    isSplitReady: () => loader?.isSplitReady() ?? false,
+    async asyncModule() { return initialize().asyncModule(); },
+    async precompile(source) { return initialize().precompile(source); },
+    createHooks: (hooks) => initialize().createHooks(hooks),
+  }, { browser: true });
 }

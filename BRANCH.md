@@ -1,11 +1,16 @@
-# Profile | Measure the split browser pilot overhead
+# O1 | Compact the embedded split browser manifest
 
-Branch `feat/pilot-overhead-profile` starts at commit `764a57cf1cbe0251017b2a278d2860a75007873e`. Add an opt-in measurement pass for the split browser pilot's warm navigation latency, compressed graph growth, and cold 4G startup for eager commands.
+Branch `feat/lazy-o1-manifest` starts at commit `e103ff84244136790fa649414dac7a60769aba0b`. Compact the embedded split browser manifest, share validated imports with the installer, and defer metadata initialization until use.
 
 ## Allowed Paths
 
 - `BRANCH.md`
+- `host/browser-split.js`
+- `host/lazy/assets.js`
+- `test/lazy/entries.test.mjs`
 - `test/lazy/pilot-ci.test.mjs`
+- `test/lazy/precompile.test.mjs`
+- `tools/lazy/entries.mjs`
 - `tools/lazy/pilot-ci.mjs`
 
 ## Forbidden Paths
@@ -22,8 +27,7 @@ All other tracked paths.
 
 ## Verification
 
-- `node --check tools/lazy/pilot-ci.mjs`
-- `node --check test/lazy/pilot-ci.test.mjs`
-- `node --test --test-concurrency=1 test/lazy/pilot-ci.test.mjs` when `free -m` reports at least 8,000 MB available
-- `BASE_SHA=764a57cf1cbe0251017b2a278d2860a75007873e node tools/ci-scope.mjs`
+- `node --check` on each changed JavaScript file
+- `node --test --test-concurrency=2 test/lazy/entries.test.mjs test/lazy/pilot-ci.test.mjs test/lazy/precompile.test.mjs test/lazy/pack.test.mjs` when `free -m` reports at least 8,000 MB available
+- `BASE_SHA=e103ff84244136790fa649414dac7a60769aba0b node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`
