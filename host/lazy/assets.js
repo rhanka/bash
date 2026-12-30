@@ -1,4 +1,4 @@
-import { validateEntry, verifyAsset } from "./verify.js";
+import { checkResponse, matchImportsExports, secureDigest, sriHash, validateEntry, verifyAsset } from "./verify.js";
 
 // Return each prerequisite once, before its dependents. No network work during validation.
 function closure(entries, id, ordered = new Set(), visiting = new Set()) {
@@ -16,11 +16,67 @@ function defaultFetch() {
   return typeof request === "function" ? request.bind(globalThis) : undefined;
 }
 
+function integrityRequest(input, options, entry) {
+  // Unsupported Request implementations use the mandatory Web Crypto verifier.
+  if (globalThis.isSecureContext === false ||
+      typeof Request !== "function" || !Request.prototype || !("integrity" in Request.prototype)) return;
+  const integrity = sriHash(entry.sha256);
+  try {
+    const req = new Request(input, { ...options, integrity });
+    if (req.integrity === integrity) return req;
+  } catch {
+    // A Request implementation may reject the integrity option.
+  }
+}
+
+async function checkLength(reader, length, signal) {
+  let remaining = length;
+  for (;;) {
+    const { done, value } = await reader.read();
+    signal.throwIfAborted();
+    if (done) break;
+    remaining -= value.byteLength;
+    if (remaining < 0) throw new Error("Asset overflow");
+  }
+  if (remaining !== 0) throw new Error("Asset underflow");
+}
+
+async function compileSriResponse(entry, response, signal) {
+  checkResponse(response);
+  try {
+    signal.throwIfAborted();
+    secureDigest();
+    const mime = response.headers.get("Content-Type")?.toLowerCase();
+    if (mime === "application/wasm" && typeof WebAssembly.compileStreaming === "function") {
+      // Count decoded bytes independently while retaining the original URL for compilation.
+      const reader = response.clone().body.getReader();
+      try {
+        const [module] = await Promise.all([
+          WebAssembly.compileStreaming(response), checkLength(reader, entry.byteLength, signal),
+        ]);
+        return module;
+      } finally {
+        reader.cancel().catch(() => {});
+      }
+    }
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== entry.byteLength) throw new Error("Invalid asset byteLength");
+    signal.throwIfAborted();
+    return WebAssembly.compile(bytes);
+  } catch (error) {
+    response.body.cancel(error).catch(() => {});
+    throw error;
+  }
+}
+
 export function createAssetResolver(manifest, {
-  fetch: request = defaultFetch(), timeoutMs = 5_000,
+  fetch, source, timeoutMs = 5_000,
 } = {}) {
   if (!Array.isArray(manifest) || !manifest.length) throw new TypeError("Invalid asset manifest");
-  if (typeof request !== "function") throw new TypeError("Invalid asset fetch");
+  const request = fetch === undefined ? defaultFetch() : fetch;
+  if (typeof request !== "function" && (request !== undefined || source === undefined)) {
+    throw new TypeError("Invalid asset fetch");
+  }
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
     throw new TypeError("Invalid asset timeout");
   }
@@ -53,11 +109,23 @@ export function createAssetResolver(manifest, {
     signal.addEventListener("abort", clear, { once: true });
     flight.promise = Promise.resolve().then(async () => {
       signal.throwIfAborted();
-      const response = await request(entry.url, {
-        mode: "cors", redirect: "error", credentials: "omit", signal,
-      });
-      if (!(response instanceof Response)) throw new TypeError("Expected asset response");
-      const module = await verifyAsset(entry, response, { signal });
+      const input = source === undefined ? entry.url : source(entry.url);
+      let module;
+      if (typeof input === "string") {
+        if (!request) throw new TypeError("Invalid asset fetch");
+        const options = { mode: "cors", redirect: "error", credentials: "omit", signal };
+        secureDigest();
+        // Relies on the captured global fetch enforcing Request.integrity (Fetch §4.1);
+        // constructor echo checks do not prove fetch enforcement.
+        const req = fetch === undefined ? integrityRequest(input, options, entry) : undefined;
+        const response = await (req ? request(req) : request(input, options));
+        if (!(response instanceof Response)) throw new TypeError("Expected asset response");
+        module = req
+          ? matchImportsExports(await compileSriResponse(entry, response, signal), entry)
+          : await verifyAsset(entry, response, { signal });
+      } else {
+        module = await verifyAsset(entry, input, { signal });
+      }
       signal.throwIfAborted();
       modules.set(id, module);
       return module;

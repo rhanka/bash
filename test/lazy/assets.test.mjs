@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createAssetResolver } from "../../host/lazy/assets.js";
-import { validateEntry, verifyAsset } from "../../host/lazy/verify.js";
+import { sriHash, validateEntry, verifyAsset } from "../../host/lazy/verify.js";
+import { createPilotServer } from "../../tools/lazy/server.mjs";
 
 // (module (import "primary" "f" (func)) (export "g" (func 0)))
 const bytes = Uint8Array.of(
@@ -22,6 +23,15 @@ const yq = { ...jq, id: 2, url: "https://assets.example/yq.wasm", dependencies: 
 function response(body = bytes, mime = "application/wasm") {
   return new Response(body, { headers: { "Content-Type": mime, "Content-Length": "1" } });
 }
+
+const integrity = `sha256-${createHash("sha256").update(bytes).digest("base64")}`;
+
+test("encode only a validated SHA-256 hex digest as SRI", () => {
+  assert.equal(sriHash(jq.sha256), integrity);
+  for (const invalid of [null, "", jq.sha256.toUpperCase(), jq.sha256 + "\n", "g".repeat(64)]) {
+    assert.throws(() => sriHash(invalid), /sha256/);
+  }
+});
 
 test("manifest is closed, copied and frozen before use", async () => {
   const input = structuredClone(jq);
@@ -60,14 +70,112 @@ test("reject invalid metadata and inconsistent dependency graphs at construction
 });
 
 test("capture the default fetch with its global receiver at construction", async t => {
-  t.mock.method(globalThis, "fetch", function (url) {
+  const originalResponse = Object.defineProperty(response(), "url", { value: jq.url });
+  const streaming = t.mock.method(WebAssembly, "compileStreaming");
+  t.mock.method(crypto.subtle, "digest", () => assert.fail("Unexpected digest"));
+  t.mock.method(globalThis, "fetch", function (req) {
     if (this !== globalThis) throw new TypeError("Illegal invocation");
-    assert.equal(url, jq.url);
-    return response();
+    assert.ok(req instanceof Request);
+    assert.equal(req.url, jq.url);
+    assert.equal(req.integrity, integrity);
+    assert.equal(req.mode, "cors");
+    assert.equal(req.redirect, "error");
+    assert.equal(req.credentials, "omit");
+    return originalResponse;
   });
   const resolver = createAssetResolver([jq]);
   globalThis.fetch = () => assert.fail("fetch changed after construction");
   await resolver.prepare(1);
+  assert.equal(streaming.mock.calls[0].arguments[0], originalResponse);
+  assert.equal(streaming.mock.calls[0].arguments[0].url, jq.url);
+});
+
+test("a fetch wrapper that drops init options preserves Request integrity", async t => {
+  const forward = t.mock.fn(() => response());
+  t.mock.method(globalThis, "fetch", (input, options) => forward(input, { signal: options?.signal }));
+  await createAssetResolver([jq]).prepare(1);
+  assert.equal(forward.mock.callCount(), 1);
+  const [req, options] = forward.mock.calls[0].arguments;
+  assert.ok(req instanceof Request);
+  assert.equal(req.integrity, integrity);
+  assert.equal(Object.hasOwn(options, "integrity"), false);
+});
+
+test("native SRI compilation still checks decoded size and reflected interfaces", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", () => response());
+  for (const [entry, error] of [
+    [{ ...jq, byteLength: bytes.length + 1 }, /underflow/],
+    [{ ...jq, byteLength: bytes.length - 1 }, /overflow/],
+    [{ ...jq, imports: [] }, /imports mismatch/],
+    [{ ...jq, exports: [] }, /exports mismatch/],
+  ]) {
+    await assert.rejects(createAssetResolver([entry]).prepare(1), error);
+  }
+  fetch.mock.mockImplementation(() => response(bytes, "application/octet-stream"));
+  await createAssetResolver([jq]).prepare(1);
+  await assert.rejects(createAssetResolver([{ ...jq, byteLength: 1 }]).prepare(1), /byteLength/);
+});
+
+test("an explicit fetch always uses Web Crypto even when SRI is supported", async t => {
+  const digest = t.mock.method(crypto.subtle, "digest");
+  const fetch = t.mock.method(globalThis, "fetch", (url, options) => {
+    assert.equal(url, jq.url);
+    assert.equal(Object.hasOwn(options, "integrity"), false);
+    return response();
+  });
+  await createAssetResolver([jq], { fetch }).prepare(1);
+  assert.equal(digest.mock.callCount(), 1);
+});
+
+test("Request implementations that ignore integrity use Web Crypto or refuse to load", async t => {
+  const NativeRequest = Request;
+  t.mock.method(globalThis, "Request", class extends NativeRequest {
+    constructor(url) { super(url); }
+  });
+  const fetch = t.mock.method(globalThis, "fetch", (url, options) => {
+    assert.equal(Object.hasOwn(options, "integrity"), false);
+    const changed = bytes.slice();
+    changed[changed.length - 3] = 104;
+    return response(changed);
+  });
+  const digest = t.mock.method(crypto.subtle, "digest");
+  await assert.rejects(createAssetResolver([jq]).prepare(1), /SHA-256 mismatch/);
+  assert.equal(digest.mock.callCount(), 1);
+  const savedCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: {} });
+  try {
+    await assert.rejects(createAssetResolver([jq]).prepare(1), /Secure SHA-256 unavailable/);
+    assert.equal(fetch.mock.callCount(), 1);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", savedCrypto);
+  }
+});
+
+test("the public verifier always rejects corrupted content regardless of extra options", async () => {
+  const changed = bytes.slice();
+  changed[changed.length - 3] = 104;
+  await assert.rejects(verifyAsset(jq, changed, { sriVerified: true }), /SHA-256 mismatch/);
+});
+
+test("default fetch rejects corrupt, truncated, and valid replacement Wasm", async () => {
+  const replaced = bytes.slice();
+  replaced[replaced.length - 3] = 104;
+  assert.ok(WebAssembly.validate(replaced));
+  const server = await createPilotServer({ files: {
+    "/good": { body: bytes },
+    "/corrupt": { body: bytes, fault: "corrupt" },
+    "/truncated": { body: bytes.subarray(0, -1) },
+    "/replaced": { body: replaced },
+  } });
+  try {
+    await createAssetResolver([{ ...jq, url: `${server.url}/good` }]).prepare(1);
+    for (const kind of ["corrupt", "truncated", "replaced"]) {
+      const entry = { ...jq, url: `${server.url}/${kind}` };
+      await assert.rejects(createAssetResolver([entry]).prepare(1), { name: "TypeError", message: "fetch failed" });
+    }
+  } finally {
+    await server.close();
+  }
 });
 
 test("reject invalid fetch and timeout options at construction", () => {
@@ -169,6 +277,27 @@ test("missing digest or insecure context fails closed", async () => {
       if (saved) Object.defineProperty(globalThis, key, saved);
       else delete globalThis[key];
     }
+  }
+});
+
+test("SRI support does not waive the secure Web Crypto requirement", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected fetch"));
+  const savedCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: {} });
+  try {
+    await assert.rejects(createAssetResolver([jq]).prepare(1), /Secure SHA-256 unavailable/);
+    assert.equal(fetch.mock.callCount(), 0);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", savedCrypto);
+  }
+  const savedContext = Object.getOwnPropertyDescriptor(globalThis, "isSecureContext");
+  Object.defineProperty(globalThis, "isSecureContext", { configurable: true, value: false });
+  try {
+    await assert.rejects(createAssetResolver([jq]).prepare(1), /Secure SHA-256 unavailable/);
+    assert.equal(fetch.mock.callCount(), 0);
+  } finally {
+    if (savedContext) Object.defineProperty(globalThis, "isSecureContext", savedContext);
+    else delete globalThis.isSecureContext;
   }
 });
 

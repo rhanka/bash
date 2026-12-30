@@ -149,6 +149,43 @@ test("all mode verifies each declared asset and accepts explicit byte and respon
   assert.equal(explicit.isSplitReady(), true);
 });
 
+test("split precompile uses SRI only for URL inputs fetched by the captured global fetch", async t => {
+  const expectedIntegrity = `sha256-${createHash("sha256").update(wasm).digest("base64")}`;
+  const fetch = t.mock.method(globalThis, "fetch", () => new Response(wasm));
+  const digest = t.mock.method(crypto.subtle, "digest");
+  const loader = createSplitBrowserLoader(manifest);
+  await loader.precompile(split({ ...defaultAssets, "m-jq": new Response(wasm), "m-yq": wasm }, "all"));
+  assert.equal(fetch.mock.callCount(), 1);
+  const [req] = fetch.mock.calls[0].arguments;
+  assert.ok(req instanceof Request);
+  assert.equal(req.url, defaultAssets.primary);
+  assert.equal(req.integrity, expectedIntegrity);
+  assert.equal(req.mode, "cors");
+  assert.equal(req.redirect, "error");
+  assert.equal(req.credentials, "omit");
+  assert.equal(digest.mock.callCount(), 2);
+
+  const custom = createSplitBrowserLoader(manifest, { fetch });
+  await custom.precompile(split({ ...defaultAssets, "m-jq": wasm.buffer, "m-yq": new Response(wasm) }, "all"));
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(Object.hasOwn(fetch.mock.calls[1].arguments[1], "integrity"), false);
+  assert.equal(digest.mock.callCount(), 5);
+});
+
+test("split URLs use the mandatory digest when Request.prototype.integrity is missing", async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(Request.prototype, "integrity");
+  delete Request.prototype.integrity;
+  try {
+    const fetch = t.mock.method(globalThis, "fetch", () => new Response(wasm));
+    const digest = t.mock.method(crypto.subtle, "digest");
+    await createSplitBrowserLoader(manifest, { assets: defaultAssets }).asyncModule();
+    assert.equal(Object.hasOwn(fetch.mock.calls[0].arguments[1], "integrity"), false);
+    assert.equal(digest.mock.callCount(), 1);
+  } finally {
+    Object.defineProperty(Request.prototype, "integrity", descriptor);
+  }
+});
+
 test("fetch and verification failures clear the flight while retaining the selected map", async () => {
   let attempts = 0;
   const loader = createSplitBrowserLoader(manifest, { assets: defaultAssets, fetch(url) {

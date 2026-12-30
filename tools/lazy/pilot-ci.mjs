@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { brotliCompressSync, gzipSync } from "node:zlib";
+import { brotliCompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { repoRoot, run, walk } from "../lib.mjs";
 import { assertReleaseSnapshot, defaultReleasePaths, releaseSnapshot } from "./ci.mjs";
 import { assertUninstrumented, buildPilot } from "./pilot-build.mjs";
@@ -265,7 +265,9 @@ function installProfiler() {
 
   const bodyUrls = new WeakMap();
   wrapAsync(window, "fetch", profile.fetch,
-    (input) => ({ url: input instanceof Request ? input.url : String(input) }),
+    (input, options) => input instanceof Request
+      ? { url: input.url, hasIntegrity: Boolean(input.integrity) }
+      : { url: String(input), hasIntegrity: Boolean(options?.integrity) },
     (call, response) => {
       call.status = response.status;
       call.hasUrl = Boolean(response.url);
@@ -536,6 +538,106 @@ function summarizeProfileSample(index, { ms, profile }) {
   return sample;
 }
 
+async function profileIntegrityFaults(browser, files) {
+  const assetPath = (stem) => [...files.keys()].find((path) =>
+    path.startsWith(`/pilot/assets/${stem}-`) && path.endsWith(".wasm"));
+  const jqPath = assetPath("m-jq");
+  const yqPath = assetPath("m-yq");
+  assert.ok(jqPath && yqPath, "Missing pilot assets for SRI fault checks");
+  const jq = files.get(jqPath);
+  const rawJq = { body: gunzipSync(jq.body), contentType: jq.contentType };
+  const replaced = { ...files.get(yqPath), cacheControl: "no-store" };
+  const rawYq = gunzipSync(replaced.body);
+  // Match the expected decoded length with a custom section so Web Crypto
+  // has to reject the replacement after the bounded reader reaches EOF.
+  const fallbackBody = Buffer.alloc(rawJq.body.length);
+  const sectionBytes = fallbackBody.length - rawYq.length - 6;
+  assert.ok(sectionBytes > 0, "Expected space for a custom section in the fallback fixture");
+  rawYq.copy(fallbackBody);
+  for (let index = 0; index < 5; index++) {
+    const bits = (sectionBytes >>> (7 * index)) & 0x7f;
+    fallbackBody[rawYq.length + 1 + index] = bits | (index === 4 ? 0 : 0x80);
+  }
+  assert.ok(WebAssembly.validate(fallbackBody), "Invalid padded replacement fixture");
+  const faults = [];
+  for (const [kind, asset] of [
+    ["corrupt", { ...rawJq, fault: "corrupt" }],
+    ["truncated", { ...rawJq, fault: "truncated" }],
+    ["replaced", replaced],
+    ["unsupported", jq],
+    ["unsupportedFallback", { ...replaced, body: gzipSync(fallbackBody) }],
+  ]) {
+    const server = await createPilotServer({ files: new Map(files).set(jqPath, asset) });
+    const url = `${server.url}/pilot/index.html`;
+    try {
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      try {
+        const page = await context.newPage();
+        await page.addInitScript(installProfiler);
+        const native = !kind.startsWith("unsupported");
+        if (!native) await page.addInitScript((removeSubtle) => {
+          delete Request.prototype.integrity;
+          if (removeSubtle) Object.defineProperty(crypto, "subtle", { value: undefined });
+        }, kind === "unsupported");
+        const result = await withPageDiagnostics(page, url, server, 0, async (waitFor) => {
+          await waitFor(() => page.goto(url, { timeout: TIMEOUT }));
+          return withTimeout(() => waitFor(() => page.evaluate(async (unavailable) => {
+            if (!unavailable) {
+              // Prove the primary loads and record the verification path before testing the side module.
+              const { result } = await window.__pilot.sample("echo", "navigation");
+              if (result.stdout !== "hi\n" || result.exitCode !== 0) throw new Error("Primary smoke failed");
+            }
+            let rejected = false;
+            let errorName = null;
+            let errorMessage = null;
+            try {
+              await window.__pilot.sample("jq", "compiledFreshStore");
+            } catch (error) {
+              rejected = true;
+              errorName = error.name;
+              errorMessage = error.message;
+            }
+            return { rejected, errorName, errorMessage, profile: window.__pilotProfile };
+          }, kind === "unsupported")));
+        });
+        const { profile, ...outcome } = result;
+        const fetch = profile.fetch.filter(({ url }) => url.endsWith(".wasm"));
+        faults.push({ case: kind, ...outcome, fetch, sha256Count: profile.sha256.length });
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await server.close();
+    }
+  }
+  return faults;
+}
+
+function assertIntegrityFaults(faults) {
+  for (const { case: kind, rejected, errorName, errorMessage, fetch, sha256Count } of faults) {
+    assert.ok(rejected, `${kind} Wasm unexpectedly loaded`);
+    if (kind === "unsupported") {
+      assert.match(errorMessage, /Secure SHA-256 unavailable/);
+      assert.equal(fetch.length, 0, "Missing Web Crypto must prevent Wasm fetches");
+      assert.equal(sha256Count, 0);
+    } else {
+      const jq = fetch.find(({ url }) => url.includes("/assets/m-jq-"));
+      assert.ok(jq, `Missing m-jq fetch for ${kind}`);
+      if (kind === "unsupportedFallback") {
+        assert.equal(jq.hasIntegrity, false);
+        assert.ok(sha256Count > 0, "Fallback did not use Web Crypto");
+        assert.equal(errorMessage, "Asset SHA-256 mismatch");
+      } else {
+        assert.equal(jq.hasIntegrity, true);
+        assert.equal(jq.status, undefined, `Native fetch exposed a response for ${kind}`);
+        assert.equal(sha256Count, 0, `Native SRI used Web Crypto for ${kind}`);
+        assert.equal(errorName, "TypeError");
+        assert.match(errorMessage, /Failed to fetch/);
+      }
+    }
+  }
+}
+
 async function profilePairs(browser, server, cohort, commands, count, seed, { instrument = false } = {}) {
   const warm = cohort === "warmHttpNewRealm";
   const results = {};
@@ -633,6 +735,13 @@ async function profileRun(browser, files, servers, entries, seed, buildSha) {
   const baseline = await profilePairs(browser, warm, "warmHttpNewRealm", ["jq", "yq"], 10, seed);
   printProfileTimings("warmHttpNewRealm without instrumentation", baseline);
   const instrumented = await profilePairs(browser, warm, "warmHttpNewRealm", ["jq", "yq"], 15, seed, { instrument: true });
+  const sri = Object.fromEntries(Object.entries(instrumented).map(([command, { samples }]) => {
+    const calls = samples.pilot.flatMap((sample) => sample.fetch.calls.filter(({ url }) => url.endsWith(".wasm")));
+    return [command, {
+      fetchCount: calls.length, integrityFetchCount: calls.filter(({ hasIntegrity }) => hasIntegrity).length,
+      sha256Count: samples.pilot.reduce((sum, sample) => sum + sample.sha256.count, 0),
+    }];
+  }));
   printProfileTimings("warmHttpNewRealm with instrumentation", instrumented);
   const overhead = Object.fromEntries(["jq", "yq"].map((command) => [command,
     Object.fromEntries(ARMS.map((arm) => {
@@ -648,8 +757,10 @@ async function profileRun(browser, files, servers, entries, seed, buildSha) {
   return {
     engine: browser.browserType().name(), browserVersion: browser.version(), buildSha, seed,
     assets, manifest, graphSizes: graph.sizes, graphDelta, warmHttpNewRealm: { baseline, instrumented, overhead }, cold4g,
+    sri, integrityFaults: await profileIntegrityFaults(browser, files),
     notes: [
       "startMs and moduleEvalMs use the navigation time origin. Operation times can overlap.",
+      "Fetch settlement with SRI includes downloading and verifying the decoded body.",
       "Stream pull timing includes waiting for source bytes and copying into the bounded stream.",
       "Reflection timings cover the native imports/exports calls. Sequential table reads include intervening installer work.",
       "Response URLs describe the compile input. An absent URL does not prove a V8 code cache miss.",
@@ -692,6 +803,12 @@ async function main() {
       try {
         assert.equal(browser.browserType().name(), evidence.engine);
         profile = await profileRun(browser, files, servers, built.entries, seed, evidence.buildSha);
+        assertIntegrityFaults(profile.integrityFaults);
+        for (const [command, { fetchCount, integrityFetchCount, sha256Count }] of Object.entries(profile.sri)) {
+          assert.ok(fetchCount > 0, `Missing instrumented ${command} Wasm fetches`);
+          assert.equal(integrityFetchCount, fetchCount, `Missing SRI for ${command} Wasm`);
+          assert.equal(sha256Count, 0, `Unexpected Web Crypto digest for ${command} Wasm`);
+        }
       } finally {
         await browser.close();
       }

@@ -1,16 +1,15 @@
-# O1 | Compact the embedded split browser manifest
+# O2 | Use native browser SRI in the split loader
 
-Branch `feat/lazy-o1-manifest` starts at commit `e103ff84244136790fa649414dac7a60769aba0b`. Compact the embedded split browser manifest, share validated imports with the installer, and defer metadata initialization until use.
+Branch `feat/lazy-o2-sri` starts at `c615b6a51dccb0c0c879f51dd128959a65d8907f` (`feat/lazy-o1-manifest`). Use native Subresource Integrity for supported browser fetches in the opt-in split loader and retain mandatory SHA-256 verification for other sources.
 
 ## Allowed Paths
 
 - `BRANCH.md`
 - `host/browser-split.js`
 - `host/lazy/assets.js`
-- `test/lazy/entries.test.mjs`
-- `test/lazy/pilot-ci.test.mjs`
+- `host/lazy/verify.js`
+- `test/lazy/assets.test.mjs`
 - `test/lazy/precompile.test.mjs`
-- `tools/lazy/entries.mjs`
 - `tools/lazy/pilot-ci.mjs`
 
 ## Forbidden Paths
@@ -28,6 +27,6 @@ All other tracked paths.
 ## Verification
 
 - `node --check` on each changed JavaScript file
-- `node --test --test-concurrency=2 test/lazy/entries.test.mjs test/lazy/pilot-ci.test.mjs test/lazy/precompile.test.mjs test/lazy/pack.test.mjs` when `free -m` reports at least 8,000 MB available
-- `BASE_SHA=e103ff84244136790fa649414dac7a60769aba0b node tools/ci-scope.mjs`
+- `node --test --test-concurrency=2 test/lazy/assets.test.mjs test/lazy/precompile.test.mjs test/lazy/entries.test.mjs test/lazy/pilot-ci.test.mjs` when `free -m` reports at least 8,000 MB available
+- `BASE_SHA=c615b6a51dccb0c0c879f51dd128959a65d8907f node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`

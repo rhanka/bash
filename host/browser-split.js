@@ -57,17 +57,16 @@ function decodeAsset(value, index) {
 
 /** The candidate entry supplies trusted metadata keyed by filename stem and its default URLs. */
 export function createSplitBrowserLoader({ assets: metadata, installer }, {
-  assets: defaults, fetch: request = (...args) => globalThis.fetch(...args),
+  assets: defaults, fetch: request,
 } = {}) {
   const names = Object.keys(metadata);
   // Private routing keys keep explicit inputs and URL overrides behind the same verifier.
   const sources = new Map();
   const resolver = createAssetResolver(names.map((name, index) => decodeAsset(metadata[name], index)), {
-    fetch(url, options) {
+    fetch: request,
+    source(url) {
       const source = sources.get(url);
-      if (typeof source === "string") return request(source, options);
-      if (source instanceof Response) return source.clone();
-      return new Response(source);
+      return source instanceof Response ? source.clone() : source;
     },
   });
   const { entries } = resolver;

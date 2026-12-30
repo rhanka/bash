@@ -25,6 +25,15 @@ function assetId(id) {
   return id;
 }
 
+function checkHash(hex) {
+  check(typeof hex === "string" && /^[a-f0-9]{64}$/.test(hex), "sha256");
+}
+
+export function sriHash(hex) {
+  checkHash(hex);
+  return `sha256-${btoa(String.fromCharCode(...hex.match(/../g).map(pair => parseInt(pair, 16))))}`;
+}
+
 function descriptors(values, imported) {
   const names = new Set();
   return list(values, value => {
@@ -48,7 +57,7 @@ export function validateEntry(value) {
   const url = new URL(entry.url);
   check(!url.username && !url.password && !url.hash, "url");
   check(Number.isSafeInteger(entry.byteLength) && entry.byteLength > 0, "byteLength");
-  check(typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256), "sha256");
+  checkHash(entry.sha256);
   check(Number.isSafeInteger(entry.abiRevision) && entry.abiRevision >= 0, "abiRevision");
   check(typeof entry.buildId === "string" && entry.buildId.trim().length, "buildId");
   const dependencies = list(entry.dependencies, assetId);
@@ -62,12 +71,22 @@ function cancel(stream, error) {
   stream?.cancel(error).catch(() => {});
 }
 
-function checkResponse(response) {
+// Fetch §4.1 applies SRI to the decoded body, including cached, compressed,
+// and service worker responses, before exposing it to the loader.
+export function checkResponse(response) {
   if (!response.ok || response.type === "opaque" || response.redirected || !response.body) {
     const error = new Error("Invalid asset response");
     cancel(response.body, error);
     throw error;
   }
+}
+
+export function secureDigest() {
+  const subtle = globalThis.crypto?.subtle;
+  if (globalThis.isSecureContext === false || typeof subtle?.digest !== "function") {
+    throw new Error("Secure SHA-256 unavailable");
+  }
+  return subtle;
 }
 
 // Keep ownership of the upstream reader even when both tee branches are locked.
@@ -135,13 +154,21 @@ function match(actual, expected, field) {
   }
 }
 
+export function matchImportsExports(module, entry) {
+  match(WebAssembly.Module.imports(module), entry.imports, "imports");
+  match(WebAssembly.Module.exports(module), entry.exports, "exports");
+  return module;
+}
+
 export async function verifyAsset(metadata, source, { signal } = {}) {
   const entry = validateEntry(metadata);
-  const subtle = globalThis.crypto?.subtle;
   const response = source instanceof Response;
   if (response) checkResponse(source);
-  if (globalThis.isSecureContext === false || typeof subtle?.digest !== "function" || signal?.aborted) {
-    const error = signal?.aborted ? signal.reason : new Error("Secure SHA-256 unavailable");
+  let subtle;
+  try {
+    signal?.throwIfAborted();
+    subtle = secureDigest();
+  } catch (error) {
     if (response) cancel(source.body, error);
     throw error;
   }
@@ -178,7 +205,5 @@ export async function verifyAsset(metadata, source, { signal } = {}) {
     module = await WebAssembly.compile(bytes);
   }
   signal?.throwIfAborted();
-  match(WebAssembly.Module.imports(module), entry.imports, "imports");
-  match(WebAssembly.Module.exports(module), entry.exports, "exports");
-  return module;
+  return matchImportsExports(module, entry);
 }
