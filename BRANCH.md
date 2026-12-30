@@ -15,7 +15,11 @@ All other tracked paths.
 
 ## Conditional Paths
 
-None.
+- `.github/workflows/lazy.yml` via BR0-EX1 (already merged on `origin/main`; retained so `pilot-browser`'s fixed `PILOT_BASE_SHA` scope check stays valid).
+
+## Feedback Loop
+
+- **BR0-EX1** permits a manually dispatched Chromium evidence job in the existing lazy workflow. The job runs only for the explicit `pilot-browser` choice and uses ephemeral tooling and build directories. Revert the workflow change to remove the dispatch option and job.
 
 ## Verification
 
