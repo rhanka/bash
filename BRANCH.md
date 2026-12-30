@@ -1,17 +1,12 @@
-# O1 | Compact the embedded split browser manifest
+# O2b | Run lazy Wasm compilation and SHA-256 in parallel
 
-Branch `feat/lazy-o1-manifest` starts at commit `e103ff84244136790fa649414dac7a60769aba0b`. Compact the embedded split browser manifest, share validated imports with the installer, and defer metadata initialization until use.
+Branch `feat/lazy-o2b-parallel-digest` starts at commit `d7ba30d03a0248e2de0426761613b7e7ea15f3ef`. Read each lazy Wasm response into one length-bounded buffer, then compile and authenticate it in parallel. Require SHA-256 for every asset and validate the compiled module's imports and exports before use. The default release byte budget is 0 B.
 
 ## Allowed Paths
 
 - `BRANCH.md`
-- `host/browser-split.js`
-- `host/lazy/assets.js`
-- `test/lazy/entries.test.mjs`
-- `test/lazy/pilot-ci.test.mjs`
-- `test/lazy/precompile.test.mjs`
-- `tools/lazy/entries.mjs`
-- `tools/lazy/pilot-ci.mjs`
+- `host/lazy/verify.js`
+- `test/lazy/assets.test.mjs`
 
 ## Forbidden Paths
 
@@ -27,7 +22,8 @@ All other tracked paths.
 
 ## Verification
 
-- `node --check` on each changed JavaScript file
-- `node --test --test-concurrency=2 test/lazy/entries.test.mjs test/lazy/pilot-ci.test.mjs test/lazy/precompile.test.mjs test/lazy/pack.test.mjs` when `free -m` reports at least 8,000 MB available
-- `BASE_SHA=e103ff84244136790fa649414dac7a60769aba0b node tools/ci-scope.mjs`
+- `node --check` on each changed JavaScript file and `git diff --check`
+- `node --test --test-concurrency=2 test/lazy/assets.test.mjs test/lazy/precompile.test.mjs test/lazy/entries.test.mjs test/lazy/pilot-ci.test.mjs` when `free -m` reports at least 8,000 MB available
+- Measure `host/lazy/verify.js` before and after in raw bytes, gzip level 9, and Brotli.
+- `BASE_SHA=d7ba30d03a0248e2de0426761613b7e7ea15f3ef node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`

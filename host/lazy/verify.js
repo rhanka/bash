@@ -70,54 +70,33 @@ function checkResponse(response) {
   }
 }
 
-// Keep ownership of the upstream reader even when both tee branches are locked.
-function bounded(body, length, signal) {
+async function readBounded(body, length, signal) {
   const reader = body.getReader();
-  let controller;
-  let count = 0;
-  function stop(error) {
-    controller.error(error);
-    cancel(reader, error);
-  }
-  const abort = () => stop(signal.reason);
-  const stream = new ReadableStream({
-    start(target) { controller = target; },
-    async pull(target) {
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          signal?.throwIfAborted();
-          if (done) {
-            if (count !== length) throw new Error("Asset underflow");
-            target.close();
-            return;
-          }
-          if (!(value instanceof Uint8Array)) throw new TypeError("Expected asset bytes");
-          if (!value.byteLength) continue;
-          count += value.byteLength;
-          if (count > length) throw new Error("Asset overflow");
-          target.enqueue(new Uint8Array(value));
-          return;
-        }
-      } catch (error) {
-        stop(error);
-      }
-    },
-    cancel(error) { cancel(reader, error); },
-  });
+  const abort = () => cancel(reader, signal.reason);
   signal?.addEventListener("abort", abort, { once: true });
-  return { stream, stop, dispose: () => signal?.removeEventListener("abort", abort) };
-}
-
-async function collect(stream, length) {
-  const bytes = new Uint8Array(length);
-  const reader = stream.getReader();
-  let offset = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return bytes;
-    bytes.set(value, offset);
-    offset += value.length;
+  try {
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) {
+        if (offset !== length) throw new Error("Asset underflow");
+        return bytes;
+      }
+      if (!(value instanceof Uint8Array)) throw new TypeError("Expected asset bytes");
+      if (!value.byteLength) continue;
+      if (offset + value.byteLength > length) throw new Error("Asset overflow");
+      bytes.set(value, offset);
+      offset += value.byteLength;
+    }
+  } catch (error) {
+    cancel(reader, error);
+    signal?.throwIfAborted();
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    reader.releaseLock();
   }
 }
 
@@ -125,7 +104,6 @@ async function authenticate(bytes, entry, subtle) {
   const digest = new Uint8Array(await subtle.digest("SHA-256", bytes));
   const hex = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
   if (hex !== entry.sha256) throw new Error("Asset SHA-256 mismatch");
-  return bytes;
 }
 
 function match(actual, expected, field) {
@@ -146,37 +124,23 @@ export async function verifyAsset(metadata, source, { signal } = {}) {
     throw error;
   }
 
-  let module;
+  let bytes;
   if (response) {
-    const input = bounded(source.body, entry.byteLength, signal);
-    try {
-      const mime = source.headers.get("Content-Type")?.toLowerCase();
-      if (mime === "application/wasm" && typeof WebAssembly.compileStreaming === "function") {
-        const [code, data] = input.stream.tee();
-        const compilation = WebAssembly.compileStreaming(new Response(code, { headers: { "Content-Type": mime } }));
-        const integrity = collect(data, entry.byteLength).then(bytes => authenticate(bytes, entry, subtle));
-        [module] = await Promise.all([compilation, integrity]);
-      } else {
-        const bytes = await collect(input.stream, entry.byteLength);
-        await authenticate(bytes, entry, subtle);
-        signal?.throwIfAborted();
-        module = await WebAssembly.compile(bytes);
-      }
-    } catch (error) {
-      input.stop(error);
-      throw error;
-    } finally {
-      input.dispose();
-    }
+    bytes = await readBounded(source.body, entry.byteLength, signal);
   } else {
     check(source instanceof ArrayBuffer || ArrayBuffer.isView(source), "source");
     check(source.byteLength === entry.byteLength, "byteLength");
     const view = ArrayBuffer.isView(source)
       ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source);
-    const bytes = await authenticate(new Uint8Array(view), entry, subtle);
-    signal?.throwIfAborted();
-    module = await WebAssembly.compile(bytes);
+    bytes = new Uint8Array(view);
   }
+  const compilation = WebAssembly.compile(bytes);
+  const integrity = authenticate(bytes, entry, subtle);
+  const [module] = await Promise.all([compilation.catch(async error => {
+    // Report an integrity mismatch first when the same bytes also fail to compile.
+    await integrity;
+    throw error;
+  }), integrity]);
   signal?.throwIfAborted();
   match(WebAssembly.Module.imports(module), entry.imports, "imports");
   match(WebAssembly.Module.exports(module), entry.exports, "exports");

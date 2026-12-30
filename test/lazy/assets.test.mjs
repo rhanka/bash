@@ -87,22 +87,28 @@ test("reject invalid fetch and timeout options at construction", () => {
   }
 });
 
-test("stream Wasm, fall back for other MIME or missing streaming support", async t => {
+test("compile and digest the same bytes in parallel for both MIME types and raw input", async t => {
   const instantiate = t.mock.method(WebAssembly, "instantiateStreaming", () => assert.fail());
-  const streaming = t.mock.method(WebAssembly, "compileStreaming");
-  const compile = t.mock.method(WebAssembly, "compile");
-  assert.ok(await verifyAsset(jq, response()) instanceof WebAssembly.Module);
-  assert.equal(streaming.mock.callCount(), 1);
-  assert.equal(compile.mock.callCount(), 0);
-  await verifyAsset(jq, response(bytes, "application/octet-stream"));
-  assert.equal(streaming.mock.callCount(), 1);
-  try {
-    WebAssembly.compileStreaming = undefined;
-    await verifyAsset(jq, response());
-  } finally {
-    WebAssembly.compileStreaming = streaming;
+  const streaming = t.mock.method(WebAssembly, "compileStreaming", () => assert.fail());
+  const subtle = globalThis.crypto.subtle;
+  const digestBytes = subtle.digest.bind(subtle);
+  const digest = t.mock.method(subtle, "digest", (algorithm, input) => {
+    assert.equal(algorithm, "SHA-256");
+    assert.equal(input, compile.mock.calls.at(-1).arguments[0]);
+    return digestBytes(algorithm, input);
+  });
+  const compileBytes = WebAssembly.compile;
+  const compile = t.mock.method(WebAssembly, "compile", async input => {
+    await Promise.resolve();
+    assert.equal(digest.mock.callCount(), compile.mock.callCount());
+    return compileBytes(input);
+  });
+  for (const source of [response(), response(bytes, "application/octet-stream"), bytes]) {
+    assert.ok(await verifyAsset(jq, source) instanceof WebAssembly.Module);
   }
-  assert.equal(compile.mock.callCount(), 2);
+  assert.equal(compile.mock.callCount(), 3);
+  assert.equal(digest.mock.callCount(), 3);
+  assert.equal(streaming.mock.callCount(), 0);
   assert.equal(instantiate.mock.callCount(), 0);
 });
 
@@ -147,15 +153,19 @@ test("discard a valid compilation with the wrong digest and retry", async () => 
   assert.equal(calls, 2);
 });
 
-test("preserve falsy abort reasons on rejection and body cancellation", async () => {
-  for (const reason of [null, false, 0, ""]) {
-    const controller = new AbortController();
-    controller.abort(reason);
-    let cancelled;
-    const body = new ReadableStream({ cancel(value) { cancelled = value; } });
-    await assert.rejects(verifyAsset(jq, response(body), { signal: controller.signal }),
-      error => error === reason);
-    assert.equal(cancelled, reason);
+test("preserve falsy abort reasons before and during a stalled read", async () => {
+  for (const preAborted of [true, false]) {
+    for (const reason of [null, false, 0, ""]) {
+      const controller = new AbortController();
+      if (preAborted) controller.abort(reason);
+      let cancelled;
+      const body = new ReadableStream({ cancel(value) { cancelled = value; } });
+      const result = verifyAsset(jq, response(body), { signal: controller.signal });
+      if (!preAborted) controller.abort(reason);
+      await assert.rejects(result, error => error === reason);
+      assert.equal(cancelled, reason);
+      assert.equal(body.locked, false);
+    }
   }
 });
 
@@ -294,14 +304,28 @@ for (const timeout of [false, true]) {
   });
 }
 
-test("early compilation failure stops the digest reader and upstream", async t => {
-  let cancelled = false;
-  t.mock.method(WebAssembly, "compileStreaming", async () => {
+test("start the digest even when compilation fails", async t => {
+  const digest = t.mock.method(globalThis.crypto.subtle, "digest");
+  t.mock.method(WebAssembly, "compile", async () => {
     throw new WebAssembly.CompileError("invalid code");
   });
-  const body = new ReadableStream({ cancel() { cancelled = true; } });
-  await assert.rejects(verifyAsset(jq, response(body)), /invalid code/);
-  assert.ok(cancelled);
+  await assert.rejects(verifyAsset(jq, response()), /invalid code/);
+  assert.equal(digest.mock.callCount(), 1);
+});
+
+test("reject non-byte chunks and cancel the upstream reader", async () => {
+  let cancelled;
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue("invalid chunk"); },
+    cancel(reason) { cancelled = reason; },
+  });
+  await assert.rejects(verifyAsset(jq, response(body)), error => {
+    assert.equal(error, cancelled);
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.message, "Expected asset bytes");
+    return true;
+  });
+  assert.equal(body.locked, false);
 });
 
 test("a late response cannot replace a successful retry after timeout", async () => {
