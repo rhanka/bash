@@ -1,12 +1,16 @@
-# O2b | Run lazy Wasm compilation and SHA-256 in parallel
+# O3 | Index primary imports in compact manifest and make descriptor match O(n)
 
-Branch `feat/lazy-o2b-parallel-digest` starts at commit `d7ba30d03a0248e2de0426761613b7e7ea15f3ef`. Read each lazy Wasm response into one length-bounded buffer, then compile and authenticate it in parallel. Require SHA-256 for every asset and validate the compiled module's imports and exports before use. The default release byte budget is 0 B.
+Branch `feat/lazy-o3-dedup` starts at commit `b2cc41ebb51d33395ec023f9c61755eed0d08f19`. Encode secondary assets' `primary` imports that match `primary.exports` as integer indices in the compact browser manifest, decode them with strict validation, reuse deeply frozen validated entries inside `verifyAsset`, switch descriptor matching to an `O(n)` `Set`, and add an immediate post-read abort check plus a delayed-digest rejection priority test. Unconditional SHA-256 verification remains mandatory on every asset. The default release byte budget is 0 B.
 
 ## Allowed Paths
 
 - `BRANCH.md`
+- `host/browser-split.js`
 - `host/lazy/verify.js`
+- `tools/lazy/entries.mjs`
 - `test/lazy/assets.test.mjs`
+- `test/lazy/entries.test.mjs`
+- `test/lazy/precompile.test.mjs`
 
 ## Forbidden Paths
 
@@ -23,7 +27,6 @@ All other tracked paths.
 ## Verification
 
 - `node --check` on each changed JavaScript file and `git diff --check`
-- `node --test --test-concurrency=2 test/lazy/assets.test.mjs test/lazy/precompile.test.mjs test/lazy/entries.test.mjs test/lazy/pilot-ci.test.mjs` when `free -m` reports at least 8,000 MB available
-- Measure `host/lazy/verify.js` before and after in raw bytes, gzip level 9, and Brotli.
-- `BASE_SHA=d7ba30d03a0248e2de0426761613b7e7ea15f3ef node tools/ci-scope.mjs`
+- `node --test --test-concurrency=2 test/lazy/*.test.mjs`
+- `BASE_SHA=b2cc41ebb51d33395ec023f9c61755eed0d08f19 node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`
