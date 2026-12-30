@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { checkRootSplitFile, checkSplitFileSet, literalPackPaths, splitPackAssets } from "./pack.mjs";
 
 const LONG_BASE64 = /[A-Za-z0-9+/_-]{1000,}={0,2}/;
-const DATA_URL = /["'`]\s*data:|\bdata:application\/wasm\b|\bdata:[^,:\s"'`]*,/i;
+// Bare URLs need a MIME type, a data URL parameter, or the empty-media comma.
+const DATA_URL = /["'`]\s*data:|\bdata:(?:application\/wasm\b|(?:[a-z0-9!#$%&*+.^_~-]+\/[a-z0-9!#$%&*+.^_~-]+)?(?:;base64,|;[a-z0-9!#$%&*+.^_~-]+=|,))/i;
 
 function checkJavaScript(source, file) {
   if (LONG_BASE64.test(source)) throw new Error(`Shipped JavaScript embeds a long base64 literal: ${file}`);
