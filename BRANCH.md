@@ -1,13 +1,12 @@
-# Fix | Use ES worker format for Vite pilot code splitting
+# Fix | Use the browser entry manifest for the split pilot
 
-Branch `fix/pilot-vite-worker-es` starts at commit `c7e5bf7765`. Use ES worker output so the Vite 6.4.1 pilot fixture builds with code splitting. Add bounded Chromium diagnostics and fail fast on uncaught page errors to investigate the `control/eager` timeout in `pilot-browser` run `52652006062`.
+Branch `fix/pilot-entry-manifest` starts at commit `f4fc26fed4373ab7832d6d99b982048405c72dfa`. Emit the browser entry manifest to fix the `Invalid asset fields` error reported by Chromium for `pilot/eager` in `pilot-browser` run `52656900927`. Use the pack manifest with filenames for pack planning, validation, and staging. Cover both manifest formats in the pilot CI test.
 
 ## Allowed Paths
 
 - `BRANCH.md`
 - `test/lazy/pilot-ci.test.mjs`
-- `tools/lazy/pilot-ci.mjs`
-- `tools/lazy/vite/vite.config.mjs`
+- `tools/lazy/pilot-build.mjs`
 
 ## Forbidden Paths
 
@@ -24,6 +23,5 @@ All other tracked paths.
 ## Verification
 
 - `node --test --test-concurrency=2 test/lazy/pilot-ci.test.mjs`
-- `node --test --test-concurrency=2 test/lazy/pack.test.mjs`
-- `BASE_SHA=c7e5bf7765 node tools/ci-scope.mjs`
+- `BASE_SHA=f4fc26fed4373ab7832d6d99b982048405c72dfa node tools/ci-scope.mjs`
 - `BASE_SHA=9bf26a8baea2dd386bcaedfe96a05fe7c062679b node tools/ci-scope.mjs`

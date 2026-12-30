@@ -299,7 +299,7 @@ export function assembleSplitPack(config, audit, files) {
   const manifest = { ...entryManifest, assets };
   const splitFiles = Object.values(assets).map(({ file }) => `${SPLIT_DIR}/${file}`);
   const plan = buildSplitPackPlan({ files, splitDir: SPLIT_DIR, splitFiles, manifest });
-  return { manifest, plan, entrySource: renderSplitBrowserEntry(manifest) };
+  return { entryManifest, manifest, plan, entrySource: renderSplitBrowserEntry(entryManifest) };
 }
 
 function registryTargets(module) {
@@ -453,15 +453,17 @@ async function stageCandidate(stage, source, controlModule) {
     urls: { browser: [["../dist/js/kernel/kernel.core.wasm", "./kernel/kernel.core.wasm"]] },
   };
   const browserFiles = ["package.json", "README.md", "LICENSE"];
-  const { manifest } = assembleSplitPack(config, split.audit, [ROOT_MONOLITH]);
+  const { entryManifest } = assembleSplitPack(config, split.audit, [ROOT_MONOLITH]);
   mkdirSync(assetsDir, { recursive: true });
   for (const { name } of split.audit) copyInto(join(split.stage, `${name}.wasm`), join(assetsDir, `${name}.wasm`));
-  await bundlePackage({ ...options, splitBrowser: { outEntry: browserEntry, manifest } });
+  await bundlePackage({ ...options, splitBrowser: { outEntry: browserEntry, manifest: entryManifest } });
   rmSync(join(js, "node"), { recursive: true, force: true });
   const generated = walk(js, (file) => !file.endsWith(".wasm")).map((file) => relative(pkg, file));
-  const { plan, entrySource } = assembleSplitPack(config, split.audit, [ROOT_MONOLITH, ...browserFiles, ...generated]);
+  const { manifest, plan, entrySource } = assembleSplitPack(config, split.audit, [
+    ROOT_MONOLITH, ...browserFiles, ...generated,
+  ]);
   const code = readFileSync(browserEntry, "utf8");
-  validateLiteralBrowserAssets(code, manifest);
+  validateLiteralBrowserAssets(code, entryManifest);
   assert.equal(code, entrySource);
   for (const file of ["README.md", "LICENSE"]) copyInto(join(source, file), join(pkg, file));
   writeFileSync(join(pkg, "package.json"), JSON.stringify({
