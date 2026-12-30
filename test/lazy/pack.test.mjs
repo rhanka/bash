@@ -169,6 +169,44 @@ test("the validator rejects whitespace-prefixed data URLs with every quote type"
   }
 });
 
+test("the validator allows data properties in objects and destructuring", (t) => {
+  const { validate, write } = fixture(t);
+  for (const source of [
+    "async function ye(e,t,{data:n,offset:r,truncate:i,mode:a,mtimeMs:o}) {}",
+    "const x = {data:1,other:2};",
+    "const x = {data:123,other:2};",
+    "const x = {data:value,next:3};",
+    "const x = { data: value, next: 3 };",
+  ]) {
+    write("dist/js/index.js", source);
+    assert.equal(validate().ok, true, source);
+  }
+});
+
+test("the validator rejects quoted and bare data URLs", (t) => {
+  const { validate, write } = fixture(t);
+  for (const source of [
+    '"data:text/plain,hi"',
+    "'data:application/wasm;base64,AA=='",
+    "` data:text/html,x`",
+    "`  data:${payload}`",
+    'new URL("  data:,")',
+    '"data:,hello"',
+    "data:application/wasm",
+    "DATA:APPLICATION/WASM",
+    "data:text/plain,hi",
+    "data:text/plain;base64,AA==",
+    "data:image/png;base64,AAAA",
+    "data:application/octet-stream;base64,AAAA",
+    "data:;base64,AAAA",
+    "data:;charset=UTF-8,hello",
+    "data:,hello",
+  ]) {
+    write("dist/js/index.js", source);
+    assert.throws(() => validate(), /data URL/, source);
+  }
+});
+
 test("the validator rejects a symlinked package root", (t) => {
   const { root, pack, expectedFiles } = fixture(t);
   const alias = join(root, "alias");
