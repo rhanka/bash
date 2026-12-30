@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gunzipSync, brotliCompressSync } from "node:zlib";
+import { brotliCompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { createAssetResolver } from "../../host/lazy/assets.js";
 import { validateEntry } from "../../host/lazy/verify.js";
 import { repoRoot, sha256 } from "../../tools/lib.mjs";
@@ -19,7 +19,9 @@ import {
   assembleSplitPack, assertMatchingKernelImports, assertUninstrumented, extractNameSection,
   fillSyntheticTwinNames, guardedLaunches, splitImportPolicy, withNameSection, withoutNames,
 } from "../../tools/lazy/pilot-build.mjs";
-import { collectRun, compressedAsset, graphSizes, newEvidence, trip } from "../../tools/lazy/pilot-ci.mjs";
+import {
+  assetBreakdown, collectRun, compressedAsset, graphSizes, manifestBreakdown, newEvidence, trip,
+} from "../../tools/lazy/pilot-ci.mjs";
 import { runPilotGate } from "../../tools/lazy/pilot.mjs";
 import { validateSplitPack } from "../../tools/lazy/validate-pack.mjs";
 
@@ -400,6 +402,66 @@ test("graph bytes sum compressed payloads once and reject a partial eager graph"
     brotli: { eagerBytes: brotli, totalBytes: 2 * brotli },
   });
   assert.throws(() => graphSizes(files, new Set(["/not-built"]), total), /absent/);
+});
+
+function expectedByteSizes(bytes) {
+  return { rawBytes: Buffer.byteLength(bytes), gzipBytes: gzipSync(bytes, { level: 9 }).length,
+    brotliBytes: brotliCompressSync(bytes).length };
+}
+
+test("breaks down the embedded manifest by asset and installer group", () => {
+  const hint = { module: "primary", name: "dispatch;étable", kind: "table" };
+  const primaryMetadata = { id: 0, dependencies: [], byteLength: 20 };
+  const jqMetadata = { id: 1, dependencies: [], byteLength: 10 };
+  const yqMetadata = { id: 2, dependencies: [1], byteLength: 30 };
+  const groupMetadata = { id: "jq", dependsOn: [], mask: 1 };
+  const slots = [{ table: hint.name, start: 3, count: 2 }];
+  const group = { ...groupMetadata, imports: [hint], slots };
+  const yqGroup = { id: "yq", dependsOn: ["jq"], mask: 3, imports: [], slots: [] };
+  const assets = {
+    primary: { ...primaryMetadata, imports: [], exports: [{ name: hint.name, kind: hint.kind }] },
+    "m-jq": { ...jqMetadata, imports: [hint], exports: [] },
+    "m-yq": { ...yqMetadata, imports: [], exports: [] },
+  };
+  const installer = { abiRevision: 1, groups: [group, yqGroup] };
+  const literal = JSON.stringify({ assets, installer });
+  const report = manifestBreakdown(`import "./browser.js";\nconst manifest = ${literal};\nexport { manifest };\n`);
+  const size = (value) => expectedByteSizes(JSON.stringify(value));
+  const list = (entries) => ({ count: entries.length, ...size(entries) });
+  assert.deepEqual(report, {
+    ...expectedByteSizes(literal),
+    assets: {
+      primary: { total: size(assets.primary), imports: list([]), exports: list(assets.primary.exports),
+        metadata: { ...size(primaryMetadata), dependenciesCount: 0 } },
+      "m-jq": { total: size(assets["m-jq"]), imports: list([hint]), exports: list([]),
+        metadata: { ...size(jqMetadata), dependenciesCount: 0 } },
+      "m-yq": { total: size(assets["m-yq"]), imports: list([]), exports: list([]),
+        metadata: { ...size(yqMetadata), dependenciesCount: 1 } },
+    },
+    installer: {
+      total: size(installer), groupsCount: 2, metadata: size({ abiRevision: 1 }),
+      groups: [
+        { id: "jq", total: size(group), imports: list([hint]), slots: list(slots),
+          metadata: { ...size(groupMetadata), dependsOnCount: 0 } },
+        { id: "yq", total: size(yqGroup), imports: list([]), slots: list([]),
+          metadata: { ...size({ id: "yq", dependsOn: ["jq"], mask: 3 }), dependsOnCount: 1 } },
+      ],
+    },
+  });
+  assert.throws(() => manifestBreakdown("export {};"), /Missing generated browser manifest literal/);
+});
+
+test("breaks down graph assets by arm and sorts paths", () => {
+  const entries = [
+    ["/pilot/z.js", Buffer.from("console.log('é')")],
+    ["/control/index.html", Buffer.from("<title>pilot</title>")],
+    ["/pilot/assets/primary.wasm", Buffer.from("0061736d01000000", "hex")],
+  ];
+  const files = new Map(entries.map(([path, bytes]) => [path, compressedAsset(bytes, "application/octet-stream")]));
+  const [pilotJs, controlHtml, pilotWasm] = entries.map(([path, bytes]) => ({ path, ...expectedByteSizes(bytes) }));
+  const report = assetBreakdown(files);
+  assert.deepEqual(Object.keys(report), ["control", "pilot"]);
+  assert.deepEqual(report, { control: [controlHtml], pilot: [pilotWasm, pilotJs] });
 });
 
 const smokeUrl = "http://127.0.0.1:8000/control/index.html#eager";
