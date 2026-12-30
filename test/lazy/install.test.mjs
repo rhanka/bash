@@ -13,13 +13,16 @@ const section = (id, body) => [id, body.length, ...body];
 const name = (s) => [s.length, ...new TextEncoder().encode(s)];
 const tableImport = { module: "primary", name: "table", kind: "table" };
 
-function secondaryBytes(slot, { namespace = "primary", patch = true, min = 3 } = {}) {
+function secondaryBytes(slot, { namespace = "primary", patch = true, min = 3,
+  tables = ["table"], patchTable = 0 } = {}) {
+  const imports = tables.flatMap((table) => [...name(namespace), ...name(table), 1, 0x70, 0, min]);
+  const element = patchTable === 0 ? [0, 0x41, slot, 0x0b, 1, 0] : [2, patchTable, 0x41, slot, 0x0b, 0, 1, 0];
   return Uint8Array.from([
     ...header,
     ...section(1, [1, 0x60, 0, 0]),
-    ...section(2, [1, ...name(namespace), ...name("table"), 1, 0x70, 0, min]),
+    ...section(2, [tables.length, ...imports]),
     ...section(3, [1, 0]),
-    ...(patch ? section(9, [1, 0, 0x41, slot, 0x0b, 1, 0]) : []),
+    ...(patch ? section(9, [1, ...element]) : []),
     ...section(10, [1, 2, 0, 0x0b]),
   ]);
 }
@@ -322,8 +325,57 @@ test("staging metadata maps audited dispatch ranges to export names and declarat
   })) };
   const assetIds = new Map(manifest.groups.map(({ id, assetId }) => [id, assetId]));
   const audit = manifest.groups.map(({ id, imports, slots }) => ({
-    name: id, imports, patchRanges: slots.map(({ start, count }) => ({ table: 0, start, count })),
+    name: id, imports, dispatchImport: "table", patchRanges: slots.map(({ start, count }) => ({ table: 0, start, count })),
   }));
   const metadata = installerManifestOf(config, audit, assetIds);
   assert.deepEqual(metadata, manifest);
+});
+
+test("stages and installs two-table groups using only the audited dispatch table for patches", () => {
+  const config = { eagerPrefixes: [], groups: [
+    { name: "m-jq", commands: ["jq"], dependsOn: [], symbolPrefixes: ["path::jq::"] },
+  ] };
+  const assetIds = new Map([["m-jq", 1]]);
+  const tables = ["lazy_table", "lazy_table_75"];
+  const first = secondary(0, { tables, patchTable: 1 });
+  const audit = {
+    name: "m-jq",
+    imports: WebAssembly.Module.imports(first),
+    dispatchImport: "lazy_table_75",
+    patchRanges: [{ table: 1, start: 0, count: 1 }],
+  };
+  const stage = (dispatchImport) => installerManifestOf(config, [{ ...audit, dispatchImport }], assetIds);
+  for (const invalid of [undefined, "missing"]) {
+    assert.throws(() => stage(invalid), /Invalid audited dispatch import for m-jq/);
+  }
+  const wrongKind = { ...audit, imports: [
+    audit.imports[0], { ...audit.imports[1], kind: "memory" },
+  ] };
+  assert.throws(() => installerManifestOf(config, [wrongKind], assetIds), /Invalid audited dispatch import for m-jq/);
+  const metadata = stage(audit.dispatchImport);
+  const [group] = metadata.groups;
+  assert.deepEqual(group.slots, [{ table: "lazy_table_75", start: 0, count: 1 }]);
+  for (const invalid of [
+    [{ ...group.slots[0], table: "missing" }],
+    [...group.slots, { table: "lazy_table", start: 1, count: 1 }],
+  ]) {
+    assert.throws(() => fixture({ slots: { ...metadata, groups: [{ ...group, slots: invalid }] } }),
+      /Invalid module installer manifest/);
+  }
+
+  const registry = new WebAssembly.Table({ element: "anyfunc", initial: 3 });
+  const dispatch = new WebAssembly.Table({ element: "anyfunc", initial: 3 });
+  new WebAssembly.Instance(secondary(0), { primary: { table: registry } });
+  const registryEntry = registry.get(0);
+  const primary = { lazy_table: registry, lazy_table_75: dispatch };
+  const wrong = fixture({ first, primary, slots: stage("lazy_table") });
+  assert.throws(() => wrong.installer.ensureSync(1), KernelPoisonedError);
+  assert.equal(wrong.installer.readyMask, 0);
+  assert.equal(dispatch.get(0), null);
+
+  const { installer, events } = fixture({ first, primary, slots: metadata });
+  assert.deepEqual(installer.ensureSync(1), { ok: true });
+  assert.deepEqual(events, [["link", "m-jq"], ["publish", 1]]);
+  assert.equal(registry.get(0), registryEntry);
+  assert.equal(typeof dispatch.get(0), "function");
 });

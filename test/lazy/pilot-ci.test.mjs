@@ -288,6 +288,7 @@ test("builds a content-bound browser manifest and validates the staged pack", (t
   const audit = ["primary", "m-jq", "m-yq"].map((name, index) => ({
     name, byteLength: wasm.length, sha256: sha256(wasm),
     imports: index ? [{ module: "primary", name: "table", kind: "table" }] : [],
+    dispatchImport: index ? "table" : undefined,
     exports: [], patchRanges: index ? [{ table: 0, start: index, count: 1 }] : [],
   }));
   const config = loadGroups();

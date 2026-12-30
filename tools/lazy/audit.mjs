@@ -191,10 +191,11 @@ function primaryExports(original, inputSymbols, primary, symbols, owners) {
   }
 }
 
-function secondaryImports(primary, mainSymbols, module, symbols, allowlist) {
+function secondaryImports(primary, mainSymbols, module, symbols, allowlist, dispatchTable) {
   const allowed = new Set(allowlist.map(({ name, kind }) => JSON.stringify(["primary", name, kind])));
   const exports = new Map(primary.exports.map((entry) => [entry.name, entry]));
-  let dispatchTable;
+  // v132 can import the original indirect-call table alongside the dispatch table.
+  const tableMap = new Map();
   for (const entry of module.imports) {
     const key = importKey(entry);
     requireProof(entry.from === "primary" && allowed.delete(key), `unexpected or duplicate import ${key}`);
@@ -206,14 +207,23 @@ function secondaryImports(primary, mainSymbols, module, symbols, allowlist) {
       requireProof(symbols.get(entry.index) === expected,
         `import ${key} has symbol ${symbols.get(entry.index)}, expected ${expected}`);
     }
-    if (entry.kind === 1) dispatchTable = provider.index;
+    if (entry.kind === 1) tableMap.set(entry.index, provider.index);
   }
   requireProof(module.memories.length <= 1 && module.memories.every(({ imported }) => imported),
     "secondary defines an extra memory");
-  requireProof(module.tables.length === 1 && dispatchTable !== undefined, "expected one imported dispatch table");
+  const localTables = module.tables.filter(({ imported }) => !imported).length;
+  const providers = new Set(tableMap.values());
+  if (localTables !== 0 || tableMap.size !== module.tables.length
+    || providers.size !== tableMap.size || !providers.has(dispatchTable)) {
+    const tableImports = module.imports.filter(({ kind }) => kind === 1).map(({ from, name, index }) =>
+      ({ from, name, index, primaryTable: tableMap.get(index) }));
+    throw new Error(`expected one imported dispatch table and no local or aliased tables: ${JSON.stringify({
+      tables: module.tables.length, importedTables: tableMap.size, localTables, dispatchTable, tableImports,
+    })}`);
+  }
   const localGlobal = module.globals.findIndex(({ imported }) => !imported);
   requireProof(localGlobal === -1, `secondary defines global ${localGlobal}`);
-  return dispatchTable;
+  return tableMap;
 }
 
 function elementSlots(module, secondary, tableMap, visit) {
@@ -505,8 +515,9 @@ export function auditSplit({ namedWasm, groups, primary, secondaries, placeholde
     requireProof(module.exports.length === 0, `unexpected secondary export ${module.exports[0]?.name}`);
     checkData(module, true);
     const symbols = functionSymbols(asset.symbols, module);
-    const importedTable = secondaryImports(main, mainSymbols, module, symbols, allowedImports[name]);
-    requireProof(importedTable === dispatchTable, `imports table ${importedTable}, expected dispatch table ${dispatchTable}`);
+    const importedTables = secondaryImports(main, mainSymbols, module, symbols, allowedImports[name], dispatchTable);
+    const tableMap = (index) => importedTables.get(index);
+    const dispatchImport = module.imports.find(({ kind, index }) => kind === 1 && tableMap(index) === dispatchTable).name;
     requireProof(module.functions.length > module.functionImports, "empty output group");
     for (let index = module.functionImports; index < module.functions.length; index++) {
       const symbol = symbols.get(index);
@@ -517,7 +528,7 @@ export function auditSplit({ namedWasm, groups, primary, secondaries, placeholde
     for (const symbol of labels) requireProof(seen.has(symbol), `skipped requested function ${symbol}`);
 
     const patches = [];
-    elementSlots(module, true, () => importedTable, (table, index, target, offset) => {
+    elementSlots(module, true, tableMap, (table, index, target, offset) => {
       const key = slotKey(table, index);
       const patch = reserved.get(key);
       requireProof(patch, `unreserved patch ${key} at wasm offset ${offset}`);
@@ -527,11 +538,11 @@ export function auditSplit({ namedWasm, groups, primary, secondaries, placeholde
       filled.set(key, name);
       patches.push(patch);
     });
-    inspectCode(module, symbols, new Map(), (_, slot, signature, context) =>
-      callCheck(importedTable, slot, signature, context));
+    inspectCode(module, symbols, new Map(), (table, slot, signature, context) =>
+      callCheck(tableMap(table), slot, signature, context));
     validateCore(module);
     requireProof(patches.length > 0, "group has no dispatch patches");
-    return Object.freeze({ name, ...interfaceRecords(module), patchRanges: ranges(patches) });
+    return Object.freeze({ name, ...interfaceRecords(module), dispatchImport, patchRanges: ranges(patches) });
   }));
   for (const [key, { owner, symbol }] of reserved) {
     requireProof(filled.has(key), `${owner}: missing patch for ${key} (${symbol})`);

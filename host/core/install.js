@@ -40,13 +40,14 @@ function validateManifest(manifest) {
       if (item.kind === "table") tables.add(item.name);
       if (item.kind === "memory") memories++;
     }
-    requireMetadata(tables.size <= 1 && memories <= 1 && (slots === undefined || Array.isArray(slots)));
+    requireMetadata(memories <= 1 && (slots === undefined || Array.isArray(slots)));
     const ranges = slots && Array.from(slots, (slot) => {
       requireMetadata(slot && tables.has(slot.table) && Number.isSafeInteger(slot.start) && slot.start >= 0 &&
         Number.isSafeInteger(slot.count) && slot.count > 0 && slot.start + slot.count <= 2 ** 32);
       return { table: slot.table, start: slot.start, end: slot.start + slot.count };
     }).sort((a, b) => a.start - b.start);
-    requireMetadata(!ranges || ranges.every((range, i) => !i || range.start >= ranges[i - 1].end));
+    requireMetadata(!ranges || ranges.every((range, i) => !i ||
+      (range.table === ranges[0].table && range.start >= ranges[i - 1].end)));
     entries.set(id, { id, assetId, mask, dependencies: [...dependsOn], bit: 1 << index, allowed, ranges });
     assets.add(assetId);
   }
